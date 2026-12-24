@@ -9,10 +9,11 @@ WITH
 SELECT has_body, day, count() AS n
 FROM (
   SELECT 0 AS has_body, created_at, id, min(ins) AS day FROM sightings
-  WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 0)
+  WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 0)
     AND (created_at, id) NOT IN (
       SELECT created_at, id FROM events
-      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64}
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 0))
   GROUP BY created_at, id
   UNION ALL
@@ -20,11 +21,12 @@ FROM (
   WHERE has_body = 1
     AND (created_at, id) NOT IN (
       SELECT created_at, id FROM sightings
-      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64}
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 1))
     AND (ins, created_at, id) NOT IN (
       SELECT ins, created_at, id FROM prune_kept
       WHERE ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
+        AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 1)))
 WHERE day BETWEEN {d1:UInt16} AND {d2:UInt16}
 GROUP BY has_body, day

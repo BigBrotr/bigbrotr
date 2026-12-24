@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor::{self, Day};
+use bigbrotr_store::pg::rows::batch;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job;
 use serde_json::json;
@@ -282,18 +283,9 @@ async fn within(session: &Session, (first, last): (Day, Day), most: u64) -> Resu
     if first == last {
         return Ok(first);
     }
-    let rows = session
-        .pg
-        .query(
-            "SELECT ins, sum(rows)::bigint FROM batch WHERE ins BETWEEN $1 AND $2 GROUP BY ins ORDER BY ins",
-            &[&first, &last],
-        )
-        .await
-        .map_err(pg_failed("read the rows of the insert days that wait"))?;
     let mut sum = 0_u64;
-    for row in &rows {
-        let day: Day = row.get(0);
-        sum = sum.saturating_add(u64::try_from(row.get::<_, i64>(1)).unwrap_or(0));
+    for (day, rows) in batch::rows_of_days(&session.pg, first, last).await? {
+        sum = sum.saturating_add(rows);
         if sum > most {
             return Ok(first.max(day - 1));
         }
