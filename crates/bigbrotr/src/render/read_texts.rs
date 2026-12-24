@@ -277,6 +277,9 @@ pub(crate) fn references() -> Vec<Reference> {
         }
         (doc["rank"], doc["rank_state"]) = (Value::Null, "not_in_graph".into());
         (doc["follows_change"], doc["one_time_key"]) = (Value::Null, true.into());
+        let unknown = "not_measured";
+        doc["missing"] =
+            json!({ "found_on": unknown, "counts": unknown, "follows_change": unknown });
     });
     // the budget ended after one event
     let mut short = events_page();

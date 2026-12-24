@@ -4242,7 +4242,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_absence_author WHERE month = ''2026-11-01'' AND missing_share >= 0.9 ORDER BY relay, author, kind'),
   ('bb.follow_span', 'statistics', NULL,
    'Who followed a key, and from when to when?',
-   'seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target',
+   'seconds on a large record: a filter on a key reads every row; bigbrotr.list_span is sorted by kind and target',
    'SELECT count() AS followers FROM bb.follow_span WHERE followed = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'' AND t_to IS NULL'),
   ('bb.mutes', 'statistics', NULL,
    'Who mutes a key in public?',

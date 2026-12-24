@@ -3,6 +3,7 @@ npub       npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
 hex        74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
 events     none published: a one-time key, of kinds 445 and 1059 alone
 rank       not in the follow graph
+missing    counts, follows change, found on: not measured by this installation
 complete   to insert day 2026-12-09
 more:      bigbrotr query --authors
            74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
