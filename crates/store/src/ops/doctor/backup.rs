@@ -60,7 +60,7 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
                 severity: Severity::Problem,
                 detail,
                 fix: vec![
-                    "bigbrotr status backup says what the last verify waited for, or why it failed"
+                    "bigbrotr status backup: what the last verify waited for, or why it failed"
                         .to_owned(),
                     "then bigbrotr backup verify proves it".to_owned(),
                 ],
