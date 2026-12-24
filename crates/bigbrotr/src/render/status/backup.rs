@@ -4,7 +4,7 @@
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, inert_all};
+use super::{LABEL, inert_all, proven};
 use crate::cli::Style;
 use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState, late};
 
@@ -27,6 +27,11 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
         }
     };
     s.row("last ok", &[last]);
+    let (unproven, total) = doc.cycle.map_or((0, 0), |c| (c.unproven, c.total));
+    if let Some(proven) = proven(style, doc.last_proven_ms, unproven, total, doc.as_of_ms) {
+        let at = doc.last_proven_ms.map(|at| format!("{} UTC", minute(at)));
+        s.row("proven", &[[proven].into_iter().chain(at).collect()]);
+    }
     if let Some(r) = &doc.running {
         s.row(
             "running",
@@ -56,6 +61,9 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             s.text(&head, &error);
         } else {
             s.row(label, &[vec![format!("{} ended {at}", style.ok())]]);
+        }
+        if let Some(waits) = &run.waits {
+            s.text(&format!("{:LABEL$}", "waits"), &inert(waits));
         }
     };
     run("backup", doc.run.as_ref());
@@ -113,9 +121,15 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
     } else if failed(&doc.verify_run) {
         format!("The last check of the backup failed. {good}")
     } else if let Some(at) = doc.last_ok_ms {
-        match late(at, doc.as_of_ms) {
-            true => format!("The backup is late. {good}"),
-            false => format!("The backup works: the newest is {} old.", old(at)),
+        let waits = doc.verify_run.as_ref().is_some_and(|r| r.waits.is_some());
+        match (doc.late_proof_ms, late(at, doc.as_of_ms)) {
+            (_, true) => format!("The backup is late. {good}"),
+            (Some(proof), _) => format!(
+                "The check of the backup is late: a part of it did not pass one for {}. {good}",
+                old(proof)
+            ),
+            _ if waits => format!("The backup works, but a check of it waits. {good}"),
+            _ => format!("The backup works: the newest is {} old.", old(at)),
         }
     } else if doc.target.is_none() {
         "Maintain has not started yet: no backup was made.".to_owned()

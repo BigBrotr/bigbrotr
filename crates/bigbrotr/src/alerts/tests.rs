@@ -215,7 +215,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 11] = [
+const BY_HAND: [(&str, Edit, Edit); 12] = [
     (
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
@@ -244,6 +244,7 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
                 age_ms: Some(26 * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
             })
         },
         |i| {
@@ -251,6 +252,25 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
                 age_ms: Some(26 * 3_600_000 + 1),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
+            })
+        },
+    ),
+    // The second clause, a proof, with the backup itself on time; `verify::late` holds its 33 days.
+    (
+        "BackupLate",
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                late_proof: None,
+                ..Backup::default()
+            })
+        },
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                late_proof: Some("1 partition".to_owned()),
+                ..Backup::default()
             })
         },
     ),
@@ -271,6 +291,7 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(0),
+                late_proof: None,
             })
         },
         |i| {
@@ -278,6 +299,7 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(1),
+                late_proof: None,
             })
         },
     ),

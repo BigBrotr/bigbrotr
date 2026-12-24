@@ -10,7 +10,7 @@ use super::form::{count, counted, disk_size, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::setup_facts;
+use super::status::{not_proven, setup_facts};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -551,16 +551,22 @@ fn backup(doc: &DoctorDoc, style: &Style) -> Option<Group> {
             b.last_ok_ms
                 .map_or_else(|| "none".to_owned(), |ms| ms.to_string()),
         ),
-        Item::fact(
-            "verified",
-            format!(
-                "verified {} of {} partitions",
-                count(style, v.cycle_done),
-                count(style, v.cycle_total)
-            ),
-            format!("{}\t{}", v.cycle_done, v.cycle_total),
-        ),
     ];
+    // While a partition has no passed proof there is no last proven backup.
+    items.extend(match not_proven(style, v.unproven, v.cycle_total) {
+        Some(text) => Some(Item::fact(
+            "not_proven",
+            text,
+            format!("{}\t{}", v.unproven, v.cycle_total),
+        )),
+        None => v.last_proven_ms.map(|ms| {
+            Item::fact(
+                "last_proven",
+                format!("last proven {} UTC", minute(ms)),
+                ms.to_string(),
+            )
+        }),
+    });
     items.extend(v.last_failure_ms.map(|ms| {
         Item::fact(
             "last_failure",

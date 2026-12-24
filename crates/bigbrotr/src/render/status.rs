@@ -30,7 +30,7 @@ use super::form::{
 use super::inert::inert_line;
 use super::mark::Mark;
 use super::screen::Screen;
-use crate::alerts;
+use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
@@ -728,8 +728,26 @@ pub(super) fn days_words(days: u32) -> String {
     }
 }
 
-/// `s3 · last ok 3 h ago · verified 41 of 112 partitions`; a late one ends its line with `!`. No line without a target:
-/// `setup` says it.
+/// `1 of 112 partitions not proven`, while a partition of the newest backup has no passed proof.
+pub(in crate::render) fn not_proven(style: &Style, unproven: u64, total: u64) -> Option<String> {
+    let (n, all) = (count(style, unproven), count(style, total));
+    (unproven > 0).then(|| format!("{n} of {all} partitions not proven"))
+}
+
+/// `last proven 12 d ago`, or `not_proven`; `None` before a backup.
+pub(super) fn proven(
+    style: &Style,
+    last_ms: Option<i64>,
+    unproven: u64,
+    total: u64,
+    now_ms: i64,
+) -> Option<String> {
+    let last = last_ms.map(|at| format!("last proven {} ago", age_between(at, now_ms)));
+    not_proven(style, unproven, total).or(last)
+}
+
+/// `s3 · last ok 3 h ago · last proven 12 d ago`, with `!` after the one that `BackupLate` fires on: the last of its
+/// line, as every mark, so the other one goes to the next. No line without a target: `setup` says it.
 fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some((b, target)) = doc
         .backup
@@ -738,33 +756,34 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     else {
         return;
     };
-    let late = doc.alerts.iter().flatten().any(|a| a.name == "BackupLate");
-    let last = b.last_ok_ms.map_or_else(
+    let v = &b.verify;
+    let (unproven, total) = (v.unproven.into(), v.cycle_total.into());
+    let mut last = b.last_ok_ms.map_or_else(
         || "none yet".to_owned(),
         |t| format!("last ok {} ago", age_between(t, doc.as_of_ms)),
     );
-    let v = &b.verify;
-    let n = |v: u32| count(style, v.into());
-    let mut facts = vec![inert_line(target), last];
-    let mut cycle: Vec<String> = (v.cycle_total > 0)
-        .then(|| {
-            format!(
-                "verified {} of {} partitions",
-                n(v.cycle_done),
-                n(v.cycle_total)
-            )
-        })
-        .into_iter()
-        .collect();
-    if late {
-        facts[1] = format!("{} {}", facts[1], style.attention());
-    } else {
-        facts.append(&mut cycle);
+    let mut proven = proven(style, v.last_proven_ms, unproven, total, doc.as_of_ms);
+    let mut below = None;
+    if doc.alerts.iter().flatten().any(|a| a.name == "BackupLate") {
+        let is_made = b
+            .last_ok_ms
+            .is_some_and(|t| doc.as_of_ms.saturating_sub(t) <= BACKUP_LATE_MS);
+        if let Some(proven) = proven.as_mut().filter(|_| is_made) {
+            *proven = format!("{proven} {}", style.attention());
+        } else {
+            last = format!("{last} {}", style.attention());
+            below = proven.take();
+        }
     }
     let failure = v
         .last_failure_ms
         .map(|t| format!("{} the verify of {} UTC failed", style.fail(), minute(t)));
-    s.row("backup", &[facts, cycle, failure.into_iter().collect()]);
+    let facts = [inert_line(target), last].into_iter().chain(proven);
+    let below = below.into_iter().collect();
+    s.row(
+        "backup",
+        &[facts.collect(), below, failure.into_iter().collect()],
+    );
 }
 
 /// Collect above 90 % of its limit, with `!`; else no line. No role reads the memory of an engine.

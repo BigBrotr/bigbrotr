@@ -596,6 +596,214 @@ async fn tick_never_waits_for_a_job() {
     s3.clean().await;
 }
 
+/// maintain on `db` with the jobs `table` alone and the engine refusal at `min`.
+async fn with_table<'a>(
+    db: &'a TempDb,
+    facts: &Facts,
+    table: &'static [Job],
+    min: u64,
+) -> Maintain<'a> {
+    let mut m = working(db, facts.clone()).await;
+    m.jobs = Jobs::new(
+        table,
+        db.store_as(&name(db)).await,
+        db.postgres_url(),
+        Checked {
+            disk_free_min: DiskFreeMin::Bytes(min),
+            ..checked()
+        },
+        facts.clone(),
+        (Keep::default(), QuietHour::default()),
+        None,
+    );
+    m
+}
+
+// maintain::backup_between_months. Property: a backup that becomes due while a rebuild of several months runs, of a
+// locator or of the statistics tables, starts beside it and goes between two of its steps: some fills of the rebuild
+// ended before the first `BACKUP`, none runs until the last one has ended, and the others come after it. The rebuild
+// goes on where it was: it empties its table once and ends whole in the same run. No third heavy job starts beside the
+// two. Sources of truth: the statements of maintain in the log of the engine with their times, the job row of the
+// rebuild, the events with no row in the locator, and the manifest at the target.
+#[tokio::test]
+async fn backup_between_months() {
+    const LOCATORS: &[Job] = &[
+        Job {
+            every: Every::Needed,
+            turns: true,
+            ..daily("locators", Work::Locators)
+        },
+        daily("backup", Work::Backup),
+        daily("scrub", Work::Scrub),
+    ];
+    const REBUILDS: &[Job] = &[
+        Job {
+            every: Every::Checks,
+            turns: true,
+            ..daily("rebuilds", Work::Rebuilds)
+        },
+        daily("backup", Work::Backup),
+        daily("scrub", Work::Scrub),
+    ];
+    let filled_index = "SELECT count() > 0 FROM id_index";
+    // The rows of a step are in `<table>_next`, then in the table: before the rebuild no table of the statistics has one.
+    let filled_next = "SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
+                       AND match(table, '_(next|day|month)$')";
+    let of_index = "startsWith(query, 'INSERT INTO id_index ')";
+    let of_next = "match(query, '^INSERT INTO [a-z_]+_next ')";
+    for (table, filled, fills) in [
+        (LOCATORS, filled_index, of_index),
+        (REBUILDS, filled_next, of_next),
+    ] {
+        let long = table[0].name;
+        let db = TempDb::new().await;
+        let s3 = s3(&db).await;
+        admin(&db, 0).await;
+        let relay = relay(&db, "a").await;
+        for month in 0..5 {
+            let of_month = [seen(&synthetic_at(5, JANUARY - month * 32 * 86_400), relay)];
+            Box::pin(import_at(&db, NOW - DAY_MS, of_month)).await;
+        }
+        let _lock = db.store().collect_lock().await.unwrap();
+        clean_stop(&db).await;
+        if long == "locators" {
+            lose_id_index(&db).await;
+            queue(&db, Locator::IdIndex).await;
+        }
+        let mut m = with_table(&db, &s3.facts, table, 1).await;
+        let with = Arc::clone(&m.jobs.with);
+        let turn = with.turns.take().await;
+        with_go_ahead(&db, async {
+            m.tick(at(NOW)).await;
+            assert_eq!(running(&m), [long]);
+            // The first that asks for a turn gets it, so this loop lets the rebuild do one step at a time.
+            let turn = within("a fill of the rebuild", async {
+                let mut turn = turn;
+                let ch = db.clickhouse();
+                while !ch.query(filled).fetch_one::<bool>().await.unwrap() {
+                    drop(turn);
+                    turn = with.turns.take().await;
+                }
+                turn
+            })
+            .await;
+            for tick in 1..3 {
+                m.tick(at(NOW + tick * TICK_MS)).await;
+                assert_eq!(running(&m), [long, "backup"]);
+            }
+            drop(turn);
+            ended(&mut m).await;
+        })
+        .await;
+        let heavy = logged(&db, HEAVY).await;
+        let (backups, others): (Vec<_>, Vec<_>) = heavy.iter().partition(|h| h.0 == "Backup");
+        let first = backups.iter().map(|h| h.1).min().unwrap();
+        let last = backups.iter().map(|h| h.2).max().unwrap();
+        let apart = others.iter().all(|h| h.2 <= first || h.1 >= last);
+        assert!(apart, "{long}: {heavy:?}");
+        let fills = logged(&db, fills).await;
+        let (before, after) = (fills[0].2 <= first, fills[fills.len() - 1].1 >= last);
+        assert!(before && after, "{long}: {fills:?}, {heavy:?}");
+        if long == "locators" {
+            assert_eq!(fills.len(), 5, "{fills:?}");
+            assert_eq!(
+                logged(&db, "query LIKE 'TRUNCATE TABLE id_index%'")
+                    .await
+                    .len(),
+                1
+            );
+            assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done"]);
+            assert_eq!(unfound(&db).await, 0);
+        } else {
+            let tables = ["relay_day", "kind_day", "current"];
+            assert_eq!(done(&db, &tables).await, [TODAY - 1; 3]);
+        }
+        let ids = s3.target.children("backups").await.unwrap();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+        assert!(s3.target.get(&manifest).await.unwrap().is_some());
+        m.stop(at(NOW + HOUR_MS)).await;
+        s3.clean().await;
+    }
+}
+
+// Property: under a disk guard, which gives bulk work no go-ahead, the daily backup runs and ends with a manifest, and
+// no other heavy job starts: neither its verify, which restores on that disk, nor a scrub. With no disk guard a `pause`
+// holds the backup back too (`no_heavy_step_without_go_ahead`). Source of truth: docs/spec/deploy.md#backup, the
+// `governor` row and the engine refusal written here, over the free space of any disk, and the target.
+#[tokio::test]
+async fn backup_under_a_disk_guard() {
+    const JOBS: &[Job] = &[
+        daily("backup", Work::Backup),
+        daily("backup_verify", Work::BackupVerify),
+        daily("scrub", Work::Scrub),
+    ];
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 20).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_table(&db, &s3.facts, JOBS, u64::MAX / 4).await;
+    collect(&db, 0, Bulk::Stop, NOW).await;
+    let (started, _) = until_idle(&mut m, NOW).await;
+    assert_eq!(started, ["backup"]);
+    let ids = s3.target.children("backups").await.unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+    assert!(s3.target.get(&manifest).await.unwrap().is_some());
+    m.stop(at(NOW + HOUR_MS)).await;
+    s3.clean().await;
+}
+
+// Property: a disk guard that comes while a pass of the statistics goes on holds the pass before its next block, for as
+// long as it lasts, and holds back no backup: the daily one starts beside the pass and ends with a manifest. So does it
+// beside each job that waits in its run for the go-ahead. Source of truth: docs/spec/code.md#maintain-jobs and
+// docs/spec/deploy.md#backup, the `governor` row written here, over the free space of any disk, and the target.
+#[tokio::test]
+async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
+    let in_turns = TABLE.iter().filter(|j| j.turns).map(|j| j.name);
+    let waits = ["statistics", "locators", "rebuilds", "monthly"];
+    assert_eq!(in_turns.collect::<Vec<_>>(), waits);
+
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
+    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    clean_stop(&db).await;
+    let mut m = with_table(&db, &s3.facts, &TABLE, u64::MAX / 4).await;
+    let with = Arc::clone(&m.jobs.with);
+    // The pass waits for its first block until the guard is there.
+    let turn = with.turns.take().await;
+    let mut now = NOW;
+    loop {
+        collect(&db, 0, Bulk::MayStart, NOW).await;
+        m.tick(at(now)).await;
+        now += TICK_MS;
+        if running(&m) == ["statistics"] {
+            break;
+        }
+        ended(&mut m).await;
+    }
+    collect(&db, 0, Bulk::Stop, NOW).await;
+    drop(turn);
+    m.tick(at(now)).await;
+    assert_eq!(running(&m), ["statistics", "backup"]);
+    let backup = &mut m.jobs.running[1].task;
+    let ran = within("the backup beside the pass", backup).await.unwrap();
+    assert_eq!(ran.end, End::Done);
+    assert!(!m.jobs.running[0].task.is_finished(), "the pass ended");
+    let ids = s3.target.children("backups").await.unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+    assert!(s3.target.get(&manifest).await.unwrap().is_some());
+    m.jobs.running.remove(1);
+    m.stop(at(NOW + HOUR_MS)).await;
+    s3.clean().await;
+}
+
 // Property: the daily backup of a running maintain holds the two files of the installation as they are at its time: the
 // one of the next day, those that were renamed into their places after the first. Sources of truth: the bytes that the
 // test wrote, the objects of the target, docs/spec/deploy.md#install-files.
@@ -605,16 +813,7 @@ async fn nightly_copies_the_install_files() {
     let db = TempDb::new().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
-    let mut m = working(&db, s3.facts.clone()).await;
-    m.jobs = Jobs::new(
-        TABLE,
-        db.store_as(&name(&db)).await,
-        db.postgres_url(),
-        checked(),
-        s3.facts.clone(),
-        (Keep::default(), QuietHour::default()),
-        None,
-    );
+    let mut m = with_table(&db, &s3.facts, TABLE, 1).await;
     for (day, since) in [(0, "3d"), (1, "4d")] {
         let files = [
             ("bigbrotr.toml", format!("since = \"{since}\" # mine")),
@@ -1002,7 +1201,7 @@ async fn a_failing_locator_stops_no_other() {
 
 // maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
 // gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
-// the chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
+// the chain marks the day again and again, the compaction and the scrub of a week later still run. Source of truth:
 // docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
 // `id_index`.
 #[tokio::test]
@@ -1029,7 +1228,7 @@ async fn marked_days_close() {
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
 
-    let mut now = (TODAY + 1) * DAY_MS + QUIET_MS;
+    let mut now = (TODAY + 7) * DAY_MS + QUIET_MS;
     let started = with_go_ahead(&db, async {
         let mut names = Vec::new();
         while names.last() != Some(&"scrub") {
@@ -1052,13 +1251,13 @@ async fn marked_days_close() {
     );
 }
 
-// maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
-// one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs once, at 03:00 UTC:
-// the part snapshot is replaced in one transaction, and the relay map, which has no change, is not loaded again. The
-// job of the statistics runs at 00:15 UTC, once, for the checks of the insert day that ended, and after it the rebuilds
-// of the statistics tables, which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs
-// and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of `part_snapshot`, `invariant_day`, the
-// `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
+// maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job and the weekly scrub at once:
+// the relay map with one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs
+// once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one transaction, and the relay map, which has
+// no change, is not loaded again. The job of the statistics runs at 00:15 UTC, once, for the checks of the insert day
+// that ended, and after it the rebuilds of the statistics tables, which have no row yet. Source of truth:
+// docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of
+// `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
 async fn daily_jobs() {
     let db = TempDb::new().await;
@@ -1125,8 +1324,7 @@ async fn daily_jobs() {
             (180, "relay_map"),
             (180, "keep"),
             (180, "monthly"),
-            (180, "compaction"),
-            (180, "scrub")
+            (180, "compaction")
         ]
     );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
@@ -1206,7 +1404,7 @@ async fn a_failing_job_stops_no_other() {
     assert_eq!(step(&mut m, again).await, Some("backup"));
 }
 
-// Property: a wrong row in the daily scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
+// Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
 // on that day repeats no daily job and keeps the alert. Source of truth: docs/spec/flow.md#alerts (`ScrubFailed`),
 // docs/spec/code.md#maintain-jobs, the three rows with no signature written here.
 #[tokio::test]
@@ -1292,18 +1490,28 @@ fn due_times() {
         })
     };
     for (every, last, now, expected) in [
-        (Every::Day, None, minute(179), minute(180 - 1440)),
-        (Every::Day, None, minute(180), minute(180)),
+        (Every::Days(1), None, minute(179), minute(180 - 1440)),
+        (Every::Days(1), None, minute(180), minute(180)),
         (
-            Every::Day,
+            Every::Days(1),
             ran(minute(180)),
             minute(180),
             minute(180 + 1440),
         ),
-        (Every::Day, ran(minute(180) - 1), minute(179), minute(180)),
-        (Every::Day, ran(minute(180) - 1), minute(180), minute(180)),
         (
-            Every::Day,
+            Every::Days(1),
+            ran(minute(180) - 1),
+            minute(179),
+            minute(180),
+        ),
+        (
+            Every::Days(1),
+            ran(minute(180) - 1),
+            minute(180),
+            minute(180),
+        ),
+        (
+            Every::Days(1),
             ran(minute(-3000)),
             minute(100),
             minute(180 - 1440),
@@ -1316,7 +1524,7 @@ fn due_times() {
         (Every::Needed, None, minute(14), minute(14)),
         (Every::Needed, ran(minute(14)), minute(14), minute(14)),
         (
-            Every::Day,
+            Every::Days(1),
             ran(minute(365 * 1440)),
             minute(200),
             minute(180),
@@ -1329,12 +1537,43 @@ fn due_times() {
         ),
         // Both sides of the hour: a step of the clock, and a clock that was ahead.
         (
-            Every::Day,
+            Every::Days(1),
             ran(minute(260)),
             minute(200),
             minute(180 + 1440),
         ),
-        (Every::Day, ran(minute(260) + 1), minute(200), minute(180)),
+        (
+            Every::Days(1),
+            ran(minute(260) + 1),
+            minute(200),
+            minute(180),
+        ),
+        // A weekly job keeps its day: a run at 14:00 is due again at the hour of the same day of the next week.
+        (Every::Days(7), None, minute(179), minute(180 - 1440)),
+        (
+            Every::Days(7),
+            ran(minute(840)),
+            minute(900),
+            minute(180 + 7 * 1440),
+        ),
+        (
+            Every::Days(7),
+            ran(minute(840 - 6 * 1440)),
+            minute(900),
+            minute(180 + 1440),
+        ),
+        (
+            Every::Days(7),
+            ran(minute(840 - 7 * 1440)),
+            minute(179),
+            minute(180),
+        ),
+        (
+            Every::Days(7),
+            ran(minute(840 - 9 * 1440)),
+            minute(179),
+            minute(180 - 1440),
+        ),
     ] {
         assert_eq!(
             due(every, last, now, QUIET_MS),
@@ -1346,14 +1585,19 @@ fn due_times() {
     let night = QuietHour::parse("03:00+09:00").unwrap().utc_ms();
     for (every, last, now, expected) in [
         (
-            Every::Day,
+            Every::Days(1),
             ran(minute(1080)),
             minute(1081),
             minute(1080 + 1440),
         ),
-        (Every::Day, ran(minute(1079)), minute(1080), minute(1080)),
         (
-            Every::Day,
+            Every::Days(1),
+            ran(minute(1079)),
+            minute(1080),
+            minute(1080),
+        ),
+        (
+            Every::Days(1),
             ran(minute(1080 - 1440)),
             minute(180),
             minute(1080),
@@ -1366,7 +1610,7 @@ fn due_times() {
             "{every:?} {last:?} {now}"
         );
     }
-    for every in [Every::Day, Every::Checks, Every::Needed] {
+    for every in [Every::Days(1), Every::Checks, Every::Needed] {
         let last = Some(Last {
             started_ms: minute(1),
             again_at_ms: Some(minute(7)),

@@ -216,6 +216,8 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
+    /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
+    pub(crate) late_proof: Option<String>,
 }
 
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
@@ -279,7 +281,7 @@ pub(crate) struct Inputs {
     pub(crate) map_broken: Vec<u32>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
-    /// The events of maintain's last daily scrub sample whose id or signature does not verify; `None` before one.
+    /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
     /// Why maintain stopped the text index; `None` while it runs, or with the key off.
     pub(crate) index_stop: Option<TextIndexStop>,
@@ -526,10 +528,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
-              target was set more than 26 h ago",
+              target was set more than 26 h ago; or a partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
             let b = i.backup.as_ref()?;
-            let hours = b.age_ms.filter(|a| *a > BACKUP_LATE_MS)? / 3_600_000;
+            let Some(age_ms) = b.age_ms.filter(|a| *a > BACKUP_LATE_MS) else {
+                return b.late_proof.clone();
+            };
+            let hours = age_ms / 3_600_000;
             Some(if b.none_done {
                 format!("no backup since the target was set {hours} h ago")
             } else {
@@ -540,8 +545,9 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         read: |i, _| i.backup.as_ref().is_none_or(|b| b.age_ms.is_some()),
-        says: "the backup schedule fails",
-        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
+        says: "the backup schedule fails, or the proof of a backup does not come",
+        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`; for a proof, `bigbrotr status backup` shows \
+              what it waits for",
     },
     // The file judges collect: it is never down where every kind is `skip`. A row that says `stopped` is a role that its
     // operator stopped.
@@ -657,7 +663,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ScrubFailed",
         severity: Severity::Critical,
-        when: "the daily scrub sample of maintain found a stored event whose id or signature does not verify",
+        when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
             Some(format!("{n} events of the scrub sample do not verify"))
@@ -949,10 +955,14 @@ pub(crate) fn role_fix(name: &str, value: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands of the fix of `rule` for its firing row: those of a role name the role that its value names first.
+/// The commands of the fix of `rule` for its firing row: those of a role name the role that its value names first, and
+/// a `BackupLate` of a proof has its own one, since a new backup does not prove one.
 pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
     match &row.value {
         Some(value) if [ROLE_DOWN, ROLE_LATE].contains(&rule.name) => role_fix(rule.name, value),
+        Some(_) if rule.name == "BackupLate" && says(row, "proof") => {
+            vec!["bigbrotr status backup".to_owned()]
+        }
         _ => rule.commands(),
     }
 }
