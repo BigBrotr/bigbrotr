@@ -1973,7 +1973,7 @@ async fn keep_announcement() {
 }
 
 // alerts::setup_gaps_do_not_set_verdict. Property: maintain on an installation with no backup target and no alert files
-// leaves the three gaps for `status`, whose verdict is `ok` and whose `setup` line names them; `BackupLate` is not
+// leaves the four gaps for `status`, whose verdict is `ok` and whose `setup` line names them; `BackupLate` is not
 // evaluated; and `doctor`, which reads the gaps from its own environment, prints the same line, with no warning and no
 // problem for them. With every part set neither prints a line. Source of truth: docs/spec/deploy.md#setup-gaps ("a gap
 // never sets the verdict") and docs/spec/cli.md#doctor (`setup`).
@@ -1994,9 +1994,11 @@ async fn setup_gaps_do_not_set_verdict() {
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
     assert_eq!(v.doc.alerts, Some(Vec::new()));
     assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
+    // The gaps can take two lines of a terminal; the page that says how to close them comes last.
     let line = |text: String| {
-        let line = text.lines().find(|l| l.trim_start().starts_with("setup"));
-        line.map(str::to_owned)
+        let (_, setup) = text.split_once("setup")?;
+        let (gaps, _) = setup.split_once("how: ")?;
+        Some(gaps.split_whitespace().collect::<Vec<_>>().join(" "))
     };
     let doctor = async |setup| {
         let facts = Facts {
@@ -2013,10 +2015,7 @@ async fn setup_gaps_do_not_set_verdict() {
     for style in [&PIPE, &TTY] {
         let shown = line(render::doctor::doctor(&with_gaps, style)).unwrap();
         let status = line(render::status::status(&v.doc, style)).unwrap();
-        assert_eq!(
-            shown.split_whitespace().collect::<Vec<_>>(),
-            status.split_whitespace().collect::<Vec<_>>()
-        );
+        assert_eq!(shown, status);
         for gap in ["backup none", "notify off", "heartbeat off", "ranking off"] {
             assert!(shown.contains(gap), "{shown}");
         }
