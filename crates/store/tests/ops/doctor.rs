@@ -1247,8 +1247,7 @@ async fn open_days_checked() {
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
 
-// Property (restricted): with no import that stopped before its end, the day closure reads no system table of
-// ClickHouse. As the user `census`, which has no grant
+// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
 // on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 where collect never ran, no day
 // after a collect that went with no clean end, and both again after a clean stop. Source of truth: the grants of
 // migrations/clickhouse, the lock taken and the mark set by a chain that ends normally here.
