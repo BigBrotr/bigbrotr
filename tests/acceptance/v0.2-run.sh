@@ -1,9 +1,9 @@
 #!/bin/sh
 # v0.2 exit, row 4 of docs/EXIT.md#v0.2: 65 minutes of `collect` (one hour of span plus the start-up) on 200 relays of
-# at least 5 software families, 5 of them NIP-77 relays (strfry and one other), on the staging stack (/work/staging,
+# at least 5 software families, 5 of them NIP-77 relays (strfry and one other), on the staging stack (/data/staging,
 # project bigbrotr-staging; the run replaces the soak for its time). Rows 5 and 6 (v0.2-history-oracle.sh,
-# v0.2-nip77.sh) judge sessions of this run. STAGING is its install folder (default /work/staging/current when it
-# holds a compose.yaml, else /work/staging). Two modes:
+# v0.2-nip77.sh) judge sessions of this run. STAGING is its install folder (default /data/staging/current when it
+# holds a compose.yaml, else /data/staging). Two modes:
 #   sh tests/acceptance/v0.2-run.sh start   when collect starts, under tmux or systemd-run: a new run in $RUN_LOG. It
 #                                           writes RUN_START (Unix ms), RUN_COMMIT (the label
 #                                           org.opencontainers.image.revision of the image that collect runs,
@@ -45,13 +45,13 @@ ACC_NAME=v0.2-run
 . tests/acceptance/lib.sh
 need docker "docker compose" jq python3 awk git
 if [ -z "${STAGING:-}" ]; then
-  STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
+  STAGING=/data/staging; [ -e /data/staging/current/compose.yaml ] && STAGING=/data/staging/current
 fi
 BB=${BB:-docker compose -p bigbrotr-staging exec -T collect bigbrotr}
 CH=${CH:-docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
 # PG prints one column: the script expands it with no quotes, so it can hold no quoted separator.
 PG=${PG:-docker compose -p bigbrotr-staging exec -T postgres psql -U bigbrotr -d bigbrotr -At}
-RUN_LOG=${RUN_LOG:-/work/staging/run-v0.2}
+RUN_LOG=${RUN_LOG:-/data/staging/run-v0.2}
 export RUN_LOG
 ORACLE=tests/acceptance/oracle/oracle.py
 fail() { echo "v0.2-run: $*" >&2; exit 1; }

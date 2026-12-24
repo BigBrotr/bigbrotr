@@ -86,7 +86,7 @@ Release: v0.3 (seed, operator), v0.5 (event, nip66, directories, own subscriptio
 
 ```
 # date: 2027-01-20
-# staging: /work/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809
+# staging: /data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809
 # criteria: open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified event in the last 7 days · read without AUTH or payment · not an alias · one URL per host
 # window: 2027-01-19T12:00Z/2027-01-19T18:30Z
 # network_rate: 1940000

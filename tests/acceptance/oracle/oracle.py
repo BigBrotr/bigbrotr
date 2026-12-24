@@ -3,8 +3,8 @@
 
 It shares no code with BigBrotr: the WebSocket client, the NIP-01 id and the BIP-340 signature check are written here
 with the Python standard library only. It reads the record with its own SQL through clickhouse-client (env CH; default:
-the ClickHouse of the staging stack in its install folder STAGING, default /work/staging/current when that holds a
-compose.yaml, else /work/staging, as the user admin with the password of STAGING/secrets/ch_admin, as an operator does)
+the ClickHouse of the staging stack in its install folder STAGING, default /data/staging/current when that holds a
+compose.yaml, else /data/staging, as the user admin with the password of STAGING/secrets/ch_admin, as an operator does)
 and never through a product command. Software families come from the fixture tests/acceptance/data/families.tsv (env
 FAMILIES), built once from the test corpus by gates/corpus/families.sh. It
 prints counts and event ids only, never the bytes of an event; the raw events it logs stay in its own log folder.
@@ -66,7 +66,7 @@ import argparse, asyncio, hashlib, json, math, os, random, re, shlex, ssl, struc
 MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization (docs/spec/config.md#event-size)
 MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 1 KiB
 STAGING = os.environ.get("STAGING") or \
-    ("/work/staging/current" if os.path.exists("/work/staging/current/compose.yaml") else "/work/staging")
+    ("/data/staging/current" if os.path.exists("/data/staging/current/compose.yaml") else "/data/staging")
 CH = os.environ.get("CH", "docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin")
 PG = os.environ.get("PG", "docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -At -F '\t' -v ON_ERROR_STOP=1")
 DB = os.environ.get("DB", "bigbrotr")
@@ -1466,13 +1466,13 @@ def main():
     a.add_argument("--method", choices=("req", "neg"), required=True); a.add_argument("--relays", type=int, default=20)
     a.add_argument("--families", type=int, default=5); a.add_argument("--hour", type=int, default=3600)
     a.add_argument("--fresh", type=int, default=900); a.add_argument("--wait", type=int, default=3600)
-    a.add_argument("--run", default=os.environ.get("RUN_LOG", "/work/staging/run-v0.2")); a.add_argument("--in-run", action="store_true")
+    a.add_argument("--run", default=os.environ.get("RUN_LOG", "/data/staging/run-v0.2")); a.add_argument("--in-run", action="store_true")
     a.add_argument("--bytes-per-id", type=float, default=0); a.add_argument("--need-strfry", action="store_true")
     a = sub.add_parser("refusal")
     a.add_argument("--samples", required=True); a.add_argument("--share", type=float, default=0.10)
     a.add_argument("--relays", type=float, default=0.05)
     a = sub.add_parser("check-states")
-    a.add_argument("--run", default=os.environ.get("RUN_LOG", "/work/staging/run-v0.3"))
+    a.add_argument("--run", default=os.environ.get("RUN_LOG", "/data/staging/run-v0.3"))
     sub.add_parser("software")
     sub.add_parser("self-test")
     opt = ap.parse_args()
