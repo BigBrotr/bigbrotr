@@ -171,17 +171,22 @@ impl Resolve for Loopback {
     }
 }
 
-/// The net clock of the harness: the plan's clock for `unix_ms`, the clock of a refusal pause (`Pause::until_ms`), so a
-/// pause of 1 h ends after 1 h of plan steps; tokio's for `sleep`. The actors get it with tokio's `now`, so no silence
-/// timer fires early. The host table gets it with `now` moved on by each step too (`table`): its request rate rises
-/// and its request windows empty on the time of the plan, as the pauses end, so a host is not held back by requests
-/// that an hour of plan steps ago sent in the same real second.
+/// The net clock of the harness. The host table (`table`) counts on tokio's `now` moved on by each step of the plan: the
+/// plan runs hours in a real second, so on the real clock alone a relay would be out of requests for a real minute
+/// after the first 18 of them, and a host would be held back by requests that an hour of plan steps ago sent. The actors
+/// have tokio's `now`, so no silence timer fires early. With `wall` false, `unix_ms` is the plan's clock, the clock of a
+/// refusal pause (`Pause::until_ms`): a pause of 1 h ends after 1 h of plan steps.
+#[derive(Clone)]
 struct PlanNet {
-    tokio: TokioClock,
+    tokio: Arc<TokioClock>,
     steps: Arc<AtomicU64>,
     step_s: u64,
     table: bool,
+    wall: bool,
 }
+
+/// How often a wait of the table looks at the plan's steps.
+const LOOK: Duration = Duration::from_millis(20);
 
 impl PlanNet {
     /// The plan's seconds since its first read.
@@ -196,8 +201,11 @@ impl NetClock for PlanNet {
         self.tokio.now() + Duration::from_secs(moved)
     }
 
-    /// The plan's clock from the read of the step that runs (`Role::plan_s`).
+    /// The plan's clock from the read of the step that runs (`Role::plan_s`), or the wall clock.
     fn unix_ms(&self) -> i64 {
+        if self.wall {
+            return self.tokio.unix_ms();
+        }
         i64::try_from((START_S + self.moved()) * 1000).unwrap()
     }
 
@@ -205,7 +213,16 @@ impl NetClock for PlanNet {
         &self,
         wait: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        self.tokio.sleep(wait)
+        if !self.table {
+            return self.tokio.sleep(wait);
+        }
+        let clock = self.clone();
+        let end = clock.now() + wait;
+        Box::pin(async move {
+            while let Some(left) = end.checked_sub(clock.now()).filter(|l| !l.is_zero()) {
+                clock.tokio.sleep(left.min(LOOK)).await;
+            }
+        })
     }
 }
 
@@ -225,8 +242,8 @@ struct Wiring {
     hold_fetched: Option<(EventId, usize)>,
     /// `Tapped::hold_from` from before the runner starts.
     hold_from: Vec<(RelayId, Trigger)>,
-    /// The actors and the host table run on `PlanNet`, so a refusal pause ends on the plan's clock; else on tokio's
-    /// and the wall clock, as in the role, and the rows of the actors have wall-clock times.
+    /// A refusal pause ends on the plan's clock, and the rows of the actors have its times; else both are on the wall
+    /// clock, as in the role (`PlanNet::wall`).
     plan_net: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
@@ -857,18 +874,17 @@ impl Role {
             ),
             (Arc::new(TokioClock::default()), &NetMetrics::default()),
         );
-        if wiring.plan_net {
-            let clock = |table| -> Arc<dyn NetClock> {
-                Arc::new(PlanNet {
-                    tokio: TokioClock::default(),
-                    steps: Arc::clone(&steps),
-                    step_s: wiring.step_s,
-                    table,
-                })
-            };
-            shared.table = Table::new(clock(true), &NetMetrics::default());
-            shared.clock = clock(false);
-        }
+        let clock = |table| -> Arc<dyn NetClock> {
+            Arc::new(PlanNet {
+                tokio: Arc::default(),
+                steps: Arc::clone(&steps),
+                step_s: wiring.step_s,
+                table,
+                wall: !wiring.plan_net,
+            })
+        };
+        shared.table = Table::new(clock(true), &NetMetrics::default());
+        shared.clock = clock(false);
         for url in &wiring.paused {
             let pause = Pause {
                 until_ms: crate::date::now_ms() + 10 * 365 * 86_400_000,
