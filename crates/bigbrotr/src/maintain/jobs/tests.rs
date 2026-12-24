@@ -844,7 +844,14 @@ async fn nightly_copies_the_install_files() {
         }
         let ran = with_go_ahead(&db, step(&mut m, NOW + day * DAY_MS)).await;
         assert_eq!(ran, Some("backup"));
-        let ids = s3.target.children("backups").await.unwrap();
+        // The object store still lists the folder of a removed backup, with nothing in it.
+        let mut ids = Vec::new();
+        for id in s3.target.children("backups").await.unwrap() {
+            let manifest = format!("backups/{id}/BACKUP.json");
+            if s3.target.get(&manifest).await.unwrap().is_some() {
+                ids.push(id);
+            }
+        }
         assert_eq!(ids.len(), 1, "{ids:?}");
         for (name, text) in files {
             let path = format!("backups/{}/config/{name}", ids[0]);
