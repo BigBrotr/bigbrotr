@@ -16,6 +16,7 @@ mod arrival;
 mod count;
 mod estimate;
 mod marks;
+mod served;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::estimate::Cost;
+use self::marks::Versioned;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
@@ -80,6 +82,10 @@ pub(crate) trait Item: clickhouse::RowOwned + clickhouse::RowRead {
     fn bytes(&self) -> u64;
     /// The rows that its statement found, also those behind the end.
     fn found(&self) -> u64;
+    /// The version that it is of a replaceable or addressable event; `None` for a row that does not say it.
+    fn version(&self) -> Option<Versioned<'_>> {
+        None
+    }
 
     /// The position of this row on its page.
     fn key(&self) -> Result<Key, ReadError> {
@@ -123,6 +129,10 @@ impl Item for Body {
     fn found(&self) -> u64 {
         self.found
     }
+    fn version(&self) -> Option<Versioned<'_>> {
+        let d = || self.first_tag("d").unwrap_or_default();
+        Versioned::new(self.kind, &self.pubkey, d, self.created_at, &self.id)
+    }
 }
 
 impl Body {
@@ -158,6 +168,19 @@ impl Body {
             marks,
             arrived_ms,
         })
+    }
+
+    /// The event of a row at the level `full`: as its author signed it.
+    fn whole(self) -> EventBody {
+        EventBody {
+            id: self.id,
+            pubkey: self.pubkey,
+            created_at: self.created_at,
+            kind: self.kind,
+            tags: Some(self.tags),
+            content: self.content,
+            sig: self.sig,
+        }
     }
 }
 
@@ -765,6 +788,8 @@ pub(crate) struct Reads<'q> {
     current: Option<Vec<Current>>,
     /// The search of the filter.
     question: Option<Question>,
+    /// Only what a relay serves (`served`).
+    is_served: bool,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -865,6 +890,7 @@ impl<'q> Reads<'q> {
             relay: Vec::new(),
             current: None,
             question,
+            is_served: false,
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -880,19 +906,7 @@ impl<'q> Reads<'q> {
     ) -> Result<Read, ReadError> {
         let limit = usize::from(f.limit);
         self.keep_for_marks();
-        let mut rows: Vec<Body> = Vec::new();
-        let mut next = None;
-        if limit > 0 {
-            // one row more than the page shows whether a next page is there
-            let walk = self.walk(f, page, path, Some(limit + 1), |more| rows.extend(more));
-            match walk.await {
-                Err(ReadError::QueryTooBroad { .. }) if self.at.is_some() => next = self.at,
-                walked => {
-                    walked?;
-                    next = self.full;
-                }
-            }
-        }
+        let (mut rows, mut next) = self.bodies_of_page(f, page, path).await?;
         let shown: HashSet<&str> = rows.iter().map(|b| b.id.as_str()).collect();
         let is_whole = limit > 0 && page.is_none() && self.full.is_none();
         let absent = if is_whole && f.is_of_ids_alone() {
@@ -924,6 +938,31 @@ impl<'q> Reads<'q> {
             matching_at_most: self.matching_at_most(f).await?,
             plan,
         })
+    }
+
+    /// The bodies of the page of `f` after `page`, with one more where it has one, and the position where a limit of the
+    /// budget or the bytes ended the page.
+    async fn bodies_of_page(
+        &mut self,
+        f: &Filter,
+        page: Option<Key>,
+        path: Option<Path>,
+    ) -> Result<(Vec<Body>, Option<Key>), ReadError> {
+        let mut rows = Vec::new();
+        if f.limit == 0 {
+            return Ok((rows, None));
+        }
+        // one row more than the page shows whether a next page is there
+        let want = Some(usize::from(f.limit) + 1);
+        let walk = self.walk(f, page, path, want, |more| rows.extend(more));
+        let next = match walk.await {
+            Err(ReadError::QueryTooBroad { .. }) if self.at.is_some() => self.at,
+            walked => {
+                walked?;
+                self.full
+            }
+        };
+        Ok((rows, next))
     }
 
     /// The asked ids and coordinates of `f` with no stored event; `None` for a filter with neither. The ids of `shown` are
@@ -1352,6 +1391,7 @@ impl<'q> Reads<'q> {
                 let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 decided.rows = self.seen_on_relay(f, decided.rows).await?;
+                decided.rows = self.standing(f, decided.rows).await?;
                 Ok(decided)
             }
             Batch::Seen(_) => {
@@ -1381,7 +1421,9 @@ impl<'q> Reads<'q> {
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
                 let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
-                Decided::of(fetched, &groups[..n])
+                let mut decided = Decided::of(fetched, &groups[..n])?;
+                decided.rows = self.standing(f, decided.rows).await?;
+                Ok(decided)
             }
         }
     }
@@ -1453,7 +1495,8 @@ impl<'q> Reads<'q> {
             rows.retain(|r| current.contains(r.id()));
         }
         self.estimate_seen(f, &rows).await?;
-        self.seen_on_relay(f, rows).await
+        let rows = self.seen_on_relay(f, rows).await?;
+        self.standing(f, rows).await
     }
 
     /// The `id_index` rows of the ids of `f`.
@@ -1574,11 +1617,12 @@ impl<'q> Reads<'q> {
     /// its content: a row that a merge has not replaced yet is in the index too.
     fn words(&self, f: &Filter, found: bool) -> String {
         let of = self.question.as_ref().filter(|_| f.search.is_some());
-        let of = of.map(|q| q.conditions(found));
-        of.map_or_else(String::new, |of| {
-            let all = std::iter::once("e.level = 'full'".to_owned()).chain(of);
-            all.map(|c| format!(" AND {c}")).collect()
-        })
+        if of.is_none() && !self.is_served {
+            return String::new();
+        }
+        let of = of.map(|q| q.conditions(found)).unwrap_or_default();
+        let all = std::iter::once("e.level = 'full'".to_owned()).chain(of);
+        all.map(|c| format!(" AND {c}")).collect()
     }
 
     /// The rows of `reads`, statements of `body_reads` for `room` that were counted, in page order: the first ones that

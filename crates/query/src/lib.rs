@@ -28,12 +28,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
+    CountBasis, CountDoc, CountFormat, EventBody, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
     NamesRelays, Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Look;
@@ -84,6 +84,15 @@ impl Budget {
 
 /// The bytes that one statement of `reader_public` may take, by the same profile. The core sends no such limit.
 pub const ANONYMOUS_MEMORY: u64 = 1_000_000_000;
+
+/// A page of the events that a relay serves.
+#[derive(Debug)]
+pub struct Served {
+    /// Each whole, as its author signed it.
+    pub events: Vec<EventBody>,
+    /// `None`: the filter has no more.
+    pub next: Option<Cursor>,
+}
 
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
@@ -283,6 +292,54 @@ impl Query {
             (doc.complete_to, doc.cut) = counted.cut.unzip();
         }
         Ok(doc)
+    }
+
+    /// The events of `f` that a relay serves, after the cursor `after`, newest first: those stored `full` that no newer
+    /// version has replaced (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`.
+    pub async fn served(
+        &self,
+        f: &Filter,
+        after: Option<&Cursor>,
+        budget: Budget,
+    ) -> Result<Served, ReadError> {
+        let (_, page, f) = &self.admit(f, after)?;
+        let reads = self.reads_served(f, budget).await?;
+        let (events, next) = reads.served(f, *page).await?;
+        Ok(Served {
+            events,
+            next: next.map(|key| Cursor::after(f, key)),
+        })
+    }
+
+    /// The number of the events that `served` gives to its end; refused with `422 query-too-broad` when it cannot be
+    /// exact inside `budget`.
+    pub async fn served_count(&self, f: &Filter, budget: Budget) -> Result<u64, ReadError> {
+        let (_, _, f) = &self.admit(f, None)?;
+        self.reads_served(f, budget).await?.served_count(f).await
+    }
+
+    /// The `created_at` and the id of each of them, in no order, each once; more than `most` when there are more.
+    pub async fn served_ids(
+        &self,
+        f: &Filter,
+        most: usize,
+        budget: Budget,
+    ) -> Result<Vec<(u64, EventId)>, ReadError> {
+        let (_, _, f) = &self.admit(f, None)?;
+        let reads = self.reads_served(f, budget).await?;
+        reads.served_ids(f, most).await
+    }
+
+    async fn reads_served(&self, f: &Filter, budget: Budget) -> Result<walk::Reads<'_>, ReadError> {
+        let question = self.question(f).await?;
+        let plan = first_plan(plan::fixed(f), f);
+        Ok(walk::Reads::new(self, plan, budget, question))
+    }
+
+    /// Whether the installation stores no kind of `f` in full, so that a relay has nothing to serve for it.
+    pub fn serves_none(&self, f: &Filter) -> bool {
+        let is_full = |k: &u16| self.kinds.level(Kind(*k)) == Level::Full;
+        !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks

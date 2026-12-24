@@ -164,6 +164,11 @@ impl Path {
     }
 }
 
+/// The rows that the bodies of `events` events cost a walk.
+pub(crate) fn bodies(events: u64) -> u64 {
+    events.saturating_mul(BODY)
+}
+
 /// `Events`, `Tags('t') with Tags('p')`: for a test.
 impl fmt::Display for Path {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

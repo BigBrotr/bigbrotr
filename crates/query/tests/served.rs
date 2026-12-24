@@ -1,0 +1,157 @@
+//! What a relay serves (docs/spec/api.md#archive-relay, "One set for `REQ`, `COUNT` and NIP-77"), on the engines of
+//! compose.yaml: the same events in a page, in a count and in a set of ids. Every expected list is made from the rows of
+//! the fixture by hand, never by a read of the core.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+use bigbrotr_query::{Budget, Query};
+use bigbrotr_store::testkit::TempDb;
+use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
+use common::{A1, ANSWER, T0, anonymous, bodies, budget, filter, query, run, too_broad, with_limit};
+
+/// The rows of `current` for the events of `rows`: the newest version of each coordinate, the lowest id of one second.
+async fn winners(db: &TempDb, rows: &[Ev]) {
+    let mut newest: HashMap<(u16, &str, String), &Ev> = HashMap::new();
+    for e in rows.iter().filter(|e| matches!(e.kind, 0 | 30023)) {
+        let is_d = |t: &&Vec<String>| t[0] == "d";
+        let d = e.tags.iter().find(is_d).map_or("", |t| t[1].as_str());
+        let of = newest.entry((e.kind, e.pubkey, d.to_owned())).or_insert(e);
+        if (e.created_at, Reverse(&e.id)) > (of.created_at, Reverse(&of.id)) {
+            *of = e;
+        }
+    }
+    for ((kind, pubkey, d), e) in newest {
+        let row = format!(
+            "INSERT INTO current (kind, pubkey, d, w, versions) \
+             SELECT {kind}, unhex('{pubkey}'), '{d}', ({}, bitNot(toFixedString(unhex('{}'), 32))), 1",
+            e.created_at, e.id
+        );
+        run(db, &row).await;
+    }
+}
+
+/// Whether `e` has the version that `current` says: the newest of `known`, or one that is newer than all of them.
+fn stands(e: &Ev, known: &[Ev]) -> bool {
+    let d = |e: &Ev| e.tags.iter().find(|t| t[0] == "d").cloned();
+    !matches!(e.kind, 0 | 30023)
+        || !known.iter().any(|k| {
+            (k.kind, k.pubkey, d(k)) == (e.kind, e.pubkey, d(e))
+                && (k.created_at, Reverse(&k.id)) > (e.created_at, Reverse(&e.id))
+        })
+}
+
+/// The ids of every page of `json`, `limit` events a page.
+async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
+    let f = filter(&with_limit(json, limit));
+    let (mut ids, mut after) = (Vec::new(), None);
+    loop {
+        let page = q.served(&f, after.as_ref(), ANSWER).await.unwrap();
+        assert!(page.events.len() <= usize::from(limit), "{json}");
+        for e in page.events {
+            assert_eq!(e.content.as_deref(), Some("text"), "{json}");
+            assert!(e.tags.is_some() && e.sig.is_some(), "{json}");
+            ids.push(e.id);
+        }
+        match page.next {
+            None => return ids,
+            next => after = next,
+        }
+    }
+}
+
+/// The ids of the set of `json`, in the order of a page.
+async fn set(q: &Query, json: &str, budget: Budget) -> Vec<String> {
+    let mut ids = q
+        .served_ids(&filter(json), 1_000, budget)
+        .await
+        .unwrap_or_else(|e| panic!("{json}: {e}"));
+    ids.sort_by_key(|(at, id)| (Reverse(*at), id.0));
+    ids.into_iter().map(|(_, id)| hex::encode(id.0)).collect()
+}
+
+// Property: the pages of a filter to their end, its count and its set of ids are one list, for the operator and for a
+// reader without a token: the events that are stored full, each once, of a kind with versions the winner of `current`
+// and what is newer than it (a version of today, which `current` does not know yet), also for a filter that names a
+// replaced version by its id. Source of truth: the rows of the fixture, filtered here by NIP-01.
+#[tokio::test]
+async fn one_set() {
+    let db = fixture().await;
+    let mut rows = common::fixture::bodies();
+    // the later part of this body raised it (`fixture`)
+    rows[6].level = "full";
+    // `current` was written before the last five versions came
+    let known: Vec<Ev> = rows[..55].to_vec();
+    winners(&db, &known).await;
+    rows.sort_by(|a, b| (b.created_at, &a.id).cmp(&(a.created_at, &b.id)));
+    let served = |of: &dyn Fn(&Ev) -> bool| -> Vec<String> {
+        let is_served = |e: &&Ev| e.level == "full" && stands(e, &known) && of(e);
+        rows.iter().filter(is_served).map(|e| e.id.clone()).collect()
+    };
+    let has = |e: &Ev, name: &str, value: &str| {
+        let is = |t: &Vec<String>| t[0] == name && t.get(1).is_some_and(|v| v == value);
+        e.tags.iter().any(is)
+    };
+    let until = T0 + 12;
+    let replaced = rows.iter().find(|e| !stands(e, &known)).unwrap();
+    let one = format!(r#"{{"ids": ["{}"]}}"#, replaced.id);
+    let few = format!(r#"{{"ids": ["{}", "{}", "{TWIN1}"]}}"#, id_of(6), id_of(8));
+    let by = format!(r#"{{"authors": ["{A1}", "{A2}"], "kinds": [0, 1, 30023]}}"#);
+    let author = format!(r#"{{"authors": ["{A3}"]}}"#);
+    let window = format!(r##"{{"since": {T0}, "until": {until}, "#t": ["nostr", "bitcoin"]}}"##);
+    let of_t = |e: &Ev| has(e, "t", "nostr") || has(e, "t", "bitcoin");
+    let cases: [(&str, Vec<String>); 10] = [
+        ("{}", served(&|_| true)),
+        (r#"{"kinds": [0]}"#, served(&|e| e.kind == 0)),
+        (r#"{"kinds": [30023, 7]}"#, served(&|e| [30023, 7].contains(&e.kind))),
+        (r#"{"kinds": [1]}"#, served(&|e| e.kind == 1)),
+        (r#"{"kinds": [9]}"#, Vec::new()),
+        (&by, served(&|e| [A1, A2].contains(&e.pubkey) && e.kind != 7)),
+        (&author, served(&|e| e.pubkey == A3)),
+        (&window, served(&|e| (T0..=until).contains(&e.created_at) && of_t(e))),
+        (&few, served(&|e| [id_of(6), TWIN1.to_owned()].contains(&e.id))),
+        (&one, Vec::new()),
+    ];
+    assert!(cases[1].1.len() > 4 && cases[0].1.len() < rows.len() - 10);
+    for q in [query(&db).await, anonymous(&db).await] {
+        for (json, want) in &cases {
+            assert_eq!(&pages(&q, json, 7).await, want, "{json}");
+            assert_eq!(&set(&q, json, ANSWER).await, want, "{json}");
+            let n = q.served_count(&filter(json), ANSWER).await.unwrap();
+            assert_eq!(n, u64::try_from(want.len()).unwrap(), "{json}");
+        }
+    }
+}
+
+// Property: a set of few events between many of its kind is walked where the scan of the kind is over the budget, and
+// it is the same set; one over `most` gives one id more than that; a set that neither reads inside the budget is
+// refused with what to change. Source of truth: the rows that the test writes, 90 in a window and 300,000 beside it.
+#[tokio::test]
+async fn a_set_by_a_walk() {
+    let db = common::database().await;
+    let author = "SHA256(toString(number % 5000))";
+    let near = format!("{T0} + number % 60");
+    let far = format!("{T0} + 100000 + number");
+    bodies(&db, "near", 90, ["1", author, &near, "[]"]).await;
+    bodies(&db, "far", 300_000, ["1", author, &far, "[]"]).await;
+    common::rebuild(&db, &common::ALL).await;
+    let q = query(&db).await;
+    let json = format!(r#"{{"kinds": [1], "since": {T0}, "until": {}}}"#, T0 + 60);
+    let whole = common::direct(&db, &format!("created_at <= {T0} + 60")).await;
+    assert_eq!(whole.len(), 90);
+    let small = budget(250_000);
+    assert_eq!(set(&q, &json, small).await, whole);
+    assert_eq!(set(&q, &json, ANSWER).await, whole);
+    assert_eq!(q.served_count(&filter(&json), small).await.unwrap(), 90);
+    for budget in [small, ANSWER] {
+        let cut = q.served_ids(&filter(&json), 20, budget).await.unwrap();
+        assert!((21..=90).contains(&cut.len()), "{}", cut.len());
+    }
+    let e = q.served_count(&filter(r#"{"kinds": [1]}"#), small).await;
+    let (_, fix) = too_broad(&e.unwrap_err());
+    assert!(fix.iter().any(|f| f == "add authors"), "{fix:?}");
+}
