@@ -164,7 +164,10 @@ async fn byte_identical() {
     .await;
     exec(
         &db,
-        &format!("INSERT INTO rounds SELECT 10, 1, fromUnixTimestamp64Milli({NOON}) AS at, at, 'ok', 'ok', 3, 'v4', 'ez', NULL"),
+        &format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects, families, vantage) \
+             SELECT 10, 1, fromUnixTimestamp64Milli({NOON}) AS at, at, 'ok', 'ok', 3, 'v4', 'ez'"
+        ),
     )
     .await;
 
