@@ -2526,6 +2526,14 @@ fn backup_of_the_rows() {
         line(&v).as_deref(),
         Some("backup\ts3\tlast ok 1 h ago\t1 of 112 partitions not proven warning:")
     );
+    assert_eq!(part.late_proof_ms, None);
+    // 33 days with no proof, the age of that alert: the part says so, and has the way to a proof.
+    let oldest_ms = NOW - 33 * 86_400_000;
+    let cycle = v.backup.cycle.take();
+    v.backup.cycle = cycle.map(|c| job::Cycle { oldest_ms, ..c });
+    let part = v.backup_part();
+    assert_eq!(part.late_proof_ms, Some(oldest_ms));
+    assert_eq!(part.fix, ["bigbrotr status disk", "bigbrotr backup verify"]);
 
     let mut failed = whole;
     failed.runs = vec![
