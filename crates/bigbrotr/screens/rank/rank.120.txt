@@ -1,0 +1,15 @@
+$ bigbrotr rank
+run        412 of insert day 2026-12-09 · converged after 80 passes
+seeds      npub1qtvl2em0llpnnllffhat8zltugwwz97x79gfmxfz4qk52n6zpk3qq87dze
+           npub1xapjgsushef5wwn78vac6pxuaqlke9g5hqdfjlanky3uquh0nauqx0cnde
+           npub105j88a8ty4fx97tl30zukscejagr7tkn6zcn8vd4u3fzn73mqrlsyc7m0f
+           … 7 more seeds
+opinion    a rank is the point of view of these seeds
+graph      6,728,225 nodes · 6,420,574 with a stored list
+           527,115 with no out-edge · 50,676,898 edges
+published  by npub1lyylyjhjcwm69p490s65n6t6rds8dg6u3tg67kgn7gty8qm05qzqltsled
+
+POSITION  RANK  PUBKEY                                                            SCORE    FOLLOWERS
+       1   100  3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d  1.90e-2    211,402
+       2    96  82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2  1.31e-2    180,977
+next: --cursor eyJrIjpbNDEyLDJdLCJmIjoiOWY0YzFkN2EyMGJlNjM1OCJ9

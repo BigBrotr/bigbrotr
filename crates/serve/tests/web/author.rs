@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
-use crate::common::{OPS, app, asked, get, start};
+use crate::common::{OPS, app, asked, get, seeded, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D};
 use crate::story::{LIST, MADE, SECRET, id, story};
@@ -151,4 +152,131 @@ async fn author_blocks_equal_document() {
     let nobody = get(addr, &format!("/authors/{}", "ab".repeat(32))).await;
     let nobody = get(addr, nobody.header("location").unwrap()).await;
     assert_eq!(nobody.status, 404, "{npub}");
+}
+
+// Property (`web::author_rank_counts`, `web::author_rank_states`, `web::author_follows_change`): over a real record the
+// blocks say what the document of the author has: every count, the rank with its run and its seeds, or why there is no
+// rank with the counts beside it, and the followers gained and lost. Source of truth: `/v1/authors/{pubkey}` over the
+// same socket, and the rows written here: two keys follow the author now, one of them for a week, and one did before.
+#[tokio::test]
+async fn author_rank_blocks_equal_document() {
+    let db = story("mara", "a text").await;
+    let author: [u8; 32] = hex::decode(AUTHOR).unwrap().try_into().unwrap();
+    let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
+    let at = |days: u64| (u64::from(D) - days) * 86_400;
+    let span = |kind: u16, by: u8, from: u64, to: u64| {
+        let (by, list) = (key(by), key(by + 32));
+        format!("({kind}, unhex('{AUTHOR}'), {by}, {from}, {list}, {to}, {D}, 1, {D}, 0)")
+    };
+    let spans = [
+        span(3, 1, at(90), u64::MAX),
+        span(3, 2, at(7), u64::MAX),
+        span(3, 3, at(90), at(9)),
+        span(10_000, 4, at(60), u64::MAX),
+    ];
+    for sql in [
+        format!("INSERT INTO list_span VALUES {}", spans.join(", ")),
+        format!(
+            "INSERT INTO author_counts VALUES (unhex('{AUTHOR}'), {D}, 1700000000, 1200, 34, 56, 7, 8)"
+        ),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT arrayJoin(['list_span', 'author_counts']), {D}, 1, max(version), [], 'ok', now64(3) \
+             FROM relay_canon"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let blocks = async |app| {
+        let addr = start(app, http::api(), web::pages()).await;
+        let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
+        let path = moved.header("location").unwrap().to_owned();
+        let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
+        let page = tags(asked(addr, &path, OPS).await.text());
+        let [rank, follows] = ["rank", "follows"].map(|id| words(within(&page, id)));
+        assert_eq!(
+            (
+                &doc["follows_change"]["gained"],
+                &doc["follows_change"]["lost"]
+            ),
+            (&1.into(), &1.into())
+        );
+        for part in [
+            "Followers gained 1",
+            "Followers lost 1",
+            doc["follows_change"]["since"].as_str().unwrap(),
+        ] {
+            assert!(follows.contains(part), "{part}: {follows}");
+        }
+        for (label, count_of, value) in [
+            ("Followers", "followers", 2),
+            ("Muted by", "muted_by", 1),
+            ("replies", "replies", 34),
+            ("reactions received", "reactions_recd", 56),
+        ] {
+            assert_eq!(doc["counts"][count_of], value, "{doc}");
+            assert!(
+                rank.contains(&format!("{label} {value}")),
+                "{label}: {rank}"
+            );
+        }
+        (doc, rank)
+    };
+    let (doc, rank) = blocks(app(&db).await).await;
+    assert_eq!(doc["rank_state"], "no_seeds");
+    assert!(
+        rank.contains("no ranking: set [rank] seeds, for example your own key"),
+        "{rank}"
+    );
+    let (doc, rank) = blocks(seeded(&db).await).await;
+    assert_eq!(doc["rank_state"], "no_converged_run");
+    assert!(rank.contains("no converged run yet"), "{rank}");
+
+    let of = |pubkey, score, rank| Ranked {
+        pubkey,
+        score,
+        rank,
+    };
+    let others = vec![of([1; 32], 0.6, 100), of([2; 32], 0.4, 0)];
+    let edges = vec![([1; 32], [2; 32])];
+    let run = Ranking {
+        as_of: D,
+        ..Ranking::of(41, others.clone(), edges)
+    };
+    run.write(&db).await;
+    let (doc, rank) = blocks(seeded(&db).await).await;
+    assert_eq!(
+        (&doc["rank_state"], &doc["rank"]),
+        (&"not_in_graph".into(), &Value::Null)
+    );
+    assert!(rank.contains("not in the follow graph"), "{rank}");
+
+    let keys = [others, vec![of(author, 0.5, 87)]].concat();
+    let edges = vec![([1; 32], author), ([2; 32], author)];
+    let run = Ranking {
+        as_of: D,
+        ..Ranking::of(42, keys, edges)
+    };
+    run.write(&db).await;
+    ch(
+        &db,
+        "ALTER TABLE rank UPDATE posts = 1200, replies = 34, reactions_recd = 56 WHERE run = 42 SETTINGS mutations_sync = 2",
+    )
+    .await;
+    let (doc, rank) = blocks(seeded(&db).await).await;
+    assert_eq!(
+        (&doc["rank"]["rank"], &doc["rank"]["position"]),
+        (&87.into(), &2.into())
+    );
+    for part in [
+        "Rank of run 42",
+        "Rank 87 of 100",
+        "Position 2 of 3 nodes",
+        "seeds: 1 key",
+        doc["rank"]["run"]["as_of"].as_str().unwrap(),
+        doc["rank"]["run"]["seeds"][0].as_str().unwrap(),
+        "An opinion from the point of view of these seeds.",
+    ] {
+        assert!(rank.contains(part), "{part}: {rank}");
+    }
 }

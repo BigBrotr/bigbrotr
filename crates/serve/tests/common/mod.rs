@@ -51,6 +51,13 @@ pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, &reader).await)
 }
 
+/// `app` of an installation with `[rank] seeds`.
+#[allow(dead_code)]
+pub(crate) async fn seeded(db: &TempDb) -> Arc<App> {
+    let reader = db.reader().await;
+    Arc::new(open(db, &reader, true).await)
+}
+
 /// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, "bigbrotr").await)
@@ -75,9 +82,13 @@ pub(crate) async fn limited(db: &TempDb, limits: Limits, trust: Trust) -> Arc<Ap
 }
 
 async fn open_to_all(db: &TempDb, user: &str) -> App {
+    open(db, user, false).await
+}
+
+async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
     // each on the heap: together they are more than a future of a test may hold
-    let operator = Box::pin(query(db, user)).await;
-    let visitor = Box::pin(query(db, user)).await;
+    let operator = Box::pin(query(db, user)).await.ranking(ranks);
+    let visitor = Box::pin(query(db, user)).await.ranking(ranks);
     let mut installation = Box::pin(installation(&db.postgres_url())).await;
     installation.about.access_mode = AccessMode::Public;
     App::public(access(), operator, visitor, installation).limited(HOUR)
