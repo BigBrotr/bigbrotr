@@ -1469,7 +1469,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
       "history": { "days_left": null, "end": null },
       "bottleneck": "permits" },
     "census": { "state": "running", "config_applied": true, "since_ms": 1810107600000, "heartbeat_age_s": 7,
-      "last_check_ms": 1815125760000, "clock_offset_s": 0,
+      "last_check_ms": 1815125760000, "last_round_ms": 1815125700000, "clock_offset_s": 0,
       "relays": { "up": 1684, "down": 125, "unknown": 3, "refusing": 3,
                   "addresses": 1240, "addresses_cdn": 61 } },
     "serve": { "state": "running", "config_applied": true, "since_ms": 1810107600000, "heartbeat_age_s": 0,

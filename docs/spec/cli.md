@@ -436,7 +436,7 @@ $ bigbrotr status --json
       "history": { "days_left": 9, "end": "bandwidth" },
       "bottleneck": "sockets" },
     "census": { "state": "running", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810625280000, "clock_offset_s": 0,
+      "last_check_ms": 1810625280000, "last_round_ms": 1810625700000, "clock_offset_s": 0,
       "relays": { "up": 1682, "down": 127, "unknown": 3, "refusing": 3,
                   "addresses": 1240, "addresses_cdn": 61 } },
     "maintain": { "state": "idle", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 9,

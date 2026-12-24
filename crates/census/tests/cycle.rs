@@ -616,7 +616,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
         next_fields(&mut run.fields).await,
-        json!({"last_check_ms": null, "clock_offset_s": null, "relays": role_relays(0, 0)})
+        json!({"last_check_ms": null, "last_round_ms": null, "clock_offset_s": null, "relays": role_relays(0, 0)})
     );
     run.stop().await.unwrap();
     key_free(&db).await;
@@ -714,7 +714,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(2, 1);
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 - 5 * MIN, "clock_offset_s": null, "relays": relays})
+        json!({"last_check_ms": T0 - 5 * MIN, "last_round_ms": null, "clock_offset_s": null, "relays": relays})
     );
     let series = |counts: &[(&str, &str, u64)]| -> Vec<(String, String, u64)> {
         let owned = |c: &(&str, &str, u64)| (c.0.to_owned(), c.1.to_owned(), c.2);
@@ -763,7 +763,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(2, 1);
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 + MIN, "clock_offset_s": null, "relays": relays})
+        json!({"last_check_ms": T0 + MIN, "last_round_ms": T0 + 2 * SLICE_MS, "clock_offset_s": null, "relays": relays})
     );
     let counted = relay_series(&registry);
     assert_eq!(counted, registry_counts(&db).await);

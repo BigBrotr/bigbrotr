@@ -252,6 +252,7 @@ pub fn census(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> CensusSt
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         last_check_ms: field(row, "last_check_ms"),
+        last_round_ms: field(row, roles::LAST_ROUND),
         clock_offset_s: field(row, "clock_offset_s"),
         relays: field(row, "relays").unwrap_or_default(),
     }

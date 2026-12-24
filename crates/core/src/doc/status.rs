@@ -352,6 +352,8 @@ pub struct CensusStatus {
     pub heartbeat_age_s: u64,
     /// Null before the first check.
     pub last_check_ms: Option<i64>,
+    /// The end of its newest round of checks; null before the first.
+    pub last_round_ms: Option<i64>,
     /// How far the clock of the host is ahead of the hosts that answer the census, in seconds.
     /// Null while it is not known.
     pub clock_offset_s: Option<i64>,

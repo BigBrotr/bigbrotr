@@ -404,23 +404,19 @@ mod role_status {
         }
     }
 
-    /// The `fields` of the census by the registry and `relay_latest`: the `active` relays by health; no relay here has
-    /// an address or a run of refused rounds, and fewer than 10 hosts give no offset of the clock
-    /// (docs/spec/census.md#clock).
+    /// The `fields` of the census by `relay_latest` and `rounds`: no relay here has an address, fewer than 10 hosts
+    /// give no offset of the clock (docs/spec/census.md#clock), and the reader counts the relays by health itself.
     async fn counted(db: &TempDb) -> Value {
-        let mut relays = json!({"up": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
-                                "addresses_cdn": 0});
-        let sql = "SELECT health, count(*) FROM relay WHERE state = 'active' GROUP BY 1";
-        for r in db.postgres().query(sql, &[]).await.unwrap() {
-            relays[r.get::<_, &str>(0)] = r.get::<_, i64>(1).into();
-        }
-        let last: Option<i64> = db
-            .clickhouse()
-            .query("SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')")
-            .fetch_one()
-            .await
-            .unwrap();
-        json!({"last_check_ms": last, "clock_offset_s": null, "relays": relays})
+        let relays = json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": 0,
+                            "addresses_cdn": 0});
+        let newest = async |sql: &str| -> Option<i64> {
+            let read = db.clickhouse().query(sql).fetch_one();
+            read.await.unwrap()
+        };
+        let check = "SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')";
+        let round = "SELECT toUnixTimestamp64Milli(maxOrNull(finished)) FROM rounds";
+        let (check, round) = (newest(check).await, newest(round).await);
+        json!({"last_check_ms": check, "last_round_ms": round, "clock_offset_s": null, "relays": relays})
     }
 
     /// Announces a `migrate` that waits (docs/spec/deploy.md#upgrade, step 1): its row, and its key "bbmigrat"
@@ -437,9 +433,9 @@ mod role_status {
 
     // Property: from its start on, before its first round closes, the census has a `running` row whose `at` and
     // `since` are of this start; a later tick moves `at` while the same round is open (both times are in one slice of
-    // the clock), and `fields` holds the counts of the registry. SIGTERM (exit 0) and SIGINT (exit 130) leave the row
-    // `stopped` with the `since` of the run, and a new start makes it `running` with a new `since`. A census that
-    // waits for an announced `migrate` goes on with its row, and a stop in that wait leaves it `stopped`.
+    // the clock), and `fields` holds the end of the newest check and round. SIGTERM (exit 0) and SIGINT (exit 130)
+    // leave the row `stopped` with the `since` of the run, and a new start makes it `running` with a new `since`. A
+    // census that waits for an announced `migrate` goes on with its row, and a stop in that wait leaves it `stopped`.
     // Source of truth: docs/spec/data.md#postgresql (`role_status`), docs/spec/deploy.md#upgrade (step 2),
     // docs/spec/api.md#res-status (`roles.census`); the clock of this host; the SQL of `counted`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -479,7 +475,7 @@ mod role_status {
                 (later.state.as_str(), later.since_ms),
                 ("running", first.since_ms)
             );
-            until("the counts of the registry", async || {
+            until("the fields of the row", async || {
                 let mut fields = row(&db).await.unwrap().fields;
                 // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
                 let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
