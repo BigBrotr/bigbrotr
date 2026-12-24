@@ -311,6 +311,42 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("stats relay", &[("stats relay nos.lol", "")]),
     (
+        "stats arrival-spread",
+        &[("stats arrival-spread --month 2026-11 --kinds 1", "")],
+    ),
+    (
+        "stats spot-checks",
+        &[
+            ("stats spot-checks --month 2026-11", ""),
+            (
+                "stats spot-checks --relay nos.lol --min-answers 50",
+                "one relay, and a share only from 50 answers on",
+            ),
+        ],
+    ),
+    (
+        "stats deletion-compliance",
+        &[("stats deletion-compliance --relay nos.lol", "")],
+    ),
+    (
+        "stats no-holder-left",
+        &[("stats no-holder-left --since 2026-01 --kinds 1", "")],
+    ),
+    (
+        "stats selective-absence",
+        &[(
+            "stats selective-absence --month 2026-11 --relay nos.lol",
+            "",
+        )],
+    ),
+    (
+        "stats relay-reach",
+        &[
+            ("stats relay-reach", "the last 30 days"),
+            ("stats relay-reach --days 7 --network tor", ""),
+        ],
+    ),
+    (
         "sql",
         &[
             ("sql", "opens the ClickHouse client"),

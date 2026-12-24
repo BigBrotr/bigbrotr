@@ -462,7 +462,7 @@ client accepts a value that it does not know.
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
-| axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day` | yes |
+| axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day`, `asked_at`, `census_day` | yes |
 | counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
 | earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |
 | headline | the names of `bigbrotr.stats.summary/1`, `--name` | the list of [statistics.md#headline-log](statistics.md#headline-log), its one home | yes |

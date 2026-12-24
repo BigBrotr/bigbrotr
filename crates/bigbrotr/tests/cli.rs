@@ -1400,6 +1400,8 @@ fn stats_flags() {
         &["replication"],
         &["deletions"],
         &["relay", RELAY],
+        &["arrival-spread"],
+        &["spot-checks"],
     ] {
         let ask = [&["stats"], question, &["--as-of"]].concat();
         reads_its_arguments(&[&ask[..], &["2026-12-09"]].concat());
@@ -1430,13 +1432,29 @@ fn stats_flags() {
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
             None,
         ),
+        (
+            "stats deletion-compliance",
+            "bigbrotr stats deletion-compliance",
+            None,
+        ),
+        (
+            "stats no-holder-left",
+            "bigbrotr stats no-holder-left",
+            None,
+        ),
+        (
+            "stats selective-absence",
+            "bigbrotr stats selective-absence",
+            None,
+        ),
+        ("stats relay-reach", "bigbrotr stats relay-reach", None),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);
         let args = [&args[..], &["--as-of", "2026-12-09"]].concat();
         let text = refuses(&args, "cut-not-kept");
         assert!(
-            text.contains("keeps only its last state") && text.contains(instead),
+            text.contains("not kept per insert day") && text.contains(instead),
             "{line}: {text}"
         );
         let out = bigbrotr(&[&args[..], &["--json"]].concat(), &[]);

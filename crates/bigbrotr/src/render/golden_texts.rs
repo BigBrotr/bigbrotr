@@ -660,6 +660,7 @@ fn labels_in_one_place() {
         "open_p50_ms",
         "events_30d",
         "seen_on_no_other",
+        "reach",
     ];
     let width = 200;
     let text = relays(&relay_page(true), &Style { width, ..TTY });
@@ -670,8 +671,8 @@ fn labels_in_one_place() {
     assert_eq!(heads, want);
 }
 
-/// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
-/// 120, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
+/// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6, 7 and 8 columns on a terminal of 80, 100,
+/// 120 and 140, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
 /// characters, which is cut where the line would pass the width and whole where it fits. Source of truth:
 /// docs/spec/cli.md#relay and #first-screen, rule 1.
 #[test]
@@ -686,8 +687,19 @@ fn wider_terminal_adds_columns() {
         "OPEN P50",
         "SEEN 30D",
         "ON NO OTHER 2026-11",
+        "REACH",
     ];
-    for (width, columns) in [(80, 5), (95, 5), (100, 6), (119, 6), (120, 7), (400, 7)] {
+    let widths = [
+        (80, 5),
+        (95, 5),
+        (100, 6),
+        (119, 6),
+        (120, 7),
+        (139, 7),
+        (140, 8),
+        (400, 8),
+    ];
+    for (width, columns) in widths {
         let text = relays(&page, &Style { width, ..TTY });
         let lines: Vec<&str> = text.lines().collect();
         let header: Vec<&str> = lines[0]
@@ -716,7 +728,7 @@ fn wider_terminal_adds_columns() {
         );
         assert!(lines[1].contains("18,204,118") == (columns > 5), "{text}");
         assert!(
-            lines[1].ends_with("3.1 % (of 1,294 covering)") == (columns > 6),
+            lines[1].contains("3.1 % (of 1,294 covering)") == (columns > 6),
             "{text}"
         );
     }
@@ -992,9 +1004,9 @@ fn relay_list_pipe_has_every_field() {
     bare.events_30d = None;
     page.items.push(bare);
     let want = format!(
-        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\n\
-         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\n\
-         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\n"
+        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\n\
+         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\n\
+         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\n"
     );
     for width in [80, 200] {
         let pipe = Style {
