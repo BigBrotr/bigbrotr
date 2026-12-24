@@ -8,20 +8,17 @@ use super::apply::set;
 use super::stack::{Release, text};
 use super::until;
 
-/// Each service with the command whose answer names it once a person stopped it.
-const STOPPED: [(&str, &str); 6] = [
-    ("collect", "doctor"),
-    ("census", "doctor"),
-    ("maintain", "doctor"),
-    ("serve", "doctor"),
-    ("clickhouse", "doctor"),
-    ("postgres", "status"),
+/// What a person can stop, with the command whose answer names it then: the roles at once, and each engine.
+const STOPPED: [(&[&str], &str); 3] = [
+    (&["collect", "census", "maintain", "serve"], "doctor"),
+    (&["clickhouse"], "doctor"),
+    (&["postgres"], "status"),
 ];
 
 /// The container of each service, by its id.
 fn containers(release: &Release) -> BTreeMap<&'static str, String> {
-    let services = STOPPED.map(|(service, _)| service).into_iter();
-    let all = services.chain(["migrate"]);
+    let services = STOPPED.iter().flat_map(|(services, _)| *services);
+    let all = services.copied().chain(["migrate"]);
     all.map(|s| (s, release.container(s))).collect()
 }
 
@@ -35,19 +32,21 @@ fn answer(release: &Release, command: &str) -> Value {
     })
 }
 
-/// The first way forward of `doc`, when it says that `service` does not run: the problem of an engine that does not
+/// The first way forward of `doc`, when it says that `services` do not run: the problem of an engine that does not
 /// answer, the warning of `doctor` for a role that was stopped, or the verdict on a role that is down.
-fn first_fix(doc: &Value, service: &str) -> Option<String> {
+fn first_fix(doc: &Value, services: &[&str]) -> Option<String> {
+    let names = services.join(", ");
     let findings = doc["findings"].as_array().into_iter().flatten();
-    let mut stopped = findings.filter(|f| f["key"] == "roles_stopped" && f["detail"] == service);
+    let mut stopped =
+        findings.filter(|f| f["key"] == "roles_stopped" && f["detail"] == names.as_str());
     let verdict = &doc["verdict"];
     let down = verdict["reason"] == "RoleDown";
     let value = verdict["value"].as_str().unwrap_or_default();
-    let of = if doc["engine"] == service {
+    let of = if doc["engine"] == names.as_str() {
         doc
     } else if let Some(finding) = stopped.next() {
         finding
-    } else if down && value.starts_with(service) {
+    } else if down && value.starts_with(&names) {
         verdict
     } else {
         return None;
@@ -55,23 +54,24 @@ fn first_fix(doc: &Value, service: &str) -> Option<String> {
     Some(of["fix"][0].as_str().unwrap().to_owned())
 }
 
-/// Ends `service` by `docker compose HOW`, waits until `command` says so, and types the first repair that it prints, in
+/// Ends `services` by `docker compose HOW`, waits until `command` says so, and types the first repair that it prints, in
 /// a shell of the install folder: the fault ends, and every container is the one that it was.
-fn ended_and_repaired(release: &Release, how: &str, service: &str, command: &str) {
+fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: &str) {
     let before = containers(release);
-    text(&release.compose(&[how, service]), how);
+    text(&release.compose(&[&[how], services].concat()), how);
     let mut fix = String::new();
-    until(&format!("{command} names {service}"), || {
-        let found = first_fix(&answer(release, command), service);
+    until(&format!("{command} names {services:?}"), || {
+        let found = first_fix(&answer(release, command), services);
         fix = found.clone().unwrap_or_default();
         found.is_some()
     });
     let typed = release.command("sh", &["-c", &fix]).output().unwrap();
     text(&typed, &fix);
-    until(&format!("{fix} ends the fault of {service}"), || {
-        first_fix(&answer(release, command), service).is_none()
+    until(&format!("{fix} ends the fault of {services:?}"), || {
+        let doc = answer(release, command);
+        first_fix(&doc, services).is_none() && !doc.to_string().contains("roles_stopped")
     });
-    assert_eq!(containers(release), before, "{service}: {fix}");
+    assert_eq!(containers(release), before, "{services:?}: {fix}");
 }
 
 fn installed() -> Release {
@@ -80,17 +80,17 @@ fn installed() -> Release {
     release
 }
 
-/// Property (#2735, rows 5, 6 and 8): with a role or an engine stopped, and with a role that ended with no clean stop,
+/// Property (#2735, rows 5, 6 and 8): with the roles or an engine stopped, and with a role that ended with no clean stop,
 /// the first repair that the command prints, typed as printed in the install folder, ends that fault, and no container
 /// of the installation has another id: not one of an engine, whose start again ends every other role. Source of truth:
 /// the ids that Docker gives, and docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = installed();
-    for (service, command) in STOPPED {
-        ended_and_repaired(&release, "stop", service, command);
+    for (services, command) in STOPPED {
+        ended_and_repaired(&release, "stop", services, command);
     }
-    ended_and_repaired(&release, "kill", "collect", "status");
+    ended_and_repaired(&release, "kill", &["collect"], "status");
 }
 
 /// Property: the same with a change of the memory that waits, which a plain `up -d` of one role would bring to both
@@ -101,8 +101,8 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
     let release = installed();
     set(&release, "memory", "\"9GB\"");
     release.bigbrotr(&["config", "env"]);
-    for (service, command) in STOPPED {
-        ended_and_repaired(&release, "stop", service, command);
+    for (services, command) in STOPPED {
+        ended_and_repaired(&release, "stop", services, command);
     }
 
     let doc = answer(&release, "status");
