@@ -1,6 +1,6 @@
-//! The PostgreSQL user of the commands that only read (docs/spec/deploy.md#reader-service): `migrate` and `restore` make
-//! it and set its password from the secret file `pg_reader`, as `users` does for ClickHouse. It reads every table and
-//! every session, and has no right to write.
+//! The PostgreSQL user of the commands that only read (docs/spec/deploy.md#reader-service): `migrate` makes it and
+//! sets its password from the secret file `pg_reader` at every start, as `users` does for ClickHouse. It reads every
+//! table and every session, and has no right to write.
 
 use std::path::Path;
 
