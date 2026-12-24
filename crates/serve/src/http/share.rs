@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
 use bigbrotr_query::{Budget, RowCount};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 use super::problem::Problem;
@@ -181,6 +181,8 @@ impl Windows {
 struct Queue {
     places: Arc<Semaphore>,
     slots: Arc<Semaphore>,
+    /// Half of the slots.
+    half: usize,
 }
 
 impl Queue {
@@ -188,6 +190,7 @@ impl Queue {
         Queue {
             places: Arc::new(Semaphore::new(slots + waiting)),
             slots: Arc::new(Semaphore::new(slots)),
+            half: slots.div_ceil(2),
         }
     }
 
@@ -199,6 +202,14 @@ impl Queue {
             _place: place,
             _slot: slot,
         })
+    }
+
+    /// A second slot for a request that has one, when half of the slots stay free after it; it waits for none. So no more
+    /// than a quarter of the slots are second ones, and the 4 requests at once of one address leave slots to the others.
+    fn second(&self) -> Option<SemaphorePermit<'_>> {
+        // looked at after it is taken: two requests at one instant see the slot of each other
+        let second = self.slots.try_acquire().ok()?;
+        (self.slots.available_permits() >= self.half).then_some(second)
     }
 }
 
@@ -272,9 +283,9 @@ impl Shares {
         }
     }
 
-    /// The results of two reads of one request, which has a slot: side by side when the queue of its class has a second
-    /// one free now, else one after the other. So a request never has more than two reads at once, waits for no second
-    /// slot, and the reads of all requests are never more than the slots of their ClickHouse user.
+    /// The results of two reads of one request, which has a slot: side by side when the queue of its class gives a second
+    /// one now (`Queue::second`), else one after the other. So a request never has more than two reads at once, and the
+    /// reads of all requests are never more than the slots of their ClickHouse user.
     pub(super) async fn both<A, B>(
         &self,
         has_token: bool,
@@ -286,9 +297,9 @@ impl Shares {
         } else {
             &self.anonymous
         };
-        match queue.slots.try_acquire() {
-            Ok(_second) => tokio::join!(first, second),
-            Err(_) => (first.await, second.await),
+        match queue.second() {
+            Some(_second) => tokio::join!(first, second),
+            None => (first.await, second.await),
         }
     }
 
@@ -491,13 +502,13 @@ mod tests {
         shares.close(paid, now);
     }
 
-    // Property: two reads of one request stand side by side only on a slot that is free: with both slots taken by requests
-    // the second read starts after the first has ended, and while two reads run a request of another address waits. A
-    // request that ends gives back both slots. Source of truth: two slots, and reads that say when they start.
+    // Property: two reads of one request stand side by side only while half of the slots stay free after the second one:
+    // with two of four slots taken by requests the second read starts after the first has ended. A request that ends gives
+    // back both slots. Source of truth: four slots, and reads that say when they start.
     #[tokio::test]
     async fn two_reads_take_two_slots() {
         let shares = Arc::new(Shares::new(Limits {
-            anonymous_slots: 2,
+            anonymous_slots: 4,
             ..LIMITS
         }));
         let enter = |n| shares.enter(None, address(n), RowCount::new(1));
@@ -516,34 +527,53 @@ mod tests {
                 };
                 let second = async {
                     say("second starts");
-                    // the request of another address finds no slot
-                    let other = shares.enter(None, address(9), RowCount::new(1));
-                    let is_full = tokio::select! {
-                        biased;
-                        _ = other => false,
-                        () = std::future::ready(()) => true,
-                    };
                     met.add_permits(1);
-                    is_full
+                    shares.anonymous.slots.available_permits()
                 };
-                let ((), is_full) = shares.both(false, first, second).await;
-                (said.into_inner().unwrap(), is_full)
+                let ((), left) = shares.both(false, first, second).await;
+                (said.into_inner().unwrap(), left)
             }
         };
         let one = enter(1).await.unwrap();
-        let (said, is_full) = order(Arc::new(Semaphore::new(0)), true).await;
+        let (said, left) = order(Arc::new(Semaphore::new(0)), true).await;
         assert_eq!(said, ["first starts", "second starts", "first ends"]);
-        assert!(is_full);
-        assert_eq!(shares.anonymous.slots.available_permits(), 1);
+        assert_eq!(left, 2);
+        assert_eq!(shares.anonymous.slots.available_permits(), 3);
 
         let two = enter(2).await.unwrap();
-        let (said, is_full) = order(Arc::new(Semaphore::new(0)), false).await;
+        let (said, left) = order(Arc::new(Semaphore::new(0)), false).await;
         assert_eq!(said, ["first starts", "first ends", "second starts"]);
-        assert!(is_full);
+        assert_eq!(left, 2);
         // the slots of the operator are others
         let ((), ()) = shares.both(true, async {}, async {}).await;
         drop((one, two));
-        assert_eq!(shares.anonymous.slots.available_permits(), 2);
+        assert_eq!(shares.anonymous.slots.available_permits(), 4);
+    }
+
+    // Property: one address with all its requests at once open, each with two reads, leaves slots to another address; the
+    // reads of a visitor who goes away give theirs back. Source of truth: the start values of docs/spec/api.md#budget, 4
+    // requests at once and 8 slots.
+    #[tokio::test]
+    async fn one_address_leaves_slots() {
+        let shares = Arc::new(Shares::new(Limits::START));
+        let free = || shares.anonymous.slots.available_permits();
+        let mut open = Vec::new();
+        for _ in 0..4 {
+            let pass = shares.enter(None, address(1), RowCount::new(1)).await;
+            let endless = || std::future::pending::<()>();
+            let mut reads = Box::pin(shares.both(false, endless(), endless()));
+            tokio::select! {
+                biased;
+                _ = &mut reads => unreachable!("a read with no end"),
+                () = std::future::ready(()) => {}
+            }
+            open.push((pass.unwrap(), reads));
+        }
+        assert_eq!(free(), 2);
+        let other = shares.enter(None, address(2), RowCount::new(1));
+        assert!(other.await.is_ok());
+        drop(open);
+        assert_eq!(free(), 8);
     }
 
     // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
