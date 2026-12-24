@@ -93,6 +93,7 @@ impl Here {
                 store: self.db.store(),
                 postgres_url: &self.db.postgres_url(),
                 disk_free_min: DiskFreeMin::Bytes(1),
+                turns: None,
             },
             policy,
             max_event_size: MAX_EVENT,
@@ -942,6 +943,7 @@ async fn never_local() {
         store: here.db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
     let closed = async |now: SystemTime| {
         let report = day::run(job, now, 1_000_000).await.unwrap().unwrap();

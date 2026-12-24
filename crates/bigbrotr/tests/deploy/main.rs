@@ -7,7 +7,8 @@
 //! `cli` service of an install folder: cli.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
-//! real containers: stack.rs, how an edit reaches its roles: apply.rs, its network: network.rs, and what each role of
+//! real containers: stack.rs, how an edit reaches its roles: apply.rs, its backup on a
+//! full disk: backup.rs, its network: network.rs, and what each role of
 //! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,6 +20,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 mod apply;
+mod backup;
 mod builds;
 mod cli;
 #[path = "../common/mod.rs"]

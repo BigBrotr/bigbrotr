@@ -381,6 +381,7 @@ async fn backup_of_other_schema_files_is_refused() {
             disk_free_min: DiskFreeMin::Bytes(1),
             lock_wait: Duration::from_secs(5),
             sample: SAMPLE,
+            time: Duration::ZERO,
             daily: false,
         };
         let e = verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v)
@@ -1169,6 +1170,7 @@ async fn lost_config_file_stops_no_restore() {
         disk_free_min: DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     };
     let proof = async || {
