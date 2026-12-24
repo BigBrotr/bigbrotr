@@ -14,6 +14,8 @@ stored    about 857 M events · 8.30 billion sightings
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+rank      run 413 of 2027-05-17 · 256 passes · converged: false
+          run 412 in force
 alerts    none · ended in the last 24 h: none
 warnings  PartsHigh · warn · since 07:25 UTC
             fix: bigbrotr status collect -v

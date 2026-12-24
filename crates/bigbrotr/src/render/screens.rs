@@ -683,7 +683,12 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/rank /roles/maintain/text_index",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the line `rank` says it by the run in force and by the graph over the bound",
+        "/roles/maintain/rank/state",
     ),
     (
         "bigbrotr.status/1",

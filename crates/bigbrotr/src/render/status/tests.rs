@@ -112,9 +112,12 @@ fn stale() -> StatusDoc {
     doc
 }
 
-/// Every role works and one warning fires, which the verdict names.
+/// Every role works and one warning fires, which the verdict names; the last run of the ranking did not converge.
 fn warned() -> StatusDoc {
     let mut doc = first_screen();
+    let last = json!({ "run": 413, "as_of": "2027-05-17", "passes": 256, "converged": false });
+    let rank = json!({ "state": "ready", "in_force": 412, "last": last, "over": null });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     let fix = vec![
         "bigbrotr status collect -v".to_owned(),
         "bigbrotr status history".to_owned(),
