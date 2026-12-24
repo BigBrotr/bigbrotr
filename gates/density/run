@@ -9,7 +9,8 @@
 #
 # Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB), its data in a folder on /work
 # that goes at the end (gates/engine-data.sh):
-#   migrate   the database NAME from the files of migrations/clickhouse/, in order
+#   migrate   the database NAME with the tables events and sightings of the schema file: no INSERT of this run writes to
+#             another one, and the rest of the file needs the values that `bigbrotr migrate` gives it
 #   profile   bucket 00 of the test corpus, its four files: the relay rank by sightings, and per event its kind,
 #             created_at, body and relay set, thinned to 9.69 relays per event (profile_build of gates/density/month.sh)
 #   fill      copies k = 0, 1, ... of the profile rows into one month (2026-11), until N sightings: ids and pubkeys
@@ -209,13 +210,12 @@ step_migrate() {
   # shellcheck disable=SC2046 # one argument per container id
   "$ROOT/gates/wait-healthy" $(compose ps -q --all clickhouse) 2>> "$OUT/run.log"
   q "CREATE DATABASE $DB" > /dev/null
-  local f
-  for f in "$ROOT"/migrations/clickhouse/[0-9]*.sql; do
-    # the password of the user collect is a parameter of the migration; this engine is removed at the end
-    compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr --database "$DB" \
-      --param_password=density < "$f" >> "$OUT/run.log"
-    log "migrated $(basename "$f")"
+  local t
+  for t in events sightings; do
+    sed -n "/^CREATE TABLE IF NOT EXISTS $t (/,/;\$/p" "$ROOT/migrations/clickhouse/0001_record.sql" |
+      compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr --database "$DB" >> "$OUT/run.log"
   done
+  log "tables: $(q "SELECT groupArray(name) FROM system.tables WHERE database = '$DB'")"
 }
 
 step_profile() {  # the profile of the four files of the bucket, and the relay skew of the bucket and of the profile
