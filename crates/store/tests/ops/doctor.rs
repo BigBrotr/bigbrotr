@@ -32,9 +32,10 @@ use super::{
     session,
 };
 
+/// `doctor --full`: no day job runs in these tests, so no closed day has a stored check, and a plain run does not count it.
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     let report = OpsCmd::Doctor {
-        full: false,
+        full: true,
         strict: false,
         report: false,
         facts: Default::default(),
@@ -257,7 +258,7 @@ async fn epoch_during_the_run_is_no_fault() {
         .unwrap();
     let mut run = tokio::spawn(async move {
         OpsCmd::Doctor {
-            full: false,
+            full: true,
             strict: false,
             report: false,
             facts: Default::default(),
@@ -388,17 +389,17 @@ type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 /// Doctor with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
 /// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`.
 async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
-    doctor_at_batch_as(db, another_store(db).await, wait).await
+    doctor_at_batch_as(db, another_store(db).await, Args::waiting(wait)).await
 }
 
-/// `doctor_at_batch` with `store`, whose ClickHouse user can be another one.
-async fn doctor_at_batch_as(db: &TempDb, store: Store, wait: Duration) -> Run {
+/// `doctor_at_batch` with `args` and with `store`, whose ClickHouse user can be another one.
+async fn doctor_at_batch_as(db: &TempDb, store: Store, args: Args) -> Run {
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let mut run = tokio::spawn(async move {
-        run_with(&store, Args::waiting(wait))
+        run_with(&store, args)
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
@@ -816,7 +817,8 @@ async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
 
 /// Stores the checks of the insert day `day` by a count of the tests, in the place of the day job.
 async fn check(db: &TempDb, day: Day) {
-    let off = off_days(db.store()).await.unwrap();
+    let of_day = u16::try_from(day).unwrap();
+    let off = off_days(db.store(), (of_day, of_day)).await.unwrap() == [of_day];
     let mut found = Vec::new();
     for (name, faults) in [
         (
@@ -829,8 +831,9 @@ async fn check(db: &TempDb, day: Day) {
         (
             Invariant::EventsWithoutSighting,
             format!(
-                "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT has({off:?}, ins) \
+                "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT {off} \
                    AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings) \
+                   AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept) \
                    AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
                                              FROM prune_log FINAL WHERE what = 'provenance')"
             ),
@@ -1511,9 +1514,9 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // with no sighting on an insert day that had provenance `off` for any part of it is no fault; one on a day of
 // provenance `all` is. The periods: `all` from D 00:00, `off` from D + 1 01:00, `all` from D + 2 00:00, `off` from
 // D + 3 01:00 with no end; so D + 1 and D + 3 are `off`, and D + 2, whose day starts as the `off` period ends, is
-// `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
-// with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
-// day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
+// `all`. One body with no sighting on each of D to D + 3: with D + 2 and D + 3 open doctor counts the one of D + 2, and
+// with `--full` the two of D and D + 2; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from
+// them and the open day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
 // and the rule of the spec (provenance `all` on day d). A row of `prune_kept` (docs/spec/data.md#prune-kept)
 // takes its own body out of the count and names it: the body of D with the insert day D, and nothing with another day.
 #[tokio::test]
@@ -1533,9 +1536,13 @@ async fn provenance_off_days_left_out() {
         body(&db, day, byte).await;
     }
     let today = D + 3;
-    for full in [false, true] {
+    for (today, full, faults) in [(D + 2, false, 1), (today, true, 2)] {
         let (exit, doc) = doctor_on(&db, today, full).await;
-        assert_eq!((exit, record_checks(&doc)), (3, (0, 2)), "--full {full}");
+        assert_eq!(
+            (exit, record_checks(&doc)),
+            (3, (0, faults)),
+            "--full {full}"
+        );
     }
     assert_eq!(check_closed(&db, today).await, vec![D, D + 1, D + 2]);
     let stored: Vec<(Day, i64)> = stored_rows(&db)
@@ -2396,9 +2403,18 @@ async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
 }
 
 /// Doctor as the ClickHouse user `user`, with no bound on its wait.
-async fn doctor_as(db: &TempDb, user: &str) -> Result<OpsReport, bigbrotr_store::Error> {
+/// Doctor as the ClickHouse user `user`, on the insert day `today`.
+async fn doctor_as(
+    db: &TempDb,
+    user: &str,
+    today: Day,
+) -> Result<OpsReport, bigbrotr_store::Error> {
     let store = db.store_as(user).await;
-    run_with(&store, Args::waiting(NO_BOUND))
+    let args = Args {
+        today,
+        ..Args::waiting(NO_BOUND)
+    };
+    run_with(&store, args)
         .await
         .map(|d| OpsReport::Doctor(Box::new(d)))
 }
@@ -2426,7 +2442,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let (rows, data) = (journal_rows(&db).await, data_counts(&db).await);
     assert_eq!(rows.len(), 1);
 
-    let report = doctor_as(&db, "collect").await.unwrap();
+    let report = doctor_as(&db, "collect", D + 1).await.unwrap();
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
     assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
@@ -2460,7 +2476,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let mut second = db.writer().await;
     half_written_at(&db, &mut second, &events[25..], relays[1], 3).await;
     release(&db).await;
-    let report = doctor_as(&db, "collect").await.unwrap();
+    let report = doctor_as(&db, "collect", D + 1).await.unwrap();
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     let want = vec![cut_text(2, 5), cut_text(3, 3)];
     assert_eq!(truth(&db).await, (0, want.clone()));
@@ -2541,7 +2557,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .await
         .unwrap();
     let e = OpsCmd::Doctor {
-        full: false,
+        full: true,
         strict: false,
         report: false,
         facts: Default::default(),
@@ -2573,7 +2589,12 @@ async fn start_between_the_reads_is_no_fault() {
     release(&db).await;
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
 
-    let run = doctor_at_batch(&db, NO_BOUND).await;
+    // The day of the record is open, so doctor reads it.
+    let args = Args {
+        today: D,
+        ..Args::waiting(NO_BOUND)
+    };
+    let run = doctor_at_batch_as(&db, another_store(&db).await, args).await;
     // The start's connection: it holds every read and write of epoch_journal until it commits.
     let (start, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
@@ -2881,7 +2902,7 @@ async fn foreign_query_is_no_chain_insert() {
 
     let report = within(
         "doctor ends beside the queries of reader",
-        doctor_as(&db, "collect"),
+        doctor_as(&db, "collect", D),
     )
     .await
     .unwrap();
@@ -2917,13 +2938,14 @@ async fn no_processes_read_is_an_error() {
             if source.to_string().contains("(ACCESS_DENIED)") && source.to_string().contains(table))
     };
 
-    let e = doctor_as(&db, "census").await.unwrap_err();
+    let e = doctor_as(&db, "census", D).await.unwrap_err();
     assert!(denied(&e, "system.processes"), "{e}");
 
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
-    let run = doctor_at_batch_as(&db, db.store_as("census").await, NO_BOUND).await;
+    let census = db.store_as("census").await;
+    let run = doctor_at_batch_as(&db, census, Args::waiting(NO_BOUND)).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let e = within(
         "doctor ends beside a collect that acknowledges one epoch after the other",

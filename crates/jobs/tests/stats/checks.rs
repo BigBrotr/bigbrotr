@@ -91,6 +91,27 @@ async fn found_by_the_pass() {
     assert_eq!(stored(&rig).await[3..], [(D + 3, 1, 0)]);
 }
 
+// Property: provenance `off` with no end, as an installation has it that writes none, stops no pass: its bodies are no
+// fault, and one of the day before is. Source of truth: the events written here and docs/spec/data.md#write-chain.
+#[tokio::test]
+async fn provenance_off_from_now_on() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES \
+         (fromUnixTimestamp64Milli(0), '', 'all', '{{}}'), (toDateTime64({0}, 3, 'UTC'), '', 'off', '{{}}')",
+        T + DAY
+    ))
+    .await;
+    let ev = |n: u64, ins: i32| Ev::new(1, &hex32(1, n), T, &hex32(2, n), ins).unseen();
+    rig.write(&[ev(1, D), ev(2, D + 1), ev(3, D + 2)]).await;
+    let report = rig.run(D + 2).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        stored(&rig).await,
+        [(D, 1, 0), (D + 1, 0, 0), (D + 2, 0, 0)]
+    );
+}
+
 // Property: a prune that begins and ends while a pass goes on gives no fault: the pass has the body that it took, in its
 // copy, and the count is left to the next run. Source of truth: the record after the prune, which breaks no invariant.
 #[tokio::test]

@@ -353,13 +353,16 @@ pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
     Ok((running == 0).then_some(last))
 }
 
-/// The insert days on which collect wrote no sightings for its bodies (`OFF_DAYS`), in order.
-pub async fn off_days(store: &Store) -> Result<Vec<u16>, Error> {
+/// The insert days `from` to `to` on which collect wrote no sightings for its bodies (`OFF_DAYS`), in order. A period
+/// with no end has every later day, more than one parameter of a statement can hold.
+pub async fn off_days(store: &Store, (from, to): (u16, u16)) -> Result<Vec<u16>, Error> {
     store
         .clickhouse()
         .query(&format!(
-            "SELECT DISTINCT off FROM ({OFF_DAYS}) ORDER BY off"
+            "SELECT DISTINCT off FROM ({OFF_DAYS}) WHERE off BETWEEN ? AND ? ORDER BY off"
         ))
+        .bind(from)
+        .bind(to)
         .fetch_all()
         .await
         .map_err(ch_error("read the days without provenance"))
