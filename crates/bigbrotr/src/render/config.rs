@@ -717,7 +717,12 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     summary(s, style, "disk", &disk);
 
     if e.collects {
-        summary(s, style, "traffic", &traffic_lines(t, e, &written));
+        summary(
+            s,
+            style,
+            "traffic",
+            &traffic_lines(t, c.live_month_bytes, e, &written),
+        );
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
         if let Some(large) = &e.large_content {
@@ -787,6 +792,7 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
 /// What live and history may take from the network; `written` gives the text of a key.
 fn traffic_lines<'a>(
     t: &TrafficPlan,
+    live_month: u64,
     e: &EstimateDoc,
     written: &dyn Fn(&str) -> &'a str,
 ) -> Vec<String> {
@@ -798,10 +804,7 @@ fn traffic_lines<'a>(
         let cap = written("resources.transfer_per_month");
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
-    let live = format!(
-        "live about {} a month (estimate)",
-        about_bytes(t.live_month_bytes)
-    );
+    let live = format!("live about {} a month (estimate)", about_bytes(live_month));
     let mut traffic = vec![live, history];
     if let Some(download) = &e.history_download {
         let end = match download.cause {
@@ -1149,8 +1152,7 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
 
 /// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
 fn computed(s: &mut String, doc: &ConfigCheckDoc) {
-    let (Some(m), Some(c), Some(d), Some(t)) = (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
-    else {
+    let (Some(m), Some(c), Some(d)) = (&doc.memory, &doc.collect, &doc.disk) else {
         return;
     };
     for (k, v) in [
@@ -1170,7 +1172,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ("collect.cold_total_bytes", c.cold_total_bytes),
         ("collect.message_limit_bytes", c.message_limit_bytes),
         ("collect.need_bytes", c.need_bytes),
-        ("traffic.live_month_bytes", t.live_month_bytes),
+        ("collect.live_month_bytes", c.live_month_bytes),
     ] {
         let _ = writeln!(s, "{k}\t{v}\tcomputed");
     }

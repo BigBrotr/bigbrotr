@@ -220,7 +220,7 @@ fn loaded() -> Loaded {
             serve_bytes: 600_000_000,
             postgres_bytes: 300_000_000,
         },
-        collect: CollectPlan {
+        collect: Some(CollectPlan {
             discovered: true,
             relays: 20,
             need_bytes: 10_000_000_000,
@@ -233,6 +233,7 @@ fn loaded() -> Loaded {
             socket_bytes: 589_824,
             message_pool_bytes: 67_108_864,
             events_per_day: 1_000_000,
+            live_month_bytes: 1_000_000_000,
             dedupe_map_bytes: 380_000_000,
             working_memory_bytes: 500_000_000,
             pool_floor_bytes: 200_000_000,
@@ -242,7 +243,7 @@ fn loaded() -> Loaded {
             cold_per_relay_bytes: 12_500_000,
             max_event_size_bytes: 262_144,
             message_limit_bytes: 263_168,
-        },
+        }),
         disk: DiskPlan {
             refuse: threshold,
             collection_stop: threshold,
@@ -252,7 +253,6 @@ fn loaded() -> Loaded {
         traffic: TrafficPlan {
             bandwidth_bytes_per_s: None,
             transfer_per_month_bytes: None,
-            live_month_bytes: 1_000_000_000,
         },
         filters: FilterPlan {
             live_kinds: None,

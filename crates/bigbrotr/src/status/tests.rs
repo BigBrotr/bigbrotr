@@ -42,23 +42,27 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
-/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
+/// The limits of the file of `init --store nothing`: collect does not run.
 pub(crate) fn monitor_only() -> Derived {
-    monitor_only_start().derived.unwrap()
+    of_monitor_only(derived_of)
 }
 
+/// What maintain starts from on that file.
 pub(crate) fn monitor_only_start() -> config::Start {
+    let today = Date::parse_day("2027-01-21").unwrap();
+    of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
+}
+
+fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
     let (process, thread) = (std::process::id(), std::thread::current().id());
     let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
-    let today = Date::parse_day("2027-01-21").unwrap();
-    let seeds = config::check_tests::fixture(3_000_000);
-    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    let read = read(&path);
     std::fs::remove_file(&path).unwrap();
-    start.unwrap()
+    read
 }
 
 /// `derived` of the file at `path`.
@@ -513,7 +517,7 @@ const DAY_10: i64 = 1_809_993_600_000;
 /// The view at the end of day 10 with `used` bytes received in the month and the cap `cap`.
 fn month(used: Option<u64>, cap: Option<u64>) -> View {
     let mut d = derived();
-    d.transfer_per_month = cap;
+    d.keys.transfer_per_month = cap;
     let mut g = governor(DAY_10 - 1_000, Some(part(DAY_10 - 1_000)));
     let day = u64::try_from((DAY_10 - 1) / 86_400_000).unwrap();
     g.stages["transfer"] = match used {
@@ -710,7 +714,7 @@ const GB: u64 = 1_000_000_000;
 /// month, then of this day by live and by history, and the live of the day before, in GB.
 fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
     let mut d = derived();
-    d.transfer_per_month = Some(2_000 * GB);
+    d.keys.transfer_per_month = Some(2_000 * GB);
     let now = (day + 1) * 86_400_000 - 1;
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,

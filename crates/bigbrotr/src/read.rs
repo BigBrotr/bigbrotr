@@ -57,7 +57,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    let (config, derived) = match crate::checked_file(global, out, "rank does not run") {
+    let (config, keys) = match crate::checked_file(global, out, "rank does not run") {
         Ok(file) => file,
         Err(code) => return code,
     };
@@ -65,7 +65,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
     with_core(&config, out, async |core| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, derived.split.rank, out).await;
+            let doc = estimate(&core, from, limit, keys.split.rank, out).await;
             let doc = doc.map_err(|e| unranked(&e))?;
             unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
             return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));
