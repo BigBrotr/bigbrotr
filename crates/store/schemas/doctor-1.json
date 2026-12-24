@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.doctor/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DoctorDoc",
   "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
@@ -148,6 +149,8 @@
     "ok",
     "engines",
     "schema",
+    "data",
+    "invariants",
     "disk",
     "findings",
     "summary"
@@ -175,6 +178,7 @@
       },
       "required": [
         "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -224,7 +228,10 @@
       "required": [
         "events",
         "sightings",
-        "relays_with_sightings"
+        "relays_with_sightings",
+        "first_seen_min",
+        "first_seen_max",
+        "span_s"
       ]
     },
     "DiskFree": {
@@ -650,7 +657,8 @@
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms"
       ]
     }
   }

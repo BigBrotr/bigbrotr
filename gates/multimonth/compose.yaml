@@ -6,6 +6,7 @@
 # multimonth (CPUS and STACK_KB of tools/longrun: 24 GB for both containers): the containers of a job are children of
 # dockerd, so taskset does not reach them. The test corpus is mounted read only and is the folder of file();
 # CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+# The data is on the disk, not in memory as in the root file: it is larger than the memory of the containers.
 # The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
 # the root file (#1695): its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
 services:
@@ -14,7 +15,9 @@ services:
     cpuset: "16-23"
     mem_limit: 22g
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
+    tmpfs: !override []
     volumes:
+      - clickhouse:/var/lib/clickhouse
       - ${MULTIMONTH_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
     configs:
       - {source: multimonth-files, target: /etc/clickhouse-server/config.d/multimonth-files.xml}
@@ -22,8 +25,14 @@ services:
   postgres:
     ports: !override ["127.0.0.1:15632:5432"]
     command: !override ["postgres", "-c", "max_connections=500"]
+    tmpfs: !override []
+    volumes: ["postgres:/var/lib/postgresql"]
     cpuset: "16-23"
     mem_limit: 2g
+
+volumes:
+  clickhouse:
+  postgres:
 
 configs:
   multimonth-logs:
