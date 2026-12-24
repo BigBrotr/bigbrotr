@@ -62,7 +62,7 @@ fn events_page() -> EventsDoc {
             item(1_810_278_729, 7, "full", "+"),
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
-        "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
     }))
     .unwrap()
