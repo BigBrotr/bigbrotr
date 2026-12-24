@@ -220,7 +220,7 @@
       "properties": {
         "detail": {
           "title": "Detail",
-          "description": "What the target lacks, or the step that failed: `restore`, `count`, `checksum`, with what the engine said.",
+          "description": "What the target lacks, or the step that failed: `file`, `restore`, `count`, `checksum`, with what it found.",
           "type": "string"
         },
         "instead": {

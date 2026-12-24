@@ -40,7 +40,7 @@
       "description": "The files of each piece that `tables` names, those of the chains included, by the path of the piece.",
       "type": "object",
       "additionalProperties": {
-        "$ref": "#/$defs/PieceFiles"
+        "$ref": "#/$defs/PieceWritten"
       }
     },
     "format": {
@@ -147,8 +147,8 @@
         "bigbrotr.backup/1"
       ]
     },
-    "PieceFiles": {
-      "description": "The files of one piece as the backup that wrote it left them: how many, their bytes, and one hash of their names and sizes. The files that a piece takes from its base are in the base.",
+    "PieceWritten": {
+      "description": "The files of one piece in the manifest.",
       "type": "object",
       "properties": {
         "bytes": {
@@ -165,6 +165,11 @@
           "format": "uint64",
           "minimum": 0
         },
+        "list": {
+          "title": "List",
+          "description": "BLAKE3, hex, of `.backup`, the list in which ClickHouse writes the checksum of each file of the piece.",
+          "type": "string"
+        },
         "names": {
           "title": "Names",
           "description": "BLAKE3, hex, of one line for each file in the order of the names: `<name> <bytes>`, the name from the folder of the piece.",
@@ -174,7 +179,8 @@
       "required": [
         "files",
         "bytes",
-        "names"
+        "names",
+        "list"
       ]
     },
     "PostgresFile": {

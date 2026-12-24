@@ -7,8 +7,8 @@ deleted since. This page says how to know that yours is good, and what a restore
 
 Set `BIGBROTR_BACKUP_URL` in `.env`: a folder on another disk, `file:///mnt/usb/bigbrotr-backups`, or a bucket,
 `s3://bucket/prefix` with its key in `secrets/backup_credentials`. `bigbrotr config check` says how much room it needs.
-From then on a backup is made every day, and each day proves a part of it: it is restored into a scratch database, its
-rows are counted and every checksum is read.
+From then on a backup is made every day, and each day proves a part of it: every file is read and
+compared with its checksum, then the part is restored into a scratch database and its rows are counted.
 
 One place holds the backups of one installation. A second one that writes there is refused, because each would remove the
 old backups of the other.
