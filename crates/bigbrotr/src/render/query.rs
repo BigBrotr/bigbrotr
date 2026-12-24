@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy, t
 use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::content;
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
+use super::form::{Columns, DASH, Listing, count as number, or_dash, second, table, word};
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a

@@ -47,7 +47,7 @@ use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
 use crate::host::{Resolver, engine_addresses, no_address};
 use crate::login::User;
-use crate::render::form::{count, counted, day, second, secs_ms, span, word};
+use crate::render::form::{count, counted, day, second, span, word};
 use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
 use crate::render::screen::Screen;
