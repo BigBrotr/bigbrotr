@@ -777,20 +777,20 @@ impl Sockets {
     /// The connections that the census holds open to the listeners now, a `GET` too, by its own ends in the table of the
     /// kernel: an end leaves the states read here in the call that closes it. The kernel gives its table in parts, so
     /// one listing can hold an end that closed before another one of it opened: only those that two listings in a row
-    /// both have were open together, between the two.
+    /// both have were open together, between the two. The whole address counts: a relay of a test beside this one can
+    /// have the same port on another loopback address.
     fn held(&self) -> usize {
+        let ip = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
         let ports = self.ports.lock().unwrap().clone();
-        let to = |peer: &str| {
-            let port = peer.rsplit(':').next()?;
-            Some(ports.contains(&u16::from_str_radix(port, 16).ok()?))
-        };
+        let gates: HashSet<String> = ports.iter().map(|p| format!("{ip:08X}:{p:04X}")).collect();
         let listing = || -> HashSet<String> {
             let tcp = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
             let ends = tcp.lines().filter_map(|line| {
                 let mut fields = line.split_whitespace().skip(1);
                 let (local, peer, state) = (fields.next()?, fields.next()?, fields.next()?);
                 // ESTABLISHED, and CLOSE_WAIT: the listener closed first and the census did not close yet.
-                (matches!(state, "01" | "08") && to(peer)?).then(|| format!("{local} {peer}"))
+                (matches!(state, "01" | "08") && gates.contains(peer))
+                    .then(|| format!("{local} {peer}"))
             });
             ends.collect()
         };
