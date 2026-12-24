@@ -633,12 +633,12 @@ The parts at the default keys:
 
 | Service | 1 relay | 100 relays | 1,000 relays | discovered, first 20 minutes: 934 live | a record of days, 2,000 relays |
 |---|---|---|---|---|---|
-| ClickHouse | @1ch | 927 | 897 | 606 | 1,244 |
-| collect | @1co | 713 | 883 | 607 | 1,246 |
-| PostgreSQL | @1pg | 232 | 231 | 225 | 250 |
-| census | @1ce | 12 | 40 | 30 | 26 |
-| maintain | @1ma | 9 | 12 | 7 | 2 |
-| serve | @1se | 9 | 10 | 8 | 4 |
+| ClickHouse | 317 | 927 | 897 | 606 | 1,244 |
+| collect | 14 | 713 | 883 | 607 | 1,246 |
+| PostgreSQL | 107 | 232 | 231 | 225 | 250 |
+| census | 11 | 12 | 40 | 30 | 26 |
+| maintain | 7 | 9 | 12 | 7 | 2 |
+| serve | 12 | 9 | 10 | 8 | 4 |
 
 PostgreSQL has 28 connections at rest: collect 8, census 8, serve 7, maintain 5. The server alone holds 121 MiB with 99 MiB of shared buffers. With a limit of 110 MiB and 100 relays the kernel killed its first backend after 2 minutes and 19 in 11 minutes; each kill ends the connections of every role.
 
