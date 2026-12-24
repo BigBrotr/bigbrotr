@@ -1,7 +1,7 @@
 #!/bin/sh
 # v0.9 exit, row 3 of docs/EXIT.md#v0.9: the archive relay (docs/spec/api.md#archive-relay), on the stack
-# bigbrotr-staging-2 (install folder /work/staging-2/current, docs/spec/deploy.md#staging) with collect stopped, so both
-# reads see the same record (docs/EXIT.md, Runs: a row that stops collect runs on its own stack, never on /work/staging).
+# bigbrotr-staging-2 (install folder /data/staging-2/current, docs/spec/deploy.md#staging) with collect stopped, so both
+# reads see the same record (docs/EXIT.md, Runs: a row that stops collect runs on its own stack, never on /data/staging).
 # Pass values, as the row gives them:
 # - the relay returns the events HTTP returns on the 1,000 filters of crates/serve/tests/data/filters-1000.jsonl (read
 #   from the commit under test), by the rule of docs/spec/api.md#relay-equals-http: for each filter (one NIP-01 filter
@@ -43,7 +43,7 @@
 #   The ids compared are all the ids of the window: each page is read from the oldest created_at of the page before,
 #   and the oldest second is read alone.
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
-# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
+# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /data/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
 # Serve is reached from a container on the default network of bigbrotr-staging-2, never through a port serve
 # publishes (up to three staging stacks run at once): a TCP relay to serve:7070 for the clients on this host (websocat
@@ -63,7 +63,7 @@ ACC_NAME=v0.9-relay
 need "docker compose" websocat curl jq python3 git gh
 FILTERS=crates/serve/tests/data/filters-1000.jsonl
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
-ROOT=/work/staging-2
+ROOT=/data/staging-2
 STACK=$ROOT/current
 WEBSOCAT=$(command -v websocat)
 COMPOSE_PROJECT_NAME=bigbrotr-staging-2

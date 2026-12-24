@@ -415,7 +415,7 @@ fn notice(answer: &Answer) -> Option<Html> {
             "No relay of this installation has this address",
             vec![url_line(
                 url,
-                "is no relay of the registry, and no other name of one, so this installation has no data about it.",
+                "is no relay that this installation knows, and no other name of one, so it has no data about it.",
             )],
         ),
         Answer::Broken => note(

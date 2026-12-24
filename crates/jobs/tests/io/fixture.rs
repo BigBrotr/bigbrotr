@@ -6,7 +6,6 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::Source;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
@@ -16,6 +15,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
+use nostr::prelude::FromBech32 as _;
 
 const DAY_S: u64 = 86_400;
 /// The insert days: 2026-12-09, the cut of the fixture, which is closed; a day before it; and the running day.
@@ -32,7 +32,8 @@ pub(crate) const OCT: u64 = 1_791_000_000;
 
 /// The secret of a relay URL: a path that gives access.
 pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
-/// The npub of the example key of NIP-19.
+/// The example key pair of NIP-19: the identity key of the fixture, and its npub.
+const SECRET_KEY: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
 pub(crate) const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
 /// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
 pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
@@ -833,7 +834,8 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
 
 /// Who runs the installation, as `[identity]` and the key file say it.
 pub(crate) struct Installation {
-    pub(crate) source: Source,
+    pub(crate) name: Option<&'static str>,
+    pub(crate) signer: Option<Signer>,
     pub(crate) licence: Option<&'static str>,
     pub(crate) networks: Vec<String>,
     /// `[rank] seeds` holds a key.
@@ -842,15 +844,13 @@ pub(crate) struct Installation {
 
 impl Installation {
     pub(crate) fn of(
-        name: Option<&str>,
-        npub: Option<&str>,
+        name: Option<&'static str>,
+        signer: Option<Signer>,
         licence: Option<&'static str>,
     ) -> Installation {
         Installation {
-            source: Source {
-                name: name.map(str::to_owned),
-                npub: npub.map(str::to_owned),
-            },
+            name,
+            signer,
             licence,
             networks: vec!["clearnet".to_owned()],
             ranks: true,
@@ -863,7 +863,8 @@ impl Installation {
             version: "0.4.0",
             commit: "3f9c2ab",
             site: "https://bigbrotr.com",
-            source: &self.source,
+            name: self.name,
+            signer: self.signer.as_ref(),
             licence: self.licence,
             networks: &self.networks,
             ranks: self.ranks,
@@ -872,9 +873,36 @@ impl Installation {
     }
 }
 
+/// The identity key of the fixture, as its key file gives it.
+pub(crate) fn key() -> Signer {
+    let mut secret = [0; 32];
+    hex::decode_to_slice(SECRET_KEY, &mut secret).unwrap();
+    Signer::from_secret(secret).unwrap()
+}
+
+/// `Verify(pk, m, sig)` of BIP-340 in whole numbers, by its text: no secp256k1 library is in it.
+const BIP340: &str = include_str!("bip340.py");
+
+/// Whether `MANIFEST.sig` of `folder` signs the SHA-256 of its `MANIFEST.json` by the key `npub`, by `BIP340`.
+pub(crate) fn sig_holds(folder: &Path, npub: &str) -> bool {
+    let sig = std::fs::read_to_string(folder.join("MANIFEST.sig")).unwrap();
+    let sig = sig.strip_suffix('\n').unwrap();
+    assert!(sig.len() == 128 && !sig.contains('\n'), "{sig:?}");
+    let Ok(nostr::prelude::Nip19::Pubkey(key)) = nostr::prelude::Nip19::from_bech32(npub) else {
+        panic!("{npub} is no npub");
+    };
+    let out = Command::new("python3")
+        .args(["-c", BIP340, &key.to_hex(), sig])
+        .arg(folder.join("MANIFEST.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim() == "true"
+}
+
 /// The installation of the fixture.
 pub(crate) fn observatory() -> Installation {
-    Installation::of(Some("observatory"), Some(NPUB), Some("CC0-1.0"))
+    Installation::of(Some("observatory"), Some(key()), Some("CC0-1.0"))
 }
 
 /// `export` of the installation `of`.

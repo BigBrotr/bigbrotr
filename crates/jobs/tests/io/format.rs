@@ -57,7 +57,7 @@ fn golden_manifest_validates() {
             .collect();
         assert_eq!(sums.lines().collect::<Vec<_>>(), listed);
         let mut there = files(&folder);
-        there.retain(|f| !["MANIFEST.json", "SHA256SUMS"].contains(&f.as_str()));
+        there.retain(|f| !["MANIFEST.json", "MANIFEST.sig", "SHA256SUMS"].contains(&f.as_str()));
         let paths: Vec<&str> = manifest["files"]
             .as_array()
             .unwrap()
@@ -245,13 +245,20 @@ const ELSEWHERE: [(&str, &str, &str); 20] = [
 ];
 
 // Property: each column of a record table that a folder holds is in its file, under its own name or the one of the list
-// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence.
-// Source of truth: the columns of a migrated database.
+// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence. The
+// file of the requests, which are rows of `events`, has the columns of the file of events. Source of truth: the columns
+// of a migrated database.
 #[tokio::test]
 async fn no_column_is_left_out_in_silence() {
     let db = TempDb::new().await;
     let mut listed = ELSEWHERE.to_vec();
-    for table in &TABLES {
+    let columns_of = |name: &str| {
+        let table = TABLES.iter().find(|t| t.name == name).unwrap();
+        let columns = table.parquet.iter().map(|c| (c.name, c.kind));
+        columns.collect::<Vec<_>>()
+    };
+    assert_eq!(columns_of("requests"), columns_of("events"));
+    for table in TABLES.iter().filter(|t| t.name != "requests") {
         let columns: Vec<String> = db
             .clickhouse()
             .query("SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? ORDER BY position")
@@ -476,6 +483,13 @@ fn dictionary_is_the_files() {
     for form in FORMS {
         let folder = golden(form);
         let text = std::fs::read_to_string(folder.join("SCHEMA.md")).unwrap();
+        let stated = manifest(&folder);
+        // The lines of a file with no row have no keys.
+        let is_empty = |path: &String| {
+            let files = stated["files"].as_array().unwrap();
+            let file = files.iter().find(|f| f["path"] == **path);
+            path.ends_with(".jsonl.zst") && file.is_some_and(|f| f["rows"] == 0)
+        };
         for section in text.split("\n## ").skip(1) {
             let table = section.lines().next().unwrap();
             let says: Vec<String> = section
@@ -489,7 +503,7 @@ fn dictionary_is_the_files() {
                 .collect();
             for path in files(&folder)
                 .iter()
-                .filter(|f| f.starts_with(&format!("{table}/")))
+                .filter(|f| f.starts_with(&format!("{table}/")) && !is_empty(f))
             {
                 let columns = if path.ends_with(".parquet") {
                     let of = format!(
@@ -676,8 +690,8 @@ fn listed(lists: [String; 2], path: &str, old: &[u8], new: &[u8]) -> [String; 2]
 }
 
 /// The files of a folder without what names the engine that wrote them: `software.clickhouse`, the line of the README
-/// on the software, the writer in each Parquet file, and the sizes and checksums of these files, which become those of
-/// the files without it.
+/// on the software, the writer in each Parquet file, the sizes and checksums of these files, which become those of the
+/// files without it, and the signature of all that.
 fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let engine = manifest(folder)["software"]["clickhouse"].clone();
     let version = engine.as_str().unwrap();
@@ -685,6 +699,9 @@ fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     lists[0] = lists[0].replacen(&format!("\"clickhouse\": {engine}"), "\"clickhouse\"", 1);
     let mut out = BTreeMap::new();
     for path in files(folder) {
+        if path == "MANIFEST.sig" {
+            continue;
+        }
         let file = std::fs::read(folder.join(&path)).unwrap();
         let bare = if path.ends_with(".parquet") {
             without_writer(&file, version)
@@ -727,6 +744,17 @@ async fn golden_is_written_again() {
         "other files in {}: {other:?}",
         dir.join("").display()
     );
+}
+
+// Property: a golden folder is signed as every folder of an installation with a key: `MANIFEST.sig` signs its
+// `MANIFEST.json` by the key that its `source.npub` names. Source of truth: BIP-340 by its text (`fixture::sig_holds`).
+#[test]
+fn golden_is_signed() {
+    for form in FORMS {
+        let npub = manifest(&golden(form))["source"]["npub"].clone();
+        assert_eq!(npub, fixture::NPUB);
+        assert!(fixture::sig_holds(&golden(form), fixture::NPUB), "{form}");
+    }
 }
 
 // Property: `without_writer` makes the files of two versions of ClickHouse equal, also when the text of one is longer,

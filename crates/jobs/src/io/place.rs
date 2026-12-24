@@ -8,8 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use super::Error;
 
-/// The working folder of the `cli` service, where the install folder is.
-const INSTALL: &str = "/work";
+/// The working folder of the `cli` service, where the install folder is. A data folder of the host below this path cannot be
+/// mounted at its own path; a host empties `/run` at each start, so no person has one there.
+pub const INSTALL: &str = "/run/bigbrotr";
 /// The file systems of the container itself.
 const OWN: [&str; 4] = ["/", "/tmp", "/dev", "/dev/shm"];
 /// The most links that a path goes through, as the kernel has it.

@@ -167,6 +167,26 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.parquet`.
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
 | `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
 
+## requests
+
+One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the filter leaves it out, and that names an event of the filter: a mark rests on it. Files: `requests/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | VARCHAR | Event id, lower-case hex. |
+| `pubkey` | VARCHAR | Public key of the author, lower-case hex. |
+| `kind` | USMALLINT | Event kind. |
+| `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| `tags` | VARCHAR[][] | The tags; at level meta only the tags that the level keeps. |
+| `content` | VARCHAR | The content; NULL unless level = full. |
+| `sig` | VARCHAR | Signature, lower-case hex; zeros at level meta. |
+| `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
+| `received_bytes` | UINTEGER | Bytes of content as received, at every level. |
+| `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
+| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
+| `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
+| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
+
 ## sightings
 
 One row per event, relay URL, method, access and import run: when that copy was seen first. Files: `sightings/month=YYYY-MM/part-NNNN.parquet`.

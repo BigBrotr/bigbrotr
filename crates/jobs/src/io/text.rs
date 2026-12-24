@@ -4,23 +4,28 @@ use bigbrotr_core::doc::thousands;
 use bigbrotr_store::ops::stop::{Stop, StopState};
 
 /// The column where the text of a plan starts, after its label, and the last column of its lines.
-const TEXT: usize = 10;
+pub(super) const TEXT: usize = 10;
 const WIDTH: usize = 72;
 
-/// The line `stop` of a plan, broken between words, each next line under the first word.
+/// The line `stop` of a plan.
 pub(super) fn stop(of: &Stop) -> String {
     let state = match of.state {
         StopState::Safe => "safe",
         StopState::NotSafe => "do not stop",
     };
-    let mut out = format!("{:<TEXT$}", "stop");
-    let mut column = TEXT;
-    for word in format!("{state}: {}", of.detail).split_whitespace() {
+    labelled("stop", TEXT, &format!("{state}: {}", of.detail))
+}
+
+/// `text` from the column `start` on, beside its label, broken between words, each next line under the first word.
+pub(super) fn labelled(label: &str, start: usize, text: &str) -> String {
+    let mut out = format!("{label:<start$}");
+    let mut column = start;
+    for word in text.split_whitespace() {
         let width = word.chars().count();
-        if column > TEXT && column + 1 + width > WIDTH {
-            out.push_str(&format!("\n{:TEXT$}", ""));
-            column = TEXT;
-        } else if column > TEXT {
+        if column > start && column + 1 + width > WIDTH {
+            out.push_str(&format!("\n{:start$}", ""));
+            column = start;
+        } else if column > start {
             out.push(' ');
             column += 1;
         }

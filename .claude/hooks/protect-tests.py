@@ -327,7 +327,7 @@ def self_test():
                'BB="cargo run -q -p bigbrotr --" tests/acceptance/v0.1-scrub.sh', "BB='a b' sh tests/acceptance/v0.2-crash.sh",
                "git config core.hooksPath tools/hooks", 'tools/tick --stop "the gate is red on dev > 24 h"',
                "tools/merge-train > /work/scratch/tmp/train.log 2>&1", "python3 tests/acceptance/oracle/oracle.py self-test",
-               "sh -n tests/acceptance/v0.8-upgrade.sh", "sh -n tests/acceptance/v0.4-*.sh",
+               "sh -n tests/acceptance/v0.10-upgrade.sh", "sh -n tests/acceptance/v0.4-*.sh",
                "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/v1.0-'",
                "cargo test -p bigbrotr-core --test vectors -- tests/acceptance/data/vectors.json",
                "gates/transitions/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",

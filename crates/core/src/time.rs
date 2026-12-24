@@ -6,6 +6,7 @@
 //! (http://howardhinnant.github.io/date_algorithms.html), so no date crate is needed for this one use.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_A_DAY: u64 = 86_400;
@@ -408,6 +409,55 @@ impl fmt::Display for Date {
     }
 }
 
+/// A partition of `created_at` (docs/spec/data.md#conventions): a month, or one for every time before 2020 and one for
+/// every time from 2040.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Partition(u32);
+
+impl Partition {
+    pub const BEFORE_2020: Partition = Partition(0);
+    pub const FROM_2040: Partition = Partition(1);
+
+    pub fn of(created_at: u64) -> Partition {
+        match created_at {
+            ..1_577_836_800 => Partition::BEFORE_2020,
+            2_208_988_800.. => Partition::FROM_2040,
+            _ => {
+                let day = Date::from_days((created_at / SECONDS_A_DAY).cast_signed());
+                Partition(day.year.unsigned_abs() * 100 + day.month)
+            }
+        }
+    }
+
+    /// The partition with the value `value`: 0, 1, or `YYYYMM` of a month of the calendar.
+    pub fn new(value: u32) -> Option<Partition> {
+        let month = |v: u32| Date::new(i32::try_from(v / 100).ok()?, v % 100, 1);
+        (value <= 1 || month(value).is_some_and(|m| m.year >= 1970)).then_some(Partition(value))
+    }
+
+    /// As `mon(created_at)` gives it in the engine.
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+
+    /// The first and the last second of `created_at` in it.
+    pub fn seconds(self) -> RangeInclusive<u64> {
+        let start = |date: Date| u64::try_from(date.start_ms() / 1000).unwrap_or(0);
+        match self {
+            Partition::BEFORE_2020 => 0..=1_577_836_799,
+            Partition::FROM_2040 => 2_208_988_800..=u64::MAX,
+            Partition(value) => {
+                let first = Date {
+                    year: (value / 100).cast_signed(),
+                    month: value % 100,
+                    day: 1,
+                };
+                start(first)..=start(first.next_month()) - 1
+            }
+        }
+    }
+}
+
 /// Decimal digits alone: no sign, no space.
 fn number<T: std::str::FromStr>(digits: &str) -> Option<T> {
     digits
@@ -448,6 +498,31 @@ mod tests {
             assert_eq!(created(seconds), text, "{seconds}");
             let day = created_day(seconds);
             assert!(text.starts_with(&day), "{seconds}: {day}");
+        }
+    }
+
+    // Property: a partition holds each of its seconds and no other, over a year end and a leap February; the two at the
+    // ends meet the months beside them and hold the first and the last `created_at`; a number that is no month is none.
+    // Source of truth: the Unix times of `date -u`, and docs/spec/data.md#conventions.
+    #[test]
+    fn partition_and_its_seconds() {
+        for (value, seconds) in [
+            (0, 0..=1_577_836_799),
+            (202_001, 1_577_836_800..=1_580_515_199),
+            (202_402, 1_706_745_600..=1_709_251_199),
+            (202_612, 1_796_083_200..=1_798_761_599),
+            (203_912, 2_206_310_400..=2_208_988_799),
+            (1, 2_208_988_800..=u64::MAX),
+        ] {
+            let partition = Partition::new(value).unwrap();
+            assert_eq!(partition.value(), value);
+            assert_eq!(partition.seconds(), seconds);
+            for second in [*seconds.start(), *seconds.end()] {
+                assert_eq!(Partition::of(second), partition, "{second}");
+            }
+        }
+        for no_month in [2, 12, 196_912, 202_600, 202_613, 9_999_912] {
+            assert_eq!(Partition::new(no_month), None, "{no_month}");
         }
     }
 

@@ -6,7 +6,7 @@
 //! What a line may hold is the rule of docs/spec/security.md#logs: ids and counts, never a byte that a relay sent. The
 //! crates of other projects log at `warn` at most: their debug lines can hold frames and close reasons.
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::time::SystemTime;
 
 use serde::Serializer;
@@ -29,7 +29,7 @@ use crate::render::form::{clock, day};
 pub(crate) fn init(global: &Global, role: bool) {
     let filter = filter(level(global.quiet, global.verbose, role), role);
     let registry = tracing_subscriber::registry().with(filter);
-    if std::io::stderr().is_terminal() {
+    if crate::caller::stderr_is_terminal() {
         let ansi = match global.color {
             Color::Always => true,
             Color::Never => false,

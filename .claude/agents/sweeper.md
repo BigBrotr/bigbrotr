@@ -19,7 +19,7 @@ from the last comments with your word each open box that the bounds below allow,
 up to 16, all in the one PR; tick each in its comment when it is done, and
 strike one that is no longer true. Look for new findings after that.
 
-Build phase (`phase` of `tools/project.json` is `build`): `soak`, `ci` and
+Build phase (`phase` of `tools/project.json` is `build`): `ci` and
 the sweeps `simplify` (the target `code`) and `tests` run. Two findings are
 no box of your comment: a case of the move-out list (`AGENTS.md`) is one box
 in a comment on "Hardening v1.0: <lane>", never in its body; a defect in
@@ -74,9 +74,9 @@ box; the workflows change under the lock `ci`.
 
 **soak** (no PR): read the staging instance, never change it:
 `docker compose -p bigbrotr-staging exec -T collect bigbrotr status --json`
-and, in `/work/staging/current`, `docker compose run --rm -T cli doctor --json`, the alert lines of
+and, in `/data/staging/current`, `docker compose run --rm -T cli doctor --json`, the alert lines of
 `docker compose -p bigbrotr-staging logs --since <the last Soak: comment> collect`,
-and the newest oracle result under `/work/staging/`. A defect: an invariant
+and the newest oracle result under `/data/staging/`. A defect: an invariant
 above 0, a failed `doctor` check, an alert that fired, a failed oracle
 check, memory that grows over 1.1 × in a day. Give each a key
 `<source>: <name>`.

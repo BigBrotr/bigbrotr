@@ -93,7 +93,7 @@
   <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td data-k="method"><span class="d">{{ row.method }}</span>{% if let Some(run) = row.import_id %} <span class="unit">run {{ run }}</span>{% endif %}</td><td data-k="first seen (UTC)"><span class="d">{{ row.first_seen }}</span></td><td class="w" data-k="after its date"><span class="say">{{ row.after }}</span></td><td class="w" data-k="later"><span class="say">{{ row.later }}</span></td><td class="num" data-k="session">{% if let Some(session) = row.session %}<span class="d">{{ session }}</span>{% else %}–{% endif %}</td></tr>
   {%- endfor -%}
   </tbody></table>
-  {%- else %}<p class="say">No relay had it at this instant.</p>
+  {%- else %}<p class="say">This installation saw it on no relay up to this instant.</p>
   {%- endif %}
   {%- if sighted.len() > self.sightings_shown().len() %}<p class="more"><a href="{{ path }}?presence=served,announced">All the relays that had it</a>, with each sighting</p>{% endif %}
   {%- if presence.counts.absent > 0 %}<p class="more"><a href="{{ path }}?presence=absent">Absent at the last check: {{ fmt::number(presence.counts.absent) }} relays</a>&nbsp;· list them with their proofs</p>{% endif %}

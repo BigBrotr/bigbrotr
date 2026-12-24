@@ -279,7 +279,7 @@ fn shown_key() -> ShowDoc {
         format: ShowFormat::V1,
         ok: true,
         keys: vec![
-            line("identity", Some("identity_key"), &[]),
+            line("identity", Some("identity_key"), &[EXPORT]),
             line("probe", None, &[]),
             line("nip85", None, &[]),
         ],
@@ -296,7 +296,7 @@ fn shown_keys(folder: &str) -> ShowDoc {
             line(
                 "identity",
                 Some("identity_key"),
-                &[("collect", "AUTH"), ("census", "NIP-66")],
+                &[EXPORT, ("collect", "AUTH"), ("census", "NIP-66")],
             ),
             line("key_file", None, &[]),
             line("probe", Some("probe_key"), &[("census", "write probe")]),
@@ -392,7 +392,7 @@ pub(crate) fn references() -> Vec<Reference> {
 #[test]
 fn rows_in_a_pipe() {
     let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
-    let off = "used by no role: [collect] auth and [census.publish] enabled are off";
+    let off = "used by export (signs each folder); used by no role: [collect] auth and [census.publish] enabled are off";
     assert_eq!(
         show_text(&shown_key(), &PIPE),
         format!(

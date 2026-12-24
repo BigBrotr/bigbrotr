@@ -127,6 +127,8 @@ async fn set_back(clock: &dyn Clock, started: i64) {
 /// next one, once the chain has the round, or before the next judgement when the chain is late (`COMMIT_WAIT`); an
 /// `unknown` round and one that is not stored give none (`own::Monitor`).
 ///
+/// With the canary off (`Canary::off`) it makes no round and waits for the stop.
+///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
 /// nothing is judged from it; a stop never cuts a judgement from its round. A round whose registry, evidence or copies
 /// cannot be read is not stored either: its time is a gap, as at a stop, the next round takes its number, and the
@@ -146,6 +148,11 @@ pub async fn rounds<R: Resolve + Sync>(
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     tokio::pin!(stop);
+    if canary.is_off() {
+        tracing::info!("[collect] relays is empty: the census makes no round and asks no relay");
+        stop.await;
+        return Ok(());
+    }
     let net = checks.net();
     let mut judge = Judge::default();
     let seeds = canary.seeds().to_vec();

@@ -37,12 +37,13 @@ test-group = "server-global"
 # and 28 one at a time (run 50660402627), 58 and 24 two at a time (run 50661960866). Two at a time: these two are no
 # slower than alone, and one long test does not hold back the rest of the group.
 # The whole binary is in the group: its other tests take milliseconds, and a new deploy test is in the group at
-# once. priority: the group starts first, beside the other tests; in the order of the names it would start late and
+# once. So is import::no_file_holds_a_core of the data-io tests, which starts a ClickHouse of its own (case 4).
+# priority: the group starts first, beside the other tests; in the order of the names it would start late and
 # run on alone after the last other test.
 [test-groups.own-engines]
 max-threads = 2
 
 [[profile.default.overrides]]
-filter = "binary_id(bigbrotr::deploy)"
+filter = "binary_id(bigbrotr::deploy) | (binary_id(bigbrotr-jobs::io) & test(/^import::no_file_holds_a_core$/))"
 test-group = "own-engines"
 priority = 100

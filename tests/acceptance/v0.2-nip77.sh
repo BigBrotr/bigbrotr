@@ -16,7 +16,7 @@
 #   least 10,000 remote ids, at most 70 B per id (start value; the study "NIP-77 share" measures it).
 # The 72 h run of v1.0 does not repeat this row.
 set -eu
-RUN_LOG=${RUN_LOG:-/work/staging/run-v0.2}
+RUN_LOG=${RUN_LOG:-/data/staging/run-v0.2}
 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null
 python3 tests/acceptance/oracle/oracle.py check-windows --method neg --relays 5 --families 2 --hour 3600 --fresh 900 \
   --wait 3600 --run "$RUN_LOG" --in-run --bytes-per-id 70 --need-strfry

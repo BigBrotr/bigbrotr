@@ -213,6 +213,14 @@ async fn fields_per_installation() {
     let doc = meta(&q).await;
     assert_eq!(doc.collection.roles, [CollectionRole::Census]);
 
+    // an empty list: the census runs and asks no relay
+    let q = query_of(&db, collects(false, Relays::List(Vec::new()))).await;
+    let doc = meta(&q).await;
+    assert_eq!(
+        (doc.collection.roles.as_slice(), doc.collection.relays),
+        ([].as_slice(), Some(0))
+    );
+
     let list = ["wss://a.example", "wss://b.example", "wss://c.example"];
     let list = list.iter().map(|url| canonical(url).unwrap()).collect();
     let q = query_of(&db, collects(true, Relays::List(list))).await;

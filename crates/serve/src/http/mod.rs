@@ -50,7 +50,7 @@ pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
         .map_or_else(Router::new, Routes::into_router)
         .merge(web.into_router())
         .route_layer(from_fn(front::template))
-        .fallback(async || Problem::no_route("no route has this path"))
+        .fallback(async || Problem::no_route("no page and no resource has this address"))
         .layer(Extension(listed))
         .with_state(Arc::clone(&app));
     // The front layer runs before the routes match, so it can refuse a request for any path, and take the relay out of

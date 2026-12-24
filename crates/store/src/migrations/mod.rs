@@ -19,6 +19,7 @@ mod cmd;
 mod kinds;
 mod limits;
 mod lock;
+pub mod reader;
 pub mod rewrite;
 pub mod schema;
 pub mod secret;
