@@ -304,14 +304,12 @@ async fn chain_order_events_first() {
     );
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relays"]);
-    let by_arrival_step = span(&["by_arrival"]);
-    let events_step = span(&["events"]);
+    let bodies = span(&["by_arrival", "events"]);
     let parallel = span(&["sightings", "id_index", "tags", "by_time", "by_author"]);
     let sessions_step = span(&["sessions"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
-    assert!(relays_step.1 <= by_arrival_step.0, "{log:?}");
-    assert!(by_arrival_step.1 <= events_step.0, "{log:?}");
-    assert!(events_step.1 <= parallel.0, "{log:?}");
+    assert!(relays_step.1 <= bodies.0, "{log:?}");
+    assert!(bodies.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
     assert_eq!(log.len(), 10, "one insert per table: {log:?}");
 }
@@ -395,12 +393,7 @@ async fn run_commits_every_item() {
     let events = synthetic(90);
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(
-        rx,
-        db.writer().await,
-        acks,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         let r = relays[i % 3];
@@ -661,7 +654,7 @@ async fn mark_days_marks_each_day_once() {
 // (W: "the receive time up to which every live row of every relay is in a confirmed epoch").
 #[tokio::test]
 async fn run_takes_w_from_the_producer() {
-    use bigbrotr_store::chain::{Item, run};
+    use bigbrotr_store::chain::Item;
     const START: i64 = 1_796_860_000_000;
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
@@ -694,12 +687,7 @@ async fn run_takes_w_from_the_producer() {
     for (items, w) in runs {
         let (tx, rx) = tokio::sync::mpsc::channel(16);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(run(
-            rx,
-            db.writer().await,
-            acks,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
+        let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
         for item in items {
             tx.send(item).await.unwrap();
         }
@@ -733,7 +721,7 @@ async fn run_takes_w_from_the_producer() {
 // close at W").
 #[tokio::test]
 async fn w_never_ahead_of_queued_rows() {
-    use bigbrotr_store::chain::{Item, run};
+    use bigbrotr_store::chain::Item;
     const START: i64 = 1_796_860_000_000;
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
@@ -753,12 +741,7 @@ async fn w_never_ahead_of_queued_rows() {
     };
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, mut ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(run(
-        rx,
-        db.writer().await,
-        acks,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     tx.send(Item::Session(
         SessionRow {
             method: SessionMethod::Live,
@@ -1436,7 +1419,7 @@ mod writer {
             .await
             .unwrap();
         assert!(today > day);
-        // The rows enter an open epoch, which is sealed after them, as in chain::run.
+        // The rows enter an open epoch, which is sealed after them, as in the chain.
         let walked = walk(2, &synthetic(30), &relays, 1_000);
         let mut epoch = testkit::epoch(1);
         for (i, e) in synthetic(30).iter().enumerate() {
@@ -1975,7 +1958,7 @@ mod writer {
     }
 
     // Property: `bb_store_epoch_rows_total{table}` counts the rows of acknowledged epochs once, also when the epoch
-    // was sent again after a failed transaction, and `bb_store_chain_seconds{step}` observes each step that ran,
+    // was sent again after a failed transaction, and `bb_store_chain_seconds{lane,step}` observes each step that ran,
     // the failed transaction included. The read of the `Unsure` keys is the step `unsure` (docs/spec/flow.md#epoch,
     // step 1): observed for an epoch with an `Unsure` body, never for one with none, which sends no read. Source of
     // truth: the rows counted by ClickHouse, and the attempts and the `Unsure` copies the test made.
@@ -2017,7 +2000,10 @@ mod writer {
                 "{table}"
             );
         }
-        assert_eq!(value("bb_store_chain_seconds_count{step=\"postgres\"}"), 2);
+        assert_eq!(
+            value("bb_store_chain_seconds_count{lane=\"live\",step=\"postgres\"}"),
+            2
+        );
         for step in [
             "relays",
             "by_arrival",
@@ -2028,7 +2014,9 @@ mod writer {
             "sessions",
         ] {
             assert_eq!(
-                value(&format!("bb_store_chain_seconds_count{{step=\"{step}\"}}")),
+                value(&format!(
+                    "bb_store_chain_seconds_count{{lane=\"live\",step=\"{step}\"}}"
+                )),
                 1,
                 "{step}"
             );
@@ -2043,7 +2031,9 @@ mod writer {
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         let unsure_reads = text
             .lines()
-            .find_map(|l| l.strip_prefix("bb_store_chain_seconds_count{step=\"unsure\"} "))
+            .find_map(|l| {
+                l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"unsure\"} ")
+            })
             .and_then(|n| n.trim().parse::<u64>().ok());
         assert_eq!(unsure_reads, Some(1), "{text}");
     }
@@ -2336,12 +2326,7 @@ async fn provenance_off_writes_no_sightings() {
         });
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let (acks, ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(
-        rx,
-        writer,
-        acks,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, writer, acks));
     let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in served.iter().enumerate() {
@@ -2546,12 +2531,7 @@ async fn chain_refuses_per_relay_rows_when_off() {
             });
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(
-            rx,
-            writer,
-            acks,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
+        let chain = tokio::spawn(testkit::one_lane(rx, writer, acks));
         tx.send(bigbrotr_store::chain::Item::Copy(
             copy(ev, served[0], 1_796_860_000_000),
             Seen::New,
@@ -2592,12 +2572,7 @@ async fn chain_refuses_per_relay_rows_when_off() {
     // Provenance `all`: the body, its sighting and the `neg` sighting of the second relay.
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     let (acks, _ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(
-        rx,
-        db.writer().await,
-        acks,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     tx.send(bigbrotr_store::chain::Item::Copy(
         copy(ev, served[0], 1_796_860_000_000),
         Seen::New,

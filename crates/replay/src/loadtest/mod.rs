@@ -53,7 +53,7 @@ const RECORD: &str = "bigbrotr";
 const HARNESS: &str = "harness";
 /// After the feed of a step ends, collect has this long to acknowledge an epoch past the last copy.
 const QUIESCE_LIMIT: Duration = Duration::from_secs(300);
-/// The shortest epoch of the chain (`EPOCH_MIN` of the store, docs/spec/flow.md#epoch), in ms.
+/// The length of an epoch of the live lane (`Lane::epoch` of the store, docs/spec/flow.md#epoch), in ms.
 const EPOCH_MS: u64 = 2000;
 /// The served log is loaded in pieces of this many bytes.
 const LOAD_PIECE: u64 = 64 << 20;
@@ -1443,12 +1443,13 @@ async fn drain(net: &Relays, deadline: tokio::time::Instant) -> bool {
         .is_ok()
 }
 
-/// Waits until collect acknowledged an epoch whose W is past `ms`; false at `deadline`.
+/// Waits until each lane of collect acknowledged an epoch whose W is past `ms`; false at `deadline`.
 async fn quiesce(ch: &Ch, ms: u64, deadline: tokio::time::Instant) -> bool {
     while tokio::time::Instant::now() < deadline {
         let w = ch
             .number(&format!(
-                "SELECT max(toUnixTimestamp64Milli(toDateTime64(w, 3))) FROM {PG_FROM_CH} WHERE writer = 'collect'"
+                "SELECT least(maxIf(wms, writer = 'live'), maxIf(wms, writer = 'bulk')) FROM \
+                 (SELECT writer, toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms FROM {PG_FROM_CH})"
             ))
             .unwrap_or(0.0);
         if w >= float(ms) {
@@ -1682,7 +1683,7 @@ fn live_lag(ch: &Ch, q: f64, from: u64, to: u64, keep: &str) -> io::Result<Optio
         "SELECT quantile({q})(b.ack - s.fs) / 1000 FROM ({copies}) AS s \
          ASOF JOIN (SELECT 1 AS k, toUnixTimestamp64Milli(toDateTime64(w, 3)) AS wms, \
           toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack \
-          FROM {PG_FROM_CH} WHERE writer = 'collect') AS b ON s.k = b.k AND s.fs <= b.wms"
+          FROM {PG_FROM_CH} WHERE writer = 'live') AS b ON s.k = b.k AND s.fs <= b.wms"
     ))
     .map(Some)
 }
@@ -1789,13 +1790,14 @@ async fn judge_step(run: &mut Run<'_>, x: u32, feed: StepFeed) -> io::Result<Ste
         .map(|v| v.parse::<f64>().unwrap_or(0.0));
     let (sightings, events) = (counts.next().unwrap_or(0.0), counts.next().unwrap_or(0.0));
     let live_p95 = live_lag(ch, 0.95, t0, t1, "1")?;
-    // The chain over its epoch: an epoch is sealed `chain_ms` before its commit, and lasts from the seal before
-    // it, at least EPOCH_MIN (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival watermark.
+    // The live chain over its epoch: an epoch is sealed `chain_ms` before its commit, and lasts from the seal before
+    // it, at least the length of the lane (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival
+    // watermark.
     let chain = ch.number(&format!(
         "SELECT max(chain_ms / greatest({EPOCH_MS}, seal - prev)) FROM (SELECT seal, chain_ms, ack, \
          lagInFrame(seal, 1, 0) OVER (ORDER BY epoch ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
          AS prev FROM (SELECT epoch, chain_ms, toUnixTimestamp64Milli(toDateTime64(acked, 3)) AS ack, \
-         ack - chain_ms AS seal FROM {PG_FROM_CH} WHERE writer = 'collect')) \
+         ack - chain_ms AS seal FROM {PG_FROM_CH} WHERE writer = 'live')) \
          WHERE prev > 0 AND ack >= {t0} AND ack < {t2}"
     ))?;
     let pauses = run.sampler.series(sample::METRICS[0], t0, t2);
@@ -1853,7 +1855,7 @@ async fn row4_run(run: &mut Run<'_>, source: &mut Source) -> io::Result<(Row4, s
         pause.as_ref(),
     );
     let first_ack = ch.number(&format!(
-        "SELECT min(toUnixTimestamp64Milli(toDateTime64(acked, 3))) FROM {PG_FROM_CH} WHERE writer = 'collect' \
+        "SELECT min(toUnixTimestamp64Milli(toDateTime64(acked, 3))) FROM {PG_FROM_CH} WHERE writer = 'live' \
          AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) > {}",
         restart.start_ms
     ))?;

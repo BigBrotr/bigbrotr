@@ -19,6 +19,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::rebuild::trim_arrivals;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
     ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
@@ -837,7 +838,7 @@ async fn history_rows_after_cursor() {
     let relay = db.store().relay_id(&relay, "operator").await.unwrap();
     let mut writer = db.writer().await;
     let mut commit = async |sealed: i64, events: &[Event]| {
-        let number = open_epoch::take(db.postgres(), BodyWriter::Collect, sealed, &[])
+        let number = open_epoch::take(db.postgres(), BodyWriter::Collect(Lane::Live), sealed, &[])
             .await
             .unwrap();
         let mut epoch = testkit::epoch(number);
@@ -947,7 +948,7 @@ async fn arrival_starts_at_an_instant() {
     for (of_collect, of_import) in [(&collect[..], &import[..]), (&[], &import)] {
         let db = database().await;
         for number in of_collect {
-            epoch_of(&db, "collect", *number, 3).await;
+            epoch_of(&db, "live", *number, 3).await;
         }
         for number in of_import {
             epoch_of(&db, "import:7", *number, 3).await;
@@ -1007,7 +1008,7 @@ async fn arrival_starts_at_an_instant() {
             .batch_execute(&format!("INSERT INTO open_epoch VALUES ({t}, 'import:7')"))
             .await
             .unwrap();
-        epoch_of(&db, "collect", t + 1, 1).await;
+        epoch_of(&db, "live", t + 1, 1).await;
         let (items, wait) = page(&q, &until, before.as_ref()).await;
         assert!(items.is_empty() && wait.is_some());
         epoch_of(&db, "import:7", t, 2).await;
@@ -1027,7 +1028,7 @@ async fn a_position_before_the_window_is_refused() {
     let q = query(&db).await;
     let start = E0 / WEEK * WEEK;
     for number in [start - 5, start, start + WEEK] {
-        epoch_of(&db, "collect", number, 3).await;
+        epoch_of(&db, "live", number, 3).await;
     }
     let all = by_arrival("", 2);
     let (_, old) = page(&q, &all, None).await;
@@ -1063,29 +1064,29 @@ async fn a_position_before_the_window_is_refused() {
     }
 }
 
-// Property: the tail of the relay gives each event of the epochs of collect once and in their order, in pages of any size,
-// and none of an import; an epoch that an import holds open below them delays nothing, though the walk of `events` waits
-// for it; a tail whose position is older than the arrivals that are kept goes on at the first one. Source of truth:
-// docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
+// Property: the tail of the relay gives each event of the epochs of live once and in their order, in pages of any size,
+// and none of history or of an import; an epoch that one of these two holds open below them delays nothing, though the
+// walk of `events` waits for it; a tail whose position is older than the arrivals that are kept goes on at the first
+// one. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
 #[tokio::test]
-async fn the_tail_waits_for_no_import() {
+async fn the_tail_waits_for_no_other_writer() {
     const WEEK: u64 = 604_800_000;
     let db = database().await;
     let q = query(&db).await;
     let start = E0 / WEEK * WEEK;
     let empty = q.arrivals_end().await.unwrap();
-    epoch_of(&db, "collect", start - 5, 3).await;
+    epoch_of(&db, "live", start - 5, 3).await;
     let old = q.arrivals_end().await.unwrap();
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO open_epoch VALUES ({start}, 'import:7')"
+            "INSERT INTO open_epoch VALUES ({start}, 'import:7'), ({start} + 1, 'bulk')"
         ))
         .await
         .unwrap();
-    epoch_of(&db, "import:8", start + 1, 2).await;
-    for number in [start + 2, start + 3] {
-        epoch_of(&db, "collect", number, 3).await;
-    }
+    epoch_of(&db, "import:8", start + 2, 2).await;
+    epoch_of(&db, "live", start + 3, 3).await;
+    epoch_of(&db, "bulk", start + 4, 2).await;
+    epoch_of(&db, "live", start + 5, 3).await;
     let tail = async |mut at, bytes| {
         let mut ids = Vec::new();
         loop {
@@ -1101,7 +1102,7 @@ async fn the_tail_waits_for_no_import() {
         let rows = stored(&db, &of).await;
         rows.into_iter().map(|(_, id)| id).collect()
     };
-    let new = ids(format!("epoch >= {}", start + 2)).await;
+    let new = ids(format!("epoch IN ({}, {})", start + 3, start + 5)).await;
     assert_eq!(new.len(), 6);
     for bytes in [1, 1 << 20] {
         assert_eq!(tail(old, bytes).await, new);
@@ -1131,7 +1132,7 @@ async fn arrival_starts_now() {
     let (items, empty) = page(&q, &now, None).await;
     assert!(items.is_empty() && empty.is_some());
 
-    epoch_of(&db, "collect", E0, 3).await;
+    epoch_of(&db, "live", E0, 3).await;
     let (items, next) = page(&q, &now, None).await;
     assert!(items.is_empty());
     assert_eq!(page(&q, &now, next.as_ref()).await, (vec![], next.clone()));
@@ -1149,7 +1150,7 @@ async fn arrival_starts_now() {
         ))
         .await
         .unwrap();
-    epoch_of(&db, "collect", E0 + 6, 1).await;
+    epoch_of(&db, "live", E0 + 6, 1).await;
     let (_, next) = page(&q, &now, None).await;
     epoch_of(&db, "import:7", E0 + 5, 1).await;
     let (items, _) = page(&q, &now, next.as_ref()).await;

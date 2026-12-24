@@ -97,7 +97,10 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     };
     let stored = checkpoint(store).await?;
     let now_ms = unix_ms(now);
-    let marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
+    let mut marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
+    // The order of `Writer::mark_days`: an epoch of collect that marks the same days waits for this transaction, never
+    // in a cycle with it.
+    marks.sort_unstable_by_key(|&(tbl, ins)| (ins, tbl.as_str()));
     if marks.is_empty() {
         return Ok(Checked::default());
     }
@@ -128,7 +131,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         "broken": parts,
     });
     let at = "write the repair after a start";
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let tx = connection
         .client()
         .await?
@@ -196,7 +199,7 @@ pub async fn rebuild_marked_with(
     if marks.is_empty() {
         return Ok(Vec::new());
     }
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let ids = Ids::of(store.clickhouse()).await?;
     let (mut done, mut failed) = (Vec::new(), None);
     for mark in marks {

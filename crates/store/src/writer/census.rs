@@ -666,7 +666,13 @@ impl Writer {
             .filter(|h| !self.hosts.contains(&h.id))
             .cloned()
             .collect();
-        let new_hosts = timed(&m, "hosts", self.insert_census("hosts", hosts.iter())).await?;
+        let new_hosts = timed(
+            &m,
+            CENSUS,
+            "hosts",
+            self.insert_census("hosts", hosts.iter()),
+        )
+        .await?;
         self.hosts.extend(hosts.iter().map(|h| h.id));
         let relays: Vec<RelayRow> = epoch
             .relays
@@ -674,7 +680,13 @@ impl Writer {
             .filter(|r| !self.copied.contains(&r.id))
             .cloned()
             .collect();
-        let new_relays = timed(&m, "relays", self.insert_census("relays", relays.iter())).await?;
+        let new_relays = timed(
+            &m,
+            CENSUS,
+            "relays",
+            self.insert_census("relays", relays.iter()),
+        )
+        .await?;
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
@@ -818,8 +830,11 @@ async fn step<F: Future<Output = Result<u64, Error>>>(
     if done {
         return Ok(0);
     }
-    timed(m, table, insert).await
+    timed(m, CENSUS, table, insert).await
 }
+
+/// The lane of its steps in `bb_store_chain_seconds`.
+const CENSUS: &str = "census";
 
 /// The first `n` characters of `s`.
 fn cut(mut s: String, n: usize) -> String {

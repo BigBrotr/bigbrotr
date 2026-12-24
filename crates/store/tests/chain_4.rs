@@ -8,7 +8,7 @@ mod chain_common;
 mod rounds;
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Access, Event, RelayId};
+use bigbrotr_core::{Access, Event, Level, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -19,13 +19,15 @@ use chain_common::*;
 
 mod chain {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
+    use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
-    use bigbrotr_store::writer::{Cold, Hot, Writer};
+    use bigbrotr_store::writer::{Cold, Hot, Lane, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -33,8 +35,8 @@ mod chain {
     use super::*;
 
     /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-    /// relay, method, first_seen (ms).
-    type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);
+    /// relay, method, first_seen (ms), the level at which the body arrives (0: it does not).
+    type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64, i8);
 
     /// The rows of `epoch_journal`, read with SQL: epoch, ins, n, and the entries cut from the bytes here.
     async fn journal(db: &TempDb) -> Vec<(i64, i32, i32, Vec<Journaled>)> {
@@ -49,9 +51,9 @@ mod chain {
         rows.iter()
             .map(|r| {
                 let bytes: Vec<u8> = r.get(3);
-                assert_eq!(bytes.len() % 87, 0, "a row of {} bytes", bytes.len());
+                assert_eq!(bytes.len() % 88, 0, "a row of {} bytes", bytes.len());
                 let entries = bytes
-                    .chunks(87)
+                    .chunks(88)
                     .map(|b| {
                         (
                             u16::from_le_bytes(b[0..2].try_into().unwrap()),
@@ -61,6 +63,7 @@ mod chain {
                             u32::from_le_bytes(b[74..78].try_into().unwrap()),
                             i8::from_le_bytes(b[78..79].try_into().unwrap()),
                             i64::from_le_bytes(b[79..87].try_into().unwrap()),
+                            i8::from_le_bytes(b[87..88].try_into().unwrap()),
                         )
                     })
                     .collect();
@@ -72,7 +75,7 @@ mod chain {
     /// The bytes of `entries` in the layout of docs/spec/data.md#postgresql, written here.
     fn journal_bytes(entries: &[Journaled]) -> Vec<u8> {
         let mut out = Vec::new();
-        for (kind, pubkey, created_at, id, relay, method, first_seen) in entries {
+        for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(pubkey);
             out.extend_from_slice(&created_at.to_le_bytes());
@@ -80,6 +83,7 @@ mod chain {
             out.extend_from_slice(&relay.to_le_bytes());
             out.extend_from_slice(&method.to_le_bytes());
             out.extend_from_slice(&first_seen.to_le_bytes());
+            out.extend_from_slice(&level.to_le_bytes());
         }
         out
     }
@@ -96,13 +100,14 @@ mod chain {
             .unwrap();
     }
 
-    /// The sightings that `walk` gives `events` from `relays`: method `req` (2), received at its receive time.
+    /// The sightings that `walk` gives `events` from `relays`: method `req` (2), received at its receive time, of new
+    /// bodies at the level `full` (30).
     fn walked(events: &[Event], relays: &[RelayId]) -> BTreeSet<Journaled> {
         let mut out = BTreeSet::new();
         for (i, e) in events.iter().enumerate() {
             for (k, r) in relays.iter().enumerate() {
                 let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();
-                out.insert((e.kind.0, e.pubkey.0, e.created_at, e.id.0, r.0, 2, recv));
+                out.insert((e.kind.0, e.pubkey.0, e.created_at, e.id.0, r.0, 2, recv, 30));
             }
         }
         out
@@ -133,7 +138,7 @@ mod chain {
         }
         let mut out: Vec<_> = first
             .values()
-            .map(|(kind, _, created_at, id, relay, method, seen)| {
+            .map(|(kind, _, created_at, id, relay, method, seen, _)| {
                 (
                     *created_at,
                     hex::encode_upper(id),
@@ -152,11 +157,12 @@ mod chain {
 
     // Property: with the writer held after its `events` step (INSERT on `sightings` refused), `epoch_journal` holds one
     // row of the epoch with one entry per sighting whose id has a body row in the epoch: the `events` key of the body,
-    // relay, method, first_seen, and the epoch's `ins`; a sighting of an id stored by an earlier epoch is not in it. A
-    // second try of the same epoch leaves the same one row. After the transaction no row is left, and none after the
-    // epoch is sent again after its ack. An epoch with no body row, and an epoch with provenance `off` (bodies, no
-    // sighting), held after the same step, write none.
-    // Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the test made.
+    // relay, method, first_seen, the level of the body, and the epoch's `ins`; a sighting of an id stored by an earlier
+    // epoch is not in it. A second try of the same epoch leaves the same one row. After the transaction no row is left,
+    // and none after the epoch is sent again after its ack. An epoch with no body row, held after the same step, writes
+    // none; that of an epoch with provenance `off` (bodies, no sighting) names each body once with relay 0, for its
+    // `by_arrival` row. Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the
+    // test made.
     #[tokio::test]
     async fn journal_row_until_acknowledged() {
         let db = TempDb::without_fsync().await;
@@ -208,10 +214,17 @@ mod chain {
         }
         let off = walk_off(4, &more[60..], &relays, 4_000);
         refuse(&db, "sessions").await;
-        for epoch in [&known, &off] {
-            assert!(w.commit(epoch).await.is_err());
-            assert!(journal(&db).await.is_empty(), "epoch {}", epoch.number());
-        }
+        assert!(w.commit(&known).await.is_err());
+        assert!(journal(&db).await.is_empty());
+        assert!(w.commit(&off).await.is_err());
+        let rows = journal(&db).await;
+        let named: Vec<_> = rows.iter().map(|r| (r.0, r.3.len())).collect();
+        assert_eq!(named, [(4, 20)]);
+        let bodies: BTreeSet<Journaled> = more[60..]
+            .iter()
+            .map(|e| (e.kind.0, e.pubkey.0, e.created_at, e.id.0, 0, 0, 0, 30))
+            .collect();
+        assert_eq!(rows[0].3.iter().copied().collect::<BTreeSet<_>>(), bodies);
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 80);
         allow(&db, "sessions").await;
         w.commit(&known).await.unwrap();
@@ -291,6 +304,100 @@ mod chain {
         assert_eq!(sightings_final(&db).await, want);
     }
 
+    // Property: each body that an epoch stored before a kill (its `by_arrival` rows refused, then the writer dropped)
+    // arrives above every number that a walk by arrival has passed: under the number of the epoch while it is open, and
+    // under a new one once maintain released it and a later epoch was acknowledged. A completion that stops at
+    // `by_arrival` keeps the journal row under an open number, so the next one ends the work. The same with provenance
+    // `off`, where the bodies have no sighting. Source of truth: the ids of the epoch, `end_of_walk` read before the
+    // completion, and `by_arrival`, `events`, `sightings` and `open_epoch` read by SQL.
+    #[tokio::test]
+    async fn cut_epoch_arrives_on_the_walk() {
+        const BODIES: usize = 10;
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 1).await;
+        let live = BodyWriter::Collect(Lane::Live);
+        let start = async || {
+            db.writer().await.with_inputs(Inputs {
+                clock: Arc::new(Manual::new(SEAL_MS)),
+                ..Inputs::default()
+            })
+        };
+        let events = synthetic(4 * BODIES);
+        let cases = [(false, false), (true, false), (false, true), (true, true)];
+        for ((released, off), events) in cases.into_iter().zip(events.chunks(BODIES)) {
+            let case = format!("released {released}, provenance off {off}");
+            let number = open_epoch::take(db.postgres(), live, SEAL_MS, &[])
+                .await
+                .unwrap();
+            let mut epoch = testkit::epoch(number);
+            if off {
+                testkit::provenance_off(&mut epoch);
+            }
+            for e in events {
+                epoch.push(known_copy_at(e, relays[0], 1, Level::Full), Seen::New);
+            }
+            testkit::seal(&mut epoch, SEAL_MS, W_MS);
+            refuse(&db, "by_arrival").await;
+            assert!(db.writer().await.commit(&epoch).await.is_err());
+            if released {
+                open_epoch::release(db.postgres(), live).await.unwrap();
+                let mut later = testkit::epoch(number + 5);
+                testkit::seal(&mut later, SEAL_MS, W_MS);
+                db.writers().await.bulk.commit(&later).await.unwrap();
+            }
+            let passed = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+            assert_eq!(passed.unwrap_or(0) > number, released, "{case}");
+
+            let cut = "SELECT count(*) FROM epoch_journal JOIN open_epoch USING (epoch)";
+            assert!(start().await.complete_journal().await.is_err(), "{case}");
+            assert_eq!(
+                pg_count(&db, cut).await,
+                1,
+                "{case}: the row and its number"
+            );
+            allow(&db, "by_arrival").await;
+            let done = start().await.complete_journal().await.unwrap();
+            assert_eq!(done.len(), 1, "{case}");
+            let sightings = if off { 0 } else { BODIES };
+            assert_eq!(
+                done[0].sightings,
+                u64::try_from(sightings).unwrap(),
+                "{case}"
+            );
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+            let mut ids: Vec<String> = events
+                .iter()
+                .map(|e| hex::encode_upper(&e.id.0[..8]))
+                .collect();
+            ids.sort();
+            let arrived: Vec<String> = db
+                .clickhouse()
+                .query("SELECT hex(id8) FROM by_arrival FINAL WHERE epoch > ? ORDER BY id8")
+                .bind(passed.unwrap_or(0))
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(arrived, ids, "{case}");
+            assert_eq!(sightings_without_event(&db).await, 0, "{case}");
+            // The walk goes on to them with the next acknowledged epoch.
+            let next = open_epoch::take(db.postgres(), live, SEAL_MS, &[])
+                .await
+                .unwrap();
+            let mut after = testkit::epoch(next);
+            testkit::seal(&mut after, SEAL_MS, W_MS);
+            db.writer().await.commit(&after).await.unwrap();
+            let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+            assert_eq!(end, Some(next), "{case}");
+        }
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4 * 10);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM by_arrival").await,
+            4 * 10
+        );
+    }
+
     // Property: a kill between the journal and the acknowledgement (the `batch` INSERT refused, then the writer
     // dropped) leaves the row with the sightings already written; the next writer's completion writes the same keys
     // again and deletes the row. Source of truth: `sightings FINAL` before and after, and the `batch` rows read by SQL.
@@ -356,7 +463,7 @@ mod chain {
                 12,
                 i32::from(SEAL_DAY),
                 2,
-                bytes[..170].to_vec(),
+                bytes[..171].to_vec(),
                 "epoch 12",
             ),
             (-5, i32::from(SEAL_DAY), 2, bytes.clone(), "epoch -5"),
@@ -381,17 +488,17 @@ mod chain {
                 .await
                 .unwrap();
         }
-        // A relay that the registry does not hold: the rows before it complete, its row stays.
+        // A relay that the registry does not hold: the rows before it complete, its row stays, under an open number.
         put_journal(&db, 14, i32::from(SEAL_DAY), &[stray]).await;
         let e = db.writer().await.complete_journal().await.unwrap_err();
         assert!(
             matches!(e, bigbrotr_store::Error::NoRelay { relay: 999 }),
             "{e}"
         );
-        assert_eq!(
-            journal(&db).await.iter().map(|r| r.0).collect::<Vec<_>>(),
-            [14]
-        );
+        let left: Vec<_> = journal(&db).await.into_iter().map(|r| r.3).collect();
+        assert_eq!(left, [vec![stray]]);
+        let open = "SELECT count(*) FROM epoch_journal JOIN open_epoch USING (epoch)";
+        assert_eq!(pg_count(&db, open).await, 1);
         assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 2);
         assert_eq!(sightings_without_event(&db).await, 0);
     }
@@ -403,17 +510,12 @@ mod chain {
     /// The number of the one epoch that `chain::run` of `w` seals at `at`, with a copy of `e` in it.
     async fn one_epoch(w: Writer, e: &Event, relay: RelayId, at: i64) -> u64 {
         let w = w.with_inputs(Inputs {
-            clock: std::sync::Arc::new(Manual::new(at)),
+            clock: Arc::new(Manual::new(at)),
             ..Inputs::default()
         });
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(
-            rx,
-            w,
-            acks,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks));
         tx.send(Item::Copy(
             copy(e, relay, 1_796_860_000_000),
             Seen::New,
@@ -454,7 +556,7 @@ mod chain {
         let relays = self::relays(&db, 1).await;
         put_journal(&db, cut, i32::from(SEAL_DAY), &entries).await;
         db.postgres()
-            .execute("INSERT INTO open_epoch VALUES ($1, 'collect')", &[&cut])
+            .execute("INSERT INTO open_epoch VALUES ($1, 'live')", &[&cut])
             .await
             .unwrap();
         for (want, copy_of) in [(cut, &events[4]), (cut + 1, &events[5])] {
@@ -485,7 +587,7 @@ mod chain {
             .map(|i| {
                 let id: [u8; 32] = Sha256::digest(i.to_string()).into();
                 let seen = 1_796_860_000_000 + i64::try_from(i).unwrap();
-                (1, pubkey, 1_700_000_000 + i, id, relays[0].0, 1, seen)
+                (1, pubkey, 1_700_000_000 + i, id, relays[0].0, 1, seen, 10)
             })
             .collect();
         put_journal(&db, 4, i32::from(SEAL_DAY), &entries).await;
@@ -547,7 +649,7 @@ mod chain {
     }
 
     // Property: a writer of collect whose lock session ended while another process took the lock writes nothing more:
-    // its commit of an epoch with bodies and its completion both end with `CollectLocked`, no body of that epoch is in
+    // its commit of an epoch with bodies and its completion both end with `CollectFenced`, no body of that epoch is in
     // `events`, it writes no journal row, and its earlier cut epoch keeps its row and gets no sighting. Source of
     // truth: `pg_terminate_backend`, the lock taken here by a second store, and `events`, `sightings` and
     // `epoch_journal` read with SQL.
@@ -558,9 +660,10 @@ mod chain {
         let events = synthetic(10);
         let collect = db.store_as("collect").await;
         let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+            .collect_writers(collect.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         refuse(&db, "sightings").await;
         assert!(
             a.commit(&walk(1, &events[..5], &relays, 1_000))
@@ -583,9 +686,9 @@ mod chain {
             .commit(&walk(2, &events[5..], &relays, 2_000))
             .await
             .unwrap_err();
-        assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
+        assert!(matches!(e, bigbrotr_store::Error::CollectFenced), "{e}");
         let e = a.complete_journal().await.unwrap_err();
-        assert!(matches!(e, bigbrotr_store::Error::CollectLocked), "{e}");
+        assert!(matches!(e, bigbrotr_store::Error::CollectFenced), "{e}");
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 5);
         assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
         assert_eq!(
@@ -600,7 +703,8 @@ mod chain {
         pg_count(
             db,
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND (classid::bigint << 32) | objid::bigint = x'6262636f6c6c6563'::bigint",
         )
         .await
     }
@@ -609,9 +713,10 @@ mod chain {
     async fn collect_process(db: &TempDb) -> (bigbrotr_store::Store, Writer) {
         let store = db.store_as("collect").await;
         let writer = store
-            .collect_writer(store.collect_lock().await.unwrap())
+            .collect_writers(store.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         (store, writer)
     }
 
@@ -658,9 +763,9 @@ mod chain {
         }
     }
 
-    /// The epoch 2 of the stale writer A in the foreign-row tests: with a journal row of its own (`Bodies`), with none
-    /// because it has no row at all (`Idle`, the epoch of an idle writer), or with none because its bodies have no
-    /// sighting (`ProvenanceOff`).
+    /// The epoch 2 of the stale writer A in the foreign-row tests: with bodies and their sightings, with no row at all
+    /// and so no journal row (`Idle`, the epoch of an idle writer), or with bodies that have no sighting
+    /// (`ProvenanceOff`).
     #[derive(Clone, Copy, Debug)]
     enum Stale {
         Bodies,
@@ -788,7 +893,7 @@ mod chain {
     // journal row of that epoch number that another writer wrote between its two tries, and does not acknowledge the
     // epoch: its retry is refused (`stale_refused`), there is no `batch` row of the epoch, the foreign row stays whole,
     // and the completion writes the sightings of its bodies. A's epoch has a journal row of its own, which the completion of
-    // B took before C wrote a row of that number, or has none (the idle epoch, and bodies with no sighting). Source of
+    // B took before C wrote a row of that number, or has none (the idle epoch). Source of
     // truth: the `batch` INSERT refused here, the processes B and C that take the lock after A's connection closed,
     // and `events`, `sightings`, `batch` and `epoch_journal` read with SQL.
     #[tokio::test]
@@ -808,7 +913,7 @@ mod chain {
             // Every ClickHouse step of A's epoch 2 is done, so its next try is the transaction alone. The failed
             // transaction closes A's connection, and with it the lock.
             let second = stale.epoch(&events[7..], &relays);
-            let own = usize::from(matches!(stale, Stale::Bodies));
+            let own = usize::from(!matches!(stale, Stale::Idle));
             refuse(&db, "batch").await;
             assert!(a.1.commit(&second).await.is_err());
             allow(&db, "batch").await;
@@ -943,9 +1048,10 @@ mod chain {
             }
             let collect = db.store_as("collect").await;
             let mut w = collect
-                .collect_writer(collect.collect_lock().await.unwrap())
+                .collect_writers(collect.collect_lock().await.unwrap())
                 .await
-                .unwrap();
+                .unwrap()
+                .live;
             let done = if between {
                 let done = w.complete_journal().await.unwrap();
                 let token = fence_token(&db).await;

@@ -104,7 +104,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
-            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
+            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
@@ -125,7 +125,6 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
         at: at(row_ms),
         credit: 640_000_000,
         cap: 640_000_000,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -396,7 +395,7 @@ fn wanted_against_the_bound_of_the_row() {
 }
 
 // Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
-// command; with the cold total at its quota it names the old months. Source of truth: the thresholds of
+// command; with the cold total of history at its quota it names the old months. Source of truth: the thresholds of
 // docs/spec/flow.md#governor (parts 412 and merges 0.94 are past them, the writes, the ids and the disk not) and docs/spec/flow.md#cold-quota.
 #[test]
 fn history_part_names_what_holds() {
@@ -423,7 +422,7 @@ fn history_part_names_what_holds() {
     );
 
     let mut cold = part(NOW);
-    cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
+    cold["stages"]["writer"]["cold_holds"] = json!(true);
     let v = build(&rows(governor(NOW, Some(cold))), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
@@ -1055,7 +1054,7 @@ async fn one_tick_per_read() {
             row::upsert(pg, &write(v)).await.unwrap();
             let chain = i32::try_from(v).unwrap();
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), 0, 1, $2)",
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), 0, 1, $2)",
                 &[&v, &chain],
             )
             .await
@@ -1183,10 +1182,10 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
-// Property: the chain row names the last acknowledged epoch of collect by the time of its seal, as a time of day in
-// UTC, also while an import wrote a later epoch; with no `batch` row of collect it says "no epoch". Source of truth:
-// the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09 10:42:08.212 UTC is
-// 1,796,812,928,212 ms.
+// Property: the chain row names the last acknowledged epoch of the live lane by the time of its seal, as a time of day
+// in UTC, also while history or an import wrote a later epoch; with no `batch` row of that lane it says "no epoch".
+// Source of truth: the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09
+// 10:42:08.212 UTC is 1,796,812,928,212 ms.
 #[tokio::test]
 async fn chain_row_shows_the_seal_time() {
     let db = TempDb::new().await;
@@ -1218,8 +1217,10 @@ async fn chain_row_shows_the_seal_time() {
     };
     insert("2026-12-09 10:43:00+00", "import:1").await;
     assert!(chain().await.contains("no epoch"));
-    insert("2026-12-09 10:42:06.199+00", "collect").await;
-    insert("2026-12-09 10:42:08.212+00", "collect").await;
+    insert("2026-12-09 10:42:20+00", "bulk").await;
+    assert!(chain().await.contains("no epoch"));
+    insert("2026-12-09 10:42:06.199+00", "live").await;
+    insert("2026-12-09 10:42:08.212+00", "live").await;
     let row = chain().await;
     assert!(row.contains("epoch 10:42:08Z"), "{row}");
 }

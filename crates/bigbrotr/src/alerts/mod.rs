@@ -286,7 +286,7 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         read: |i, _| i.live_lag_p95_s.is_some(),
-        says: "the chain or the engine cannot keep up, or the epoch has grown",
+        says: "the chain of live or the engine cannot keep up",
         fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
     },
     Rule {
@@ -625,17 +625,17 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ChainSlow",
         severity: Severity::Warning,
-        when: "the chain above 50% of the epoch for 10 min",
+        when: "the chain of history above 50% of its epoch for 10 min",
         condition: |i| {
             let l = i.chain.filter(|l| *l > CHAIN_HOT)?;
-            Some(format!("chain {:.0}% of the epoch", l * 100.0))
+            Some(format!("chain of history {:.0}% of its epoch", l * 100.0))
         },
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
         read: |i, _| i.chain.is_some(),
-        says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
-        fix: "`bigbrotr status collect -v` (chain line); with parts high, `bigbrotr status history`",
+        says: "the chain of history uses more than half of each epoch: the engine or the disk slows the writer",
+        fix: "`bigbrotr status history` (writes and parts lines)",
     },
 ];
 
