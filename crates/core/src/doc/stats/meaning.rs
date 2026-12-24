@@ -1,10 +1,138 @@
-//! The sentence of each statistics question, the value of `meaning` of its document: what is counted, on which axis and
-//! among what (docs/spec/api.md#res-stats). One list, so a question has one sentence on every surface.
+//! The statistics questions, each declared once (docs/spec/api.md#res-stats-index): the theme that groups it, what its
+//! numbers count, its sentence, the value of `meaning` of its document (what is counted, on which axis and among what),
+//! and, for a question of this build, what a reader can ask of it and which number stands for it.
+
+use super::headline::Headline;
+use super::{Axis, Period};
+use crate::doc::{CountBy, Question};
+
+// The tokens of docs/spec/web.md#stats-index.
+/// The group of a question on a page. An open list.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Size,
+    Keys,
+    Relays,
+    Spread,
+    Speed,
+    Removal,
+    Outbox,
+    Protocol,
+    Money,
+}
+
+// docs/spec/api.md#denominators.
+/// Which events a count takes. The sentence of the question says the same word. A closed list.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Counted {
+    /// Every event that was observed, also when it was later replaced, deleted, vanished or expired.
+    Published,
+    /// The current versions with no deletion, vanish or expiration mark at the time of the read.
+    Standing,
+    /// The question counts no events.
+    NoEvents,
+}
+
+/// One statistics question.
+#[derive(Clone, Copy, Debug)]
+pub struct StatsQuestion {
+    /// The name of its document after `stats.`.
+    pub name: &'static str,
+    pub theme: Theme,
+    pub counted: Counted,
+    pub meaning: &'static str,
+    /// `None` for a question of a later release.
+    pub built: Option<Built>,
+}
+
+/// What a reader can ask of a question of this build.
+#[derive(Clone, Copy, Debug)]
+pub struct Built {
+    pub question: Question,
+    /// Whose day an item is about.
+    pub axis: Axis,
+    /// The periods of an item; none for the answer of one insert day.
+    pub periods: &'static [Period],
+    /// The parameters of this question. `as_of`, `limit` and `cursor` go with every one,
+    /// and `since`, `until` and `month` with every one that has periods.
+    pub params: &'static [Param],
+    /// What its counts are read against; `None` for a question that counts what was seen.
+    pub denominator: Option<&'static str>,
+    /// The views of the same numbers.
+    pub views: &'static [&'static str],
+    /// The field of an item that stands for the question: `compare` gives its change.
+    pub field: Option<&'static str>,
+    /// The number of the last ended period that stands for the question, with the arguments of the request whose one item
+    /// holds it in `field`.
+    pub headline: Option<(Headline, &'static [(&'static str, &'static str)])>,
+}
+
+/// A parameter of a question.
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    pub name: &'static str,
+    /// `None`: with none given the answer is of everything.
+    pub default: Option<Value>,
+    /// The words that it takes; `None` for a parameter with other values.
+    pub values: Option<&'static [&'static str]>,
+}
+
+/// The value of a parameter that a request does not give.
+#[derive(Clone, Copy, Debug)]
+pub enum Value {
+    Word(&'static str),
+    Count(u64),
+    Share(f64),
+}
+
+const fn words(
+    name: &'static str,
+    default: &'static str,
+    values: &'static [&'static str],
+) -> Param {
+    Param {
+        name,
+        default: Some(Value::Word(default)),
+        values: Some(values),
+    }
+}
+
+/// A filter: with none given the answer is of everything.
+const fn any(name: &'static str) -> Param {
+    Param {
+        name,
+        default: None,
+        values: None,
+    }
+}
+
+const BY: Param = words("by", "kind", &["kind", "nip", "family", "all"]);
+const SORT: Param = words("sort", "start", &["start", "events"]);
+
+/// The covered relays of the month of an item among those that collect read.
+const PER_MONTH: Option<&str> = Some("relays_covered of relays_collected, per month");
+
+/// The start values of the content groups (docs/spec/statistics.md#overlap).
+pub const GROUP_CONTAINMENT: f64 = 0.99;
+pub const GROUP_MIN_SHARED: u64 = 10_000;
+
+/// The questions of this build, in the order of the list.
+pub fn built() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
+    QUESTIONS
+        .iter()
+        .filter_map(|q| Some((q, q.built.as_ref()?)))
+}
 
 /// One type for each sentence, with one variant: the sentence is the same in every answer of a release and no other
 /// string reads as it.
 macro_rules! meanings {
-    ($($name:ident = $question:literal, $text:literal;)*) => {
+    ($($name:ident = $question:literal, $theme:ident, $counted:ident, $text:literal, $built:expr;)*) => {
         $(
             /// The value of `meaning`: the sentence that says what the numbers count, on which axis and among what.
             #[derive(
@@ -23,40 +151,145 @@ macro_rules! meanings {
             }
         )*
 
-        /// Each question, by the name of its document after `stats.`, with its sentence.
-        pub const MEANINGS: &[(&str, &str)] = &[$(($question, $text),)*];
+        /// Every statistics question that has a document.
+        pub const QUESTIONS: &[StatsQuestion] = &[$(StatsQuestion {
+            name: $question,
+            theme: Theme::$theme,
+            counted: Counted::$counted,
+            meaning: $text,
+            built: $built,
+        },)*];
     };
 }
 
 meanings! {
-    EventsMeaning = "events",
-        "Events by kind and by the day or month of their created_at, among the events that this installation stored.";
-    ReplicationMeaning = "replication",
-        "Events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.";
-    AuthorsMeaning = "authors",
-        "Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.";
-    CitedMeaning = "cited",
-        "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the events that reached this installation on that day. An author is a key, and one person can hold many.";
-    DelayMeaning = "delay",
-        "Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.";
-    DeletionsMeaning = "deletions",
-        "Deletion and vanish requests by month of created_at, among the events that this installation stored.";
-    OverlapMeaning = "overlap",
-        "Pairs of relays by month of created_at, by the events that this installation saw on both.";
-    RelayMeaning = "relay",
-        "One relay, by the events that this installation saw on it.";
-    ArrivalSpreadMeaning = "arrival_spread",
-        "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.";
-    SpotChecksMeaning = "spot_checks",
-        "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.";
-    DeletionComplianceMeaning = "deletion_compliance",
-        "For each valid deletion request and each relay R that held a target when the request reached R: what R did after it.";
-    NoHolderLeftMeaning = "no_holder_left",
-        "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.";
-    SelectiveAbsenceMeaning = "selective_absence",
-        "\"Author-selective absence\": events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.";
-    RelayReachMeaning = "relay_reach",
-        "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.";
-    ZapsMeaning = "zaps",
-        "\"Receipt amounts (unverified)\": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.";
+    EventsMeaning = "events", Size, Published,
+        "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.",
+        Some(Built {
+            question: Question::Events,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Day, Period::Month],
+            params: &[BY, any("family"), any("kinds"), words("period", "day", &["day", "month"]), SORT],
+            denominator: PER_MONTH,
+            views: &["bb.kind_day", "bb.coverage_month"],
+            field: Some("events"),
+            headline: Some((Headline::EventsMonth, &[("by", "all"), ("period", "month")])),
+        });
+    ReplicationMeaning = "replication", Spread, Published,
+        "Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.",
+        Some(Built {
+            question: Question::Replication(CountBy::SeenAtAnyTime),
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[words("count_by", "seen_at_any_time", &["seen_at_any_time", "content_groups"]), any("kinds")],
+            denominator: Some("relays_covered of relays_collected, per month and kind"),
+            views: &["bb.replication", "bb.replication_month", "bb.replication_summary", "bb.coverage_month"],
+            field: Some("one_relay_share"),
+            headline: Some((Headline::OneRelayShare, &[("kinds", "1")])),
+        });
+    AuthorsMeaning = "authors", Keys, Published,
+        "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
+        Some(Built {
+            question: Question::Authors,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Day, Period::Week, Period::Month],
+            params: &[words("period", "day", &["day", "week", "month"])],
+            denominator: PER_MONTH,
+            views: &["bb.active_authors", "bb.author_dist", "bb.coverage_month"],
+            field: Some("authors"),
+            headline: Some((Headline::AuthorsMonth, &[("period", "month")])),
+        });
+    AuthorVolumeMeaning = "author_volume", Keys, Published,
+        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out.",
+        Some(Built {
+            question: Question::AuthorVolume,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[BY, any("family"), any("kinds"), SORT],
+            denominator: PER_MONTH,
+            views: &["bb.author_volume_month", "bb.coverage_month"],
+            field: Some("authors"),
+            headline: Some((Headline::AuthorsNoteMonth, &[("kinds", "1")])),
+        });
+    CitedMeaning = "cited", Protocol, Published,
+        "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+        Some(Built {
+            question: Question::Cited,
+            axis: Axis::InsertDay,
+            periods: &[],
+            params: &[words("reference", "any", &["any", "reply", "quote", "reaction", "repost", "zap"])],
+            denominator: None,
+            views: &["bb.cited_day"],
+            field: None,
+            headline: None,
+        });
+    DelayMeaning = "delay", Speed, Published,
+        "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
+        Some(Built {
+            question: Question::Delay,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("kinds")],
+            denominator: Some("events_live of events, per month and kind"),
+            views: &["bb.delay_first", "bb.delay_summary", "bb.kind_day"],
+            field: None,
+            headline: None,
+        });
+    DeletionsMeaning = "deletions", Removal, Published,
+        "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
+        Some(Built {
+            question: Question::Deletions,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[],
+            denominator: None,
+            views: &["bb.kind_day", "bb.deletion", "bb.current"],
+            field: Some("requests"),
+            headline: None,
+        });
+    OverlapMeaning = "overlap", Spread, Published,
+        "Pairs of relays by month of created_at, by the published events that this installation saw on both.",
+        Some(Built {
+            question: Question::Overlap,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("relay"), any("relay_a"), any("relay_b"), Param { name: "group_containment", default: Some(Value::Share(GROUP_CONTAINMENT)), values: None }, Param { name: "group_min_shared", default: Some(Value::Count(GROUP_MIN_SHARED)), values: None }],
+            denominator: None,
+            views: &["bb.overlap"],
+            field: None,
+            headline: None,
+        });
+    RelayMeaning = "relay", Relays, Published,
+        "One relay, by the published events that this installation saw on it.",
+        Some(Built {
+            question: Question::Relay,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Day, Period::Month],
+            params: &[any("relay")],
+            denominator: None,
+            views: &["bb.relay_day(relay)", "bb.relay_kind_month(relay)", "bb.seen_on_no_other", "bb.overlap", "bb.coverage_month"],
+            field: None,
+            headline: None,
+        });
+    ArrivalSpreadMeaning = "arrival_spread", Speed, Published,
+        "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
+        None;
+    SpotChecksMeaning = "spot_checks", Removal, NoEvents,
+        "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
+        None;
+    DeletionComplianceMeaning = "deletion_compliance", Removal, Published,
+        "For each valid deletion request and each relay R that held a target, a published event, when the request reached R: what R did after it.",
+        None;
+    NoHolderLeftMeaning = "no_holder_left", Removal, Published,
+        "\"No audited holder still has it\": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
+        None;
+    SelectiveAbsenceMeaning = "selective_absence", Removal, Standing,
+        "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+        None;
+    RelayReachMeaning = "relay_reach", Relays, NoEvents,
+        "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.",
+        None;
+    ZapsMeaning = "zaps", Money, Published,
+        "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
+        None;
 }

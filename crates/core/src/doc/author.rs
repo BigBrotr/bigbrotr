@@ -22,8 +22,12 @@ pub struct AuthorDoc {
     pub pubkey: String,
     /// The current kind 0 (the winner of `current`); null when no kind 0 is stored.
     pub profile: Option<Profile>,
-    /// The events up to `complete_to` (`author_kind`); null when each stored event of the key came after it.
+    /// The published events up to `complete_to` (`author_kind`), also those that were replaced, deleted or expired
+    /// since; null when each stored event of the key came after it.
     pub events: Option<AuthorEvents>,
+    /// How many of the same events carry each mark now. An event can carry several, and none is taken off `events`. Null
+    /// with `events`, and alone when the events do not fit the budget of the request (`over_budget`).
+    pub marked: Option<AuthorMarked>,
     /// The same events per kind, the most first; null with `events`.
     pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
@@ -96,6 +100,19 @@ pub struct AuthorEvents {
     pub first_created_at: u64,
     /// The newest `created_at` of the events of the key, in Unix seconds.
     pub last_created_at: u64,
+}
+
+/// The events of an author with each mark; an event with two marks counts in both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorMarked {
+    /// The author asked to delete it, by its id or its coordinate; null when a kind 5 was stored without its tags.
+    pub deletion_requested: Option<u64>,
+    /// The author asked every relay to vanish at or after it; null when a kind 62 was stored without its tags.
+    pub vanish_requested: Option<u64>,
+    /// Its NIP-40 `expiration` is in the past.
+    pub expired: u64,
+    /// The author published a newer version of it.
+    pub replaced: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

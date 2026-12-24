@@ -1,0 +1,2 @@
+$ bigbrotr query --kinds 1059,1060
+—  no kind of this filter is stored (kind 1059, 1060)

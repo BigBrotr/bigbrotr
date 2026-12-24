@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.cited/1",
-  "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the events that reached this installation on that day. An author is a key, and one person can hold many.",
+  "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
   "params": {
     "reference": "any"
   },

@@ -595,6 +595,7 @@ async fn counts_do_not_tell() {
         format!("/v1/authors/{WRITER}"),
         format!("/v1/events?{p}={RECEIVER}"),
         format!("/v1/events?authors={WRITER}&limit=1"),
+        format!("/v1/events?authors={WRITER}&with=relays"),
         format!("/v1/events/{}", id(1)),
         format!("{count}?coordinates=30078:{WRITER}:{MARK}"),
         format!("{count}?since=2020-01-01&by=kind"),

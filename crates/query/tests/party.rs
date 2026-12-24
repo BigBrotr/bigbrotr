@@ -246,7 +246,9 @@ async fn a_visitor_pays_the_same_for_everybody() {
             said.push((format!("refused list {json}"), 0, refused));
         }
         let rows = RowCount::new(u64::MAX);
-        let doc = rows.over(q.author(&key(A1), ANSWER)).await.unwrap();
+        let doc = Box::pin(rows.over(q.author(&key(A1), ANSWER)))
+            .await
+            .unwrap();
         said.push((
             "author".to_owned(),
             rows.rows(),

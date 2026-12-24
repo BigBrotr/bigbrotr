@@ -4,7 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EventBody, Marks, Missing, Page, Stored};
+use super::{EventBody, Marks, Missing, Page, Stored, present};
+use crate::Method;
 
 format_word!(EventsFormat, "bigbrotr.events/1");
 
@@ -60,4 +61,23 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "i64")]
     pub arrived_ms: Option<i64>,
+    /// With `with=relays` alone: the sightings of the event, one per relay and method, by `first_seen_ms`. Null where
+    /// provenance was off when the event arrived (`not_recorded`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<Vec<SeenOn>>")]
+    pub relays: Option<Option<Vec<SeenOn>>>,
+}
+
+/// The first sighting of an event by one relay and method, of any access and import run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SeenOn {
+    /// The canonical URL.
+    pub relay: String,
+    pub method: Method,
+    /// The time of the first sighting of the event there by this method, in Unix milliseconds.
+    pub first_seen_ms: i64,
 }

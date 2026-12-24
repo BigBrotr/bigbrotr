@@ -385,7 +385,7 @@ async fn paid_relays() -> TempDb {
         format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
              SELECT {AT}, unhex('{note}'), arrayJoin([4, 2, 3, 5]) AS r, 'req', 0, \
-                    fromUnixTimestamp64Milli(toInt64({AT} * 1000 + r)), {INS}, 1"
+                    fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), {INS}, 1"
         ),
         format!(
             "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) \
@@ -480,13 +480,14 @@ const OF_RELAY: [&str; 7] = [
     "coverage-relay",
     "overlap-relay",
 ];
-const LISTS: [&str; 7] = [
+const LISTS: [&str; 8] = [
     "relays",
     "relays-by-events",
     "relays-by-check",
     "event-relays",
     "coverage",
     "overlap",
+    "events-with-relays",
     "events",
 ];
 const RECORDS: [&str; 3] = ["note", "list", "author"];
@@ -591,6 +592,10 @@ async fn document(
         }
         "overlap" => {
             serde_json::to_value(stats::overlap(q, &OverlapAsk::default(), page, b).await?)
+        }
+        "events-with-relays" => {
+            let filter = Filter::parse(br#"{"kinds": [1], "limit": 2, "with": ["relays"]}"#, 0)?;
+            serde_json::to_value(q.events(&filter, None, b).await?)
         }
         "events" => {
             let filter = Filter::parse(br#"{"limit": 1}"#, 0)?;
@@ -777,6 +782,7 @@ async fn public_hides_secret_paths() {
             "event-relays",
             "coverage",
             "overlap",
+            "events-with-relays",
             "events",
             "list",
             "author"

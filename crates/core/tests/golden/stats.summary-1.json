@@ -1,0 +1,178 @@
+{
+  "format": "bigbrotr.stats.summary/1",
+  "meaning": "The headline numbers as this installation showed them: for each period the first and the last value that its log holds, each with the insert day of its cut.",
+  "params": {
+    "name": [
+      "events_total",
+      "events_month",
+      "one_relay_share"
+    ],
+    "since": null,
+    "until": null,
+    "revised_share": 0.01,
+    "coverage_fell_share": 0.05
+  },
+  "changes": [
+    {
+      "what": "revised",
+      "name": "events_month",
+      "start": "2026-10-01",
+      "before": {
+        "value": 51640022,
+        "as_of": "2026-12-02"
+      },
+      "last": {
+        "value": 52187430,
+        "as_of": "2026-12-09"
+      }
+    }
+  ],
+  "unknown_names": [
+    "relays_gone"
+  ],
+  "items": [
+    {
+      "name": "events_total",
+      "start": null,
+      "unit": "events",
+      "first": {
+        "value": 598204311,
+        "as_of": "2026-10-31"
+      },
+      "last": {
+        "value": 684120977,
+        "as_of": "2026-12-09"
+      },
+      "compared": null,
+      "change": null,
+      "coverage_changed": null,
+      "coverage": null,
+      "links": {
+        "now": null
+      }
+    },
+    {
+      "name": "events_month",
+      "start": "2026-10-01",
+      "unit": "events",
+      "first": {
+        "value": 51004118,
+        "as_of": "2026-11-01"
+      },
+      "last": {
+        "value": 52187430,
+        "as_of": "2026-12-09"
+      },
+      "compared": null,
+      "change": null,
+      "coverage_changed": null,
+      "coverage": {
+        "relays_covered": 1316,
+        "relays_collected": 1508,
+        "low_coverage": false
+      },
+      "links": {
+        "now": "/v1/stats/events?by=all&period=month&month=2026-10"
+      }
+    },
+    {
+      "name": "events_month",
+      "start": "2026-11-01",
+      "unit": "events",
+      "first": {
+        "value": 55870402,
+        "as_of": "2026-12-01"
+      },
+      "last": {
+        "value": 56204118,
+        "as_of": "2026-12-09"
+      },
+      "compared": {
+        "start": "2026-10-01",
+        "value": 52187430
+      },
+      "change": 0.07696657988331673,
+      "coverage_changed": false,
+      "coverage": {
+        "relays_covered": 1294,
+        "relays_collected": 1482,
+        "low_coverage": false
+      },
+      "links": {
+        "now": "/v1/stats/events?by=all&period=month&month=2026-11"
+      }
+    },
+    {
+      "name": "one_relay_share",
+      "start": "2026-10-01",
+      "unit": "share",
+      "first": {
+        "value": 0.51,
+        "as_of": "2026-11-01"
+      },
+      "last": {
+        "value": 0.48,
+        "as_of": "2026-12-09"
+      },
+      "compared": null,
+      "change": null,
+      "coverage_changed": null,
+      "coverage": {
+        "relays_covered": 1316,
+        "relays_collected": 1508,
+        "low_coverage": false
+      },
+      "links": {
+        "now": "/v1/stats/replication?kinds=1&month=2026-10"
+      }
+    },
+    {
+      "name": "one_relay_share",
+      "start": "2026-11-01",
+      "unit": "share",
+      "first": {
+        "value": 0.47,
+        "as_of": "2026-12-01"
+      },
+      "last": {
+        "value": 0.46578774811643026,
+        "as_of": "2026-12-09"
+      },
+      "compared": {
+        "start": "2026-10-01",
+        "value": 0.48
+      },
+      "change": -0.029608858090770265,
+      "coverage_changed": false,
+      "coverage": {
+        "relays_covered": 1294,
+        "relays_collected": 1482,
+        "low_coverage": false
+      },
+      "links": {
+        "now": "/v1/stats/replication?kinds=1&month=2026-11"
+      }
+    }
+  ],
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.4.0"
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · summary events_total, events_month, one_relay_share · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats summary --name events_total,events_month,one_relay_share --as-of 2026-12-09",
+  "next": null,
+  "plan": "stats.summary"
+}

@@ -549,3 +549,52 @@ fn nostr_filters() {
         assert!(limit(json).is_err(), "{json}");
     }
 }
+
+// Property: `with` takes the one expansion `relays`, in the JSON, as a parameter and as the flag; any other name, an
+// empty list and a text that is no list are refused with the field `with`. With it a page has at most 100 events. It
+// selects no event: the canonical JSON, and so the cursor, is that of the filter without it. Source of truth:
+// docs/spec/api.md#res-events (`with=relays`), written by hand.
+#[test]
+fn with_relays() {
+    let pairs =
+        |with: &str| [("kinds", "1"), ("with", with)].map(|(n, v)| (n.to_owned(), v.to_owned()));
+    let plain = Filter::parse(br#"{"kinds":[1]}"#, 0).unwrap();
+    let asked = Filter {
+        with_relays: true,
+        ..plain.clone()
+    };
+    let json = Filter::parse(br#"{"kinds":[1],"with":["relays"]}"#, 0).unwrap();
+    assert_eq!(json, asked);
+    assert_eq!(Filter::of_parameters(&pairs("relays"), 0).unwrap(), asked);
+    assert_eq!(plain.clone().with("relays").unwrap(), asked);
+    assert_eq!(asked.canonical(), plain.canonical());
+
+    let field = |refused: Result<Filter, ReadError>| match refused {
+        Err(ReadError::InvalidFilter { errors }) => errors[0].field.clone(),
+        other => panic!("{other:?}"),
+    };
+    for refused in [
+        &br#"{"with":["fields"]}"#[..],
+        br#"{"with":[]}"#,
+        br#"{"with":"relays"}"#,
+        br#"{"with":[["relays"]]}"#,
+    ] {
+        assert_eq!(field(Filter::parse(refused, 0)), "with");
+    }
+    assert_eq!(field(plain.clone().with("fields")), "with");
+    assert_eq!(field(plain.clone().with("relays,fields")), "with");
+    assert_eq!(field(Filter::of_parameters(&pairs("fields"), 0)), "with");
+
+    let limit = |limit: u16, with_relays: bool| {
+        Filter {
+            limit,
+            with_relays,
+            ..plain.clone()
+        }
+        .check()
+    };
+    assert!(limit(100, true).is_ok() && limit(500, false).is_ok());
+    assert!(
+        matches!(limit(101, true), Err(ReadError::InvalidFilter { errors }) if errors[0].field == "limit")
+    );
+}

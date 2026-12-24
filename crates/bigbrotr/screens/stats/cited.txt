@@ -1,0 +1,17 @@
+$ bigbrotr stats cited
+The most cited events of one insert day: how many different authors, the author
+of the event left out, referred to each one in the published events that reached
+this installation on that day. An author is a key, and one person can hold many.
+
+AUTHORS  REPLIES  QUOTES  REACTIONS  REPOSTS  ZAPS  KIND  EVENT
+    412       96      14        301       58     3     1  c25bcd77…ea93
+  npub1wj6…emf6: gm. backfill of 2023 done on my box
+    288        0       2        284        9     1     —  5c83da77…6f36
+  not in this record
+
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · cited reference any · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · denominator none ·
+bigbrotr stats cited --reference any --as-of 2026-12-09
