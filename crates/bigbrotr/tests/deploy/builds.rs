@@ -212,9 +212,24 @@ fn script(name: &str) -> Command {
     Command::new(root().join("crates/bigbrotr/src/deploy").join(name))
 }
 
+/// The first bytes of a program for `target` and then `rest`: e_machine of its ELF header is at byte 18, 62 for x86-64
+/// and 183 for aarch64 (elf(5)).
+fn program(target: &str, rest: &str) -> Vec<u8> {
+    let machine: u16 = if target.starts_with("x86_64") {
+        62
+    } else {
+        183
+    };
+    let mut bytes = b"\x7fELF\x02\x01\x01".to_vec();
+    bytes.resize(18, 0);
+    bytes.extend(machine.to_le_bytes());
+    bytes.extend(rest.bytes());
+    bytes
+}
+
 /// Property: `release-verify` passes for the files that the scripts of a release write, and names what does not hold in
 /// each wrong release: a file that is missing or that SHA256SUMS does not name, one byte of a binary changed, also when
-/// SHA256SUMS was written again after it, a crate that an SBOM lacks or has at another version, another image; and, with
+/// SHA256SUMS was written again after it, a program of the other machine, a crate that an SBOM lacks or has at another version, another image; and, with
 /// a commit, a file and an image that release.yml did not sign for it. Sources of truth:
 /// docs/spec/deploy.md#signed-releases and the Cargo.lock of this checkout, which release-verify reads by itself. GitHub
 /// is a program of the test, `gh` on the PATH of the script.
@@ -225,7 +240,7 @@ fn release_verify_names_each_fault() {
     // The image of the tag: another digest than the runtime image.
     let tag = PINNED.replace("-runtime", "").replace("0101", "0202");
     let digest = tag.split_once('@').unwrap().1;
-    let archive = |dir: &Path, target: &str, bytes: &str| {
+    let archive = |dir: &Path, target: &str, bytes: &[u8]| {
         fs::write(dir.join("bigbrotr"), bytes).unwrap();
         let file = format!("bigbrotr-{VERSION}-{target}.tar.gz");
         let out = Command::new("tar")
@@ -246,8 +261,9 @@ fn release_verify_names_each_fault() {
     fs::create_dir(&whole).unwrap();
     let mut binaries = Vec::new();
     for target in TARGETS {
-        archive(&whole, target, target);
-        fs::write(at.join(target), target).unwrap();
+        let own = program(target, "its code");
+        archive(&whole, target, &own);
+        fs::write(at.join(target), &own).unwrap();
         binaries.push(format!("{target}={}", at.join(target).display()));
         let sbom = whole.join(format!("bigbrotr-{VERSION}-{target}.spdx.json"));
         let out = script("release-sbom")
@@ -310,14 +326,20 @@ fn release_verify_names_each_fault() {
         (
             "a changed binary",
             false,
-            Box::new(|dir| archive(dir, TARGETS[0], "x86_64-linux-mus1")),
+            Box::new(|dir| archive(dir, TARGETS[0], &program(TARGETS[0], "its c0de"))),
             "a file does not fit SHA256SUMS".to_owned(),
         ),
         (
             "a changed binary with new sums",
             true,
-            Box::new(|dir| archive(dir, TARGETS[0], "x86_64-linux-mus1")),
+            Box::new(|dir| archive(dir, TARGETS[0], &program(TARGETS[0], "its c0de"))),
             format!("{of_first} does not name the binary of {}", TARGETS[0]),
+        ),
+        (
+            "a program of the other machine",
+            true,
+            Box::new(|dir| archive(dir, TARGETS[1], &program(TARGETS[0], "its code"))),
+            format!("the binary of {} is no program of that machine", TARGETS[1]),
         ),
         (
             "no crate in the SBOM of a binary",

@@ -1,7 +1,7 @@
 #!/bin/sh
 # release-verify DIR VERSION [COMMIT]
 # The files of a release as a user has them, in DIR (docs/spec/deploy.md#signed-releases): each is there; SHA256SUMS
-# names every other file and fits it; each SBOM lists every crate of the Cargo.lock of this checkout at its version, and
+# names every other file and fits it; each archive holds a program of its machine; each SBOM lists every crate of the Cargo.lock of this checkout at its version, and
 # names by their checksums the binaries that the archives hold and the images. With COMMIT also the origin: GitHub holds
 # an attestation of each file and of the two images that release.yml of this repository signed for that commit. Exit 1
 # names each thing that does not hold.
@@ -37,7 +37,12 @@ for sbom in *.spdx.json; do
   [ -z "$missing" ] || no "$sbom does not list: ${missing%,}"
 done
 for target in $targets; do
-  binary=$(tar -xzOf "bigbrotr-$version-$target.tar.gz" bigbrotr | sha256sum | cut -c1-64)
+  tar -xzOf "bigbrotr-$version-$target.tar.gz" bigbrotr > "$tmp/binary" || no "no binary in the archive of $target"
+  # The processor in the header of the program: e_machine of an ELF file, 62 for x86-64 and 183 for aarch64.
+  case $target in x86_64-*) machine=3e00 ;; aarch64-*) machine=b700 ;; esac
+  held=$(od -An -tx1 -j18 -N2 "$tmp/binary" | tr -d ' ')
+  [ "$held" = "$machine" ] || no "the binary of $target is no program of that machine"
+  binary=$(sha256sum "$tmp/binary" | cut -c1-64)
   for sbom in "bigbrotr-$version-$target.spdx.json" "$image"; do holds "$sbom" "$binary" "the binary of $target"; done
 done
 # The image of the tag, and the one that every service runs.
