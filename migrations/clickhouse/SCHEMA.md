@@ -561,7 +561,7 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
 | content_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 

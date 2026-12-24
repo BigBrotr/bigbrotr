@@ -2,6 +2,14 @@
   "format": "bigbrotr.count/1",
   "count": 409,
   "basis": "locator",
+  "coverage": {
+    "since": 1767225600,
+    "until": 1796812937,
+    "relays_covered": 1294,
+    "relays_collected": 1482,
+    "low_coverage": false
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · count kinds 7, 1 of #e · as of 2026-12-09 10:42:17 UTC · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr query '{\"#e\":[\"9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b\"],\"kinds\":[7]}' --count",
   "skipped_kinds": [],
   "missing": {},
   "plan": "tags",

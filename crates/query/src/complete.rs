@@ -108,13 +108,7 @@ impl Query {
             None => None,
         };
         let asked = (f.since.unwrap_or(0), f.until.unwrap_or(u64::MAX));
-        let found = coverage::window(
-            self.door(rest),
-            asked,
-            &f.kinds,
-            relay,
-            SystemTime::now(),
-        );
+        let found = coverage::window(self.door(rest), asked, &f.kinds, relay, SystemTime::now());
         Ok(match found.await? {
             Some(c) => Ok(CountCoverage {
                 since: c.since,

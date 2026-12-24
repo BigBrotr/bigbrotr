@@ -13,6 +13,10 @@ use crate::Query;
 use crate::doors::Rest;
 use crate::presence::{DELETION, Periods, VANISH};
 
+/// The most times of requests that one statement takes: their text is far under the 256 KiB of `max_query_size`. An event
+/// has more only when a stranger made keys that begin alike.
+const TIMES: usize = 5_000;
+
 /// A row of a read here: `expired`, `deletion` or `vanish`; the id of the request, empty for one of `deletion`; its
 /// `created_at`, or for `expired` whether it is true.
 type Row = (String, String, u64);
@@ -78,22 +82,36 @@ fn stored(event: &EventBody) -> String {
     )
 }
 
-/// The newest kind 5 of the author whose tags name the event: the times by `tags`, whose `pk4` is the start of an author
-/// and not one, then the requests of the author at these times by the key of `events`.
-fn deletion(event: &EventBody) -> String {
+/// The times of the kind 5 whose tags name the event, by `tags`; `pk4` is the start of an author and not one, so another
+/// author can have one of them.
+fn times(event: &EventBody) -> String {
     let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
     let of_author = format!("kind = {DELETION} AND pk4 = substring(unhex('{author}'), 1, 4)");
     format!(
         "WITH {coordinate} AS coordinate \
+         SELECT DISTINCT created_at FROM (\
+           SELECT created_at FROM bigbrotr.tags WHERE name = 'e' AND value = '{id}' AND {of_author} \
+           UNION ALL SELECT created_at FROM bigbrotr.tags \
+           WHERE name = 'a' AND coordinate != '' AND value = coordinate AND created_at >= {at} AND {of_author}) \
+         LIMIT {limit}",
+        coordinate = coordinate(event),
+        limit = TIMES + 1,
+    )
+}
+
+/// The newest kind 5 of the author at one of `times` whose tags name the event, by the key of `events`.
+fn deletion(event: &EventBody, times: &[u64]) -> String {
+    let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
+    let times: Vec<String> = times.iter().map(u64::to_string).collect();
+    format!(
+        "WITH {coordinate} AS coordinate \
          SELECT 'deletion', lower(hex(id)), created_at FROM bigbrotr.events \
-         WHERE kind = {DELETION} AND pubkey = unhex('{author}') AND created_at IN (\
-             SELECT created_at FROM bigbrotr.tags WHERE name = 'e' AND value = '{id}' AND {of_author} \
-             UNION ALL SELECT created_at FROM bigbrotr.tags \
-             WHERE name = 'a' AND coordinate != '' AND value = coordinate AND created_at >= {at} AND {of_author}) \
+         WHERE kind = {DELETION} AND pubkey = unhex('{author}') AND created_at IN ({times}) \
            AND arrayExists(t -> t[1] = 'e' AND t[2] = '{id}' \
                                 OR t[1] = 'a' AND coordinate != '' AND t[2] = coordinate AND created_at >= {at}, tags) \
          ORDER BY created_at DESC, id LIMIT 1",
         coordinate = coordinate(event),
+        times = times.join(", "),
     )
 }
 
@@ -142,8 +160,14 @@ impl Query {
         doc.marks.deletion_requested = deletion.0;
         doc.marks.vanish_requested = vanish.0;
         for (field, word) in [
-            ("marks.deletion_requested", deletion.0.is_none().then_some(&deletion.1)),
-            ("marks.vanish_requested", vanish.0.is_none().then_some(&vanish.1)),
+            (
+                "marks.deletion_requested",
+                deletion.0.is_none().then_some(&deletion.1),
+            ),
+            (
+                "marks.vanish_requested",
+                vanish.0.is_none().then_some(&vanish.1),
+            ),
             ("deletion_request", Some(&deletion.1)),
             ("vanish_request", Some(&vanish.1)),
         ] {
@@ -190,11 +214,24 @@ impl Query {
             look.map_err(LookupError::Store)
         };
         let before = look().await?;
-        let rows: Vec<Row> = match self.read(&deletion(event), "request to delete", rest).await {
-            Err(e) if e.limit().is_some() => return Ok(Err(MissingWord::OverBudget)),
-            rows => rows?,
+        let reads = async {
+            let times: Vec<u64> = self.read(&times(event), "times of a request", rest).await?;
+            if times.len() > TIMES {
+                return Ok(Err(MissingWord::OverBudget));
+            }
+            if times.is_empty() {
+                return Ok(Ok(None));
+            }
+            let sql = deletion(event, &times);
+            let rows: Vec<Row> = self.read(&sql, "request to delete", rest).await?;
+            Ok(Ok(request(&rows, "deletion")))
         };
-        let found = request(&rows, "deletion");
+        let found = match reads.await {
+            Err(e) if LookupError::limit(&e).is_some() => return Ok(Err(MissingWord::OverBudget)),
+            Err(e) => return Err(e),
+            Ok(Err(word)) => return Ok(Err(word)),
+            Ok(Ok(found)) => found,
+        };
         if found.is_none() && before.proves_miss(&look().await?).is_err() {
             return Ok(Err(MissingWord::NotMeasured));
         }

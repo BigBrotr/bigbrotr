@@ -3213,7 +3213,7 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
   content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
-  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
+  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
 ) AS
@@ -3234,25 +3234,42 @@ WITH
            OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
       AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
       AND e.id = unhex({id:String})),
-  -- the requests that name a row of the page: its id, its coordinate or its author, as in bb.event
+  -- the requests in the record now that name a row of the page: a kind 5 of its author through tags, a kind 62 by the key
+  live AS (
+    SELECT t[1] AS tk, if(tk = 'e', unhex(t[2]), t[2]) AS target, substring(pubkey, 1, 32) AS author, '' AS scope,
+           created_at AS del_ca
+    FROM bigbrotr.events ARRAY JOIN tags AS t
+    WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page) AND t[1] IN ('e', 'a')
+      AND t[2] IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page) AND t[2] != ''
+      AND created_at IN (
+        SELECT created_at FROM bigbrotr.tags
+        WHERE name IN ('e', 'a') AND kind = 5 AND pk4 IN (SELECT substring(pubkey, 1, 4) FROM page)
+          AND value IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page))
+    UNION ALL
+    SELECT 'v', substring(pubkey, 1, 32), substring(pubkey, 1, 32), '', created_at FROM bigbrotr.events
+    WHERE kind = 62 AND pubkey IN (SELECT pubkey FROM page)
+      AND arrayExists(t -> t[1] = 'relay' AND t[2] = 'ALL_RELAYS', tags)),
+  -- these and the ones that the job has read: its id, its coordinate or its author, as in bb.event
   requests AS (
     SELECT p.id AS id, d.tk AS tk
     FROM (SELECT id, pubkey, created_at,
                  arrayJoin([(if(kind = 5, '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
           FROM page) AS p
-    INNER JOIN (SELECT tk, target, author, scope, del_ca FROM bigbrotr.deletion
+    INNER JOIN (SELECT toString(tk) AS tk, target, substring(author, 1, 32) AS author, scope, del_ca
+                FROM bigbrotr.deletion
                 WHERE target != '' AND target IN (
-                  SELECT arrayJoin([substring(id, 1, 32), coordinate, substring(pubkey, 1, 32)]) FROM page)) AS d
-            ON toString(d.tk) = p.key.1 AND d.target = p.key.2 AND d.author = p.pubkey
+                  SELECT arrayJoin([substring(id, 1, 32), coordinate, substring(pubkey, 1, 32)]) FROM page)
+                UNION ALL SELECT * FROM live) AS d
+            ON d.tk = p.key.1 AND d.target = p.key.2 AND d.author = substring(p.pubkey, 1, 32)
     WHERE d.tk = 'e' OR d.del_ca >= p.created_at AND d.scope = '')
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_bytes,
        toDate(e.ins) AS insert_day,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk != 'v'), NULL)) AS deletion_requested,
+       toBool(if(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true, if(asked, false, NULL))) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk = 'v'), NULL)) AS vanish_requested
+       toBool(if(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true, if(asked, false, NULL))) AS vanish_requested
 FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';

@@ -163,8 +163,13 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
 
 /// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
 pub(crate) fn beside_count(doc: &CountDoc) -> Vec<String> {
-    let said = doc.count.map(|_| format!("count\t{}", inert_line(&doc.said())));
-    let cite = doc.cite.as_ref().map(|text| format!("cite\t{}", inert(text)));
+    let said = doc
+        .count
+        .map(|_| format!("count\t{}", inert_line(&doc.said())));
+    let cite = doc
+        .cite
+        .as_ref()
+        .map(|text| format!("cite\t{}", inert(text)));
     said.into_iter().chain(cite).collect()
 }
 

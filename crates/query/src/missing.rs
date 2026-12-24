@@ -70,6 +70,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::OverBudget, _) => {
             ("it does not fit the budget of one request".to_owned(), None)
         }
+        (MissingWord::NotYet, _) => (
+            "it arrived after the last closed day, whose job says it".to_owned(),
+            None,
+        ),
     };
     Reason { text, fix }
 }

@@ -276,7 +276,10 @@ async fn whole_days_from_the_statistics() {
     assert_eq!(doc.complete_to.as_deref(), Some("2026-11-28"));
     assert_eq!(doc.cut.unwrap().as_of, "2026-11-28");
     let cite = doc.cite.unwrap();
-    assert!(cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-28 · "), "{cite}");
+    assert!(
+        cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-28 · "),
+        "{cite}"
+    );
     let (nov, dec) = (Some("2026-11-01".to_owned()), Some("2026-12-02".to_owned()));
     for (by, expected) in [
         (GroupBy::Day, vec![(nov.clone(), 40), (dec, 5)]),
@@ -370,14 +373,22 @@ async fn says_how_complete() {
         "bigbrotr query '{{\"kinds\":[1],\"since\":{NOV},\"sort\":\"created_at\",\"until\":{}}}' --count",
         end - 1
     );
-    assert!(cite.contains(" · count 2026-11, kinds 1 · as of "), "{cite}");
+    assert!(
+        cite.contains(" · count 2026-11, kinds 1 · as of "),
+        "{cite}"
+    );
     assert!(
         cite.ends_with(&format!(" · relays covered 1 of 3 · {command}")),
         "{cite}"
     );
     let by_day = of(&month, Some(GroupBy::Day)).await;
     assert_eq!(by_day.coverage, Some(coverage(NOV, (1, 3), true)));
-    assert!(by_day.cite.unwrap().ends_with(&format!("{command} --by day")));
+    assert!(
+        by_day
+            .cite
+            .unwrap()
+            .ends_with(&format!("{command} --by day"))
+    );
 
     let of_relay = |n: u8| month.replace('{', &format!(r#"{{"relay": "wss://r{n}.example.com", "#));
     let (whole, none) = (of(&of_relay(1), None).await, of(&of_relay(3), None).await);
@@ -389,7 +400,11 @@ async fn says_how_complete() {
 
     let longer = of(&format!(r#"{{"until": {}}}"#, end - 1), None).await;
     assert_eq!(longer.coverage, Some(coverage(first, (0, 3), true)));
-    assert!(longer.said().ends_with("0 of 3 relays read for this time (low coverage)"));
+    assert!(
+        longer
+            .said()
+            .ends_with("0 of 3 relays read for this time (low coverage)")
+    );
     let before = of(&format!(r#"{{"until": {}}}"#, first - 1), None).await;
     let word = |word| vec![("coverage".to_owned(), word)];
     assert_eq!(
@@ -403,7 +418,9 @@ async fn says_how_complete() {
 
     // the night closes the day of the sessions: its spans are read, and not the sessions again
     let day = NOV / DAY + 40;
-    let span = |relay: u32| format!("({relay}, 'anon', 'req', [({NOV}, {end}, [(20000, 29999)])], [], [], {day})");
+    let span = |relay: u32| {
+        format!("({relay}, 'anon', 'req', [({NOV}, {end}, [(20000, 29999)])], [], [], {day})")
+    };
     run(
         &db,
         &format!("INSERT INTO coverage_span VALUES {}, {}", span(1), span(2)),
@@ -417,7 +434,11 @@ async fn says_how_complete() {
     let doc = of(&month, None).await;
     assert_eq!(doc.coverage, Some(coverage(NOV, (2, 3), true)));
     run(&db, "TRUNCATE TABLE relay_span").await;
-    run(&db, &relay_spans.replace(&format!("(2, {NOV}"), &format!("(2, {end}"))).await;
+    run(
+        &db,
+        &relay_spans.replace(&format!("(2, {NOV}"), &format!("(2, {end}")),
+    )
+    .await;
     let doc = of(&month, None).await;
     assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
 
@@ -427,7 +448,10 @@ async fn says_how_complete() {
          SELECT 100 + number, 1, 'anon', 'live', now64(3), now64(3), 'ok' FROM numbers(100000)",
     )
     .await;
-    let doc = q.count(&filter(&month), None, budget(50_000)).await.unwrap();
+    let doc = q
+        .count(&filter(&month), None, budget(50_000))
+        .await
+        .unwrap();
     assert_eq!(
         (doc.count, doc.coverage, doc.missing.0),
         (Some(3), None, word(MissingWord::OverBudget))

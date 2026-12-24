@@ -96,7 +96,11 @@ impl CountDoc {
                 thousands(c.relays_covered),
                 thousands(all),
                 c.of(),
-                if c.low_coverage { " (low coverage)" } else { "" }
+                if c.low_coverage {
+                    " (low coverage)"
+                } else {
+                    ""
+                }
             ),
         });
         let word = |(field, word): &(String, MissingWord)| match word {

@@ -1907,7 +1907,7 @@ Every version is kept and marked. The views show the current version.
 | Expiration (NIP-40) | Marks the event when its `expiration` tag is in the past at read time. A huge value never wraps: it is read as `UInt64`, saturated. The value `0`, one with a minus sign and a text that is no number are no expiration. |
 | Order | Winner first, then deletion and expiration marks. Marks are computed at read time; nothing is deleted. |
 | Levels | Coordinates and the mark `expired` work at every level: `meta` keeps the tags `d` and `expiration` ([#levels](#levels)). Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
-| Where marks show | `bb.event`, `bb.event_by_id`, `bb.events_of`, `bb.feed` and every export carry `deletion_requested`, `expired` and `vanish_requested` (v0.4). |
+| Where marks show | `bb.event`, `bb.event_by_id`, `bb.events_of`, `bb.feed` and every export carry `deletion_requested`, `expired` and `vanish_requested` (v0.4). `bb.event_by_id` finds the requests in the record as it is now, as the event document does ([api.md#res-event](api.md#res-event)); the others know those of the insert days that `deletion` has. |
 
 Two paths:
 

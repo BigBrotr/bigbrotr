@@ -175,11 +175,7 @@ impl Query {
     }
 
     /// Fills what the lookup leaves out of its document: the marks and the references, read at one time.
-    pub(crate) async fn complete(
-        &self,
-        doc: &mut EventDoc,
-        rest: Rest,
-    ) -> Result<(), LookupError> {
+    pub(crate) async fn complete(&self, doc: &mut EventDoc, rest: Rest) -> Result<(), LookupError> {
         let periods = rest.within(self.periods(rest)).await?;
         let id = doc.event.id.clone();
         let references = async {

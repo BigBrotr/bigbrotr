@@ -47,6 +47,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
+use crate::error::date;
+
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
     Sort,
@@ -302,10 +304,12 @@ impl Query {
             if let Err(Some(word)) = beside.coverage {
                 doc.missing.0.push(("coverage".to_owned(), word));
             }
-            let denominator = doc.coverage.map_or(Denominator::None, |c| Denominator::Covered {
-                covered: c.relays_covered,
-                collected: c.relays_collected,
-            });
+            let denominator = doc
+                .coverage
+                .map_or(Denominator::None, |c| Denominator::Covered {
+                    covered: c.relays_covered,
+                    collected: c.relays_collected,
+                });
             let (at, cut) = match &counted.cut {
                 Some((day, cut)) => (format!("insert day {day}"), cut),
                 None => (at_second(doc.as_of_ms), &beside.cut),

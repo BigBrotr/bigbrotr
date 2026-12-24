@@ -532,9 +532,7 @@ pub(super) async fn cut(
     states: &BTreeMap<String, State>,
 ) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
-    let found: Vec<Ground> = r
-        .rows("cut of the answer", &Ground::sql(&end), &[])
-        .await?;
+    let found: Vec<Ground> = r.rows("cut of the answer", &Ground::sql(&end), &[]).await?;
     let ground = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));

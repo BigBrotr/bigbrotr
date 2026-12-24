@@ -93,7 +93,10 @@ impl Filter {
             Some(GroupBy::Kind) => " --by kind",
         };
         if is_secret || text.len() > REPEATED {
-            return format!("bigbrotr query --count{by}, filter {}", hex::encode(self.hash()));
+            return format!(
+                "bigbrotr query --count{by}, filter {}",
+                hex::encode(self.hash())
+            );
         }
         format!("bigbrotr query {} --count{by}", shell_word(&text))
     }

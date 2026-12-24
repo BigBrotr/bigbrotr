@@ -10,6 +10,7 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_query::Query;
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use std::time::SystemTime;
@@ -233,17 +234,9 @@ async fn marks_and_references() {
     .await;
     assert_eq!(get(&q, 6).await.references, of(2, 50_003, 3, 1));
     let cut = q.event(&input(6), None, budget(20_000)).await.unwrap();
-    let over_budget = ["marks.deletion_requested", "deletion_request", "references"];
-    assert_eq!(
-        missing(&cut),
-        over_budget.map(|field| (field, MissingWord::OverBudget))
-    );
+    assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
     let whole = get(&q, 6).await;
-    let known = Marks {
-        deletion_requested: None,
-        ..whole.marks
-    };
-    assert_eq!((cut.references, cut.marks), (None, known));
+    assert_eq!((cut.references, cut.marks), (None, whole.marks));
     assert_eq!(
         (cut.event, cut.presence.map(|p| p.counts)),
         (whole.event, whole.presence.map(|p| p.counts))
@@ -252,12 +245,13 @@ async fn marks_and_references() {
 
 // Property: what the installation cannot know is null, with its word, and never false or 0. The job of the day is not
 // needed to say that nobody asked. While `tags` can lack rows there is no count, and no request to delete found is no
-// answer; after its rebuild there are both. A mark that the job has read holds then too. Where the installation stores no request, none found is no answer, but one that it has
-// from before still marks its event; where it stores no reaction, or zaps without their tags, there is no count. A
-// period that stored a kind at `meta` leaves its events with no tags after a raise too: a reaction and a request of that
-// time are stored and in no count, so the answer is as while the kind is at `meta`. A period at `lean` or `skip` changes
-// nothing. The scan says the same. Source of truth: docs/spec/api.md#conventions ("Missing words"),
-// docs/spec/data.md#current-state ("Levels") and docs/spec/config.md#change-level.
+// answer; after its rebuild there are both. A mark that the job has read holds then too. Where the installation stores no
+// request, none found is no answer, but one that it has from before still marks its event; where it stores no reaction, or
+// zaps without their tags, there is no count. A period that stored a kind at `meta` leaves its events with no tags after a
+// raise too: a reaction and a request of that time are stored and in no count, so the answer is as while the kind is at
+// `meta`. A period at `lean` or `skip` changes nothing. The scan says the same. Source of truth:
+// docs/spec/api.md#conventions ("Missing words"), docs/spec/data.md#current-state ("Levels") and
+// docs/spec/config.md#change-level.
 #[tokio::test]
 async fn not_known_is_null() {
     let db = database().await;
@@ -623,8 +617,9 @@ async fn known_again_after_a_refetch() {
 // Property: a request of the author that came with its event, or a second later, marks the event at once: before the job
 // has closed a day, and after it closed one that does not have the request; the document names the request, and says up to
 // when no request found is none. One of another author changes nothing, also where the two public keys begin alike, nor
-// one whose address begins as that of the event or names another kind, author or `d`. An author of 60,000 requests costs
-// the rows of one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
+// one whose address begins as that of the event or names another kind, author or `d`. The view of one event in SQL says
+// the same; where it finds none it is null before the first closed day. An author of 60,000 requests costs the rows of
+// one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
 #[tokio::test]
 async fn deletion_of_today() {
     let db = database().await;
@@ -651,6 +646,7 @@ async fn deletion_of_today() {
     ];
     events(&db, &rows).await;
     let q = query(&db).await;
+    let target = Target::of(db.clickhouse()).await.unwrap();
     assert_eq!(get(&q, 1).await.marks_as_of_ms, None);
     let w = T0 * 1_000 + 7;
     acknowledge(&db, &[w]).await;
@@ -671,21 +667,46 @@ async fn deletion_of_today() {
             let of = |request: Option<EventRequest>| request.map(|r| (r.id, r.created_at));
             let want = |request: Option<(u8, u64)>| request.map(|(n, at)| (id(n), at));
             let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
-            assert_eq!(marks, [Some(deletion.is_some()), Some(vanish.is_some())], "{n}");
             assert_eq!(
-                (of(doc.deletion_request.clone()), of(doc.vanish_request.clone())),
+                marks,
+                [Some(deletion.is_some()), Some(vanish.is_some())],
+                "{n}"
+            );
+            assert_eq!(
+                (
+                    of(doc.deletion_request.clone()),
+                    of(doc.vanish_request.clone())
+                ),
                 (want(deletion), want(vanish)),
                 "{n}"
             );
             assert_eq!(missing(&doc), [], "{n}");
             assert_eq!(doc.marks_as_of_ms, i64::try_from(w).ok(), "{n}");
+            let sql = format!(
+                "SELECT deletion_requested, vanish_requested FROM bb.event_by_id(id = '{}')",
+                id(n)
+            );
+            let sql = db.clickhouse().query(&target.statement(&sql));
+            let of_view: (Option<bool>, Option<bool>) = sql.fetch_one().await.unwrap();
+            let want = |is_found: bool| (is_found || day.is_some()).then_some(is_found);
+            assert_eq!(
+                of_view,
+                (want(deletion.is_some()), want(vanish.is_some())),
+                "{n}"
+            );
         }
     }
     let asked = get(&q, 1).await.asked();
-    let said = format!("its author asked for its deletion 2026-11-29 00:54:58 UTC, request {}…", &id(10)[..8]);
+    let said = format!(
+        "its author asked for its deletion 2026-11-29 00:54:58 UTC, request {}…",
+        &id(10)[..8]
+    );
     assert!(asked.len() == 1 && asked[0].starts_with(&said), "{asked:?}");
     let asked = get(&q, 2).await.asked();
-    assert_eq!(asked, ["no request of its author to delete it up to 2026-11-30 00:53:20 UTC"]);
+    assert_eq!(
+        asked,
+        ["no request of its author to delete it up to 2026-11-30 00:53:20 UTC"]
+    );
 
     let author = format!("unhex('{A1}')");
     let at = format!("{AT} + number");
@@ -696,7 +717,7 @@ async fn deletion_of_today() {
     let read: Vec<u64> = db
         .query_log(
             "SELECT max(read_rows) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query LIKE '%SELECT \\'deletion\\', lower(hex(id))%'",
+             AND (query LIKE '%SELECT \\'deletion\\', lower(hex(id))%' OR query LIKE '%SELECT DISTINCT created_at FROM (%')",
             1,
         )
         .await;
@@ -828,41 +849,46 @@ mod lookup {
         );
     }
 
-    // Property: a budget that holds the document and not the rows of the events that cite it leaves `references` null, and
-    // the mark of a deletion, but one that the job has read, each named `over_budget`; the budget of an answer gives the count, and `missing` has no such key. A budget of one row
-    // holds no event, so the whole document is refused. Source of truth: a count over `tags` made here.
+    // Property: a budget that holds the document and not the rows of the events that cite it leaves `references` null and
+    // named `over_budget`, and the marks as they are; the budget of an answer gives the count. Requests of so many keys
+    // that begin as the author that the read cannot look at each leave the mark null, never `false`, but one that the job
+    // has read. A budget of one row holds no event, so the whole document is refused. Source of truth: the rows of `tags`
+    // written here.
     #[tokio::test]
     async fn over_budget_names_the_part() {
         let db = database().await;
         events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
-        let cites = format!(
-            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb' FROM numbers(50000)",
-            id(1)
-        );
-        run(&db, &cites).await;
+        let citing = |kind: u16, author: &str| {
+            format!(
+                "INSERT INTO tags SELECT 'e', '{}', {AT} + number, {kind}, {author}, 'bbbb' FROM numbers(50000)",
+                id(1)
+            )
+        };
+        run(&db, &citing(7, "'aaaa'")).await;
         done(&db, "deletion", INS, "ok").await;
         let q = query(&db).await;
         let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
-        assert_eq!((cut.references, cut.marks.deletion_requested), (None, None));
-        let (mark, over_budget) = ("marks.deletion_requested", MissingWord::OverBudget);
-        let rest = ["deletion_request", "references"].map(|field| (field, over_budget));
-        assert_eq!(missing(&cut), [&[(mark, over_budget)], &rest[..]].concat());
-        // the job has read a request of the author
+        let over_budget = |field| (field, MissingWord::OverBudget);
+        assert_eq!(missing(&cut), [over_budget("references")]);
+        assert_eq!(
+            (cut.references, cut.marks.deletion_requested),
+            (None, Some(false))
+        );
+        let whole = get(&q, 1).await;
+        assert_eq!(missing(&whole), []);
+        assert_eq!(whole.references.unwrap().reactions, 50_000);
+
+        run(&db, &citing(5, &format!("substring(unhex('{A1}'), 1, 4)"))).await;
+        let (mark, request) = ("marks.deletion_requested", "deletion_request");
+        let many = get(&q, 1).await;
+        assert_eq!(many.marks.deletion_requested, None);
+        assert_eq!(missing(&many), [mark, request].map(over_budget));
         let asked = "INSERT INTO deletion (tk, target, author, scope, del_ca) \
                      SELECT 'e', substring(id, 1, 32), pubkey, '', created_at FROM events";
         run(&db, asked).await;
-        let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
-        assert_eq!(cut.marks.deletion_requested, Some(true));
-        assert_eq!(missing(&cut), rest);
-        run(&db, "TRUNCATE TABLE deletion").await;
-        let whole = get(&q, 1).await;
-        let count = "SELECT count() FROM (SELECT DISTINCT created_at, pk4, id4 FROM tags WHERE name = 'e' AND kind = 7)";
-        let reactions: u64 = db.clickhouse().query(count).fetch_one().await.unwrap();
-        assert_eq!(
-            (whole.references.unwrap().reactions, reactions),
-            (50_000, 50_000)
-        );
-        assert_eq!(missing(&whole), []);
+        let many = get(&q, 1).await;
+        assert_eq!(many.marks.deletion_requested, Some(true));
+        assert_eq!(missing(&many), [over_budget(request)]);
         common::too_broad(&q.event(&input(1), None, budget(1)).await.unwrap_err());
     }
 }

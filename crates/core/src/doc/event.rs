@@ -110,7 +110,9 @@ impl EventDoc {
 
 fn at(created_at: u64) -> String {
     // a later one has no year of four digits
-    let ms = i64::try_from(created_at).ok().filter(|s| *s < 253_402_300_800);
+    let ms = i64::try_from(created_at)
+        .ok()
+        .filter(|s| *s < 253_402_300_800);
     let ms = ms.map(|s| s * 1_000);
     ms.map_or_else(|| created_at.to_string(), at_second)
 }
