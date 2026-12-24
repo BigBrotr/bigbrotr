@@ -5,6 +5,7 @@ mod admit;
 mod dump;
 mod folder;
 mod manifest;
+pub mod parquet;
 mod registry;
 mod rejects;
 pub mod report;

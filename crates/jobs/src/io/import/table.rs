@@ -3,9 +3,9 @@
 //! file, so a value that does not fit is no value, never another one.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use super::parquet::{self, FOOTER_MAX};
 use crate::Error;
 use crate::stats::run::{self, Job};
 
@@ -313,16 +313,12 @@ pub(super) struct Footer {
     columns: Vec<(String, String)>,
 }
 
-/// The most bytes of a footer: one of a file of an export has about 2 KB, and one of 1,000 row groups about 3 MB.
-const FOOTER_MAX: u64 = 4 << 20;
-const MAGIC: &[u8] = b"PAR1";
-
 impl Footer {
     /// Reads the footer of the file at `path`; `Err` says why the file is no Parquet file. The engine reads the footer
     /// alone, between the two marks that make a file of it: no row of the file is sent.
     pub(super) async fn read(job: Job<'_>, path: &Path) -> Result<Result<Footer, String>, Error> {
         const KIND: &str = "import.footer";
-        let bytes = match footer(path) {
+        let bytes = match File::open(path).and_then(|mut file| parquet::footer(&mut file)) {
             Ok(Some(bytes)) => hex::encode(bytes),
             Ok(None) => return Ok(Err("it is no Parquet file".to_owned())),
             Err(e) => return Ok(Err(format!("cannot be read: {e}"))),
@@ -373,26 +369,4 @@ pub(super) fn code(e: &clickhouse::error::Error) -> Option<u32> {
     let digits = text.strip_prefix("Code: ")?;
     let end = digits.find(|c: char| !c.is_ascii_digit())?;
     digits.get(..end)?.parse().ok()
-}
-
-/// The footer of a Parquet file as a file with no row: the mark, the footer, its length and the mark.
-fn footer(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    let mut end = [0; 8];
-    if length < 12 {
-        return Ok(None);
-    }
-    file.seek(SeekFrom::End(-8))?;
-    file.read_exact(&mut end)?;
-    let (size, mark) = end.split_at(4);
-    let size = size.try_into().map_or(0, u32::from_le_bytes);
-    let of = u64::from(size) + 8;
-    if mark != MAGIC || of > FOOTER_MAX || of + 4 > length {
-        return Ok(None);
-    }
-    file.seek(SeekFrom::End(-of.cast_signed()))?;
-    let mut bytes = MAGIC.to_vec();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
 }

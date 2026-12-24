@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
-use std::io::Read;
+use std::io::{self, BufReader, Read};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::admit::{self, Admission};
 use super::dump::Dump;
 use super::manifest::{Manifest, refused};
+use super::parquet;
 use super::registry::{Address, Entered};
 use super::rejects::Rejects;
 use super::report::{Levels, Stays, Tally};
@@ -145,6 +146,16 @@ impl Source {
                         size(TEXT_MAX)
                     )));
                 }
+                let path = root.join(&entry.path);
+                let pages = move || {
+                    let mut file = BufReader::with_capacity(1 << 20, File::open(path)?);
+                    Ok(parquet::check(&mut file, TEXT_MAX))
+                };
+                let pages = tokio::task::spawn_blocking(pages).await;
+                pages
+                    .unwrap_or_else(|e| Err(io::Error::other(e)))
+                    .unwrap_or_else(|e| Err(format!("cannot be read: {e}")))
+                    .map_err(why)?;
                 shapes.insert(entry.path.clone(), shape);
             }
         }
@@ -350,6 +361,8 @@ impl Source {
             .with_setting("max_threads", "1")
             .with_setting("max_insert_threads", "1")
             .with_setting("input_format_parquet_preserve_order", "1")
+            // The places of the pages are those that `parquet::check` read, not those of an index.
+            .with_setting("input_format_parquet_use_offset_index", "0")
             // A column that is not there is an error, never a default value.
             .with_setting("input_format_parquet_allow_missing_columns", "0");
         loop {
