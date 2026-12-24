@@ -14,7 +14,7 @@ use super::fmt::{self, To};
 use super::html::Html;
 use super::page::{Page, Reader};
 use super::state::{self, Lens};
-use crate::http::{App, Caller, Client, Problem};
+use crate::http::{App, Caller, Client, Mounted, Problem};
 
 /// Whose page it is, for whom, and under which origin: the same for every page of one request.
 #[derive(Clone, Debug, Default)]
@@ -28,11 +28,19 @@ pub struct Context {
     pub config: Option<String>,
     /// For the scope `ops`; `None` also when PostgreSQL did not answer.
     pub verdict: Option<Verdict>,
+    /// The pages of this serve.
+    pub mounted: Mounted,
 }
 
 impl Context {
     /// The context of a request, without the verdict, which only a page reads.
-    pub(crate) fn of(app: &App, reader: Reader, client: Client, headers: &HeaderMap) -> Context {
+    pub(crate) fn of(
+        app: &App,
+        mounted: Mounted,
+        reader: Reader,
+        client: Client,
+        headers: &HeaderMap,
+    ) -> Context {
         let ops = reader.is_ops();
         Context {
             reader,
@@ -40,7 +48,14 @@ impl Context {
             origin: origin(client.is_https, headers),
             config: ops.then(|| app.installation.config_hash().to_owned()),
             verdict: None,
+            mounted,
         }
+    }
+
+    /// Whether a link to the page at `path` leads somewhere: this serve has the page, and in `private` mode a reader
+    /// with no token gets it.
+    pub fn leads(&self, path: &str) -> bool {
+        self.mounted.has(path) && (self.reader != Reader::Stranger || super::is_open(path))
     }
 
     pub(crate) async fn with_verdict(mut self, app: &App) -> Context {

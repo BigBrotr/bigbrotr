@@ -44,7 +44,7 @@ impl Pages {
         self
     }
 
-    pub(super) fn mounted(&self) -> Mounted {
+    pub fn mounted(&self) -> Mounted {
         Mounted(self.marks.iter().map(|(path, _)| path.clone()).collect())
     }
 
@@ -80,12 +80,12 @@ pub struct Routes {
 #[derive(Clone, Default)]
 pub(crate) struct Listed(pub(crate) Arc<[IndexRoute]>);
 
-/// The paths of the pages as the router has them, in each request: `/relays/{relay}`.
-#[derive(Clone)]
-pub(crate) struct Mounted(Arc<[String]>);
+/// The paths of the pages as the router has them: `/relays/{relay}`.
+#[derive(Clone, Debug, Default)]
+pub struct Mounted(Arc<[String]>);
 
 impl Mounted {
-    pub(crate) fn has(&self, path: &str) -> bool {
+    pub fn has(&self, path: &str) -> bool {
         self.0.iter().any(|mounted| mounted == path)
     }
 }

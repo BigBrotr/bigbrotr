@@ -3,7 +3,7 @@ use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_query::missing::{self, Reason};
-use bigbrotr_serve::http::{self, Asked, Problem, Routes};
+use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Add, Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
@@ -77,7 +77,7 @@ struct Blocks {
     chart: Html,
 }
 
-fn blocks(written: &Written, reader: Reader) -> Html {
+fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
     let (name, url) = (fmt::visible(&written.name), fmt::visible(&written.url));
     let source = Source {
         json: Some(format!("/v1/events?{name}")),
@@ -112,6 +112,7 @@ fn blocks(written: &Written, reader: Reader) -> Html {
             title: name.clone(),
             context: Context {
                 reader,
+                mounted,
                 ..Context::default()
             },
             place: Some(Place::Events),
@@ -202,7 +203,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
             },
         ),
     ] {
-        let page = blocks(written, reader);
+        let page = blocks(written, reader, pages.mounted());
         pages = pages.public(path, on_get(async move || page));
     }
     let pages = pages
@@ -415,7 +416,7 @@ fn visible_escapes() {
         url: "wss://relay\u{200b}.example".to_owned(),
         content: String::new(),
     };
-    let page = blocks(&written, Reader::Visitor);
+    let page = blocks(&written, Reader::Visitor, web::pages().mounted());
     let text: String = tags(page.as_str()).into_iter().map(|t| t.text).collect();
     for shown in ["al\\u{202e}ice\\u{2066}", "wss://relay\\u{200b}.example"] {
         assert!(text.contains(shown), "{shown}");
@@ -561,12 +562,12 @@ async fn page_semantics() {
     }
 }
 
-// Property: the bar and the footer offer a reader only what the reader can open. Source of truth: the table of
-// docs/spec/web.md#access.
+// Property: the bar and the footer offer a reader only what the reader can open, and only what the serve has. Source of
+// truth: the table of docs/spec/web.md#access, and the pages mounted here.
 #[test]
 fn the_bar_hides_what_is_closed() {
-    let links = |reader| -> Vec<String> {
-        tags(blocks(&Written::harmless(), reader).as_str())
+    let of = |reader, mounted| -> Vec<String> {
+        tags(blocks(&Written::harmless(), reader, mounted).as_str())
             .into_iter()
             .filter(|t| t.name == "a")
             .filter_map(|t| t.get("href").map(ToOwned::to_owned))
@@ -576,6 +577,14 @@ fn the_bar_hides_what_is_closed() {
             .collect()
     };
     let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
+    let mut all = web::with_api(web::pages());
+    for path in public {
+        if !all.mounted().has(path) {
+            all = all.public(path, on_get(async || ""));
+        }
+    }
+    let all = all.mounted();
+    let links = |reader| of(reader, all.clone());
     assert_eq!(links(Reader::Stranger), ["/login"]);
     assert_eq!(
         links(Reader::Visitor),
@@ -597,6 +606,9 @@ fn the_bar_hides_what_is_closed() {
             [&public[..], &["/docs"]].concat()
         );
     }
+    let api = web::with_api(web::base()).mounted();
+    assert_eq!(of(Reader::Visitor, api.clone()), ["/docs"]);
+    assert_eq!(of(Reader::Stranger, api), [""; 0]);
 }
 
 // Property: an error page says what happened, its type and its status, and holds the same document as the API, as text.

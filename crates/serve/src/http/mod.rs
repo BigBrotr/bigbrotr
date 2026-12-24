@@ -36,8 +36,8 @@ pub use front::Relay;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
-pub(crate) use routes::{Listed, Mounted};
-pub use routes::{Pages, Routes};
+pub(crate) use routes::Listed;
+pub use routes::{Mounted, Pages, Routes};
 pub use share::Limits;
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.
@@ -52,13 +52,12 @@ pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
         .route_layer(from_fn(front::template))
         .fallback(async || Problem::no_route("no route has this path"))
         .layer(Extension(listed))
-        .layer(Extension(mounted))
         .with_state(Arc::clone(&app));
     // The front layer runs before the routes match, so it can refuse a request for any path, and take the relay out of
     // the path.
     Router::new()
         .fallback_service(routes)
-        .layer(from_fn_with_state(app, front::front))
+        .layer(from_fn_with_state((app, mounted), front::front))
 }
 
 /// Answers on `listener` until `stop`; then no new connection, and each open one ends after its answer.

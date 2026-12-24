@@ -2,14 +2,13 @@
 //! out of an index.
 
 use askama::Template;
-use axum::Extension;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
 use super::head::{Context, Visit};
 use super::html::{Html, etag};
 use super::page::Reader;
-use crate::http::{Mounted, Problem, link};
+use crate::http::{Problem, link};
 
 /// The paths that no index holds in `public` mode, each with what is below it.
 const CLOSED: [&str; 6] = ["/events", "/authors", "/search", "/go", "/rank", "/v1/"];
@@ -79,22 +78,19 @@ struct Sitemap<'a> {
 
 /// `GET /sitemap.xml`, of `public` mode alone: in `private` mode there is nothing for a crawler. A relay with a secret
 /// path is not in it.
-pub(super) async fn sitemap(
-    visit: Visit,
-    Extension(mounted): Extension<Mounted>,
-) -> Result<Response, Problem> {
+pub(super) async fn sitemap(visit: Visit) -> Result<Response, Problem> {
     let context = visit.context();
     let origin = context.origin.as_deref();
     let Some(origin) = origin.filter(|_| context.reader.in_public()) else {
         return Err(Problem::no_route("this installation has no sitemap"));
     };
-    let relays = if mounted.has(RELAY) {
+    let relays = if context.leads(RELAY) {
         visit.query().collected_relays().await?
     } else {
         Vec::new()
     };
     let relays = relays.iter().map(|relay| link("/relays", relay, None));
-    let paths = PAGES.iter().filter(|page| mounted.has(page));
+    let paths = PAGES.iter().filter(|page| context.leads(page));
     let paths = paths.map(|page| (*page).to_owned());
     let map = Html::of(&Sitemap {
         origin,

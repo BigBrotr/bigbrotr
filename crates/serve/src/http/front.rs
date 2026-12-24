@@ -23,6 +23,7 @@ use super::origins::{Crossing, Operator, is_preflight};
 use super::params;
 use super::problem::Problem;
 use super::relay_path;
+use super::routes::Mounted;
 use super::share::{Open, Standing};
 use crate::web::{self, Context, Reader};
 
@@ -82,7 +83,7 @@ pub(super) async fn template(route: MatchedPath, request: Request, next: Next) -
 
 /// The one layer around the router.
 pub(super) async fn front(
-    State(app): State<Arc<App>>,
+    State((app, mounted)): State<(Arc<App>, Mounted)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -123,7 +124,7 @@ pub(super) async fn front(
         method: request.method().clone(),
         api,
         headers: conditional(request.headers()),
-        context: Context::of(&app, reader, client, request.headers()),
+        context: Context::of(&app, mounted, reader, client, request.headers()),
         robots: web::robots_tag(reader, request.uri().path()),
         cache: match (&caller, reader) {
             (Some(_), Reader::Token { .. }) if api => "private, no-cache",

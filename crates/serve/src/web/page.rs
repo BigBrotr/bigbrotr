@@ -3,6 +3,7 @@
 use super::assets;
 use super::head::{Context, Share};
 use super::html::Html;
+use super::login;
 
 /// Who reads a page. It decides what the bar offers: nothing that the reader cannot open (docs/spec/web.md#access).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,8 +126,8 @@ impl Page {
         self.context.line(self.as_of_ms)
     }
 
-    /// The places of the bar that this reader can open.
-    pub fn places(&self) -> &'static [Place] {
+    /// The places of the bar: what this serve has and this reader can open.
+    pub fn places(&self) -> Vec<&'static Place> {
         const ALL: &[Place] = &[
             Place::Relays,
             Place::Events,
@@ -136,11 +137,13 @@ impl Page {
             Place::Status,
             Place::Config,
         ];
-        match self.context.reader {
+        let open = match self.context.reader {
             Reader::Stranger => &[],
             Reader::Visitor | Reader::Token { ops: false, .. } => ALL.get(..5).unwrap_or_default(),
             Reader::Token { ops: true, .. } => ALL,
-        }
+        };
+        let there = |place: &&Place| self.context.leads(place.path());
+        open.iter().filter(there).collect()
     }
 
     /// Why a place of the bar has nothing to show yet (docs/spec/web.md#status); its page still answers.
@@ -152,6 +155,7 @@ impl Page {
     /// Whether the footer leads to the login.
     pub fn login(&self) -> bool {
         matches!(self.context.reader, Reader::Stranger | Reader::Visitor)
+            && self.context.leads(login::PATH)
     }
 
     pub fn mode(&self) -> &'static str {

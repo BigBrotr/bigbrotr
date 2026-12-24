@@ -33,7 +33,7 @@
   ("/stats", "Statistics", ": one page per question, by theme"),
   ("/coverage", "Coverage", ": what was asked, and what was not"),
   ("/about", "About and method", ""),
-] -%}
+] if page.context.leads(href) -%}
 <a href="{{ href }}"><b>{{ name }}</b>{{ what }} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>
 {%- endfor -%}
 </nav></div>

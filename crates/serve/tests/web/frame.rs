@@ -13,7 +13,7 @@ use bigbrotr_store::testkit::TempDb;
 use crate::common::{
     Answer, CONFIG_HASH, OPS, READ, access, asked, get, named, private, query, send, start, tick,
 };
-use crate::markup::{Tag, tags};
+use crate::markup::{Tag, tags, within};
 use crate::recorded::canon_loader;
 use crate::world::{self, R};
 
@@ -330,6 +330,48 @@ async fn robots_and_noindex() {
         }
     }
     assert_eq!(sitemap(addr).await, there);
+}
+
+// Property: each link of the page of an unknown address, those of the bar and of the footer too, leads to a page that this
+// serve has, and the list of its pages leaves none out. Source of truth: the answer of each address.
+#[tokio::test]
+async fn an_unknown_address_links_what_is_there() {
+    let db = TempDb::new().await;
+    let mut whole = web::with_api(web::pages());
+    for path in ["/relays", "/stats"] {
+        if !whole.mounted().has(path) {
+            whole = whole.public(path, on_get(async || ""));
+        }
+    }
+    let now = web::with_api(web::pages());
+    let mut listed = Vec::new();
+    for pages in [whole, now, web::with_api(web::base())] {
+        let addr = start(public(&db, None).await, http::api(), pages).await;
+        let page = get(addr, "/none").await;
+        assert_eq!(page.status, 404);
+        let tags = tags(page.text());
+        let links = |tags: &[Tag]| -> Vec<String> {
+            let links = tags.iter().filter(|t| t.name == "a");
+            let links = links.filter_map(|t| t.get("href").filter(|h| h.starts_with('/')));
+            links.map(ToOwned::to_owned).collect()
+        };
+        for path in links(&tags) {
+            assert_ne!(get(addr, &path).await.status, 404, "{path}");
+        }
+        let mut there = Vec::new();
+        for path in ["/relays", "/events", "/stats", "/about"] {
+            if get(addr, path).await.status != 404 {
+                there.push(path.to_owned());
+            }
+        }
+        let has_list = tags.iter().any(|t| t.get("id") == Some("places"));
+        assert_eq!(has_list, !there.is_empty());
+        if has_list {
+            assert_eq!(links(within(&tags, "places")), there);
+        }
+        listed.push(there.len());
+    }
+    assert_eq!((listed[0], listed[2]), (4, 0));
 }
 
 /// The paths of the sitemap of the serve at `addr`, whose addresses are all of this serve.

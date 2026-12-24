@@ -1,2 +1,2 @@
 {#- The tabs of Relays; `tab` is the one that is open. -#}
-<nav class="tabs" aria-label="Relays"><a href="/relays"{% if tab == "list" %} aria-current="page"{% endif %}>List</a><a href="/map"{% if tab == "map" %} aria-current="page"{% endif %}>By country and network</a></nav>
+<nav class="tabs" aria-label="Relays">{% if page.context.leads("/relays") %}<a href="/relays"{% if tab == "list" %} aria-current="page"{% endif %}>List</a>{% endif %}<a href="/map"{% if tab == "map" %} aria-current="page"{% endif %}>By country and network</a></nav>
