@@ -426,6 +426,7 @@ async fn paid_relays() -> TempDb {
     rebuild(&db, &ALL).await;
     for table in [
         "active_authors",
+        "author_counts",
         "author_dist",
         "author_kind",
         "author_relay",
@@ -434,6 +435,7 @@ async fn paid_relays() -> TempDb {
         "current",
         "deletion",
         "kind_day",
+        "list_span",
         "overlap",
         "relay_day",
         "relay_declared",

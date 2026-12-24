@@ -15,12 +15,12 @@ const PAGES: [&str; 13] = [
     "disk#move",
     "presence",
     "problems",
-    "reference/configuration#rank-seeds",
     "requirements",
     "restore",
     "restore#rollback",
     "setup",
     "setup#passwords",
+    "setup#rank",
 ];
 
 /// The address of `page` in the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.

@@ -713,7 +713,7 @@ A rank is the opinion of the seeds, so the run stands before any key: its number
 
 `rank --from` reads the graph from ClickHouse for its one answer, as `serve` does once per run: a graph of 50 million edges is some seconds (estimate), and a terminal says that it is read. What it needs is counted before the read against the same bound as in `serve`, `memory` / 16 ([config.md#shares](config.md#shares)). The same key and run print the same bytes, whatever the machine.
 
-With no `[rank] seeds` both forms exit 4 with "no ranking: set [rank] seeds, for example your own key", the steps, and the page of the key in the configuration reference. With seeds and no converged run, or with a graph over the memory bound, they exit 1 with `rank-unavailable`, its `state` and the seconds to wait ([api.md#errors](api.md#errors)). A key outside the graph exits 4 with "not in the graph of run N". A ranking keeps its last state only: `--as-of` exits 2 with `cut-not-kept`.
+With no `[rank] seeds` both forms exit 4 with "no ranking: set [rank] seeds, for example your own key", the steps, and the page of the guide on the ranking (`setup#rank`). With seeds and no converged run, or with a graph over the memory bound, they exit 1 with `rank-unavailable`, its `state` and the seconds to wait ([api.md#errors](api.md#errors)). A key outside the graph exits 4 with "not in the graph of run N". A ranking keeps its last state only: `--as-of` exits 2 with `cut-not-kept`.
 
 Release: v0.10
 
