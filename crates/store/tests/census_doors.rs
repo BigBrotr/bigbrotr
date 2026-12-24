@@ -34,7 +34,7 @@ const READ_S: u64 = 1_796_774_400;
 /// The rows of `status census` at `READ_S`.
 async fn census_status(census: &Store) -> Result<CensusStatus, Error> {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(READ_S);
-    census.census_status(&Relays::Discovered, at).await
+    census.census_status(&Relays::Discovered, at, false).await
 }
 
 /// The output of `wait`, or a panic that says `what` did not happen: a hang guard only, never a measure.

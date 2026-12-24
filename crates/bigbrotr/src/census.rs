@@ -274,7 +274,9 @@ pub(crate) async fn document(
     measured: &lookup::Relays,
 ) -> Result<impl FnOnce(Verdict) -> status::CensusStatusDoc, LookupError> {
     let store = Store::connect_now(ch, pg).await?;
-    let read = store.census_status(measured, SystemTime::now()).await?;
+    let read = store
+        .census_status(measured, SystemTime::now(), false)
+        .await?;
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, outward, as_of).await?;
     Ok(move |verdict| status::document(&read, &beside, verdict, as_of))

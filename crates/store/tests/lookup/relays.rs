@@ -785,7 +785,7 @@ async fn the_word_holds_until_its_time() {
             refusing,
         };
         assert_eq!(found, Some(want));
-        let found = census.census_status(&relays, now).await.unwrap();
+        let found = census.census_status(&relays, now, false).await.unwrap();
         let of = |word| {
             let of = found.relays.iter().filter(move |c| c.health == Some(word));
             of.filter(|c| c.state == RelayState::Active)

@@ -520,12 +520,13 @@ async fn tick_writes_its_row() {
 // fires `InsertRejected` at its first tick, and `RepeatedBodies` ended while it was down. Run 3 dies while the webhook
 // holds both posts: run 4 posts them, and the end of `InsertRejected` 10 min after its first tick. Run 5 posts nothing.
 // The heartbeat goes in run 1, and not in run 2, 60 s later: a maintain that starts again and again does not feed the
-// dead-man service faster than one that runs. Run 6 fires `RepeatedBodies` again and the host stops for 90 s: run 7
-// finds the row of before, and posts nothing, also once collect ticks. The host stops again and collect does not come
-// back: run 8 posts `RoleDown` 30 s after its start, and its end when collect ticks. `RepeatedBodies` goes on through
-// both runs with its `since`. Source of truth: docs/spec/flow.md#alerts (the alert state, one post when an alert starts
-// and when it ends, a value that was not read, the 30 s of a role that starts beside maintain, the heartbeat every 5
-// min) and #status (`InsertRejected` after a restart), the bodies the receivers read, the rows by SQL.
+// dead-man service faster than one that runs; nor in run 4 before `InsertRejected` has ended. Run 6 fires
+// `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
+// collect ticks. The host stops again and collect does not come back: run 8 posts `RoleDown` 30 s after its start, and
+// its end when collect ticks. `RepeatedBodies` goes on through both runs with its `since`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, a value that was not read,
+// the 30 s of a role that starts beside maintain, the heartbeat every 5 min) and #status (`InsertRejected` after a
+// restart), the bodies the receivers read, the rows by SQL.
 #[tokio::test]
 async fn state_survives_a_restart() {
     let db = TempDb::new().await;
@@ -616,10 +617,10 @@ async fn state_survives_a_restart() {
             ),
         ]
     );
-    assert_eq!(beat.recv().await.unwrap().method, "GET");
-    for _ in 0..3 {
+    for _ in 0..2 {
         answered(&mut m).await;
     }
+    assert!(beat.try_recv().is_err(), "a heartbeat beside a fault");
     let ended = fourth + 600_000;
     put(counting(ended, 7, 0.0)).await;
     m.tick(at(ended)).await;

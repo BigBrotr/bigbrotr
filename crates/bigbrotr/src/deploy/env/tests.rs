@@ -1,8 +1,8 @@
 use super::*;
 use crate::date::Date;
 
-/// What `config env` makes of an install folder with `keys` at the end of its `bigbrotr.toml` and `env` at the end of its
-/// `.env`, on a machine of `machine` cores.
+/// What `config env` makes of an install folder with `keys` at the end of its `bigbrotr.toml` and `env` at the end of
+/// its `.env`, on a machine of `machine` cores.
 fn plan_of(keys: &str, env: &str, machine: u64) -> Result<Plan, Refusal> {
     let text = format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n{keys}\n");
     let list = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.example.com  # 0.178 1\n";

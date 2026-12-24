@@ -820,7 +820,7 @@ async fn counts<R>(
 ) {
     let read = async {
         let now = system_time(clock.now_ms());
-        let read = store.census_status(measured, now).await?;
+        let read = store.census_status(measured, now, true).await?;
         metrics.set_relays(&read.relays);
         let clock_offset_s = net.clock_offset_s();
         let ended = read.newest_round.as_ref().map(|r| r.row.finished_ms);

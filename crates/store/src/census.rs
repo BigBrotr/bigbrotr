@@ -325,19 +325,20 @@ impl Store {
         Ok(registry.max(rounds).max(checks).max(copy))
     }
 
-    /// The rows of `status census` at `at` of a census that measures `relays`: in one REPEATABLE READ READ ONLY
-    /// transaction of PostgreSQL the relays by state, health and network, the candidates by status and the session that
-    /// holds the census lock; from ClickHouse the newest `rounds` row, the `unknown` rounds, the `checks` rows and the
-    /// newest census `open` or `read` of `relay_latest`.
+    /// The rows of `status census` at `at` of a census that measures `relays`, which is the caller with `itself`: in
+    /// one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state, health and network, the candidates
+    /// by status and the session that holds the census lock; from ClickHouse the newest `rounds` row, the `unknown`
+    /// rounds, the `checks` rows and the newest census `open` or `read` of `relay_latest`.
     pub async fn census_status(
         &self,
         relays: &Relays,
         at: SystemTime,
+        itself: bool,
     ) -> Result<CensusStatus, Error> {
         let registry = async {
             let (mut slot, seen) = self.pg_tx.lock().await;
             slot.run(Again::Always, seen, |mut c| async move {
-                let read = registry(&mut c, relays, at).await;
+                let read = registry(&mut c, relays, at, itself).await;
                 (c, read)
             })
             .await
@@ -408,7 +409,12 @@ struct Registry {
     holder: Option<Holder>,
 }
 
-async fn registry(c: &mut Client, relays: &Relays, now: SystemTime) -> Result<Registry, Error> {
+async fn registry(
+    c: &mut Client,
+    relays: &Relays,
+    now: SystemTime,
+    itself: bool,
+) -> Result<Registry, Error> {
     let at = "read the census registry";
     let tx = c
         .build_transaction()
@@ -426,7 +432,7 @@ async fn registry(c: &mut Client, relays: &Relays, now: SystemTime) -> Result<Re
                  FROM relay r {} WHERE r.network <> 'import' \
                  GROUP BY r.state, word, r.network ORDER BY r.state, word, r.network",
                 health::word(),
-                health::BESIDE,
+                if itself { health::BESIDE_ITSELF } else { health::BESIDE },
                 refuses = health::refuses(),
             ),
             &[&now, &relays.urls()],

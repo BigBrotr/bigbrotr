@@ -2088,8 +2088,8 @@ fn roles_of_the_rows() {
 // status::a_census_that_stands_still. Property: a census that lives and ticks, and has ended no round for more than
 // 30 min, is late and down, with its restart as the fix; one that has just started has the 30 min from its start, also
 // beside an old round, and with no round at all, so the first hour of an installation is no fault. Restricted: one that
-// its operator stopped is well. Source of truth: docs/spec/flow.md#late-role; the ages written here, one ms at each side
-// of the bound.
+// its operator stopped is well. Source of truth: docs/spec/flow.md#late-role; the ages written here, one ms at each
+// side of the bound.
 #[test]
 fn a_census_that_stands_still() {
     const STILL: i64 = 1_800_000;

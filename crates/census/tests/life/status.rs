@@ -17,7 +17,7 @@ const EDGE: i64 = T0 - DAY;
 async fn document(db: &TempDb, outward: Outward) -> Value {
     let store = db.store_as("census").await;
     db.census_measures(world::at(T0)).await;
-    let read = store.census_status(&Relays::Discovered, world::at(T0));
+    let read = store.census_status(&Relays::Discovered, world::at(T0), false);
     let read = read.await.unwrap();
     let mut pools = Pools::new(&[], &[]);
     let beside = status::beside(&store, &read, &mut pools, outward, T0)

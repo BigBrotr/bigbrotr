@@ -7,10 +7,9 @@
 //! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
-//! real containers: stack.rs, its first start: ready.rs, the repairs that its screens print: fixes.rs, how an edit reaches
-//! its roles: apply.rs, its backup on a
-//! full disk: backup.rs, its network: network.rs, and what each role of
-//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs.
+//! real containers: stack.rs, its first start: ready.rs, the repairs that its screens print: fixes.rs, how an edit
+//! reaches its roles: apply.rs, its backup on a full disk: backup.rs, its network: network.rs, and what each role of it
+//! sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -190,10 +189,10 @@ fn healthcheck<'a>(text: &'a str, name: &str) -> &'a str {
     &line[..=line.rfind('}').unwrap()]
 }
 
-// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, with the times of every
-// role, and its command is one of this binary: run with engines that do not answer, it exits 1 (not ready) with one
-// line, not 2 (a usage error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a check
-// that hangs ends before the next one starts. Source of truth: the collect healthcheck of
+// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, with the times of
+// every role, and its command is one of this binary: run with engines that do not answer, it exits 1 (not ready) with
+// one line, not 2 (a usage error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a
+// check that hangs ends before the next one starts. Source of truth: the collect healthcheck of
 // docs/spec/deploy.md#compose-yaml and the exit codes of docs/spec/cli.md#short-commands (`health <role>`: 0 ready; 1
 // not ready or not reachable).
 #[test]

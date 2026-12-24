@@ -659,9 +659,9 @@ fn a_cause_speaks_alone() {
     }
 }
 
-// alerts::refusals_of_a_cause_end_with_it. Property: the inserts that the engine refuses while the disk is full start no
-// message of their own when the disk has room again, whether each tick read their counter or none did; the first refusal
-// after that fires. Source of truth: docs/spec/flow.md#one-message, the counters written here.
+// alerts::refusals_of_a_cause_end_with_it. Property: the inserts that the engine refuses while the disk is full start
+// no message of their own when the disk has room again, whether each tick read their counter or none did; the first
+// refusal after that fires. Source of truth: docs/spec/flow.md#one-message, the counters written here.
 #[test]
 fn refusals_of_a_cause_end_with_it() {
     for read in [true, false] {

@@ -1279,7 +1279,10 @@ mod cycle {
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
         let now = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
-        let read = store.census_status(&Relays::Discovered, now).await.unwrap();
+        let read = store
+            .census_status(&Relays::Discovered, now, false)
+            .await
+            .unwrap();
         let mut pools = Pools::new(&[], &[]);
         let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
             .await

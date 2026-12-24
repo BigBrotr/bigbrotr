@@ -42,12 +42,12 @@ async fn field(db: &TempDb, sql: &str) -> Option<String> {
 }
 
 // maintain::endpoints. Property: with no maintain, `bigbrotr health maintain` exits 1 with one line, also beside a row
-// of a run whose last tick is seconds old. A maintain that runs is ready with its first tick still open (another session
-// holds `alert_state`, which it reads): `/healthz` and `/readyz` answer 200, `health maintain` exits 0, and a scrape has
-// a series per alert rule. While ClickHouse does not answer both say so at once; with it back both are ready again. A
-// second maintain on the port exits 1 with the address and writes no status row. After a clean stop `health maintain`
-// exits 1. No answer holds a password. Source of truth: docs/spec/deploy.md#ready, docs/spec/cli.md#short-commands
-// (`health`), the lock and the proxy of this test.
+// of a run whose last tick is seconds old. A maintain that runs is ready with its first tick still open (another
+// session holds `alert_state`, which it reads): `/healthz` and `/readyz` answer 200, `health maintain` exits 0, and a
+// scrape has a series per alert rule. While ClickHouse does not answer both say so at once; with it back both are ready
+// again. A second maintain on the port exits 1 with the address and writes no status row. After a clean stop `health
+// maintain` exits 1. No answer holds a password. Source of truth: docs/spec/deploy.md#ready,
+// docs/spec/cli.md#short-commands (`health`), the lock and the proxy of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn endpoints() {
     let db = TempDb::new().await;

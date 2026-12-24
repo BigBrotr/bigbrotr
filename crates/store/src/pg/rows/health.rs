@@ -14,8 +14,12 @@ use crate::{Error, pg_error};
 pub(crate) const BESIDE: &str = "LEFT JOIN relay_status s ON s.relay = r.id \
      LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped'";
 
-/// The word of the relay `r` at `$1`, with the rows of `BESIDE`. `$2`: the URLs that the census measures, null for each
-/// relay of the registry. Null: nothing measures the relay.
+/// `BESIDE` for the census itself, which lives at `$1` also before its first tick.
+pub(crate) const BESIDE_ITSELF: &str = "LEFT JOIN relay_status s ON s.relay = r.id \
+     CROSS JOIN (SELECT $1::timestamptz AS at) t";
+
+/// The word of the relay `r` at `$1`, with the rows of `BESIDE` or `BESIDE_ITSELF`. `$2`: the URLs that the census
+/// measures, null for each relay of the registry. Null: nothing measures the relay.
 pub(crate) fn word() -> String {
     format!(
         "CASE WHEN t.at IS NULL OR r.url <> ALL($2::text[]) THEN NULL \
