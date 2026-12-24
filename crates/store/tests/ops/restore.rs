@@ -1936,10 +1936,11 @@ async fn cut_is_the_day_of_the_lane_behind() {
         .unwrap();
     commit(&a, 1, &synthetic_at(1, NOV), CUT - 1).await;
     commit(&a, 3, &synthetic_at(1, DEC), CUT).await;
+    // The mark as the first take of the collect lock leaves it: `migrate` sets it where collect never ran.
     a.postgres()
-        .execute(
-            "INSERT INTO batch SELECT 2, 'bulk', w, ins, 0, 1 FROM batch WHERE epoch = 1",
-            &[],
+        .batch_execute(
+            "INSERT INTO batch SELECT 2, 'bulk', w, ins, 0, 1 FROM batch WHERE epoch = 1; \
+             UPDATE collect_stop SET clean = false",
         )
         .await
         .unwrap();
