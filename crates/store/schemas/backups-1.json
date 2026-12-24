@@ -139,7 +139,7 @@
         },
         "take": {
           "title": "Take",
-          "description": "The one to restore: the newest backup with no known damage; when each one has some, the newest whose damage is a matter of single months, which a restore leaves out.",
+          "description": "The one to restore: the newest backup with no known damage but in single months. A restore takes such a month from an older backup that has it whole, so an older backup gives no more.",
           "type": "boolean"
         },
         "trust": {

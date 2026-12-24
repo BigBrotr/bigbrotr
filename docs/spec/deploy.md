@@ -789,12 +789,12 @@ A run that leaves a partition whose turn it is writes why into its `job` row ([d
 
 | Words | When |
 |---|---|
-| `proven` | each partition and each PostgreSQL file passed its last proof |
+| `proven` | each partition and each PostgreSQL file passed its last proof, and no later piece that stands on the same one failed since: a proof reads the whole chain, so the damage can be in the shared piece |
 | `proven in part: 12 of 112` | some did, and nothing is known against the others |
 | `damaged: events March 2026` | the last proof of a part failed, or a file of it is not at the target; whatever the others say |
 | `not proven yet` | no part has a proof |
 
-It marks the one to take: the newest backup with no known damage; when each one has some, the newest whose damaged parts are all months, since a restore of it loses those months and no more. "The backup works" is said by `status backup` only when each partition of the newest backup has passed a proof; before that it says how many did. Test `list::proofs_on_an_empty_host`.
+It marks the one to take: the newest backup with no known damage but in months. A restore of it takes a damaged month from the newest older backup that has it whole ([A damaged backup](#damaged-backup)), so an older backup, though nothing is known against it, gives no more of that month and lacks all that came after it. "The backup works" is said by `status backup` only when each partition of the newest backup has passed a proof; before that it says how many did. Test `list::proofs_on_an_empty_host`.
 
 **How far it is.** The space needed is one partition, never the whole backup (about 86 GB at most at 10 M events a day, estimate). A backup that is made is not yet a backup that is proven, so `status`, `status backup` and `doctor` show both: "last ok 3 h ago" and "last proven 12 d ago". The last proven time is the start of the oldest of the backups that proved each partition and each PostgreSQL file of the newest one: every part of the record was proven on that backup or on a later one. While a partition has no passed proof there is no such time, and they say "1 of 112 partitions not proven" in its place. When that oldest proof is 33 days old (start value: a cycle, and three days for a run that waits), the alert `BackupLate` fires with the number of late partitions, and `doctor` has the problem `backup.proven`; a partition with no passed proof counts from the oldest backup at the target that names it, or from its failed proof. So a partition that never has room is seen, though the others pass every day. Tests: `verify::a_partition_never_proven_is_late`, `ops::backup::verify::tests::as_old_as_the_oldest_proof`.
 
@@ -838,12 +838,13 @@ These parts come first for that reason: a damaged one ends the restore after min
 A damaged month is no proof of anything any more, so before `restore` ends it makes the record say only what it can prove:
 
 - no row of `sightings`, `transitions` or `prune_kept` names an event whose body is gone, and no journal of a cut epoch brings one back, so collect takes no id for known without its body;
+- the rows of an older piece are those of before each later prune. What such a prune took out of the month goes out again: an event with no sighting in the undamaged `sightings`, and a row of `sightings` or `transitions` whose event is not in the undamaged `events`;
 - an event that lost its sightings stays, and is named in `prune_kept` as one that a prune left with none ([data.md#prune-kept](data.md#prune-kept));
 - the month goes out of the written window of each history session, and each relay that was collected in it or since gets a row that says that the month was asked and gave nothing ([data.md#sessions](data.md#sessions), "A lost month"). So an answer about the month is "unknown", never "not seen", and collect asks the relays for it again by itself, also where its history had reached the end;
 - a run of the ranking that lost a part is gone whole, and maintain computes the next one;
 - each damaged part gets a failed proof in `backup_proof`, so the next backup copies that month whole.
 
-What the relays no longer hold of a lost month stays lost: its first sighting times, and the events that they deleted. Tests: `damaged::one_bad_partition`, `damaged::bad_registry_stops`, `restored::damaged_month_is_asked_again`.
+What the relays no longer hold of a lost month stays lost: its first sighting times, and the events that they deleted. Tests: `damaged::one_bad_partition`, `damaged::a_pruned_event_stays_out`, `damaged::bad_registry_stops`, `restored::damaged_month_is_asked_again`.
 
 The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back.
 

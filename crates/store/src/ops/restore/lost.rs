@@ -158,13 +158,15 @@ pub(super) async fn missing_whole(
 /// Makes the restored record say only what it can prove once the parts `damaged` of the backup `m` are replaced or empty,
 /// before `reconcile` reads it:
 ///
-/// 1. no row names an event whose body is gone, and no journal of a cut epoch brings such a sighting back at the next
+/// 1. a month whose tables come from two backups holds what a prune between the two left: an event of an older piece with
+///    no sighting in the newer ones is a removed one, and goes again;
+/// 2. no row names an event whose body is gone, and no journal of a cut epoch brings such a sighting back at the next
 ///    start of collect;
-/// 2. an event that lost its sightings stays, named in `prune_kept`: a relay may have deleted it since;
-/// 3. the month proves nothing: no history session covers a second of it, so an answer says "unknown", never "not seen",
+/// 3. an event that lost its sightings stays, named in `prune_kept`: a relay may have deleted it since;
+/// 4. the month proves nothing: no history session covers a second of it, so an answer says "unknown", never "not seen",
 ///    and collect asks each relay for it again (`ask_again`);
-/// 4. a run of the ranking that lost a part is gone, and maintain computes the next one;
-/// 5. the proof of each damaged piece failed, so the next backup copies that partition whole.
+/// 5. a run of the ranking that lost a part is gone, and maintain computes the next one;
+/// 6. the proof of each damaged piece failed, so the next backup copies that partition whole.
 pub(super) async fn settle(
     store: &Store,
     pg: &tokio_postgres::Client,
@@ -177,10 +179,13 @@ pub(super) async fn settle(
             .filter(|d| tables.contains(&d.table.as_str()));
         of.filter_map(|d| d.partition.parse().ok()).collect()
     };
-    let bodies = months(&["events"]);
-    for &month in &bodies {
+    let (bodies, unsighted) = (months(&["events"]), months(&["sightings", "prune_kept"]));
+    for &month in bodies.difference(&unsighted) {
+        without_sighting(store, month).await?;
+    }
+    for month in months(&["events"]).union(&months(&OF_AN_EVENT)) {
         for table in OF_AN_EVENT {
-            without_body(store, table, month).await?;
+            without_body(store, table, *month).await?;
         }
     }
     if !bodies.is_empty() {
@@ -188,7 +193,7 @@ pub(super) async fn settle(
             .await
             .map_err(pg_error("empty the journal of the cut epochs"))?;
     }
-    for month in months(&["sightings", "prune_kept"]) {
+    for month in unsighted {
         name_unsighted(store, month).await?;
     }
     for month in months(&["events", "sightings"]) {
@@ -239,13 +244,12 @@ fn days(month: u32) -> Vec<String> {
 /// the month has no event.
 async fn without_body(store: &Store, table: &str, month: u32) -> Result<(), Error> {
     let ch = store.clickhouse();
-    let at = || ch_error(format!("remove the rows of {table} whose event is lost"));
     let event: Option<u8> = ch
         .query("SELECT 1 FROM events WHERE _partition_id = ? LIMIT 1")
         .bind(month.to_string())
         .fetch_optional()
         .await
-        .map_err(at())?;
+        .map_err(ch_error("look for an event of the month"))?;
     if event.is_none() {
         return empty(ch, table, &month.to_string()).await;
     }
@@ -253,17 +257,42 @@ async fn without_body(store: &Store, table: &str, month: u32) -> Result<(), Erro
         let gone = format!(
             "{day} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {day})"
         );
-        let row: Option<u8> = ch
-            .query(&format!("SELECT 1 FROM {table} WHERE {gone} LIMIT 1"))
-            .fetch_optional()
-            .await
-            .map_err(at())?;
-        if row.is_some() {
-            let sql = format!("DELETE FROM {table} IN PARTITION ID '{month}' WHERE {gone}");
-            ch.query(&sql).execute().await.map_err(at())?;
-        }
+        delete(ch, table, month, &gone).await?;
     }
     Ok(())
+}
+
+/// Deletes the events of the partition `month` that have no sighting and no other reason for it, a day at a time.
+async fn without_sighting(store: &Store, month: u32) -> Result<(), Error> {
+    for day in days(month) {
+        delete(store.clickhouse(), "events", month, &unsighted(&day)).await?;
+    }
+    Ok(())
+}
+
+/// Deletes the rows `gone` of the partition `month` of `table`; no row, no statement that writes.
+async fn delete(ch: &clickhouse::Client, table: &str, month: u32, gone: &str) -> Result<(), Error> {
+    let at = || ch_error(format!("remove the rows of {table} that the month lost"));
+    let row: Option<u8> = ch
+        .query(&format!("SELECT 1 FROM {table} WHERE {gone} LIMIT 1"))
+        .fetch_optional()
+        .await
+        .map_err(at())?;
+    if row.is_some() {
+        let sql = format!("DELETE FROM {table} IN PARTITION ID '{month}' WHERE {gone}");
+        ch.query(&sql).execute().await.map_err(at())?;
+    }
+    Ok(())
+}
+
+/// The events of `day`, a filter on `created_at`, that have no sighting and no other reason for it
+/// (docs/spec/data.md#prune-kept), as a filter of `events`.
+fn unsighted(day: &str) -> String {
+    format!(
+        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {day})",
+        sighted(),
+        kept::unnamed(day)
+    )
 }
 
 /// Drops one partition of a table, whatever its size (docs/spec/data.md#drop-limits).
@@ -280,15 +309,12 @@ pub(super) async fn empty(
     .map_err(ch_error(format!("empty {table}/{partition}")))
 }
 
-/// Names in `prune_kept` the events of the partition `month` that have no sighting now and no other reason for it
-/// (docs/spec/data.md#prune-kept).
+/// Names in `prune_kept` the events of the partition `month` that have no sighting now.
 async fn name_unsighted(store: &Store, month: u32) -> Result<(), Error> {
     for day in days(month) {
         let sql = format!(
-            "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events \
-             WHERE {day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {day})",
-            sighted(),
-            kept::unnamed(&day)
+            "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events WHERE {}",
+            unsighted(&day)
         );
         let named = store.clickhouse().query(&sql).execute().await;
         named.map_err(ch_error("name the events that lost their sightings"))?;

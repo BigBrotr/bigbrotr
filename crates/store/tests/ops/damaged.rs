@@ -11,6 +11,7 @@ use bigbrotr_store::Error;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::prune::Action;
 use bigbrotr_store::ops::restore::{self, RestoreDoc};
 use bigbrotr_store::ops::{OpsReport, doctor};
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -424,5 +425,68 @@ async fn bad_registry_stops() {
     let doc = onto(&b, &target, &first).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(rows(&b, "events", "202412").await, 20);
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#damaged-backup): what a prune took out between two backups stays out of the record when
+// the older piece stands in for a month of the newer one that is damaged: the body does not come back with an older piece
+// of `events`, no sighting or transition of it comes back with an older piece of its table, and no invariant of `doctor`
+// is broken. Source of truth: the event that `prune --id` removed here, and the rows of B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pruned_event_stays_out() {
+    let a = two_months().await;
+    let target = target(&a).await;
+    let old = synthetic_at(20, NOV + 1_000);
+    let gone = &old[1];
+    // The month keeps a transition after the prune, so both backups have a piece of it.
+    let relays = super::relays(&a, 2).await;
+    audited(&a, relays[0], &[(&old[2], 1)]).await;
+    let at = start();
+    run(a.store(), &target, plan(at)).await.unwrap();
+    rebuilt(&a, Locator::IdIndex).await;
+    super::prune::confirmed(a.store(), Action::Id(gone.id)).await;
+    let more = synthetic_at(10, NOV + 500_000);
+    commit(&a, 2, &more, NEXT_DAY).await;
+    super::clean_stop(&a).await;
+    // Another count of rows: the backups of this test are an hour ahead of the parts, so the count alone shows a change.
+    audited(&a, relays[0], &[(&more[0], 2)]).await;
+    let second = run(a.store(), &target, plan(at + 60)).await.unwrap().id;
+    let m = manifest(&target, &second).await;
+    let every_day = || doctor::Args {
+        full: true,
+        ..doctor::Args::waiting(Duration::ZERO)
+    };
+    let source = doctor::run_with(a.store(), every_day()).await.unwrap();
+    assert!(source.ok, "{source:?}");
+
+    for table in ["events", "sightings", "transitions"] {
+        let path = data_file(&target, &entry(&m, table, "202411").piece).await;
+        let bytes = target.get(&path).await.unwrap().unwrap();
+        let mut bad = bytes.clone();
+        bad[bytes.len() / 2] ^= 0x20;
+        target.put(&path, bad).await.unwrap();
+        let b = TempDb::unmigrated().await;
+        let doc = onto(&b, &target, &second).await.unwrap();
+        assert_eq!(doc.damaged.len(), 1, "{doc:?}");
+        assert!(doc.damaged[0].instead.is_some(), "{doc:?}");
+        for of in ["events", "sightings", "transitions"] {
+            let sql = format!("SELECT count() FROM {of} WHERE id = unhex(?)");
+            let id = hex::encode(gone.id.0);
+            let n: u64 = b
+                .clickhouse()
+                .query(&sql)
+                .bind(id)
+                .fetch_one()
+                .await
+                .unwrap();
+            assert_eq!(
+                n, 0,
+                "{table} damaged: a row of {of} names the pruned event"
+            );
+        }
+        let healthy = doctor::run_with(b.store(), every_day()).await.unwrap();
+        assert!(healthy.ok, "{table}: {healthy:?}");
+        target.put(&path, bytes).await.unwrap();
+    }
     clean(&target).await;
 }
