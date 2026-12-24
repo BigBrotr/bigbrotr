@@ -554,7 +554,7 @@ unknown  not asked: no ok session covers that time yet
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 <span class="dim">·</span> 2 keys set, every other one a default
+file        hash d465eeca <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -576,9 +576,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event <span class="dim">·</span> history about 673 GB once
-            then about 44 GB a month <span class="dim">·</span> history guard in about 4 years
+estimate    about 436 to 481 B per event <span class="dim">·</span> history about 610 to 673 GB once
+            then about 40 to 44 GB a month <span class="dim">·</span> history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -587,36 +590,37 @@ publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
-setup       backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
+setup       backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off <span class="dim">·</span> ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 <span class="dim">·</span> not applied: collect, census
+file        hash 5be091c2 <span class="dim">·</span> not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta → full                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -632,7 +636,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
 apply       bigbrotr config env &amp;&amp; docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
@@ -661,13 +665,13 @@ files       generated files stale
 [collect]
   relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
 [collect.kinds]
-  "30023"       full                                      bigbrotr.toml:21
-  "5"           lean                                      bigbrotr.toml:22
+  "30023"       lean                                      bigbrotr.toml:21
+  "5"           full                                      bigbrotr.toml:22
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 · 2 keys set, every other one a default
+file        hash d465eeca · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -689,9 +693,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event · history about 673 GB once
-            then about 44 GB a month · history guard in about 4 years
+estimate    about 436 to 481 B per event · history about 610 to 673 GB once
+            then about 40 to 44 GB a month · history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -700,36 +707,37 @@ publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
-setup       backup none · notify off · heartbeat off
+setup       backup none · notify off · heartbeat off · ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 · not applied: collect, census
+file        hash 5be091c2 · not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta → full                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -745,7 +753,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
 apply       bigbrotr config env &amp;&amp; docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
@@ -774,13 +782,13 @@ files       generated files stale
 [collect]
   relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
 [collect.kinds]
-  "30023"       full                                      bigbrotr.toml:21
-  "5"           lean                                      bigbrotr.toml:22
+  "30023"       lean                                      bigbrotr.toml:21
+  "5"           full                                      bigbrotr.toml:22
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 | 2 keys set, every other one a default
+file        hash d465eeca | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -802,9 +810,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event | history about 673 GB once
-            then about 44 GB a month | history guard in about 4 years
+estimate    about 436 to 481 B per event | history about 610 to 673 GB once
+            then about 40 to 44 GB a month | history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -813,36 +824,37 @@ publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
-setup       backup none | notify off | heartbeat off
+setup       backup none | notify off | heartbeat off | ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 | not applied: collect, census
+file        hash 5be091c2 | not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta -&gt; lean                bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta -&gt; full                bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean -&gt; full                bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta -&gt; lean                bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full -&gt; lean                line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -858,7 +870,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
 apply       bigbrotr config env &amp;&amp; docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
@@ -887,8 +899,8 @@ files       generated files stale
 [collect]
   relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
 [collect.kinds]
-  "30023"       full                                      bigbrotr.toml:21
-  "5"           lean                                      bigbrotr.toml:22
+  "30023"       lean                                      bigbrotr.toml:21
+  "5"           full                                      bigbrotr.toml:22
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div></details></div><div class="notes">
@@ -902,19 +914,19 @@ files       generated files stale
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code>, a change not applied</b><span class="c"><!-- cols:status-not-applied:colour -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr status
 …
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 6 d 3 h <span class="dim">·</span> config 7a1d0e4b <span class="dim">·</span> 2027-05-18 07:40 UTC
-config    not applied: collect, census, maintain <span class="warn">!</span>
+config    not applied: collect, census, serve, maintain <span class="warn">!</span>
           generated files stale <span class="warn">!</span>
           fix: bigbrotr config env &amp;&amp; docker compose up -d
 …</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-not-applied:plain -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:plain --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr status
 …
 bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
-config    not applied: collect, census, maintain !
+config    not applied: collect, census, serve, maintain !
           generated files stale !
           fix: bigbrotr config env &amp;&amp; docker compose up -d
 …</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-not-applied:ascii -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:ascii --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr status
 ...
 bigbrotr 0.5.0 | up 6 d 3 h | config 7a1d0e4b | 2027-05-18 07:40 UTC
-config    not applied: collect, census, maintain !
+config    not applied: collect, census, serve, maintain !
           generated files stale !
           fix: bigbrotr config env &amp;&amp; docker compose up -d
 ...</pre><!-- /term --></div></details></div><div class="notes">
@@ -946,14 +958,16 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           —        — [1]
   → full <span class="dim">·</span> the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -965,7 +979,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered <span class="dim">·</span> 1,812 now
   store     full <span class="dim">·</span> provenance all <span class="dim">·</span> encrypted content not stored
-  history   all <span class="dim">·</span> about 673 GB once, then about 44 GB a month
+  history   all <span class="dim">·</span> about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -977,7 +991,7 @@ summary
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 319c7c37
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 74674fa4
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -991,6 +1005,7 @@ same result without questions:
 next:
   docker compose up -d
   ./bigbrotr status
+  ./bigbrotr open
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:
@@ -1016,14 +1031,16 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -1035,7 +1052,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
-  history   all · about 673 GB once, then about 44 GB a month
+  history   all · about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -1047,7 +1064,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 319c7c37
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 74674fa4
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1061,6 +1078,7 @@ same result without questions:
 next:
   docker compose up -d
   ./bigbrotr status
+  ./bigbrotr open
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:
@@ -1086,14 +1104,16 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           -        - [1]
   -&gt; full | the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  -&gt; 1.4 billion events: about 673 GB once, then 44 GB a month
+  -&gt; 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -1105,7 +1125,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered | 1,812 now
   store     full | provenance all | encrypted content not stored
-  history   all | about 673 GB once, then about 44 GB a month
+  history   all | about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -1117,7 +1137,7 @@ summary
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 319c7c37
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 74674fa4
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1131,6 +1151,7 @@ same result without questions:
 next:
   docker compose up -d
   ./bigbrotr status
+  ./bigbrotr open
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:
@@ -1574,7 +1595,7 @@ ok import 1 is done. 167,425,709 events | 669,702,836 sightings | 6 h 59 min</pr
 <li>A mark becomes its word: <code>ok</code>.</li>
 <li>The same lines go to a job log under systemd or cron.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
@@ -1586,6 +1607,7 @@ on your own machine.
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 <b>Configure:</b>
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -1598,7 +1620,13 @@ on your own machine.
                 discover
 <b>Read</b> (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | cited | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -1610,7 +1638,7 @@ on your own machine.
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 <b>Roles</b> (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
@@ -1628,7 +1656,7 @@ on your own machine.
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
@@ -1640,6 +1668,7 @@ Start:
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -1652,7 +1681,13 @@ Relays:
                 discover
 Read (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | cited | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -1664,7 +1699,7 @@ Care:
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 Roles (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
@@ -1682,7 +1717,7 @@ Global options:
 
 Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
             3 a check found a problem · 4 not found · 130 interrupted
-Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
@@ -1694,6 +1729,7 @@ Start:
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -1706,7 +1742,13 @@ Relays:
                 discover
 Read (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | cited | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -1718,7 +1760,7 @@ Care:
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 Roles (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
@@ -2335,6 +2377,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2363,6 +2406,7 @@ bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
 collect   ○ paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    ● running   last check 4 min ago
+serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 stored    about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 · yesterday 1.1 M
@@ -2391,6 +2435,7 @@ bigbrotr 0.5.0 | up 58 d 2 h | config 5e1d07c2 applied | 2027-07-09 09:40 UTC
 collect   o paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    * running   last check 4 min ago
+serve     * running   127.0.0.1:7070 private | 1,204 requests
 maintain  * idle      next: backup in 12 min | verify in 42 min
 stored    about 857 M events | 8.30 billion sightings
           on 1,702 relays | today 401,220 | yesterday 1.1 M
@@ -2673,6 +2718,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2701,6 +2747,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2729,6 +2776,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2757,6 +2805,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2785,6 +2834,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
@@ -2813,6 +2863,7 @@ verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live st
 collect   <span class="err">○</span> paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
+serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
 stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M

@@ -18,7 +18,7 @@ pub(crate) fn open(kind: u16) -> String {
 /// The edges of the graph at the cut `cut` (docs/spec/statistics.md#rank).
 fn at_cut(cut: i32) -> String {
     format!(
-        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM follows_at(cut = {cut}) ORDER BY src, dst"
+        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM named_at(kind = 3, cut = {cut}) ORDER BY src, dst"
     )
 }
 
@@ -48,11 +48,12 @@ async fn gained_and_lost(rig: &Rig, key: &str, (t0, t1): (u64, u64)) -> String {
     let sql = format!(
         "WITH s AS (SELECT author, t_from, t_to FROM list_span FINAL
                     WHERE kind = 3 AND target = unhex('{key}') AND t_from < t_to),
-         v AS (SELECT author, t_to FROM list_span FINAL
-               WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < t_to)
+         v AS (SELECT author, t_from, t_to FROM list_span FINAL
+               WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < t_to AND tags_known = 1)
          SELECT (SELECT count() FROM s WHERE t_from >= {t0} AND t_from < {t1}
                    AND (author, t_from) IN (SELECT author, t_to FROM v)) AS gained,
-                (SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1}) AS lost"
+                (SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1}
+                   AND (author, t_to) IN (SELECT author, t_from FROM v)) AS lost"
     );
     rig.read(&sql).await.remove(0)
 }

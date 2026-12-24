@@ -167,6 +167,26 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.parquet`.
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
 | `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
 
+## requests
+
+One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the filter leaves it out, and that names an event of the filter: a mark rests on it. Files: `requests/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | VARCHAR | Event id, lower-case hex. |
+| `pubkey` | VARCHAR | Public key of the author, lower-case hex. |
+| `kind` | USMALLINT | Event kind. |
+| `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| `tags` | VARCHAR[][] | The tags; at level meta only the tags that the level keeps. |
+| `content` | VARCHAR | The content; NULL unless level = full. |
+| `sig` | VARCHAR | Signature, lower-case hex; zeros at level meta. |
+| `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
+| `content_bytes` | UINTEGER | Bytes of content as received, at every level. |
+| `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
+| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
+| `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
+| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
+
 ## sightings
 
 One row per event, relay URL, method, access and import run: when that copy was seen first. Files: `sightings/month=YYYY-MM/part-NNNN.parquet`.
@@ -222,6 +242,19 @@ Distinct events seen on each canonical relay per UTC day of `created_at`, whatev
 | `relay` | VARCHAR | The canonical relay (relay map). |
 | `day` | DATE | Day of created_at, UTC. |
 | `events` | UBIGINT | Distinct events seen on the relay. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/relay_first
+
+Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation. Files: `stats/relay_first/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `declared` | VARCHAR | Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown. |
+| `arrived_first` | UBIGINT | Events whose first live arrival came from the relay. |
+| `arrived_live` | UBIGINT | Events that the relay delivered live on the day they were first seen: the denominator. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/relay_kind_month
@@ -281,4 +314,16 @@ The events of each month of `created_at` and kind by the number of canonical rel
 | `relays_covered` | UBIGINT | Those of them whose sessions covered the month for the kind. |
 | `weighted_share` | DOUBLE | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
 | `low_coverage` | BOOLEAN | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/restricted_served
+
+Events of the restricted kinds that each canonical relay gave the installation, never a party of them, with no AUTH, per month of `created_at` and kind, whatever the filter. It says nothing of a relay that the installation does not read live or with REQ. Files: `stats/restricted_served/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `kind` | USMALLINT | Event kind. |
+| `events` | UBIGINT | Events of the kind that the relay gave with no AUTH. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |

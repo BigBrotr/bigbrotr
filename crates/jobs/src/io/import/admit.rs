@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bigbrotr_core::Access;
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::verify::{Admitted, Reject, admit};
+use bigbrotr_core::verify::{self, Admitted, Reject, admit};
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, ImportSighting};
@@ -107,7 +107,9 @@ impl Admission {
             .map(|a| Row::Admitted(Box::new(a)))
     }
 
-    /// A row that a folder states at `level`, without its content: its form, the level of its kind and its size.
+    /// A row that a folder states at `level`, without its content: its form, its level here and its size. A request to
+    /// delete or to vanish acts on the events of its author, so its tags count only when its id proves them: with an
+    /// empty content the id and the signature are checked, else the row comes in at `meta`, which has no such tag.
     pub(super) fn stated(
         &self,
         raw: &[u8],
@@ -115,7 +117,9 @@ impl Admission {
         content_len: u32,
     ) -> Result<Row, Reject> {
         let event = parse(raw)?.event;
-        let level = match (self.policy.level(event.kind), level) {
+        let content = usize::try_from(content_len).unwrap_or(usize::MAX);
+        let request = matches!(event.kind.0, 5 | 62) && matches!(level, Poorer::Lean);
+        let level = match (self.policy.level_of(event.kind, content), level) {
             (Level::Skip, _) => {
                 return Err(Reject::Skipped {
                     id: event.id,
@@ -123,12 +127,15 @@ impl Admission {
                 });
             }
             (Level::Meta, _) | (_, Poorer::Meta) => Poorer::Meta,
+            (_, Poorer::Lean) if request && content_len > 0 => Poorer::Meta,
             (_, Poorer::Lean) => Poorer::Lean,
         };
-        let content = usize::try_from(content_len).unwrap_or(usize::MAX);
         let size = event.canonical_size().saturating_add(content);
         if u32::try_from(size).map_or(true, |size| size > self.max_event_size) {
             return Err(Reject::TooLarge(event.kind));
+        }
+        if request && content_len == 0 {
+            verify::stored(&event)?;
         }
         Ok(Row::Stated(Box::new(event), level, content_len))
     }

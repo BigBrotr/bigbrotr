@@ -44,6 +44,7 @@ mod events;
 mod fields;
 mod hidden;
 mod index;
+mod kinds;
 mod meta;
 mod page;
 mod presence;
@@ -54,9 +55,9 @@ mod stats;
 mod status;
 
 pub use author::{
-    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorRank, AuthorRankRun, DeclaredRelay,
-    DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
-    OutboxReason, Profile, RankState,
+    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
+    DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
+    OutboxError, OutboxReason, Profile, RankState,
 };
 pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
 pub use coverage::{
@@ -74,18 +75,19 @@ pub use event::{
     References, RelaySighting, RemovalCause, RetentionCause, RetentionProof, SightingCounts,
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
-pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
 pub use fields::labels;
 pub use hidden::NamesRelays;
 pub use index::{
     IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
     ResolvedType, RouteAccess,
 };
+pub use kinds::{KindItem, KindsDoc, KindsFormat, kinds_named, kinds_of_registry};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
-    CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface,
-    PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface,
-    Software, StatisticsState, Surfaces,
+    CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
+    Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
+    SearchSurface, Software, StatisticsState, Surfaces,
 };
 pub use page::{Page, StatsPage};
 pub use presence::{
@@ -98,8 +100,8 @@ pub use problem::{
     ProblemType, Quota, Sought,
 };
 pub use rank::{
-    EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
-    RankFormat, RankedKey, RankedRun,
+    EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
+    RankFormat, RankedKey,
 };
 pub use relay::{
     AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
@@ -114,35 +116,41 @@ pub use relay::{
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
+    AUTHOR_SHARE, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
     ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
-    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, CitedDoc,
-    CitedEvent, CitedFormat, CitedMeaning, CitedParams, ClaimedAbsentAnswers, ContentGroups,
-    DelayBucket, DelayFields, DelayMeaning, DeletionCompliance, DeletionComplianceDoc,
-    DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
-    DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
-    EventsMeaning, EventsPerPeriod, Explanation, Explanations, Form, Items, KBand, KindMonth, Late,
-    MEANINGS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft,
+    AuthorCellFields, AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning,
+    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Axis, Built, By, ByParams, Change,
+    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, ClaimedAbsentAnswers, Compared,
+    ContentGroups, Counted, Delay, DelayBounds, DelayBoundsFields, DelayBucket, DelayMeaning,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
+    DeletionComplianceItem, DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat,
+    DeletionsMeaning, EventsMeaning, EventsParams, EventsPerPeriod, Explanation, Explanations,
+    Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks,
+    IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late, MIN_ANSWERS, MIN_CHECKS,
+    Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, Moved, NoHolderLeft,
     NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning,
-    NoParams, NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair,
-    OverlapParams, PageItem, Period, PeriodParams, Reference, RelayMeaning, RelayOverlap,
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams, RelaysBucket, Replication, ReplicationDoc, ReplicationFormat,
-    ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
-    SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
+    NoParams, NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat, OverlapMeaning,
+    OverlapPair, OverlapParams, PageItem, ParamValue, Period, PeriodParams, QUESTIONS,
+    QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning, RelayOverlap, RelayReach,
+    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
+    RelaysBucket, Replication, ReplicationDoc, ReplicationFormat, ReplicationMeaning,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
+    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, Shown, ShownCoverage,
     SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat,
-    SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit,
+    SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, SpreadEvents, StatedLimit,
     StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
-    StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
-    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, share,
+    StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat,
+    StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
-    Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
-    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop,
-    Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    Imported, IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse,
+    NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -243,9 +251,24 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<AuthorDoc>,
     },
     Document {
+        name: "kinds",
+        major: 1,
+        schema: schema_of::<KindsDoc>,
+    },
+    Document {
         name: "coverage",
         major: 1,
         schema: schema_of::<CoverageDoc>,
+    },
+    Document {
+        name: "stats",
+        major: 1,
+        schema: schema_of::<StatsIndexDoc>,
+    },
+    Document {
+        name: "stats.summary",
+        major: 1,
+        schema: schema_of::<StatsSummaryDoc>,
     },
     Document {
         name: "stats.events",
@@ -256,6 +279,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.replication",
         major: 1,
         schema: schema_of::<ReplicationDoc>,
+    },
+    Document {
+        name: "stats.author_volume",
+        major: 1,
+        schema: schema_of::<AuthorVolumeDoc>,
     },
     Document {
         name: "stats.authors",
@@ -326,6 +354,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "rank",
         major: 1,
         schema: schema_of::<RankDoc>,
+    },
+    Document {
+        name: "rank_estimate",
+        major: 1,
+        schema: schema_of::<RankEstimateDoc>,
     },
 ];
 

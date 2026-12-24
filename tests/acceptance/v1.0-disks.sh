@@ -1,7 +1,7 @@
 #!/bin/sh
 # v1.0 exit, row 8 of docs/EXIT.md#v1.0: the owner's run on the target disks, 2 mirrored SATA SSDs (R-25;
 # docs/spec/flow.md#load-test). The run happens on a host of the owner, never on this VM; the owner copies its results
-# into the folder /work/staging/disks, and this script judges them:
+# into the folder /data/staging/disks, and this script judges them:
 #   */report.json   the load test report of `tests/load/run --rows 1-4` (loadtest/1, flags "--rows 1-4") and the
 #                   crash drill report of `tests/load/crash-drill --cycles 20` (crash-drill/1), from the folders
 #                   <git common directory>/loadtest/ and crash-drill/ of that host (docs/spec/code.md#load-report)
@@ -13,7 +13,7 @@
 #                   ran it), then free text
 #   restore.txt     the time of the restore of the backup of the row 9 record: a first line "#commit <sha>", a second
 #                   line "#backup <id>", then free text; <id> is the backup of the row 9 drill, which v1.0-restore.sh
-#                   writes to /work/staging/run7d/restore-backup.id
+#                   writes to /data/staging/run7d/restore-backup.id
 # Every result counts only for the code under test (docs/EXIT.md#early-proofs), by the rule of `report` in lib.sh: its
 # commit (`commit` of each report and of stall.json, the "#commit" line of cold.tsv, optimize.txt and restore.txt) is an ancestor of the commit under
 # test and no build path (ACC_BUILD_PATHS) changed between them. Of several reports of one kind, the newest that counts
@@ -43,7 +43,7 @@ ACC_NAME=v1.0-disks
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need jq sort awk git
-dir=/work/staging/disks
+dir=/data/staging/disks
 [ -d "$dir" ] || acc_fail "no folder $dir: the owner's run on the target disks has not been copied here"
 s=$(sha) || exit 1
 # same_code COMMIT: the result of COMMIT counts for the commit under test (an ancestor, no build path changed since).
@@ -132,8 +132,8 @@ for f in optimize restore; do
   same_code "$c" || acc_fail "$dir/$f.txt is of commit '${c:-none}', which has not the code of $s: measure the $f time again"
 done
 b=$(sed -n '2s/^#backup \([^[:space:]]*\)$/\1/p' "$dir/restore.txt")
-want=$(cat /work/staging/run7d/restore-backup.id 2> /dev/null || true)
-[ -n "$want" ] || acc_fail "no /work/staging/run7d/restore-backup.id: the restore drill of row 9 (v1.0-restore.sh) has not run"
+want=$(cat /data/staging/run7d/restore-backup.id 2> /dev/null || true)
+[ -n "$want" ] || acc_fail "no /data/staging/run7d/restore-backup.id: the restore drill of row 9 (v1.0-restore.sh) has not run"
 [ "$b" = "$want" ] || acc_fail "$dir/restore.txt restores the backup '${b:-none}', not $want of the row 9 drill"
 for f in optimize restore; do grep -v '^#' "$dir/$f.txt" | sed "s/^/  $f: /"; done
 echo "$ACC_NAME: rows 1 to 4, event by id cold and the crash drill pass on the target disks"

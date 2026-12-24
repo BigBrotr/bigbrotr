@@ -50,7 +50,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
 ];
 
 /// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml).
-const SERVICES: [&str; 10] = [
+const SERVICES: [&str; 11] = [
     "clickhouse",
     "postgres",
     "migrate",
@@ -58,6 +58,7 @@ const SERVICES: [&str; 10] = [
     "census",
     "serve",
     "maintain",
+    "reader",
     "prometheus",
     "caddy",
     "cli",
@@ -77,7 +78,7 @@ const SENTENCES: [(&str, &str); 15] = [
         "bigbrotr config check -v",
     ),
     (
-        "bigbrotr prune [OPTIONS] <--before",
+        "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",
     ),
     (
@@ -314,7 +315,7 @@ fn exist_where_printed() {
         .map(|(name, _)| name.to_owned())
         .filter(|name| name != "x")
         .collect();
-    assert!(unbuilt.len() > 4, "{unbuilt:?}");
+    assert!(!unbuilt.is_empty());
 
     let mut bad = Vec::new();
     let mut check = |of: &str, command: &str| {

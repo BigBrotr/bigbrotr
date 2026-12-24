@@ -23,8 +23,9 @@ regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The one PostgreSQL connection of the marked days, shared by the requests; the time of a request.
-tokio = { workspace = true, features = ["sync", "time"] }
+# The one PostgreSQL connection of the marked days, shared by the requests; the time of a request; the threads of the
+# walks.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 proptest.workspace = true

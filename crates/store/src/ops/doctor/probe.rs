@@ -37,6 +37,7 @@ pub struct DiskSpeed {
     pub others_per_s: Option<u64>,
 }
 
+/// The speed of the disk against the need. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskState {

@@ -162,17 +162,26 @@ fn last_raise(
     table: Table,
     kind: Kind,
 ) -> Option<SystemTime> {
-    let mut stored = None;
+    // The most content that an event keeps at `full`: a higher limit brings back that of the events above the old one,
+    // which are at `lean`.
+    let most = |policy: &KindPolicy| policy.content_max(kind).unwrap_or(u32::MAX);
+    let mut stored: Option<&KindPolicy> = None;
     let mut raised = None;
     for (at, policy) in policies {
         let level = policy.level(kind);
         if level == Level::Skip {
             continue;
         }
-        if stored.is_some_and(|stored| changes(table, kind, stored, level)) {
+        if stored.is_some_and(|stored| {
+            let from = match stored.level(kind) {
+                Level::Full if most(policy) > most(stored) => Level::Lean,
+                level => level,
+            };
+            changes(table, kind, from, level)
+        }) {
             raised = Some(*at);
         }
-        stored = Some(level);
+        stored = Some(policy);
     }
     raised
 }

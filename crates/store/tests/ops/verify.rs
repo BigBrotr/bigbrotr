@@ -1503,8 +1503,11 @@ async fn backup_facts_of_real_runs() {
     }
     assert_eq!(read().await, facts(Some(first_end), 3));
 
-    // The same minute again: the id of the first backup is taken, so this run fails.
-    run(db.store(), &target, plan(t0)).await.unwrap_err();
+    // A run fails at a manifest that is none.
+    let bad = "backups/2020-01-01T0000Z/BACKUP.json";
+    target.put(bad, b"{}".to_vec()).await.unwrap();
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap_err();
+    target.delete(bad).await.unwrap();
     assert!(ended_by(&db, "backup run").await > first_end);
     assert_eq!(read().await, facts(Some(first_end), 3));
 

@@ -14,32 +14,34 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 8.6 GB
+  → 1,812 relays · memory need 9GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 8.6 GB)                [9GB]
+? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
-  history   all · about 673 GB once, then about 44 GB a month
+  history   all · about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -51,10 +53,10 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash c2679acd
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash cf3924ac
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
@@ -65,6 +67,7 @@ same result without questions:
 next:
   docker compose up -d
   ./bigbrotr status
+  ./bigbrotr open
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:

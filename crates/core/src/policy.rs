@@ -32,8 +32,19 @@ pub const LISTED_MAX: usize = 2_000;
 /// requests and results are mostly unused, and one that the record holds is listed as any other kind.
 const RANGE_MAX: u16 = 100;
 
-/// The class of a kind by NIP-01.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The class of a kind by NIP-01. A closed list.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum KindClass {
     Regular,
     Replaceable,
@@ -111,6 +122,7 @@ pub enum PolicyError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct KindPolicy {
     levels: Box<[Level; 1 << 16]>,
+    content_max: Option<u32>,
 }
 
 impl KindPolicy {
@@ -118,6 +130,15 @@ impl KindPolicy {
     pub fn all(level: Level) -> Self {
         Self {
             levels: Box::new([level; 1 << 16]),
+            content_max: None,
+        }
+    }
+
+    /// This policy with `[collect] content_max` (docs/spec/config.md#content-max), in bytes; `None`: no limit.
+    pub fn with_content_max(self, most: Option<u32>) -> Self {
+        Self {
+            content_max: most,
+            ..self
         }
     }
 
@@ -183,12 +204,29 @@ impl KindPolicy {
         Ok(policy)
     }
 
+    /// The level of the kind: the highest that an event of it can have.
     pub fn level(&self, kind: Kind) -> Level {
         self.levels[usize::from(kind.0)]
     }
+
+    /// The level of an event of `kind` with `content_len` bytes of content: that of its kind, but `lean` for one at
+    /// `full` that is larger than the limit of the kind.
+    pub fn level_of(&self, kind: Kind, content_len: usize) -> Level {
+        match self.content_max(kind) {
+            Some(most) if u32::try_from(content_len).map_or(true, |len| len > most) => Level::Lean,
+            _ => self.level(kind),
+        }
+    }
+
+    /// The most bytes of content that an event of `kind` is stored with; `None`: no limit, as for each kind that people
+    /// read and each that is stored without its content.
+    pub fn content_max(&self, kind: Kind) -> Option<u32> {
+        let has_limit = self.level(kind) == Level::Full && !READABLE.contains(&kind);
+        self.content_max.filter(|_| has_limit)
+    }
 }
 
-/// The runs of equal levels, as `"0-19999": Full`: 65,536 lines would hide the policy.
+/// The runs of equal levels, as `"0-19999": Full`: 65,536 lines would hide the policy. A `content_max` comes last.
 impl fmt::Debug for KindPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut runs = f.debug_map();
@@ -198,6 +236,9 @@ impl fmt::Debug for KindPolicy {
                 runs.entry(&format_args!("{start}-{}", k - 1), &self.levels[start]);
                 start = k;
             }
+        }
+        if let Some(most) = self.content_max {
+            runs.entry(&format_args!("content_max"), &most);
         }
         runs.finish()
     }

@@ -27,9 +27,9 @@ use tokio::sync::oneshot;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
-use crate::config::seeds::Seeds;
+use crate::config::seeds::{self, Seeds};
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Service, Start};
+use crate::config::{self, Config, Derived, Service, Start};
 use crate::deploy::env;
 use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{Signals, Stopped, cause, starts};
@@ -38,6 +38,8 @@ use crate::{open, read};
 
 const ROLE: &str = "serve";
 const LISTEN: &str = "BIGBROTR_LISTEN";
+/// The address without that variable: this computer alone.
+const LOOPBACK: &str = "127.0.0.1:7070";
 /// The variable of the release `compose.yaml` that names the network of its proxy service. There the listen address is
 /// the one of the container, and the host publishes it on its loopback address only (docs/spec/deploy.md#services).
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
@@ -54,8 +56,7 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 /// `running` from its first tick on, and `stopped` after exit 0 and 130 alone.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Serve);
-    let seeds = Seeds::load();
-    let start = match config::start(&global.config, Service::Serve, seeds, out) {
+    let start = match config::start(&global.config, Service::Serve, Seeds::load(), out) {
         Ok((start, _)) => start,
         Err(code) => return code,
     };
@@ -141,6 +142,12 @@ async fn run(
         .await
         .map_err(|e| Failure::read(&e))?;
     let installation = installation(start, pg).await?;
+    if start.derived.is_none() {
+        tracing::warn!(
+            "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
+            seeds::ENV
+        );
+    }
     let edge = trust.edge.is_some();
     let app = match &secrets.public {
         None => App::private(access, operator, installation),
@@ -153,7 +160,9 @@ async fn run(
         }
     };
     let origins = config.serve.allowed_origins.clone();
-    let app = Arc::new(app.trusting(trust).allowing(origins));
+    let bound = start.keys.as_ref().map_or(0, |keys| keys.split.rank);
+    let app = app.trusting(trust).allowing(origins);
+    let app = Arc::new(app.walking(bound));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,
@@ -211,17 +220,18 @@ async fn run(
 
 /// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
 async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
-    let derived = start.derived.as_ref().ok_or_else(|| {
+    let keys = start.keys.as_ref().ok_or_else(|| {
         Failure::internal(
-            "serve has no derived values".into(),
-            "its rows of the key table name relays and memory".into(),
+            "a valid file gives no shares".into(),
+            "serve reads memory".into(),
         )
     })?;
+    let derived = start.derived.as_ref();
     let coordination = Coordination::connect(pg).await;
     Ok(Installation::new(
         coordination.map_err(|e| Failure::store(&e))?,
-        derived.limits(),
-        config::loaded(&start.config, derived),
+        derived.map_or_else(|| keys.limits(), Derived::limits),
+        config::loaded(&start.config, keys, derived),
         read::about(&start.config),
         Frame {
             name: start.config.identity.name.clone(),
@@ -311,10 +321,10 @@ async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
 /// The address of `BIGBROTR_LISTEN`, or the loopback address of this computer.
 fn listen_addr(text: Option<&str>) -> Result<SocketAddr, Failure> {
     let text = text.map(str::trim).filter(|t| !t.is_empty());
-    text.unwrap_or(open::PUBLISHED).parse().map_err(|_| {
+    text.unwrap_or(LOOPBACK).parse().map_err(|_| {
         Failure::usage(
             format!("{LISTEN} is not an address and port"),
-            format!("{LISTEN} takes the form {}", open::PUBLISHED),
+            format!("{LISTEN} takes the form {}", LOOPBACK),
             vec![format!("unset {LISTEN}")],
         )
     })

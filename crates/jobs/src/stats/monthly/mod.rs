@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::time::Partition;
 use bigbrotr_store::ops::doctor::Day;
-use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job::monthly;
 use clickhouse::Row;
@@ -236,7 +236,10 @@ impl Reads {
             Reads::Requests => Ok(vec![restricted()]),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
+                const GROUPS: &str = "holder_groups";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
+                place::renew(job.store, GROUPS).await?;
+                run::statement(job, session, sql::load(GROUPS)?, of, GROUPS).await?;
                 Ok(Vec::new())
             }
             Reads::Lists | Reads::Authors | Reads::Holders | Reads::Expected => Ok(Vec::new()),
@@ -767,49 +770,29 @@ fn ended(month: u32, day: Day) -> Result<bool, Error> {
     Ok(*seconds(month)?.end() < day.saturating_mul(86_400))
 }
 
-/// The seconds of `created_at` in the partition `month`: `YYYYMM`, 0 for the time before 2020 and 1 for that from 2040
-/// (docs/spec/data.md#conventions).
+/// The seconds of `created_at` in the partition `month`.
 pub(super) fn seconds(month: u32) -> Result<RangeInclusive<u64>, Error> {
-    let start = |year: u32, m: u32| {
-        Month::parse(&format!("{year:04}-{m:02}"))
-            .map(Month::start_s)
-            .map_err(|_| Error::NoMonth { month })
-    };
-    let (year, m) = (month / 100, month % 100);
-    Ok(match month {
-        0 => 0..=start(2020, 1)? - 1,
-        1 => start(2040, 1)?..=u64::MAX,
-        _ if m == 12 => start(year, 12)?..=start(year + 1, 1)? - 1,
-        _ => start(year, m)?..=start(year, m + 1)? - 1,
-    })
+    let partition = Partition::new(month).ok_or(Error::NoMonth { month })?;
+    Ok(partition.seconds())
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{again, ended, seconds, tables};
+    use super::{again, ended, tables};
 
-    // Property: a month holds each of its seconds and no other, over a year end and a leap February; the two overflow
-    // months meet the months beside them and hold the first and the last `created_at`; a number that is no month is an
-    // error. It has ended on the first day after it, never on its last one, and the months from 2040 never. Source of
-    // truth: the Unix times of `date -u`, and docs/spec/data.md#conventions.
+    // Property: a month has ended on the first day after it, never on its last one, and the months from 2040 never; a
+    // number that is no month is an error. Source of truth: the day numbers of `date -u`, and
+    // docs/spec/data.md#conventions.
     #[test]
-    fn seconds_of_a_month() {
-        assert_eq!(seconds(0).unwrap(), 0..=1_577_836_799);
-        assert_eq!(seconds(202_001).unwrap(), 1_577_836_800..=1_580_515_199);
-        assert_eq!(seconds(202_402).unwrap(), 1_706_745_600..=1_709_251_199);
-        assert_eq!(seconds(202_612).unwrap(), 1_796_083_200..=1_798_761_599);
-        assert_eq!(seconds(203_912).unwrap(), 2_206_310_400..=2_208_988_799);
-        assert_eq!(seconds(1).unwrap(), 2_208_988_800..=u64::MAX);
-        for no_month in [2, 202_600, 202_613, 9_999_912] {
-            assert!(seconds(no_month).is_err(), "{no_month}");
-        }
+    fn end_of_a_month() {
         // 2026-12-31 and 2027-01-01.
         assert!(!ended(202_612, 20_818).unwrap());
         assert!(ended(202_612, 20_819).unwrap());
         assert!(ended(0, 20_819).unwrap());
         assert!(!ended(1, 65_535).unwrap());
+        assert!(ended(202_613, 20_819).is_err());
     }
 
     // Property: the partition of a month is named by the value of the column `month`: the partition value of `created_at`,

@@ -136,6 +136,8 @@ pub(crate) struct Kinds {
     pub(crate) encrypted: Rule,
     /// Numbers, ranges and classes, in the order of the file.
     pub(crate) rules: Vec<Rule>,
+    /// `[collect] content_max`, in bytes; `None`: `"none"`.
+    pub(crate) content_max: Option<u32>,
     policy: KindPolicy,
 }
 
@@ -150,10 +152,11 @@ impl Default for Kinds {
         let default = rule(Left::Default, Level::Full);
         let encrypted = rule(Left::Encrypted, Level::Lean);
         // The resolver refuses only a rule of the file, and there is none.
-        Kinds::new(default, encrypted, Vec::new()).unwrap_or_else(|_| Kinds {
+        Kinds::new(default, encrypted, Vec::new(), None).unwrap_or_else(|_| Kinds {
             default,
             encrypted,
             rules: Vec::new(),
+            content_max: None,
             policy: KindPolicy::all(default.level),
         })
     }
@@ -175,7 +178,12 @@ pub(crate) struct Decision {
 impl Kinds {
     /// `rules` holds numbers, ranges and classes; `Err` when core's resolver refuses them, which the checks of the
     /// file have already refused with a line.
-    pub(crate) fn new(default: Rule, encrypted: Rule, rules: Vec<Rule>) -> Result<Kinds, String> {
+    pub(crate) fn new(
+        default: Rule,
+        encrypted: Rule,
+        rules: Vec<Rule>,
+        content_max: Option<u32>,
+    ) -> Result<Kinds, String> {
         let selectors: Vec<(Selector, Level)> = rules
             .iter()
             .chain([&encrypted])
@@ -195,7 +203,8 @@ impl Kinds {
             default,
             encrypted,
             rules,
-            policy,
+            content_max,
+            policy: policy.with_content_max(content_max),
         })
     }
 
@@ -278,23 +287,13 @@ fn covers(left: Left, kind: u16) -> bool {
     left.span().is_some_and(|(a, b)| (a..=b).contains(&kind))
 }
 
-pub(crate) fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean",
-        Level::Meta => "meta",
-        Level::Skip => "skip",
-    }
+/// `content_max` as the file writes it.
+pub(crate) fn content_max(most: Option<u32>) -> String {
+    most.map_or("none".to_owned(), |most| super::size::text(most.into()))
 }
 
-pub(crate) fn parse_level(text: &str) -> Option<Level> {
-    match text {
-        "full" => Some(Level::Full),
-        "lean" => Some(Level::Lean),
-        "meta" => Some(Level::Meta),
-        "skip" => Some(Level::Skip),
-        _ => None,
-    }
+pub(crate) fn level_name(level: Level) -> &'static str {
+    level.as_str()
 }
 
 /// The order of docs/spec/config.md#levels: full > lean > meta > skip.
@@ -393,6 +392,7 @@ mod tests {
                     rule(Left::Default, default),
                     rule(Left::Encrypted, encrypted),
                     rules.clone(),
+                    Some(16_384),
                 )
                 .unwrap();
                 for k in 0..=u16::MAX {

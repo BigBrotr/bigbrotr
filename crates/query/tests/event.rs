@@ -225,7 +225,7 @@ async fn marks_and_references() {
     run(
         &db,
         &format!(
-            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb' FROM numbers(50000)",
             id(6)
         ),
     )
@@ -442,13 +442,10 @@ async fn kinds_with_no_tags() {
             ]),
             [false, false, true],
         ),
+        // the marked events alone lost their tags
         (
-            pruned(&[(
-                "level",
-                r#"{"marked":true,"to":"meta","day":20808}"#,
-                "done",
-            )]),
-            [false, true, true],
+            pruned(&[("level", r#"{"marked":true,"to":"meta"}"#, "done")]),
+            [true; 3],
         ),
     ] {
         run(&db, &sql).await;
@@ -728,7 +725,7 @@ mod lookup {
         let db = database().await;
         events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
         let cites = format!(
-            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb' FROM numbers(50000)",
             id(1)
         );
         run(&db, &cites).await;

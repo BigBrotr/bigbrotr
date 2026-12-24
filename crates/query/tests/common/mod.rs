@@ -42,8 +42,12 @@ pub(crate) async fn run(db: &TempDb, sql: &str) {
 
 /// Builds the rows of `locators` for the insert day as maintain does: a mark, then the rebuild of the marked days.
 pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
+    rebuild_day(db, locators, INS).await;
+}
+
+pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], ins: i32) {
     for l in locators {
-        marked_day::mark(db.postgres(), *l, INS, SystemTime::now())
+        marked_day::mark(db.postgres(), *l, ins, SystemTime::now())
             .await
             .unwrap();
     }
@@ -460,4 +464,14 @@ pub(crate) async fn counted(
     };
     let sql = format!("SELECT uniqExact({key}) FROM events FINAL WHERE {cond}");
     Some(db.clickhouse().query(&sql).fetch_one().await.unwrap())
+}
+
+/// Where the ranking stands, in the status row of maintain.
+pub(crate) async fn maintain_says(db: &TempDb, rank: &serde_json::Value) {
+    let sql = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+         ('maintain', now(), 'running', now(), jsonb_build_object('rank', '{rank}'::jsonb)) \
+         ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
 }

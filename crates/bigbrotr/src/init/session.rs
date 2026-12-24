@@ -10,8 +10,9 @@ use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::Cause;
 use crate::config::size;
+use crate::doc::EstimateDoc;
 use crate::render::form::{
-    DASH, DOT, about, about_bytes, disk_size, gb1, runway, text_index, thousands,
+    DASH, DOT, about, about_bytes, disk_size, range, runway, text_index, thousands,
 };
 use crate::render::screen::{WIDTH, pad, words};
 
@@ -95,6 +96,10 @@ impl<'a, 't> Session<'a, 't> {
                     next.memory = None;
                     Ok(())
                 }
+                // With no seed list there is one answer.
+                (1, "") if default == "3" && answers.which == Which::Discovered => {
+                    self.relays("3")?.map(|which| next.which = which)
+                }
                 (_, "") => Ok(()),
                 (1, text) => self.relays(text)?.map(|which| next.which = which),
                 (2, text) => store(text).map(|level| next.store = level),
@@ -125,6 +130,12 @@ impl<'a, 't> Session<'a, 't> {
     fn show(&mut self, number: u8, answers: &Answers, draft: &Draft) -> String {
         let seeds = self.host.seeds;
         let (long, short, default) = match number {
+            1 if seeds.lines.is_empty() => (
+                "? 1/4 Which relays?\n    this build has no seed list, so it reads the relays that you name\n"
+                    .to_owned(),
+                "    3 my own relays (URLs)".to_owned(),
+                "3".to_owned(),
+            ),
             1 => {
                 let n = 100.min(seeds.lines.len());
                 let share = seeds.lines.get(n - 1).map_or(0, |l| l.share);
@@ -154,14 +165,15 @@ impl<'a, 't> Session<'a, 't> {
             _ => (
                 String::new(),
                 format!(
-                    "? 4/4 Memory for the whole installation (need: {} GB)",
-                    gb1(draft.derived.memory_need())
+                    "? 4/4 Memory for the whole installation (need: {})",
+                    size::text(draft.need())
                 ),
                 size::text(draft.need()),
             ),
         };
         let last = if self.again {
             match number {
+                1 if seeds.lines.is_empty() => "? 1/4 Which relays?  3 my own relays",
                 1 => "? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays",
                 2 => "? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing",
                 3 => "? 3/4 How far back should history go?",
@@ -226,6 +238,7 @@ impl<'a, 't> Session<'a, 't> {
     fn relays(&mut self, text: &str) -> Result<Result<Which, String>, Failure> {
         let seeds = self.host.seeds;
         match text {
+            "1" | "2" if seeds.lines.is_empty() => Ok(best("", seeds)),
             "1" => Ok(Ok(Which::Discovered)),
             "2" => {
                 let few = TRY.min(seeds.lines.len()).to_string();
@@ -246,6 +259,7 @@ impl<'a, 't> Session<'a, 't> {
                     match self.ask("")?.as_str() {
                         "" if own.is_empty() => return Ok(Err("write one URL at least".into())),
                         "" => return Ok(Ok(Which::Own(own))),
+                        list if is_list(list) => self.bullet("  ! ", ONE),
                         url => match bigbrotr_core::url::typed(url) {
                             Ok(url) if own.contains(&url) => {}
                             Ok(url) => own.push(url),
@@ -255,6 +269,7 @@ impl<'a, 't> Session<'a, 't> {
                     }
                 }
             }
+            text if is_list(text) => Ok(Err(format!("{ONE}: write 3 for more than one"))),
             text if text.contains("://") || text.contains('.') => {
                 let url = bigbrotr_core::url::typed(text);
                 Ok(url
@@ -287,7 +302,7 @@ impl<'a, 't> Session<'a, 't> {
                     "unknown until 24 h of collection".to_owned()
                 };
                 vec![
-                    format!("{first}{DOT}memory need {} GB", gb1(derived.memory_need())),
+                    format!("{first}{DOT}memory need {}", size::text(draft.need())),
                     format!("traffic: {live}"),
                 ]
             }
@@ -335,14 +350,30 @@ impl<'a, 't> Session<'a, 't> {
                 "{level}{DOT}collect does not run; the census measures the relays"
             )];
         }
+        let large = draft
+            .derived
+            .estimate
+            .as_ref()
+            .ok()
+            .filter(|e| e.per_event.total() > e.per_event.low() && answers.kinds.is_empty());
+        let large = large.map(|e| {
+            let (low, total) = (e.per_event.low(), e.per_event.total());
+            [
+                format!(
+                    "{} of the {total} B are large contents that people do not read",
+                    total - low
+                ),
+                "to leave them out: --content-max 16KiB".to_owned(),
+            ]
+        });
+        let large = large.into_iter().flatten();
         let encrypted = draft.config.kinds.encrypted.level;
         if encrypted == Level::Full {
-            return vec![format!(
-                "{level}{DOT}the content of the encrypted kinds is stored"
-            )];
+            let stored = format!("{level}{DOT}the content of the encrypted kinds is stored");
+            return [stored].into_iter().chain(large).collect();
         }
         if answers.store != Level::Full || !answers.kinds.is_empty() {
-            return vec![level.to_owned()];
+            return [level.to_owned()].into_iter().chain(large).collect();
         }
         let full = Answers {
             encrypted: Some(Level::Full),
@@ -360,10 +391,11 @@ impl<'a, 't> Session<'a, 't> {
                     None => format!(" ({each})"),
                 })
             });
-        vec![
+        let said = [
             format!("{level}{DOT}the content of the encrypted kinds is not stored"),
             format!("to keep it: --encrypted full{}", cost.unwrap_or_default()),
-        ]
+        ];
+        said.into_iter().chain(large).collect()
     }
 
     /// Whether the user changes answers that do not fit.
@@ -425,6 +457,13 @@ fn prompt(text: &str, default: &str) -> String {
     format!("{}{default} ", pad(text, DEFAULT - default.len()))
 }
 
+/// What a relay question says to a list, which the URL rules would call an invalid host name.
+const ONE: &str = "one relay for each answer";
+
+fn is_list(text: &str) -> bool {
+    text.contains([' ', ',', ';', '\t']) && text.contains('.')
+}
+
 fn store(text: &str) -> Result<Level, String> {
     match text {
         "1" | "full" => Ok(Level::Full),
@@ -441,11 +480,15 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         Ok(disk) => disk,
         Err(why) => return vec![format!("disk: {why}")],
     };
+    let estimate = EstimateDoc::of(&draft.config, &draft.derived, None);
     let mut facts = vec![format!(
         "{} events: {} once, then {} a month",
         about(disk.history_events),
-        super::text::at_most(draft, disk.history),
-        disk_size(disk.month)
+        estimate.once().unwrap_or_default(),
+        range(
+            disk_size(disk.month - disk.large_month),
+            disk_size(disk.month)
+        )
     )];
     if let Some(Ok(text)) = &draft.derived.text
         && disk.index_month > 0

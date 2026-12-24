@@ -7,5 +7,6 @@ WHERE _partition_id = {part:String} AND kind = {kind:UInt16} AND relay IN {relay
   AND (created_at, id) IN (
     SELECT created_at, id
     FROM events FINAL
-    WHERE _partition_id = {part:String} AND kind = {kind:UInt16} AND toInt8(level) < {level:Int8} AND lowered = 0
+    WHERE _partition_id = {part:String} AND kind = {kind:UInt16} AND lowered = 0
+      AND toInt8(level) < if(content_len > {content_max:UInt32}, least({level:Int8}, 20), {level:Int8})
       AND created_at >= {since:UInt64} AND cityHash64(id) % {slices:UInt64} = {slice:UInt64})

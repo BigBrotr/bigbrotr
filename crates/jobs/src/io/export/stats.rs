@@ -11,16 +11,18 @@ use crate::io::{Error, Stop};
 use crate::stats::run::{self, Job};
 
 /// The sources, in the order of `STATS`.
-pub(super) const SOURCES: [Source; 7] = {
+pub(super) const SOURCES: [Source; 9] = {
     use Key::Number;
     let [
         delay_first,
         kind_day,
         relay_day,
+        relay_first,
         relay_kind_month,
         relay_lag,
         relay_removal_month,
         replication,
+        restricted_served,
     ] = &STATS;
     [
         Source {
@@ -32,56 +34,79 @@ pub(super) const SOURCES: [Source; 7] = {
                 Number("Int8"),
                 Number("Int8"),
             ],
+            cut: None,
             twice: false,
         },
         Source {
             table: kind_day,
             rows: include_str!("sql/kind_day.sql"),
             key: &[Number("UInt16"), Number("UInt16")],
+            cut: None,
             twice: false,
         },
         Source {
             table: relay_day,
             rows: include_str!("sql/relay_day.sql"),
             key: &[Number("UInt32"), Number("UInt16")],
+            cut: None,
+            twice: false,
+        },
+        Source {
+            table: relay_first,
+            rows: include_str!("sql/relay_first.sql"),
+            key: &[Number("UInt32"), Number("UInt16"), Number("Int8")],
+            cut: None,
             twice: false,
         },
         Source {
             table: relay_kind_month,
             rows: include_str!("sql/relay_kind_month.sql"),
             key: &[Number("UInt32"), Number("UInt32"), Number("UInt16")],
+            cut: None,
             twice: false,
         },
         Source {
             table: relay_lag,
             rows: include_str!("sql/relay_lag.sql"),
             key: &[Number("UInt32"), Number("UInt32"), Number("Int8")],
+            cut: None,
             twice: false,
         },
         Source {
             table: relay_removal_month,
             rows: include_str!("sql/relay_removal_month.sql"),
             key: &[Number("UInt32"), Number("UInt32")],
+            cut: None,
             twice: false,
         },
         Source {
             table: replication,
             rows: include_str!("sql/replication.sql"),
             key: &[Number("UInt32"), Number("UInt16"), Number("UInt32")],
+            cut: None,
+            twice: false,
+        },
+        Source {
+            table: restricted_served,
+            rows: include_str!("sql/restricted_served.sql"),
+            key: &[Number("UInt32"), Number("UInt16"), Number("UInt16")],
+            cut: None,
             twice: false,
         },
     ]
 };
 
 /// The statistics tables that these files are made from, the denominators included.
-pub(super) const READ: [&str; 9] = [
+pub(super) const READ: [&str; 11] = [
     "delay_first",
     "kind_day",
     "relay_day",
+    "relay_first",
     "relay_kind_month",
     "relay_lag",
     "relay_removal_month",
     "replication",
+    "restricted_served",
     "coverage_month",
     "relay_span",
 ];
@@ -127,6 +152,7 @@ pub(super) fn select(as_of: u16, public: bool, shares: &[Share]) -> Select {
         first_ins: 0,
         as_of,
         public,
+        session: None,
         own: vec![
             ("month", own(|s| s.month.into())),
             ("kind", own(|s| s.kind.into())),

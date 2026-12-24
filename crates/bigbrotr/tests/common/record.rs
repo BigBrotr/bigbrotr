@@ -71,6 +71,25 @@ pub(crate) async fn ch(db: &TempDb, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
+/// The day job has closed the insert day `day` for every table that the query core reads.
+#[allow(dead_code)]
+pub(crate) async fn closed(db: &TempDb, day: u64) {
+    ch(
+        db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT arrayJoin(['active_authors', 'arrival_spread', 'author_cohort', 'author_counts', 'author_dist', 'author_kind', \
+               'author_relay', 'author_volume_month', 'cited_day', 'coverage_month', 'coverage_span', 'current', \
+               'delay_first', 'deletion', 'deletion_compliance', 'id_checks', 'kind_day', 'list_span', 'no_holder_left', 'overlap', \
+               'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list', 'relay_reach', 'relay_span', \
+               'replication', 'replication_month', 'seen_day', 'seen_only_here', 'selective_absence', \
+               'selective_absence_author', 'write_relay_span']), {day}, 1, max(version), [], 'ok', now64(3) \
+             FROM relay_canon"
+        ),
+    )
+    .await;
+}
+
 /// One relay of the registry, on the host `host`, whose name is the host of its URL.
 #[derive(Clone, Debug)]
 pub(crate) struct R {
@@ -428,7 +447,7 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
     ch(
         db,
         &format!(
-            "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins \
+            "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
              FROM events ARRAY JOIN tags AS t {only} AND length(t) >= 2 AND match(t[1], '^[a-zA-Z]$')"
         ),
     )

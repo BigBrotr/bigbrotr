@@ -12,6 +12,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -39,7 +40,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+# seeds = []                         # npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none
 
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
@@ -70,3 +71,4 @@ memory = "9GB"                       # the whole installation; computed need for
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay

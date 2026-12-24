@@ -201,7 +201,7 @@ pub(super) fn with_kinds(
             *value = path;
         }
     }
-    Collect::spawn(&env, &[], Stdio::null())
+    Collect::spawn(&env, &["-v"], Stdio::null())
 }
 
 /// `(kind, level, content, signature as hex)` of each body row of `ids`.

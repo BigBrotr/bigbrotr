@@ -1,0 +1,143 @@
+//! The text of `coverage` (docs/spec/cli.md#author-coverage-query): how much of the past the collected relays gave, a
+//! row for each month or for each relay and method.
+
+use std::fmt::Write;
+
+use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
+
+use super::form::{
+    Columns, DASH, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded, secs_ms,
+    word,
+};
+use super::inert::{inert, inert_line};
+use super::screen::{WIDTH, words};
+use crate::cli::Style;
+
+/// The windows that a terminal names for a relay.
+const WINDOWS: usize = 3;
+
+/// The words of the columns, the reasons of presence (docs/spec/api.md#res-coverage).
+const MEANING: [&str; 5] = [
+    "covered: sessions cover at least 90 % of the month for every kind not skipped, and the relay could have held the \
+     month's events",
+    "partial: sessions cover a part of it",
+    "refused: no covering session; a session over the month ended refused_auth, refused_size or refused_age",
+    "paused: no covering session; a session over the month stopped at a host pause",
+    "not asked: no session over the month yet; a count that needs these relays is unknown, not zero",
+];
+
+pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) -> String {
+    let mut s = String::new();
+    match &doc.items {
+        CoverageItems::Months(items) => {
+            let rows: Vec<Vec<String>> = items.iter().map(|m| month(m, style)).collect();
+            let columns = Columns {
+                header: &[
+                    "MONTH",
+                    "RELAYS",
+                    "COVERED",
+                    "PARTIAL",
+                    "REFUSED",
+                    "PAUSED",
+                    "NOT ASKED",
+                    "EVENTS",
+                ],
+                right: &[1, 2, 3, 4, 5, 6, 7],
+                from: &[],
+                cut: None,
+            };
+            if !rows.is_empty() {
+                listing.rows(&mut s, style, &columns, &rows);
+            }
+        }
+        CoverageItems::Relays(items) => {
+            let rows: Vec<Vec<String>> = items.iter().map(|r| relay(r, style)).collect();
+            let columns = Columns {
+                header: &["RELAY", "METHOD", "COVERED", "REFUSED"],
+                right: &[2, 3],
+                from: &[],
+                cut: Some(0),
+            };
+            if !rows.is_empty() {
+                listing.rows(&mut s, style, &columns, &rows);
+            }
+        }
+    }
+    if !style.tty || style.quiet || listing.more {
+        return s;
+    }
+    if listing.first() {
+        let _ = writeln!(s, "{DASH}  no rows");
+    } else if matches!(doc.items, CoverageItems::Months(_)) {
+        s.push('\n');
+        for line in MEANING.iter().flat_map(|text| words(text, WIDTH)) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
+    let to = or_dash(doc.complete_to.as_deref(), inert_line);
+    let _ = writeln!(s, "complete to insert day {to}");
+    listing.next(&mut s, style, doc.page.next.as_ref());
+    s
+}
+
+fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
+    let share = (m.relays_collected > 0).then(|| ratio(m.relays_covered, m.relays_collected));
+    let n = |n: u64| count(style, n);
+    if !style.tty {
+        return vec![
+            inert_line(&m.month),
+            n(m.relays_collected),
+            n(m.relays_covered),
+            n(m.partial),
+            n(m.refused),
+            n(m.paused),
+            n(m.not_asked),
+            n(m.events),
+            or_dash(m.weighted_share, |share| share.to_string()),
+            if m.low_coverage { "low coverage" } else { "" }.to_owned(),
+        ];
+    }
+    let mut row = vec![
+        inert_line(&m.month),
+        n(m.relays_collected),
+        format!("{} {}", n(m.relays_covered), or_dash(share, percent_whole)),
+        n(m.partial),
+        n(m.refused),
+        n(m.paused),
+        n(m.not_asked),
+        rounded(style, m.events).unwrap_or_else(|| n(m.events)),
+    ];
+    if m.low_coverage {
+        let weighted = or_dash(m.weighted_share, percent);
+        row.push(format!("low coverage: {weighted} weighted by events"));
+    }
+    row
+}
+
+fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
+    let mut row = vec![
+        inert(&r.relay),
+        word(&r.method),
+        or_dash(r.covered_share, |share| {
+            if style.tty {
+                percent(share)
+            } else {
+                share.to_string()
+            }
+        }),
+        count(style, r.refused),
+    ];
+    let window = |w: &Window| {
+        let (from, to) = (day(secs_ms(w.t_from)), day(secs_ms(w.t_to)));
+        format!("{from} to {to} {}", word(&w.status).replace('_', " "))
+    };
+    let shown = if style.tty { WINDOWS } else { r.windows.len() };
+    let mut windows: Vec<String> = r.windows.iter().take(shown).map(window).collect();
+    if r.windows.len() > shown {
+        windows.push(format!("{} more windows", r.windows.len() - shown));
+    }
+    if !(style.tty && windows.is_empty()) {
+        row.push(windows.join(", "));
+    }
+    row
+}

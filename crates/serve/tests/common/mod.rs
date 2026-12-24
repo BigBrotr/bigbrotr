@@ -51,6 +51,13 @@ pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, &reader).await)
 }
 
+/// `app` of an installation with `[rank] seeds`.
+#[allow(dead_code)]
+pub(crate) async fn seeded(db: &TempDb) -> Arc<App> {
+    let reader = db.reader().await;
+    Arc::new(open(db, &reader, true).await)
+}
+
 /// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, "bigbrotr").await)
@@ -75,9 +82,13 @@ pub(crate) async fn limited(db: &TempDb, limits: Limits, trust: Trust) -> Arc<Ap
 }
 
 async fn open_to_all(db: &TempDb, user: &str) -> App {
+    open(db, user, false).await
+}
+
+async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
     // each on the heap: together they are more than a future of a test may hold
-    let operator = Box::pin(query(db, user)).await;
-    let visitor = Box::pin(query(db, user)).await;
+    let operator = Box::pin(query(db, user)).await.ranking(ranks);
+    let visitor = Box::pin(query(db, user)).await.ranking(ranks);
     let mut installation = Box::pin(installation(&db.postgres_url())).await;
     installation.about.access_mode = AccessMode::Public;
     App::public(access(), operator, visitor, installation).limited(HOUR)
@@ -171,8 +182,9 @@ fn about() -> About {
         web: true,
         geo: false,
         nip66: false,
+        relay: false,
         nip85: false,
-        has_seeds: false,
+        nip85_relays: false,
     }
 }
 
@@ -208,11 +220,11 @@ fn loaded() -> Loaded {
             serve_bytes: 600_000_000,
             postgres_bytes: 300_000_000,
         },
-        collect: CollectPlan {
+        collect: Some(CollectPlan {
             discovered: true,
             relays: 20,
             need_bytes: 10_000_000_000,
-            seeds_date: "2026-12-01".to_owned(),
+            seeds_date: Some("2026-12-01".to_owned()),
             sockets: 40,
             live: 20,
             history_pool: 20,
@@ -220,6 +232,7 @@ fn loaded() -> Loaded {
             history_floor: 20,
             socket_bytes: 589_824,
             message_pool_bytes: 67_108_864,
+            live_month_bytes: 1_000_000_000,
             dedupe_map_bytes: 380_000_000,
             working_memory_bytes: 500_000_000,
             pool_floor_bytes: 200_000_000,
@@ -229,7 +242,7 @@ fn loaded() -> Loaded {
             cold_per_relay_bytes: 12_500_000,
             max_event_size_bytes: 262_144,
             message_limit_bytes: 263_168,
-        },
+        }),
         disk: DiskPlan {
             refuse: threshold,
             collection_stop: threshold,
@@ -239,7 +252,6 @@ fn loaded() -> Loaded {
         traffic: TrafficPlan {
             bandwidth_bytes_per_s: None,
             transfer_per_month_bytes: None,
-            live_month_bytes: 1_000_000_000,
         },
         filters: FilterPlan {
             live_kinds: None,

@@ -57,7 +57,7 @@ Memory, against 90% of RAM. n worker builds at once count as n x BUILD_MEAN_KB +
 and the standard deviation of the memory of one cold build over its time, as the agents build (measured). Builds at
 once are at different moments of their time, so their sum is counted, not n times the peak of one. Staging is the
 `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
-/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. A running
+/data/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. A running
 tools/longrun job is the KB of its .git/longrun/hold line: the memory it declares, which hard limits bound. The
 workers that fit = the largest n whose builds fit in 90% of RAM - engines - staging - one gate - the running job.
 gate_slots = min(host_slots, floor((90% of RAM - engines - staging - the running job - C worker builds) / gate)):
@@ -80,7 +80,7 @@ report prints the model in force of each role, and of each matrix row that sets 
 import argparse, ast, datetime, json, math, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
+STAGING_FILE = os.environ.get("BB_STAGING", "/data/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
 OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap", "phase"}

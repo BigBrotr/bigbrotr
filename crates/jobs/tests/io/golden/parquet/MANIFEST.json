@@ -68,6 +68,18 @@
   "left_out": {
     "secret_paths": 0
   },
+  "removed": [],
+  "evidence": {
+    "own": {
+      "events": 29,
+      "sightings": 47
+    },
+    "imported": {
+      "events": 0,
+      "sightings": 6
+    },
+    "sources": []
+  },
   "tables": {
     "checks": {
       "rows": 8,
@@ -444,6 +456,77 @@
           "name": "version",
           "type": "VARCHAR",
           "meaning": "The version that the same document states."
+        }
+      ]
+    },
+    "requests": {
+      "rows": 0,
+      "files": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "pubkey",
+          "type": "VARCHAR",
+          "meaning": "Public key of the author, lower-case hex."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "tags",
+          "type": "VARCHAR[][]",
+          "meaning": "The tags; at level meta only the tags that the level keeps."
+        },
+        {
+          "name": "content",
+          "type": "VARCHAR",
+          "meaning": "The content; NULL unless level = full."
+        },
+        {
+          "name": "sig",
+          "type": "VARCHAR",
+          "meaning": "Signature, lower-case hex; zeros at level meta."
+        },
+        {
+          "name": "level",
+          "type": "VARCHAR",
+          "meaning": "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration."
+        },
+        {
+          "name": "content_bytes",
+          "type": "UINTEGER",
+          "meaning": "Bytes of content as received, at every level."
+        },
+        {
+          "name": "insert_day",
+          "type": "DATE",
+          "meaning": "The UTC day the row entered the installation that made the folder."
+        },
+        {
+          "name": "deletion_requested",
+          "type": "BOOLEAN",
+          "meaning": "The author asked to delete it (kind 5) up to the cut of the folder."
+        },
+        {
+          "name": "expired",
+          "type": "BOOLEAN",
+          "meaning": "Its expiration tag (NIP-40) is at or before the last second of the cut."
+        },
+        {
+          "name": "vanish_requested",
+          "type": "BOOLEAN",
+          "meaning": "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder."
         }
       ]
     },
@@ -824,6 +907,42 @@
         }
       ]
     },
+    "stats/relay_first": {
+      "rows": 3,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "declared",
+          "type": "VARCHAR",
+          "meaning": "Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown."
+        },
+        {
+          "name": "arrived_first",
+          "type": "UBIGINT",
+          "meaning": "Events whose first live arrival came from the relay."
+        },
+        {
+          "name": "arrived_live",
+          "type": "UBIGINT",
+          "meaning": "Events that the relay delivered live on the day they were first seen: the denominator."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "stats/relay_kind_month": {
       "rows": 15,
       "files": 1,
@@ -1003,6 +1122,37 @@
         }
       ]
     },
+    "stats/restricted_served": {
+      "rows": 2,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "events",
+          "type": "UBIGINT",
+          "meaning": "Events of the kind that the relay gave with no AUTH."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "transitions": {
       "rows": 3,
       "files": 1,
@@ -1043,17 +1193,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5096,
+      "bytes": 6461,
       "rows": null,
       "created_at": null,
-      "sha256": "2da9c475c0581b149c29d66462ac3a3d342604af8c9b304b69b3a63ab787b25b"
+      "sha256": "7f669c2eac0d0ce764f6e6e22a18dce6fb794e40a5324316d73489ae1ac87027"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 17515,
+      "bytes": 20619,
       "rows": null,
       "created_at": null,
-      "sha256": "55257e7ff382145871dded9a6beb35771d69c804bca0385f074ef2be3ed66d14"
+      "sha256": "52efed3e7360ec0a3829aee7d609043eedb32a7ee715341be02dc1655935a099"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1108,6 +1258,13 @@
       "rows": 4,
       "created_at": null,
       "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "requests/part-0000.parquet",
+      "bytes": 478,
+      "rows": 0,
+      "created_at": null,
+      "sha256": "e3655c02d3baa8d52a41485f56ecad5c4cc7afe5edc8d6d7b75f41ab467729d4"
     },
     {
       "path": "retention/part-0000.parquet",
@@ -1192,6 +1349,13 @@
       "sha256": "56c4a10ff10ba234da63c7a7b1ec7fc5423bc2d2107f7eaed947966ad09171c5"
     },
     {
+      "path": "stats/relay_first/part-0000.parquet",
+      "bytes": 2680,
+      "rows": 3,
+      "created_at": null,
+      "sha256": "b593c7c4949703c363df8baf25af917658a5ffe0384b056a40a0f97988a71b16"
+    },
+    {
       "path": "stats/relay_kind_month/part-0000.parquet",
       "bytes": 2275,
       "rows": 15,
@@ -1220,6 +1384,13 @@
       "sha256": "127a2098c915ec813bcf76b05a9ebac2c7216ebc00393e9184a2520eeda65344"
     },
     {
+      "path": "stats/restricted_served/part-0000.parquet",
+      "bytes": 2223,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "056a792e0c06abe13b5a5656eb2582c4b4fde10ee968bffebb2a8a5318b09d58"
+    },
+    {
       "path": "transitions/part-0000.parquet",
       "bytes": 3314,
       "rows": 3,
@@ -1228,10 +1399,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 21090,
+      "bytes": 21621,
       "rows": null,
       "created_at": null,
-      "sha256": "72c71e82259addd81f5fed74951c8067a8a2681d114ed8b89e331d23776155a4"
+      "sha256": "746b25a5fdde97f6e6b9cc8addd68695c2d285d2b2de9a66ce30def8295a04b9"
     }
   ]
 }

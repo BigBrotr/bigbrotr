@@ -4,19 +4,30 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/analytics.rs"]
+mod stats_analytics;
+#[path = "stats/index.rs"]
+mod stats_index;
+#[path = "stats/reach.rs"]
+mod stats_reach;
+#[path = "stats/summary.rs"]
+mod stats_summary;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{CountBy, Period, Reference};
+use bigbrotr_core::doc::{By, CountBy, Headline, Period, Reference};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
-    ReplicationAsk, When,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotChecksAsk, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -40,8 +51,9 @@ const OLD_B: &str = "wss://old.example.com";
 const OUTSIDE: &str = "wss://outside.example.com";
 const DORMANT: &str = "wss://dormant.example.com";
 
-/// The tables that the job of an insert day fills, and those of the job of a month.
-const DAILY: [&str; 11] = [
+/// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
+/// month.
+const DAILY: [&str; 15] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -53,12 +65,21 @@ const DAILY: [&str; 11] = [
     "deletion",
     "current",
     "relay_span",
+    "delay_first",
+    "arrival_spread",
+    "id_checks",
+    "relay_reach",
 ];
-const MONTHLY: [&str; 5] = [
+const MONTHLY: [&str; 10] = [
     "overlap",
     "replication_month",
     "seen_only_here",
     "author_dist",
+    "author_volume_month",
+    "deletion_compliance",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
     "author_cohort",
 ];
 
@@ -293,12 +314,74 @@ async fn world() -> TempDb {
     .await;
     relay_rows(&db).await;
     monthly_rows(&db).await;
+    delay_rows(&db).await;
+    volume_rows(&db).await;
+    stats_analytics::fill(&db).await;
+    stats_reach::fill(&db).await;
     close(&db, &DAILY, D).await;
     close(&db, &MONTHLY, D).await;
     db
 }
 
 /// The daily rows of the relays.
+/// The first live arrivals of 14 of the 21 kind 1 events of 2026-11, two of its kind 7 events, and all of 2026-12.
+async fn delay_rows(db: &TempDb) {
+    insert(
+        db,
+        "delay_first",
+        "month, kind, b, late, ins, n",
+        &[
+            "202611, 1, -1, 'no', 20793, 1",
+            "202611, 1, 0, 'no', 20793, 3",
+            "202611, 1, 1, 'no', 20795, 4",
+            "202611, 1, 13, 'sync', 20796, 5",
+            "202611, 1, 13, 'unclassified', 20796, 1",
+            "202611, 7, 3, 'no', 20793, 2",
+            "202612, 1, 2, 'no', 20794, 8",
+        ],
+    )
+    .await;
+}
+
+/// The authors of 2026-10 and of 2026-11. In 2026-11 one signed three notes of kind 1 and one of kind 30023, one a note
+/// and two reactions, one a reaction. The job wrote the group `all` in two slices of the authors.
+async fn volume_rows(db: &TempDb) {
+    insert(
+        db,
+        "author_volume_month",
+        "month, scope, kind, label, b, authors, events, in_no_other, top, as_of",
+        &[
+            "'2026-10-01', 'all', 0, '', 0, 1, 2, 1, [2], 20793",
+            "'2026-10-01', 'all', 0, '', 2, 1, 2, 1, [], 20793",
+            "'2026-10-01', 'family', 0, 'note', 0, 1, 2, 1, [2], 20793",
+            "'2026-10-01', 'family', 0, 'note', 2, 1, 2, 1, [], 20793",
+            "'2026-11-01', 'all', 0, '', 0, 2, 7, 2, [4, 3], 20796",
+            "'2026-11-01', 'all', 0, '', 0, 1, 1, 1, [1], 20796",
+            "'2026-11-01', 'all', 0, '', 3, 1, 4, 1, [], 20796",
+            "'2026-11-01', 'all', 0, '', 2, 1, 3, 1, [], 20796",
+            "'2026-11-01', 'all', 0, '', 1, 1, 1, 1, [], 20796",
+            "'2026-11-01', 'family', 0, 'note', 0, 2, 5, 1, [4, 1], 20796",
+            "'2026-11-01', 'family', 0, 'note', 1, 1, 1, 0, [], 20796",
+            "'2026-11-01', 'family', 0, 'note', 3, 1, 4, 1, [], 20796",
+            "'2026-11-01', 'family', 0, 'reaction', 0, 2, 3, 1, [2, 1], 20796",
+            "'2026-11-01', 'family', 0, 'reaction', 1, 1, 1, 1, [], 20796",
+            "'2026-11-01', 'family', 0, 'reaction', 2, 1, 2, 0, [], 20796",
+            "'2026-11-01', 'nip', 0, '10', 0, 2, 4, 0, [3, 1], 20796",
+            "'2026-11-01', 'nip', 0, '10', 1, 1, 1, 0, [], 20796",
+            "'2026-11-01', 'nip', 0, '10', 2, 1, 3, 0, [], 20796",
+            "'2026-11-01', 'kind', 1, '', 0, 2, 4, 0, [3, 1], 20796",
+            "'2026-11-01', 'kind', 1, '', 1, 1, 1, 0, [], 20796",
+            "'2026-11-01', 'kind', 1, '', 2, 1, 3, 0, [], 20796",
+            "'2026-11-01', 'kind', 30023, '', 0, 1, 1, 0, [1], 20796",
+            "'2026-11-01', 'kind', 30023, '', 1, 1, 1, 0, [], 20796",
+            "'2026-11-01', 'kind', 7, '', 0, 2, 3, 1, [2, 1], 20796",
+            "'2026-11-01', 'kind', 7, '', 1, 1, 1, 1, [], 20796",
+            "'2026-11-01', 'kind', 7, '', 2, 1, 2, 0, [], 20796",
+        ],
+    )
+    .await;
+}
+
 async fn relay_rows(db: &TempDb) {
     insert(
         db,
@@ -498,6 +581,23 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         "month" => Period::Month,
         other => panic!("{other}"),
     });
+    let by = flags.remove("--by").map_or(By::Kind, |by| {
+        serde_json::from_value(json!(by)).unwrap_or_else(|e| panic!("{by}: {e}"))
+    });
+    let families = flags.remove("--family").map_or(Vec::new(), |words| {
+        let family = |word: &str| -> Family { serde_json::from_value(json!(word)).unwrap() };
+        words.split(',').map(family).collect()
+    });
+    let order = flags.remove("--sort");
+    let sort = match order {
+        Some("events") => Sort::Events,
+        _ => Sort::Start,
+    };
+    let groups = GroupsAsk {
+        by,
+        kinds: kinds.clone(),
+        families,
+    };
     let reference = flags.remove("--reference").unwrap_or("any");
     let reference: Reference = serde_json::from_value(json!(reference)).unwrap();
     let count_by = match flags.remove("--count-by") {
@@ -520,16 +620,43 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     if let Some(least) = flags.remove("--group-min-shared") {
         overlap.group_min_shared = least.parse().unwrap();
     }
+    let share = |text: &str| text.parse::<f64>().unwrap();
+    let [author_share, relay_share] =
+        ["--author-share", "--relay-share"].map(|flag| flags.remove(flag).map(share));
+    let count = |text: &str| text.parse::<u64>().unwrap();
+    let [min_answers, days, min_checks] =
+        ["--min-answers", "--days", "--min-checks"].map(|flag| flags.remove(flag).map(count));
+    let network = flags
+        .remove("--network")
+        .map(|word| serde_json::from_value(json!(word)).unwrap());
     assert!(flags.is_empty(), "{command}: {flags:?}");
     let answer = match question.as_str() {
         "events" => {
             let ask = EventsAsk {
                 range,
-                kinds,
+                groups,
+                sort,
                 period,
                 as_of,
             };
             serde_json::to_value(stats::events(q, &ask, page, ANSWER).await?)
+        }
+        "author-volume" => {
+            let ask = AuthorVolumeAsk {
+                range,
+                groups,
+                sort,
+                as_of,
+            };
+            serde_json::to_value(stats::author_volume(q, &ask, page, ANSWER).await?)
+        }
+        "delay" => {
+            let ask = DelayAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::delay(q, &ask, page, ANSWER).await?)
         }
         "replication" => {
             let ask = ReplicationAsk {
@@ -555,6 +682,66 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         "deletions" => {
             let ask = DeletionsAsk { range, as_of };
             serde_json::to_value(stats::deletions(q, &ask, page, ANSWER).await?)
+        }
+        "arrival-spread" => {
+            let ask = ArrivalSpreadAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::arrival_spread(q, &ask, page, ANSWER).await?)
+        }
+        "spot-checks" => {
+            let start = SpotChecksAsk::default();
+            let sort = order.map(|word| serde_json::from_value(json!(word)).unwrap());
+            let ask = SpotChecksAsk {
+                range,
+                relay: overlap.relay,
+                min_answers: min_answers.unwrap_or(start.min_answers),
+                sort: sort.unwrap_or_default(),
+                as_of,
+            };
+            serde_json::to_value(stats::spot_checks(q, &ask, page, ANSWER).await?)
+        }
+        "deletion-compliance" => {
+            let ask = DeletionComplianceAsk {
+                range,
+                relay: overlap.relay,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::deletion_compliance(q, &ask, page, ANSWER).await?)
+        }
+        "no-holder-left" => {
+            let ask = NoHolderLeftAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::no_holder_left(q, &ask, page, ANSWER).await?)
+        }
+        "selective-absence" => {
+            let start = SelectiveAbsenceAsk::default();
+            let ask = SelectiveAbsenceAsk {
+                range,
+                relay: overlap.relay,
+                kinds,
+                author_share: author_share.unwrap_or(start.author_share),
+                relay_share: relay_share.unwrap_or(start.relay_share),
+                as_of,
+            };
+            serde_json::to_value(stats::selective_absence(q, &ask, page, ANSWER).await?)
+        }
+        "relay-reach" => {
+            let start = RelayReachAsk::default();
+            let ask = RelayReachAsk {
+                days: days.unwrap_or(start.days),
+                min_checks: min_checks.unwrap_or(start.min_checks),
+                network,
+                relay: overlap.relay,
+                as_of,
+            };
+            serde_json::to_value(stats::relay_reach(q, &ask, page, ANSWER).await?)
         }
         "overlap" => {
             overlap.as_of = as_of;
@@ -583,11 +770,19 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 41] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
     "events --period day --until 2030-01-31 --kinds 1,5,7",
+    "events --period month --month 2026-11 --family note,reaction --sort events",
+    "events --period month --by nip",
+    "events --period day --by family --until 2026-12-31",
+    "author-volume --month 2026-11 --kinds 1,7 --sort events",
+    "author-volume --by family",
+    "author-volume --month 2026-11 --by all",
+    "delay --month 2026-11 --kinds 1",
+    "delay",
     "replication --month 2026-11 --kinds 1",
     "replication",
     "replication --since 2026-11 --count-by content_groups",
@@ -603,7 +798,37 @@ const COMMANDS: [&str; 19] = [
     "relay wss://b.example.com --since 2026-10 --until 2026-11",
     "relay wss://old.example.com",
     "relay wss://dormant.example.com",
+    "arrival-spread",
+    "arrival-spread --month 2026-11 --kinds 1",
+    "spot-checks",
+    "spot-checks --month 2026-11 --relay wss://old.example.com --min-answers 21 --sort served_share",
+    "spot-checks --sort relay",
+    "deletion-compliance",
+    "deletion-compliance --month 2026-11 --relay wss://a.example.com --kinds 1",
+    "no-holder-left",
+    "no-holder-left --month 2026-11 --kinds 1",
+    "selective-absence",
+    "selective-absence --month 2026-11 --relay wss://b.example.com --kinds 1 --author-share 0.8 --relay-share 0.2",
+    "relay-reach",
+    "relay-reach --days 2 --min-checks 3 --relay wss://old.example.com",
+    "relay-reach --network clearnet",
 ];
+
+/// The first command of `COMMANDS` of the questions on what the relays give and keep.
+const FIRST_ANALYTICS: usize = 27;
+
+/// Whether the tables of the question of `command` keep every insert day.
+fn is_kept(command: &str) -> bool {
+    let last_state = [
+        "author",
+        "overlap",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+        "relay-reach",
+    ];
+    !last_state.iter().any(|q| command.starts_with(q)) && !command.contains("--count-by")
+}
 
 // Property: the command at the end of `cite` gives the same document again, whatever the filter, also after one more
 // insert day for the questions kept per insert day, whose line carries `--as-of`, and for those of the monthly job
@@ -612,17 +837,33 @@ const COMMANDS: [&str; 19] = [
 // grammar of docs/spec/cli.md#stats read the command, not this crate; docs/spec/api.md#cut.
 #[tokio::test]
 async fn cite_repeats() {
+    Box::pin(cites(&COMMANDS[..FIRST_ANALYTICS])).await;
+}
+
+#[tokio::test]
+async fn cite_repeats_analytics() {
+    Box::pin(cites(&COMMANDS[FIRST_ANALYTICS..])).await;
+}
+
+async fn cites(commands: &[&str]) {
     let db = world().await;
     let q = query(&db).await;
     let source =
         "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr ";
     let mut answers = Vec::new();
-    for command in COMMANDS {
+    for command in commands {
         let answer = whole(&db, &q, command).await;
         let cite = answer["cite"].as_str().unwrap();
         assert!(cite.starts_with(source), "{cite}");
         let has_two_runs = command.starts_with("overlap --relay")
-            || command.starts_with("overlap --since 2026-10");
+            || command.starts_with("overlap --since 2026-10")
+            || [
+                "author-volume --by family",
+                "deletion-compliance",
+                "no-holder-left",
+                "selective-absence",
+            ]
+            .contains(command);
         let days = if has_two_runs {
             "days 2026-12-06 to 2026-12-09"
         } else {
@@ -637,9 +878,7 @@ async fn cite_repeats() {
         assert_eq!(answer.get("as_of_ms"), None);
         let again = repeat(&db, &q, cite, WHOLE).await.unwrap();
         assert_eq!(again, answer, "{command}");
-        let kept = !command.starts_with("authors")
-            && !command.starts_with("overlap")
-            && !command.contains("--count-by");
+        let kept = is_kept(command);
         assert_eq!(cite.ends_with(" --as-of 2026-12-09"), kept, "{cite}");
         answers.push((command, kept, answer));
     }
@@ -648,14 +887,22 @@ async fn cite_repeats() {
     for (command, kept, answer) in answers {
         let cite = answer["cite"].as_str().unwrap();
         let mut again = repeat(&db, &q, cite, WHOLE).await.unwrap();
-        if command.starts_with("authors") {
+        if command.starts_with("authors") || command.starts_with("relay-reach") {
             assert_eq!(again["cut"]["as_of"], "2026-12-10", "{command}");
             continue;
         }
         assert_eq!(again["complete_to"], "2026-12-10", "{command}");
         again["complete_to"] = json!("2026-12-09");
         let mut first = answer.clone();
-        for part in ["targets", "marked", "since", "seen_on_no_other", "overlap"] {
+        let parts = [
+            "targets",
+            "marked",
+            "since",
+            "seen_on_no_other",
+            "overlap",
+            "reach",
+        ];
+        for part in parts {
             if kept && first.get(part).is_some() {
                 assert_eq!(again["missing"][part], "not_kept_per_insert_day");
                 assert_eq!(again[part], Value::Null);
@@ -663,7 +910,7 @@ async fn cite_repeats() {
                 first["missing"][part] = json!("not_kept_per_insert_day");
             }
         }
-        if command.starts_with("relay") {
+        if command.starts_with("relay ") {
             // its denominator is that of `seen_on_no_other`
             for doc in [&mut again, &mut first] {
                 doc.as_object_mut().unwrap().remove("cite");
@@ -717,6 +964,7 @@ async fn run_again(db: &TempDb, day: u16) {
         run(db, &format!("ALTER TABLE {table} DROP PARTITION 202610")).await;
         close(db, &[table], day).await;
     }
+    stats_analytics::run_again(db, day).await;
     let pairs = ["1, 1, 11", "2, 2, 5", "1, 2, 5", "2, 1, 5"];
     let pairs = pairs.map(|pair| format!("202610, {pair}, {day}"));
     let pairs = pairs.each_ref().map(String::as_str);
@@ -761,9 +1009,7 @@ async fn walk(db: &TempDb, q: &Query, command: &str, limit: u16) -> Vec<Value> {
 // state refuses the cursor. Source of truth: the answer in one page; docs/spec/api.md#pagination.
 #[tokio::test]
 async fn pages_have_one_cut() {
-    let db = world().await;
-    let q = query(&db).await;
-    let paged = [
+    let refusals = one_cut(&[
         "events --period day --until 2030-01-31",
         "events --period month --kinds 1,5",
         "replication",
@@ -774,7 +1020,29 @@ async fn pages_have_one_cut() {
         "overlap",
         "overlap --relay wss://b.example.com",
         "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
-    ];
+    ]);
+    assert_eq!(Box::pin(refusals).await, 5);
+}
+
+#[tokio::test]
+async fn pages_have_one_cut_analytics() {
+    let refusals = one_cut(&[
+        "arrival-spread",
+        "spot-checks",
+        "spot-checks --sort served_share",
+        "spot-checks --sort relay",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence --author-share 0.8 --relay-share 0.2",
+        "relay-reach",
+    ]);
+    assert_eq!(Box::pin(refusals).await, 4);
+}
+
+/// Walks each of `paged`, and gives the number of those whose cursor is refused at the end.
+async fn one_cut(paged: &[&str]) -> usize {
+    let db = world().await;
+    let q = query(&db).await;
     let mut first_pages = Vec::new();
     for command in paged {
         let all = whole(&db, &q, command).await;
@@ -789,8 +1057,10 @@ async fn pages_have_one_cut() {
                 pages.iter().flat_map(list).collect()
             };
             assert_eq!(&of_pages("items"), items, "{command} by {limit}");
-            if all.get("not_stored").is_some() {
-                assert_eq!(json!(of_pages("not_stored")), all["not_stored"]);
+            for list in ["not_stored", "authors"] {
+                if all.get(list).is_some() {
+                    assert_eq!(json!(of_pages(list)), all[list], "{command} by {limit}");
+                }
             }
             for page in &pages {
                 assert_eq!((&page["cut"], &page["cite"]), (&all["cut"], &all["cite"]));
@@ -804,7 +1074,7 @@ async fn pages_have_one_cut() {
     for (command, all, first) in &first_pages {
         let next = first["next"].as_str().unwrap();
         let second = ask(&db, &q, command, page(500, Some(next))).await;
-        if !command.starts_with("authors") {
+        if !command.starts_with("authors") && **command != "relay-reach" {
             let second = second.unwrap();
             assert_eq!(
                 (&second["cut"], &second["cite"]),
@@ -824,12 +1094,12 @@ async fn pages_have_one_cut() {
     for (command, _, first) in &first_pages {
         let next = first["next"].as_str().unwrap();
         let second = ask(&db, &q, command, page(500, Some(next))).await;
-        if command.starts_with("overlap") || command.contains("--count-by") {
+        if !is_kept(command) {
             assert_eq!(refused(second).0, "cursor-filter-mismatch", "{command}");
             refusals += 1;
         }
     }
-    assert_eq!(refusals, 4);
+    refusals
 }
 
 // Property: a number of the monthly job is cited at the insert day of the run that counted its month, whatever month was
@@ -1043,7 +1313,7 @@ async fn sums_by_hand() {
     let q = query(&db).await;
     let of = ["start", "kind", "events", "content_bytes"];
     let doc = whole(&db, &q, "events").await;
-    assert_eq!(doc["params"], json!({"period": "day"}));
+    assert_eq!(doc["params"], json!({"by": "kind", "period": "day"}));
     let days = json!([
         ["2026-10-01", 1, 2, 20],
         ["2026-11-10", 5, 3, 0],
@@ -1150,7 +1420,9 @@ async fn sums_by_hand() {
             ["2026-11", C, 40, 0.4, 0.4, 1.0, "table"]
         ])
     );
-    for part in ["arrival_delay", "removals", "reach"] {
+    // 90,000 s of the 100,000 s that were judged
+    assert_eq!(doc["reach"]["reachable_share"], 0.9);
+    for part in ["arrival_delay", "removals"] {
         assert_eq!(doc[part], Value::Null);
     }
 }
@@ -1204,6 +1476,290 @@ async fn replication_item_is_a_month_and_kind() {
     let events = doc["items"][0]["events"].as_u64().unwrap();
     assert_eq!((events, doc["items"].as_array().unwrap().len()), (4, 1));
     assert_eq!(doc["items"][0]["one_relay_share"], 0.75);
+}
+
+// Property: an item of `delay` is a month and kind with every event of it, those with a live arrival, the buckets that
+// hold the median and the 95th percentile, and its histogram whole; a kind with no live arrival has its events and no
+// percentile; an earlier cut has the arrivals up to it; two pages of one item add up to one page of two. Source of
+// truth: the numbers by hand from `delay_rows`, and the view `bb.delay_summary`, which another statement computes.
+#[tokio::test]
+async fn delay_item_is_a_month_and_kind() {
+    let db = world().await;
+    let q = query(&db).await;
+    let of = ["month", "kind", "events", "events_live", "p50_s", "p95_s"];
+    let bounds = |from: Option<u64>, to: u64| json!({"from_s": from, "to_s": to});
+    let doc = whole(&db, &q, "delay --month 2026-11").await;
+    let want = json!([
+        [
+            "2026-11",
+            1,
+            21,
+            14,
+            bounds(Some(1), 2),
+            bounds(Some(4096), 8192)
+        ],
+        ["2026-11", 5, 3, 0, null, null],
+        ["2026-11", 7, 4, 2, bounds(Some(4), 8), bounds(Some(4), 8)],
+        ["2026-11", 62, 1, 0, null, null],
+    ]);
+    assert_eq!(items(&doc, &of), want);
+    let bucket = |from: Option<u64>, to: u64, late: &str, events: u64| json!({"from_s": from, "to_s": to, "late": late, "events": events});
+    let buckets = json!([
+        bucket(None, 0, "no", 1),
+        bucket(Some(0), 1, "no", 3),
+        bucket(Some(1), 2, "no", 4),
+        bucket(Some(4096), 8192, "unclassified", 1),
+        bucket(Some(4096), 8192, "sync", 5),
+    ]);
+    assert_eq!(doc["items"][0]["buckets"], buckets);
+    assert_eq!(doc["items"][1]["buckets"], json!([]));
+
+    let pages = walk(&db, &q, "delay --month 2026-11", 1).await;
+    let one_by_one: Vec<Value> = pages.iter().map(|p| p["items"][0].clone()).collect();
+    assert_eq!(json!(one_by_one), doc["items"]);
+    let before = whole(
+        &db,
+        &q,
+        "delay --month 2026-11 --kinds 1 --as-of 2026-12-08",
+    )
+    .await;
+    let want = json!([["2026-11", 1, 16, 8, bounds(Some(0), 1), bounds(Some(1), 2)]]);
+    assert_eq!(items(&before, &of), want);
+
+    let rows = db
+        .store()
+        .clickhouse()
+        .query(
+            "SELECT formatDateTime(month, '%Y-%m'), kind, events, events_live, p50_from_s, p50_to_s, p95_from_s, \
+                    p95_to_s FROM bb_delay_summary WHERE month <= '2026-12-01' ORDER BY month, kind",
+        )
+        .fetch_all::<DelayRow>()
+        .await
+        .unwrap();
+    let doc = whole(&db, &q, "delay").await;
+    let percentile = |from: Option<u64>, to: Option<u64>| to.map(|to| bounds(from, to));
+    let view: Vec<Value> = rows
+        .into_iter()
+        .map(|(month, kind, events, live, a, b, c, d)| {
+            json!([
+                month,
+                kind,
+                events,
+                live,
+                percentile(a, b),
+                percentile(c, d)
+            ])
+        })
+        .collect();
+    assert_eq!(items(&doc, &of), json!(view));
+}
+
+type DelayRow = (
+    String,
+    u16,
+    u64,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
+
+/// A kind of each sort: two of one family and two NIPs, one of a range of the registry, one that no line names.
+async fn kinds_rows(db: &TempDb) {
+    insert(
+        db,
+        "kind_day",
+        "day, kind, ins, n, bytes",
+        &[
+            "20700, 1, 20793, 40, 1",
+            "20700, 30023, 20793, 2, 2",
+            "20701, 7, 20793, 40, 3",
+            "20701, 5001, 20794, 3, 4",
+            "20701, 5002, 20796, 1, 5",
+            "20702, 65000, 20793, 9, 6",
+        ],
+    )
+    .await;
+}
+
+mod stats_by {
+    use super::*;
+
+    // Property: for each `by`, `events` equals the sum of the kinds of the group, with the keys of the group and no
+    // other; the families add up to `all`; `family` keeps the kinds of its families; `sort=events` has the most events
+    // first and the smaller group first among equals, on one page and over pages. Source of truth: the numbers by hand
+    // with the lines of config/kinds.tsv, and a GROUP BY over `bb.kind_day`, which joins the registry by itself.
+    #[tokio::test]
+    async fn events_by_key() {
+        let db = world().await;
+        kinds_rows(&db).await;
+        let q = query(&db).await;
+        // 20700 is 2026-09-04
+        let of = |by: &str| format!("events --period month --month 2026-09 {by}");
+        let kinds = whole(&db, &q, &of("--sort events")).await;
+        assert_eq!(kinds["params"], json!({"by": "kind", "period": "month"}));
+        let want = json!([
+            [1, "short text note", "10", "note", 40, 1],
+            [7, "reaction", "25", "reaction", 40, 3],
+            [65000, null, null, "other", 9, 6],
+            [5001, "job request", "90", "machine", 3, 4],
+            [30023, "long-form content", "23", "note", 2, 2],
+            [5002, "job request", "90", "machine", 1, 5],
+        ]);
+        let fields = ["kind", "name", "nip", "family", "events", "content_bytes"];
+        assert_eq!(items(&kinds, &fields), want);
+        let pages = walk(&db, &q, &of("--sort events"), 1).await;
+        let one_by_one: Vec<Value> = pages.iter().map(|p| p["items"][0].clone()).collect();
+        assert_eq!(json!(one_by_one), kinds["items"]);
+
+        let item = |keys: Value, events: u64, bytes: u64| {
+            let mut item = json!({"start": "2026-09-01", "events": events, "content_bytes": bytes});
+            let keys = keys.as_object().unwrap().clone();
+            item.as_object_mut().unwrap().extend(keys);
+            item
+        };
+        let by_nip = json!([
+            item(json!({"nip": null}), 9, 6),
+            item(json!({"nip": "10"}), 40, 1),
+            item(json!({"nip": "23"}), 2, 2),
+            item(json!({"nip": "25"}), 40, 3),
+            item(json!({"nip": "90"}), 4, 9),
+        ]);
+        assert_eq!(whole(&db, &q, &of("--by nip")).await["items"], by_nip);
+        let by_family = whole(&db, &q, &of("--by family")).await;
+        let want = json!([
+            item(json!({"family": "machine"}), 4, 9),
+            item(json!({"family": "note"}), 42, 3),
+            item(json!({"family": "other"}), 9, 6),
+            item(json!({"family": "reaction"}), 40, 3),
+        ]);
+        assert_eq!(by_family["items"], want);
+        let all = whole(&db, &q, &of("--by all")).await;
+        assert_eq!(all["items"], json!([item(json!({}), 95, 21)]));
+
+        let kept = whole(&db, &q, &of("--family machine,other")).await;
+        let want = json!([[5001, 3], [5002, 1], [65000, 9]]);
+        assert_eq!(items(&kept, &["kind", "events"]), want);
+        assert!(
+            kept["cite"]
+                .as_str()
+                .unwrap()
+                .contains("family machine, other")
+        );
+
+        // every period and group of the world, against the view
+        for (by, key) in [
+            ("kind", "kind"),
+            ("nip", "nip"),
+            ("family", "family"),
+            ("all", "0"),
+        ] {
+            let sql = format!(
+                "SELECT toString(toStartOfMonth(day)) AS start, ifNull(toString({key}), '') AS k, \
+                        toUInt64(sum(events)) AS n FROM bb_kind_day WHERE day <= '2026-12-09' \
+                 GROUP BY start, k ORDER BY start, k"
+            );
+            let direct: Vec<(String, String, u64)> = db
+                .store()
+                .clickhouse()
+                .query(&sql)
+                .fetch_all()
+                .await
+                .unwrap();
+            let doc = whole(&db, &q, &format!("events --period month --by {by}")).await;
+            let mut found: Vec<(String, String, u64)> = doc["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    let k = match &i[key] {
+                        Value::String(word) => word.clone(),
+                        Value::Number(kind) => kind.to_string(),
+                        _ if by == "all" => "0".to_owned(),
+                        _ => String::new(),
+                    };
+                    (
+                        i["start"].as_str().unwrap().to_owned(),
+                        k,
+                        i["events"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            found.sort();
+            assert_eq!(found, direct, "{by}");
+        }
+    }
+
+    // Property: an author with events of two kinds of one family is one author of the family and one of each kind; an
+    // author is in `in_no_other` of the one group that has its every event; the shares are of the most active authors
+    // and the buckets hold every author once; the slices of a group are one item. Source of truth: the three authors of
+    // `volume_rows` by hand, and the view `bb.author_volume_month`.
+    #[tokio::test]
+    async fn author_volume_counts_once() {
+        let db = world().await;
+        let q = query(&db).await;
+        let of = [
+            "authors",
+            "events",
+            "in_no_other",
+            "top10_share",
+            "top1000_share",
+        ];
+        let november = |by: &str| format!("author-volume --month 2026-11 {by}");
+        let family = whole(&db, &q, &november("--by family")).await;
+        assert_eq!(family["params"], json!({"by": "family"}));
+        assert_eq!(items(&family, &["family"]), json!([["note"], ["reaction"]]));
+        assert_eq!(
+            items(&family, &of),
+            json!([[2, 5, 1, 1.0, 1.0], [2, 3, 1, 1.0, 1.0]])
+        );
+        let kinds = whole(&db, &q, &november("")).await;
+        assert_eq!(
+            items(&kinds, &["kind", "name"]),
+            json!([
+                [1, "short text note"],
+                [7, "reaction"],
+                [30023, "long-form content"]
+            ])
+        );
+        assert_eq!(
+            items(&kinds, &["authors", "events"]),
+            json!([[2, 4], [2, 3], [1, 1]])
+        );
+        let all = whole(&db, &q, &november("--by all")).await;
+        assert_eq!(items(&all, &of), json!([[3, 8, 3, 1.0, 1.0]]));
+        let bucket = |min: u64, max: u64, authors: u64, events: u64| json!({"events_min": min, "events_max": max, "authors": authors, "events": events});
+        let buckets = json!([bucket(1, 1, 1, 1), bucket(2, 3, 1, 3), bucket(4, 7, 1, 4)]);
+        assert_eq!(all["items"][0]["buckets"], buckets);
+        assert_eq!(all["items"][0]["as_of"], "2026-12-09");
+
+        let most = whole(&db, &q, &november("--sort events")).await;
+        assert_eq!(items(&most, &["kind"]), json!([[1], [7], [30023]]));
+        let notes = whole(&db, &q, &november("--family note")).await;
+        assert_eq!(items(&notes, &["kind"]), json!([[1], [30023]]));
+        let years = whole(&db, &q, "author-volume --by all").await;
+        assert_eq!(
+            items(&years, &["month", "authors"]),
+            json!([["2026-10", 1], ["2026-11", 3]])
+        );
+
+        let sql = "SELECT events_min, events_max, authors, events FROM bb_author_volume_month \
+                   WHERE scope = 'nip' AND nip = '10' AND events_min IS NOT NULL ORDER BY events_min";
+        let direct: Vec<(Option<u64>, Option<u64>, u64, u64)> = db
+            .store()
+            .clickhouse()
+            .query(sql)
+            .fetch_all()
+            .await
+            .unwrap();
+        let nip = whole(&db, &q, &november("--by nip")).await;
+        let view: Vec<Value> = direct
+            .into_iter()
+            .map(|(min, max, authors, events)| bucket(min.unwrap(), max.unwrap(), authors, events))
+            .collect();
+        assert_eq!(nip["items"][0]["buckets"], json!(view));
+    }
 }
 
 /// A sighting: the second, the byte of the id, the relay, the insert day.
@@ -1594,6 +2150,9 @@ async fn kept_month_note() {
         "replication --count-by content_groups",
         "overlap",
         "relay wss://b.example.com",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
     ];
     for command in commands {
         assert_eq!(whole(&db, &q, command).await["kept"], json!([]));
@@ -1657,6 +2216,61 @@ async fn canon_removed_counts_relays() {
     assert_eq!(cut("events --period day").await, (Value::Null, false));
 }
 
+// Property: an answer over more months than the budget has weights for keeps each number and the relays that covered each
+// month of those collected, with the same `cite`; `weighted_share` alone is null, and `missing` says why, never a 0. A
+// page with fewer months has it, however far the last month of the answer is, which the `cite` names. Source of truth:
+// the same answer with no limit; the rule of docs/spec/api.md#denominators for `low_coverage`.
+#[tokio::test]
+async fn whole_past_inside_the_budget() {
+    let db = world().await;
+    // 300,000 rows of 2026-11 with no event: the weights of 2026-12 read that month
+    let many = "INSERT INTO relay_day (relay, day, ins, n) \
+                SELECT 1 + number % 2, toDate(20758 + intDiv(number, 2) % 30), 1 + intDiv(number, 60), 0 FROM numbers(300000)";
+    run(&db, many).await;
+    let q = query(&db).await;
+    let small = common::budget(100_000);
+    let months = EventsAsk {
+        groups: GroupsAsk {
+            by: By::All,
+            ..GroupsAsk::default()
+        },
+        period: Some(Period::Month),
+        ..EventsAsk::default()
+    };
+    let events =
+        async |page: Paging<'_>, budget| doc_of(stats::events(&q, &months, page, budget).await);
+    let seen = ReplicationAsk::default();
+    let kinds = async |budget| doc_of(stats::replication(&q, &seen, WHOLE, budget).await);
+    for (whole, inside) in [
+        (events(WHOLE, ANSWER).await, events(WHOLE, small).await),
+        (kinds(ANSWER).await, kinds(small).await),
+    ] {
+        let mut want = whole.clone();
+        let coverage = want["coverage"].as_array_mut().unwrap();
+        assert!(coverage.len() >= 3, "{whole}");
+        let weighed = |c: &Value| c["weighted_share"].is_number();
+        assert!(coverage.iter().any(weighed), "{whole}");
+        for month in coverage {
+            let of = |field: &str| month[field].as_f64().unwrap();
+            let low = of("relays_covered") / of("relays_collected") < 0.8;
+            month["weighted_share"] = Value::Null;
+            month["low_coverage"] = json!(low);
+        }
+        assert_eq!(whole["missing"], json!({}));
+        want["missing"] = json!({"coverage.weighted_share": "over_budget"});
+        assert_eq!(inside, want);
+    }
+
+    let whole = events(WHOLE, ANSWER).await;
+    let first = events(page(1, None), small).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["coverage"], json!([whole["coverage"][0]]));
+    assert_eq!(
+        (&first["missing"], &first["cite"]),
+        (&json!({}), &whole["cite"])
+    );
+}
+
 // Property: a question whose table keeps only its last state refuses every `as_of`, also the newest day, with the
 // recipe that computes it from the record; one kept per insert day refuses a day before the first one, before what
 // `keep` left and after the newest one, and says which days it has. Each is `cut-not-kept`, exit 2. Source of truth:
@@ -1670,8 +2284,28 @@ async fn as_of_not_kept() {
         ("authors --as-of 2026-12-09", "12"),
         ("overlap --as-of 2026-12-08", "13"),
         (
+            "author-volume --as-of 2026-12-08",
+            "/docs/methods#author-volume-month",
+        ),
+        (
             "replication --count-by content_groups --as-of 2026-12-08",
             "/docs/methods#replication-month",
+        ),
+        (
+            "deletion-compliance --as-of 2026-12-08",
+            "/docs/methods#deletion-compliance",
+        ),
+        (
+            "no-holder-left --as-of 2026-12-09",
+            "/docs/methods#no-holder-left",
+        ),
+        (
+            "selective-absence --as-of 2026-12-08",
+            "/docs/methods#selective-absence",
+        ),
+        (
+            "relay-reach --as-of 2026-12-08",
+            "/docs/methods#relay-reach",
         ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;
@@ -1689,6 +2323,8 @@ async fn as_of_not_kept() {
         "replication",
         "deletions",
         "relay wss://b.example.com",
+        "arrival-spread",
+        "spot-checks",
     ];
     let refuses = async |day: &str, from: &str| {
         for command in per_day {
@@ -2233,7 +2869,7 @@ async fn before_the_first_day() {
     let relay = whole(&db, &q, "relay wss://b.example.com").await;
     assert_eq!(
         relay["missing"],
-        json!({"since": not, "seen_on_no_other": not, "overlap": not})
+        json!({"since": not, "seen_on_no_other": not, "overlap": not, "reach": not})
     );
 
     assert_eq!(events["rebuilding"], Value::Null);
@@ -2251,6 +2887,7 @@ async fn before_the_first_day() {
         "deletion",
         "overlap",
         "author_dist",
+        "relay_reach",
     ] {
         done(&db, table, 0, "rebuilding").await;
     }
@@ -2327,6 +2964,33 @@ async fn hostile_requests() {
     for (command, name) in [
         ("events --period week", "period"),
         ("events --since 2026-12 --until 2026-11", "since"),
+        ("events --by nip --family note", "family"),
+        ("events --kinds 1 --family note", "family"),
+        ("events --sort events", "sort"),
+        ("events --month 2026-11 --sort events", "sort"),
+        (
+            "events --period month --since 2026-10 --until 2026-11 --sort events",
+            "sort",
+        ),
+        (
+            "events --period month --since 2026-11 --sort events",
+            "sort",
+        ),
+        ("author-volume --by family --kinds 1", "kinds"),
+        (
+            "author-volume --since 2026-10 --until 2026-11 --sort events",
+            "sort",
+        ),
+        ("delay --kinds 1,1059", "kinds"),
+        ("no-holder-left --kinds 1,1059", "kinds"),
+        ("selective-absence --kinds 1059", "kinds"),
+        ("selective-absence --author-share 1.01", "author_share"),
+        ("selective-absence --relay-share -0.1", "relay_share"),
+        ("selective-absence --relay-share NaN", "relay_share"),
+        ("spot-checks --since 2026-12 --until 2026-11", "since"),
+        ("arrival-spread --month 2026-13", "since"),
+        ("relay-reach --days 0", "days"),
+        ("relay-reach --days 367", "days"),
         ("events --month 2026-13", "since"),
         ("replication --until 2026-00", "until"),
         ("overlap --group-containment 1.01", "group_containment"),
@@ -2344,7 +3008,21 @@ async fn hostile_requests() {
         field(command, 500, name).await;
     }
     for limit in [0, 501] {
-        for command in ["events", "replication", "authors", "deletions", "overlap"] {
+        for command in [
+            "events",
+            "replication",
+            "authors",
+            "author-volume",
+            "delay",
+            "deletions",
+            "overlap",
+            "arrival-spread",
+            "spot-checks",
+            "deletion-compliance",
+            "no-holder-left",
+            "selective-absence",
+            "relay-reach",
+        ] {
             field(command, limit, "limit").await;
         }
     }
@@ -2357,18 +3035,19 @@ async fn hostile_requests() {
         (kind.as_str(), &problem["errors"][0]["field"]),
         ("invalid-filter", &json!("count_by"))
     );
-    let many = EventsAsk {
-        kinds: (0..=1_000).collect(),
+    let of_kinds = |kinds: Vec<u16>| EventsAsk {
+        groups: GroupsAsk {
+            kinds,
+            ..GroupsAsk::default()
+        },
         ..EventsAsk::default()
     };
+    let many = of_kinds((0..=1_000).collect());
     assert_eq!(
         refused(stats::events(&q, &many, WHOLE, ANSWER).await).0,
         "invalid-filter"
     );
-    let same = EventsAsk {
-        kinds: [7, 1].repeat(1_000)[..1_000].to_vec(),
-        ..EventsAsk::default()
-    };
+    let same = of_kinds([7, 1].repeat(1_000)[..1_000].to_vec());
     let answer = doc_of(stats::events(&q, &same, WHOLE, ANSWER).await);
     assert!(
         answer["cite"]
@@ -2380,6 +3059,10 @@ async fn hostile_requests() {
     for command in [
         "relay wss://nobody.example.com",
         "overlap --relay wss://nobody.example.com",
+        "spot-checks --relay wss://nobody.example.com",
+        "deletion-compliance --relay wss://nobody.example.com",
+        "selective-absence --relay wss://nobody.example.com",
+        "relay-reach --relay wss://nobody.example.com",
     ] {
         let (kind, problem) = refused(ask(&db, &q, command, WHOLE).await);
         assert_eq!(

@@ -1,40 +1,79 @@
 //! The statistics questions (docs/spec/api.md#res-stats). A parameter that a question does not take is refused.
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, CitedDoc, CountBy, DeletionsDoc, OverlapDoc, ReplicationDoc, StatsEventsDoc,
-    StatsRelayDoc,
+    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
+    DeletionsDoc, NoHolderLeftDoc, OverlapDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
-    ReplicationAsk, When, insert_day,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotChecksAsk, SummaryAsk, When,
+    insert_day,
 };
 
 use super::Answer;
-use super::given::{AsOf, CitedBy, CountedBy, Days, Grouped, Kinds, OneRelay, Overlap, Paged};
+use super::given::{
+    Answered, AsOf, AskedDays, CitedBy, CountedBy, Days, Grouped, Headlines, Kinds, Measured,
+    OfKinds, OfRelay, OneRelay, Overlap, Paged, StandingOut,
+};
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
     routes
+        .public(__path_index, index)
+        .public(__path_summary, summary)
         .public(__path_events, events)
         .public(__path_replication, replication)
         .public(__path_authors, authors)
+        .public(__path_author_volume, author_volume)
+        .public(__path_delay, delay)
         .public(__path_cited, cited)
         .public(__path_deletions, deletions)
         .public(__path_overlap, overlap)
         .public(__path_relay, relay)
+        .public(__path_arrival_spread, arrival_spread)
+        .public(__path_spot_checks, spot_checks)
+        .public(__path_deletion_compliance, deletion_compliance)
+        .public(__path_no_holder_left, no_holder_left)
+        .public(__path_selective_absence, selective_absence)
+        .public(__path_relay_reach, relay_reach)
 }
 
-/// Events per day or month and kind
+/// Every question with its meaning, its parameters and its number now
+#[utoipa::path(get, path = "/v1/stats")]
+async fn index(caller: Caller, p: Params) -> Answer<StatsIndexDoc> {
+    p.done()?;
+    let doc = stats::index(caller.query(), caller.budget()).await?;
+    Ok(Document(doc))
+}
+
+/// The headline numbers over time, each as shown first and as shown last
+#[utoipa::path(get, path = "/v1/stats/summary", params(Headlines, Days, AsOf, Paged))]
+async fn summary(caller: Caller, mut p: Params) -> Answer<StatsSummaryDoc> {
+    let ask = SummaryAsk {
+        names: p.list("name", params::word),
+        range: range(&mut p),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::summary(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// Events per day or month, by kind, NIP or family, or all together
 #[utoipa::path(
     get,
     path = "/v1/stats/events",
-    params(Days, Kinds, Grouped, AsOf, Paged)
+    params(Days, OfKinds, Grouped, AsOf, Paged)
 )]
 async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
     let ask = EventsAsk {
         range: range(&mut p),
-        kinds: p.list("kinds", params::number),
+        groups: groups(&mut p),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         period: p.one("period", params::word),
         as_of: p.one("as_of", insert_day),
     };
@@ -79,6 +118,25 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     Ok(Document(doc.await?))
 }
 
+/// How many authors signed an event of a kind, a NIP or a family in a month, and the share of the most active ones
+#[utoipa::path(
+    get,
+    path = "/v1/stats/author-volume",
+    params(Days, OfKinds, AsOf, Paged)
+)]
+async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc> {
+    let ask = AuthorVolumeAsk {
+        range: range(&mut p),
+        groups: groups(&mut p),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::author_volume(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
 /// The events that the most different authors referred to on one insert day
 #[utoipa::path(get, path = "/v1/stats/cited", params(CitedBy, AsOf, Paged))]
 async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
@@ -89,6 +147,20 @@ async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
     let page = p.page();
     p.done()?;
     let doc = stats::cited(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// How long after `created_at` an event first arrives, by month and kind
+#[utoipa::path(get, path = "/v1/stats/delay", params(Days, Kinds, AsOf, Paged))]
+async fn delay(caller: Caller, mut p: Params) -> Answer<StatsDelayDoc> {
+    let ask = DelayAsk {
+        range: range(&mut p),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::delay(caller.query(), &ask, paging(&page), caller.budget());
     Ok(Document(doc.await?))
 }
 
@@ -150,9 +222,140 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
     Ok(Document(doc))
 }
 
+/// How far apart the first and the last relay gave one event, by month, kind and number of relays
+#[utoipa::path(
+    get,
+    path = "/v1/stats/arrival-spread",
+    params(Days, Kinds, AsOf, Paged)
+)]
+async fn arrival_spread(caller: Caller, mut p: Params) -> Answer<ArrivalSpreadDoc> {
+    let ask = ArrivalSpreadAsk {
+        range: range(&mut p),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::arrival_spread(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// What each relay did when this installation asked it for one event by its id
+#[utoipa::path(
+    get,
+    path = "/v1/stats/spot-checks",
+    params(AskedDays, OfRelay, Answered, AsOf, Paged)
+)]
+async fn spot_checks(caller: Caller, mut p: Params) -> Answer<SpotChecksDoc> {
+    let start = SpotChecksAsk::default();
+    let ask = SpotChecksAsk {
+        range: range(&mut p),
+        relay: p.one("relay", params::relay),
+        min_answers: p
+            .one("min_answers", params::number)
+            .unwrap_or(start.min_answers),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::spot_checks(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// What the relays that received a deletion request did with the events that it names
+#[utoipa::path(
+    get,
+    path = "/v1/stats/deletion-compliance",
+    params(Days, OfRelay, Kinds, AsOf, Paged)
+)]
+async fn deletion_compliance(caller: Caller, mut p: Params) -> Answer<DeletionComplianceDoc> {
+    let ask = DeletionComplianceAsk {
+        range: range(&mut p),
+        relay: p.one("relay", params::relay),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::deletion_compliance(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events that none of the relays that had them still has, as far as their audits say
+#[utoipa::path(
+    get,
+    path = "/v1/stats/no-holder-left",
+    params(Days, Kinds, AsOf, Paged)
+)]
+async fn no_holder_left(caller: Caller, mut p: Params) -> Answer<NoHolderLeftDoc> {
+    let ask = NoHolderLeftAsk {
+        range: range(&mut p),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::no_holder_left(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events that a relay was expected to have and does not, and the authors whose events are missing more than others
+#[utoipa::path(
+    get,
+    path = "/v1/stats/selective-absence",
+    params(Days, OfRelay, Kinds, StandingOut, AsOf, Paged)
+)]
+async fn selective_absence(caller: Caller, mut p: Params) -> Answer<SelectiveAbsenceDoc> {
+    let start = SelectiveAbsenceAsk::default();
+    let ask = SelectiveAbsenceAsk {
+        range: range(&mut p),
+        relay: p.one("relay", params::relay),
+        kinds: p.list("kinds", params::number),
+        author_share: p.one("author_share", share).unwrap_or(start.author_share),
+        relay_share: p.one("relay_share", share).unwrap_or(start.relay_share),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::selective_absence(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// How much of the time each relay could be reached from this installation, and how fast it answered
+#[utoipa::path(
+    get,
+    path = "/v1/stats/relay-reach",
+    params(OfRelay, Measured, AsOf, Paged)
+)]
+async fn relay_reach(caller: Caller, mut p: Params) -> Answer<RelayReachDoc> {
+    let start = RelayReachAsk::default();
+    let ask = RelayReachAsk {
+        days: p.one("days", params::number).unwrap_or(start.days),
+        min_checks: p
+            .one("min_checks", params::number)
+            .unwrap_or(start.min_checks),
+        network: p.one("network", params::word),
+        relay: p.one("relay", params::relay),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::relay_reach(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
 fn range(p: &mut Params) -> Range {
     let (since, until) = p.range(|text, _| When::parse(text));
     Range { since, until }
+}
+
+fn groups(p: &mut Params) -> GroupsAsk {
+    GroupsAsk {
+        by: p.one("by", params::word).unwrap_or_default(),
+        kinds: p.list("kinds", params::number),
+        families: p.list("family", params::word),
+    }
 }
 
 fn paging(page: &Page) -> Paging<'_> {

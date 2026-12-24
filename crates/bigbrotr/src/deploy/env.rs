@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
+use bigbrotr_jobs::io::INSTALL;
 use bigbrotr_store::Error;
 use bigbrotr_store::applied;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
@@ -25,6 +26,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
+use crate::caller::{NOT_WITH, READS, READS_ALONE, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -41,6 +43,11 @@ const ROLES: &str = "deploy/roles";
 const ROLE_FILE: &str = "/etc/bigbrotr/bigbrotr.toml";
 /// Where the container of a role has files of its own.
 const PLACES: [&str; 4] = ["/etc/bigbrotr", "/run/secrets", "/tmp", "/usr/local/bin"];
+/// The command of the installation (docs/spec/deploy.md#wrapper).
+const WRAPPER: &str = "bigbrotr";
+/// The SHA-256 of each file that a run reads and writes, as `sha256sum -c` takes them: the wrapper sees with it that no
+/// file changed after the run.
+const SUMS: &str = "deploy/made";
 /// The operator's own Compose file (docs/spec/deploy.md#compose-override).
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
@@ -52,18 +59,21 @@ const LIMIT: &str = "BIGBROTR_MEM_";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";
 const DOMAIN: &str = "BIGBROTR_DOMAIN";
+/// Your line with the port of serve on 127.0.0.1 of the host.
+const HTTP_PORT: &str = "BIGBROTR_HTTP_PORT";
 const PROXY: &str = "proxy";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
 pub(crate) const IDENTITY: &str = "secrets/identity_key";
 /// The files of `secrets/` that have a use of their own (docs/spec/deploy.md#secrets).
-const OWN_SECRETS: [&str; 14] = [
+const OWN_SECRETS: [&str; 15] = [
     "ch_admin",
     "ch_collect",
     "ch_census",
     "ch_reader",
     "ch_reader_public",
     "pg_bigbrotr",
+    "pg_reader",
     "identity_key",
     "probe_key",
     "nip85_key",
@@ -74,11 +84,21 @@ const OWN_SECRETS: [&str; 14] = [
     "heartbeat_url",
 ];
 
-/// The place of the install folder in the `cli` service.
-const WORK: &str = "/work";
+/// The secret files that every installation has beside `ch_admin`: the release `compose.yaml` gives them to its services.
+const GIVEN: [&str; 5] = [
+    "ch_collect",
+    "ch_census",
+    "ch_reader",
+    "pg_bigbrotr",
+    "serve_tokens",
+];
+/// The other ones: a run writes a missing one, as `init`, because an upgrade can need it and a new one breaks nothing
+/// (docs/spec/deploy.md#secrets).
+const MADE: [&str; 3] = ["ch_reader_public", "pg_reader", "serve_cookie_key"];
+
 /// `config env` in a container of its own. It needs no Compose, which reads no file without the limits of the block.
 const WITHOUT_COMPOSE: &str = concat!(
-    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work ghcr.io/bigbrotr/bigbrotr:",
+    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/run/bigbrotr\" -w /run/bigbrotr ghcr.io/bigbrotr/bigbrotr:",
     env!("CARGO_PKG_VERSION"),
     " -c bigbrotr.toml config env"
 );
@@ -91,6 +111,7 @@ const DATA_MODE: u32 = 0o700;
 /// service runs.
 const PRIVATE: u32 = 0o600;
 const PUBLIC: u32 = 0o644;
+const PROGRAM: u32 = 0o755;
 
 /// Why the install folder is not one that can be generated: nothing was written, and a run without a change says the
 /// same. It holds no value of `.env` that a rule refuses.
@@ -159,8 +180,12 @@ impl Toml {
 struct Input {
     env: DotEnv,
     toml: Toml,
+    /// The path and the line of each file of `MADE` that is missing.
+    made: Vec<(String, String)>,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
+    /// The line of `SUMS` for each file that this run reads and does not write.
+    read: Vec<String>,
     /// The npub of `secrets/identity_key`; `None`: no key file.
     npub: Option<String>,
     notify: bool,
@@ -186,6 +211,8 @@ struct Machine {
     project: String,
     /// The profile `observe` is on.
     observe: bool,
+    /// The public name on which Caddy answers; `None`: the profile `proxy` is off.
+    domain: Option<String>,
 }
 
 /// Every byte that a run writes.
@@ -197,7 +224,7 @@ struct Plan {
     /// The whole `.env`, written last.
     env: String,
     /// The hash of each service.
-    roles: [(Service, String); 4],
+    roles: [(Service, String); 5],
 }
 
 struct Planned {
@@ -240,7 +267,7 @@ pub(crate) struct Installed {
     /// The bytes that this uid can still write in the data folder; `None`: they cannot be read from here.
     pub(crate) free: Option<u64>,
     /// The hash of each service.
-    roles: [(Service, String); 4],
+    roles: [(Service, String); 5],
 }
 
 impl Installed {
@@ -259,6 +286,7 @@ impl Installed {
             collect: of(Service::Collect),
             census: of(Service::Census),
             maintain: of(Service::Maintain),
+            serve: of(Service::Serve),
             current: self.stale.is_empty(),
         }
     }
@@ -349,9 +377,26 @@ pub(crate) fn proxied() -> bool {
     line(PROFILES).is_some_and(|profiles| profile_on(&profiles, PROXY))
 }
 
+/// The port where the release `compose.yaml` publishes serve on 127.0.0.1 of the host.
+pub(crate) fn http_port() -> String {
+    line(HTTP_PORT).unwrap_or_else(|| "7070".to_owned())
+}
+
 /// The public name of the installation, while Caddy answers on it.
 pub(crate) fn public_name() -> Option<String> {
     line(DOMAIN).filter(|_| proxied())
+}
+
+/// Whether Caddy can take `name` as the address of its site: labels of letters, digits and `-`, as DNS has them.
+fn is_host_name(name: &str) -> bool {
+    let label = |l: &str| {
+        let holds = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        (1..=63).contains(&l.len())
+            && l.bytes().all(holds)
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    name.len() <= 253 && name.split('.').all(label)
 }
 
 /// Whether `COMPOSE_PROFILES`, as Compose splits it, turns on `profile`.
@@ -524,9 +569,45 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
+    let mut read = vec![sum("secrets/ch_admin", secret.bytes())];
+    for path in [IDENTITY, "compose.yaml"] {
+        read.extend(owner.bytes(Path::new(path)).ok().map(|b| sum(path, &b)));
+    }
+    // Compose starts no service whose secret file is not there.
+    let missing: Vec<String> = GIVEN
+        .iter()
+        .filter(|name| !there(name))
+        .map(|name| format!("secrets/{name}"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Refusal::new(
+            format!("missing: {}", missing.join(", ")),
+            "bigbrotr init --secrets",
+        ));
+    }
+    let tokens = Path::new("secrets").join(crate::open::FILE);
+    crate::open::read_of(&tokens, owner).map_err(|failure| Refusal {
+        what: format!("{}: {}", failure.problem.title, failure.problem.detail),
+        fix: failure.problem.fix,
+    })?;
+    let mut made = Vec::new();
+    for name in MADE {
+        // Not `there`: a link to a file that is not to be seen from here is the operator's.
+        if fs::symlink_metadata(Path::new("secrets").join(name)).is_err() {
+            let line = crate::key::random_line().map_err(|e| {
+                Refusal::new(
+                    format!("the random source of the kernel cannot be read: {e}"),
+                    "bigbrotr config env",
+                )
+            })?;
+            made.push((format!("secrets/{name}"), line));
+        }
+    }
     Ok(Input {
+        read,
         env,
         toml,
+        made,
         admin: sha256(line.as_bytes()),
         npub,
         notify: there("notify_url"),
@@ -536,6 +617,11 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         own_compose: fs::symlink_metadata(OVERRIDE).is_ok(),
         cores: crate::machine::cores(),
     })
+}
+
+/// The line of `sha256sum` for the file `path` with `bytes`.
+fn sum(path: &str, bytes: &[u8]) -> String {
+    format!("{}  {path}\n", sha256(bytes))
 }
 
 /// The SHA-256 of `bytes` in lower case, as `sha256sum` writes it.
@@ -663,14 +749,23 @@ impl Machine {
         let backup = Some(backup_url.as_str()).filter(|url| !url.is_empty());
         let backup = backup.map(target).transpose()?;
         let profiles = value(PROFILES)?;
-        if profile_on(profiles, PROXY) && value(DOMAIN)?.trim().is_empty() {
-            return Err(Refusal::new(
-                format!("{PROFILES} of .env turns on {PROXY}, and {DOMAIN} is empty"),
-                format!(
-                    "write the public name of this installation in .env: {DOMAIN}=bigbrotr.example.org"
-                ),
-            ));
-        }
+        let domain = match value(DOMAIN)?.trim() {
+            _ if !profile_on(profiles, PROXY) => None,
+            name if is_host_name(name) => Some(name.to_owned()),
+            name => {
+                let why = if name.is_empty() {
+                    format!("{PROFILES} of .env turns on {PROXY}, and {DOMAIN} is empty")
+                } else {
+                    format!("{DOMAIN} of .env is no host name, and {PROFILES} turns on {PROXY}")
+                };
+                return Err(Refusal::new(
+                    why,
+                    format!(
+                        "write the public name of this installation in .env: {DOMAIN}=bigbrotr.example.org"
+                    ),
+                ));
+            }
+        };
         let observe = profile_on(profiles, "observe");
         Ok(Machine {
             data: data.to_owned(),
@@ -681,6 +776,7 @@ impl Machine {
             instance: value(INSTANCE)?.to_owned(),
             project: project.to_owned(),
             observe,
+            domain,
         })
     }
 
@@ -703,14 +799,17 @@ impl Machine {
             owned: true,
         };
         let mut folders = vec![data("clickhouse"), data("postgres")];
+        // The service reads your additions from it. It is yours: only made when it is missing.
+        let local = |name: &str| Folder {
+            path: format!("./local/{name}"),
+            mode: 0o755,
+            owned: false,
+        };
         if self.observe {
-            folders.push(data("prometheus"));
-            // Prometheus reads your rules from it. It is yours: only made when it is missing.
-            folders.push(Folder {
-                path: "./local/observe".into(),
-                mode: 0o755,
-                owned: false,
-            });
+            folders.extend([data("prometheus"), local("observe")]);
+        }
+        if self.domain.is_some() {
+            folders.extend([data("caddy"), local("caddy")]);
         }
         folders.extend(self.backups().map(|folder| Folder {
             path: folder.to_owned(),
@@ -822,9 +921,29 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         file("deploy/observe/rules/bigbrotr.yml", &rules_file()),
         // The mount point of local/observe: the mount around it is read-only, so Docker cannot make it there.
         file("deploy/observe/local/.keep", ""),
-        file(COMPOSE, &added.compose_yaml(&input, &env_hash)),
     ]);
-    let env = input.env.with_block(&block(&input, &env_hash));
+    files.extend(machine.domain.iter().map(|domain| {
+        let text = include_str!("Caddyfile").replace("{domain}", domain);
+        file("deploy/caddy/Caddyfile", &text)
+    }));
+    files.push(file(COMPOSE, &added.compose_yaml(&input, &env_hash)));
+    let block = block(&input, &env_hash);
+    let env = input.env.with_block(&block);
+    let mut made = vec![
+        sum(ENV, env.as_bytes()),
+        sum("bigbrotr.toml", input.toml.text.as_bytes()),
+    ];
+    made.extend(files.iter().map(|f| sum(&f.path, f.text.as_bytes())));
+    made.extend(input.read.iter().cloned());
+    files.push(private(SUMS.into(), made.concat()));
+    files.push(Planned {
+        path: WRAPPER.into(),
+        text: wrapper(&input, &machine.project),
+        mode: PROGRAM,
+    });
+    // Not in `SUMS`: only the run that makes a missing secret has it, and no later one plans it.
+    let made = input.made.iter().cloned();
+    files.extend(made.map(|(path, line)| private(path, line)));
     let mut folders = machine.folders();
     let own = databases.iter().filter(|(_, own)| *own);
     folders.extend(own.map(|(folder, _)| Folder {
@@ -892,6 +1011,35 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         input.toml.hash()
     ));
     lines
+}
+
+/// The text of `WRAPPER` for the Compose project `project`.
+fn wrapper(input: &Input, project: &str) -> String {
+    let not_with = NOT_WITH.map(|option| match option.strip_prefix("--") {
+        Some(_) => format!("{option}|{option}=*"),
+        None => format!("{option}*"),
+    });
+    let there = [
+        ("secrets/notify_url", input.notify),
+        ("secrets/heartbeat_url", input.heartbeat),
+        (IDENTITY, input.npub.is_some()),
+        (OVERRIDE, input.own_compose),
+    ];
+    let there = there.map(|(path, is)| format!("[ {}-e {path} ]", if is { "" } else { "! " }));
+    include_str!("bigbrotr.sh")
+        .replace("@version@", env!("CARGO_PKG_VERSION"))
+        .replace("@project@", project)
+        .replace("@generated@", GENERATED)
+        .replace("@not_with@", &not_with.join("|"))
+        .replace(
+            "@reads@",
+            &format!(
+                "{}|'{READS_ALONE} '",
+                READS.map(|read| format!("'{read} '*")).join("|")
+            ),
+        )
+        .replace("@there@", &there.join(" && "))
+        .replace("@placeholder@", crate::init::files::PLACEHOLDER)
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.
@@ -1081,9 +1229,9 @@ fn publish_key_name(path: &str) -> Result<String, Refusal> {
 /// limit (docs/spec/deploy.md#compose-yaml).
 struct Added {
     /// The hash of each service, which the name of its file holds.
-    roles: [(Service, String); 4],
+    roles: [(Service, String); 5],
     /// In the order of the file.
-    services: [(&'static str, Keys); 8],
+    services: [(&'static str, Keys); 10],
 }
 
 impl Added {
@@ -1102,9 +1250,11 @@ impl Added {
             mut collect,
             mut census,
             mut maintain,
+            mut serve,
             mut tor,
+            mut reader,
             mut cli,
-        ] = [(); 8].map(|()| Keys::default());
+        ] = [(); 10].map(|()| Keys::default());
         let cpus = Cpus::of(cores);
         clickhouse.cpus = Some(cpus.clickhouse);
         collect.cpus = Some(cpus.collect);
@@ -1115,10 +1265,10 @@ impl Added {
         if config.networks.contains(&Network::Tor) {
             tor.scale = Some(1);
         }
-        for service in [&mut migrate, &mut maintain, &mut cli] {
+        for service in [&mut migrate, &mut maintain, &mut reader, &mut cli] {
             service.line(BACKUP_URL, &machine.backup_url);
         }
-        for service in [&mut maintain, &mut cli] {
+        for service in [&mut maintain, &mut reader, &mut cli] {
             service.line(INSTANCE, &machine.instance);
         }
         if matches!(machine.backup, Some(Address::S3 { .. })) {
@@ -1143,7 +1293,16 @@ impl Added {
             secrets: &targets,
         };
         let roles = Service::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
-        let of_roles = [&mut migrate, &mut collect, &mut census, &mut maintain];
+        let hashes = roles.iter().map(|(s, hash)| format!("{}:{hash}", s.name()));
+        let hashes: Vec<String> = hashes.collect();
+        reader.line(ROLE_HASHES, &hashes.join(" "));
+        let of_roles = [
+            &mut migrate,
+            &mut collect,
+            &mut census,
+            &mut maintain,
+            &mut serve,
+        ];
         for ((service, hash), added) in roles.iter().zip(of_roles) {
             added
                 .volumes
@@ -1175,7 +1334,7 @@ impl Added {
         // A data folder outside the install folder is mounted into the cli at its own path, where config env and config
         // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
         let data = Path::new(&machine.data);
-        if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
+        if data.is_absolute() && ![INSTALL, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
             cli.volumes.push(mount(&machine.data, &machine.data));
         }
         Added {
@@ -1187,7 +1346,9 @@ impl Added {
                 ("collect", collect),
                 ("census", census),
                 ("maintain", maintain),
+                ("serve", serve),
                 ("tor", tor),
+                ("reader", reader),
                 ("cli", cli),
             ],
         }
@@ -1342,7 +1503,20 @@ impl Plan {
         }
         if changed.is_empty() {
             let edited = self.files.iter().filter(|f| !f.is_there());
-            changed.extend(edited.map(|f| format!("{} is not the generated file", f.path)));
+            let edited: Vec<&Planned> = edited.collect();
+            changed = match edited[..] {
+                // It names the bytes of the files that a run reads, and of those the block names all but this one.
+                [f] if f.path == SUMS && Path::new(SUMS).is_file() => {
+                    vec!["compose.yaml changed".to_owned()]
+                }
+                _ => edited
+                    .iter()
+                    .map(|f| match Path::new(&f.path).exists() {
+                        true => format!("{} is not the generated file", f.path),
+                        false => format!("{} is missing", f.path),
+                    })
+                    .collect(),
+            };
         }
         changed
     }

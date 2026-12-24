@@ -6,7 +6,7 @@
 # cores are shared.
 #   STAGING, IMAGE  as deploy/staging/install
 set -eu
-STAGING=${STAGING:-/work/staging}
+STAGING=${STAGING:-/data/staging}
 fail() { echo "deploy/staging/restore-drill: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || fail "runs as root; run it as the user of deploy/staging/install"
 sha=$(readlink "$STAGING/current") || fail "no $STAGING/current: deploy/staging/install makes it"
@@ -33,7 +33,9 @@ mkdir -p data/clickhouse data/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -w "$dir" \
   -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" \
   init --yes --data "$dir/data" --backup "$target" > init.log 2>&1 || { cat init.log >&2; fail "init failed"; }
-echo "COMPOSE_PROJECT_NAME=bigbrotr-staging-restore" >> .env
+# 0: a free port.
+printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging-restore BIGBROTR_HTTP_PORT=0 \
+  BIGBROTR_EDGE_SUBNET=172.31.253.0/28 >> .env
 cp -p "$from/secrets/identity_key" secrets/
 ./bigbrotr config env > /dev/null
 docker compose up -d --wait clickhouse postgres

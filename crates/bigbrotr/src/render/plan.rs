@@ -5,7 +5,7 @@ use bigbrotr_store::ops::Plan;
 use bigbrotr_store::ops::restore::PlanDoc;
 use bigbrotr_store::ops::stop::{Stop, StopState};
 
-use super::form::{bytes, counted, word};
+use super::form::{bytes, counted, hour_minute, word};
 use super::inert::inert_cut;
 use crate::cli::Style;
 
@@ -20,6 +20,10 @@ pub(crate) fn begin(plan: &Plan, style: &Style) -> String {
     match plan {
         Plan::Restore(doc) => restore(doc, style),
         Plan::Stop(of) => stop(of, style),
+        Plan::NextMinute(at) => format!(
+            "a backup of this minute exists: the next one starts at {} UTC\n",
+            hour_minute(at.saturating_mul(1_000))
+        ),
     }
 }
 

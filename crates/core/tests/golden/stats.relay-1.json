@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.relay/1",
-  "meaning": "One relay, by the events that this installation saw on it.",
+  "meaning": "One relay, by the published events that this installation saw on it.",
   "params": {},
   "relay": "wss://relay.example.com",
   "since": "2024-03",
@@ -79,7 +79,22 @@
     }
   ],
   "not_stored": [],
-  "reach": null,
+  "reach": {
+    "relay": "wss://relay.example.com",
+    "network": "clearnet",
+    "as_of": "2026-12-09",
+    "days": 30,
+    "reachable_s": 2500200,
+    "unreachable_s": 5400,
+    "unknown_s": 86400,
+    "refused_s": 0,
+    "reachable_share": 0.9978448275862069,
+    "checks": 1390,
+    "open_p50_ms": 104,
+    "read_p50_ms": 150,
+    "open_values": 1387,
+    "read_values": 1386
+  },
   "not_recorded": [],
   "missing": {},
   "complete_to": "2026-12-09",

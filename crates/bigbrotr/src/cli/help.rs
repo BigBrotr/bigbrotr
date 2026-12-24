@@ -38,7 +38,9 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
-        &["event", "author", "query", "coverage", "stats", "sql"],
+        &[
+            "event", "author", "kinds", "query", "coverage", "stats", "rank", "sql",
+        ],
     ),
     ("Data in and out", &["export", "import"]),
     ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
@@ -51,7 +53,8 @@ const GROUPS: [(&str, &[&str]); 8] = [
 
 /// What the first help does not have: the healthcheck of Docker, and the commands that another text names when they are
 /// the way forward.
-const NOT_FIRST: [&str; 7] = [
+const NOT_FIRST: [&str; 8] = [
+    "wait",
     "health",
     "migrate",
     "rebuild",
@@ -112,6 +115,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("health", &[("health collect", "")]),
+    ("wait", &[("wait", "")]),
     (
         "config check",
         &[
@@ -232,6 +236,124 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "query '{\"kinds\":[1],\"limit\":20}' --json",
                 "a filter of NIP-01",
             ),
+        ],
+    ),
+    ("author", &[("author npub1…", "")]),
+    (
+        "kinds",
+        &[
+            ("kinds", "every line of the registry"),
+            ("kinds --family note", ""),
+        ],
+    ),
+    (
+        "coverage",
+        &[
+            ("coverage", "each relay"),
+            ("coverage --by month --since 2026-01", ""),
+        ],
+    ),
+    (
+        "stats",
+        &[
+            ("stats", "every question with its answer now"),
+            ("stats events --month 2026-11", "one question"),
+        ],
+    ),
+    (
+        "rank",
+        &[
+            ("rank", "the first keys, with the run and its seeds"),
+            ("rank npub1…", "one key"),
+            ("rank --from npub1…", "the ranking as seen from that key"),
+        ],
+    ),
+    (
+        "stats events",
+        &[
+            ("stats events --kinds 1 --since 2026-11-01", ""),
+            (
+                "stats events --by all --period month --format csv",
+                "the whole past as a file",
+            ),
+        ],
+    ),
+    (
+        "stats replication",
+        &[("stats replication --month 2026-11 --kinds 1", "")],
+    ),
+    ("stats authors", &[("stats authors --period month", "")]),
+    (
+        "stats author-volume",
+        &[("stats author-volume --month 2026-11 --by family", "")],
+    ),
+    (
+        "stats cited",
+        &[
+            ("stats cited --day 2026-12-09", ""),
+            (
+                "stats cited --reference zap",
+                "the most zapped of the last closed day",
+            ),
+        ],
+    ),
+    (
+        "stats delay",
+        &[("stats delay --month 2026-11 --kinds 1", "")],
+    ),
+    (
+        "stats deletions",
+        &[("stats deletions --since 2026-01", "")],
+    ),
+    (
+        "stats overlap",
+        &[("stats overlap --month 2026-11 --relay nos.lol", "")],
+    ),
+    (
+        "stats summary",
+        &[
+            ("stats summary --name events_month", ""),
+            (
+                "stats summary --as-of 2026-11-30",
+                "the numbers as shown on that day",
+            ),
+        ],
+    ),
+    ("stats relay", &[("stats relay nos.lol", "")]),
+    (
+        "stats arrival-spread",
+        &[("stats arrival-spread --month 2026-11 --kinds 1", "")],
+    ),
+    (
+        "stats spot-checks",
+        &[
+            ("stats spot-checks --month 2026-11", ""),
+            (
+                "stats spot-checks --relay nos.lol --min-answers 50",
+                "one relay, and a share only from 50 answers on",
+            ),
+        ],
+    ),
+    (
+        "stats deletion-compliance",
+        &[("stats deletion-compliance --relay nos.lol", "")],
+    ),
+    (
+        "stats no-holder-left",
+        &[("stats no-holder-left --since 2026-01 --kinds 1", "")],
+    ),
+    (
+        "stats selective-absence",
+        &[(
+            "stats selective-absence --month 2026-11 --relay nos.lol",
+            "",
+        )],
+    ),
+    (
+        "stats relay-reach",
+        &[
+            ("stats relay-reach", "the last 30 days"),
+            ("stats relay-reach --days 7 --network tor", ""),
         ],
     ),
     (
@@ -695,9 +817,8 @@ pub(crate) mod tests {
             .collect()
     }
 
-    // Property: the first help has each command of this build but those of `NOT_FIRST`, and the lines to come of
-    // docs/spec/cli.md#command-tree have each command that is not here; together they are the commands of the table
-    // there. Source of truth: that table and that block, read as text.
+    // Property: the first help has each command of this build but those of `NOT_FIRST`, and together they are the commands
+    // of the table of docs/spec/cli.md#command-tree. Source of truth: that table, read as text.
     #[test]
     fn root_matches_spec() {
         let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/cli.md");
@@ -718,8 +839,6 @@ pub(crate) mod tests {
             // `· --kinds` of a row is one more form of its command.
             .filter(|word| !word.starts_with('-'))
             .collect();
-        let (_, block) = tree.split_once("```\n").unwrap();
-        let later = names(block.split_once("\n```").unwrap().0);
 
         let first = help("");
         let (shown, _) = first.split_once("\nGlobal options:\n").unwrap();
@@ -733,15 +852,8 @@ pub(crate) mod tests {
         }
         let tree = of("0.5.0");
         let here = listed(&tree).map(|c| c.get_name().to_owned());
-        assert_eq!(now, here.collect());
-
-        let all: BTreeSet<String> = now.iter().chain(&later).cloned().collect();
-        assert_eq!(all, table);
-        assert_eq!(
-            now.len() + later.len(),
-            all.len(),
-            "a command to come that is here"
-        );
+        assert_eq!(now, here.collect::<BTreeSet<_>>());
+        assert_eq!(now, table);
     }
 
     // Property: each command that runs has one to three examples (`init`, whose flags are its questions, up to five), and

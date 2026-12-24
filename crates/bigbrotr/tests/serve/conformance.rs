@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
 use super::common::role::wait_until;
@@ -22,32 +23,11 @@ struct Pair {
 
 /// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
 /// until its name leaves this list.
-const LATER: [&str; 22] = [
-    "author",
-    "coverage",
-    "kinds",
-    "rank",
-    "stats",
-    "stats.arrival_spread",
-    "stats.author_volume",
-    "stats.authors",
-    "stats.cited",
-    "stats.delay",
-    "stats.deletion_compliance",
-    "stats.deletions",
-    "stats.events",
-    "stats.no_holder_left",
-    "stats.overlap",
-    "stats.relay",
-    "stats.relay_reach",
-    "stats.replication",
-    "stats.selective_absence",
-    "stats.spot_checks",
-    "stats.summary",
-    "stats.zaps",
-];
+const LATER: [&str; 1] = ["stats.zaps"];
 
 const HOST: &str = "relay.example.com";
+/// A seed is a point of the curve, which the keys of the record here are not.
+const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
 fn sha256(byte: &str) -> String {
     byte.repeat(32)
@@ -77,8 +57,9 @@ async fn tick(db: &TempDb) {
     governor::upsert(db.postgres(), &row).await.unwrap();
 }
 
-/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; and four
-/// events, of which one is on two relays and one on none that is collected.
+/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
+/// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
+/// ended.
 async fn world(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
@@ -101,6 +82,11 @@ async fn world(db: &TempDb) -> [String; 2] {
         record::answered(3, 3, now - 5 * MIN),
     ];
     record::checks(db, &rounds.concat()).await;
+    // the health and the reach of a relay are known while the census runs
+    db.postgres()
+        .batch_execute("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
+        .await
+        .unwrap();
     record::status(db, 1, ("connected", now), None, None).await;
     let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
     record::session(db, 7, 1, (seconds(now - 9 * DAY), seconds(now)), now - MIN).await;
@@ -140,7 +126,94 @@ async fn world(db: &TempDb) -> [String; 2] {
             record::sighting(db, &e, *relay, at + 250).await;
         }
     }
+    let day = now / DAY - 1;
+    record::closed(db, u64::try_from(day).unwrap()).await;
+    for row in [
+        format!(
+            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
+            day - 6
+        ),
+        format!(
+            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
+             GROUP BY pubkey, kind"
+        ),
+        format!(
+            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
+        ),
+        format!(
+            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
+            seconds(now - 9 * DAY),
+            seconds(now)
+        ),
+        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
+        format!(
+            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
+             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
+        ),
+        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
+        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
+        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
+        format!(
+            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
+        ),
+        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
+    ] {
+        record::ch(db, &format!("INSERT INTO {row}")).await;
+    }
+    ranking(db, &author, u16::try_from(day).unwrap()).await;
     [record::hex_of(1, 1), author]
+}
+
+/// A run at the insert day `day` in which two keys follow `author`, one of them for a week, and one did before; and the
+/// counts of the author.
+async fn ranking(db: &TempDb, author: &str, day: u16) {
+    let author: [u8; 32] = hex::decode(author).unwrap().try_into().unwrap();
+    let of = |pubkey, score, rank| Ranked {
+        pubkey,
+        score,
+        rank,
+    };
+    let keys = vec![
+        of([1; 32], 0.5, 100),
+        of(author, 0.3, 40),
+        of([2; 32], 0.2, 0),
+    ];
+    let edges = vec![([1; 32], author), ([2; 32], author), (author, [1; 32])];
+    let run = Ranking {
+        as_of: day,
+        ..Ranking::of(41, keys, edges)
+    };
+    run.write(db).await;
+    let at = |days: u64| (u64::from(day) - days) * 86_400;
+    let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
+    let to = format!("unhex('{}')", hex::encode(author));
+    let now = u64::MAX;
+    let spans = format!(
+        "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
+             (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {now}, {day}, 1, {day}, 0)",
+        key(1),
+        at(90),
+        key(0x21),
+        key(2),
+        at(7),
+        key(0x22),
+        key(3),
+        at(90),
+        key(0x23),
+        at(9),
+        // the list of the key 2 before the one that names the author: a first list gains nobody
+        key(2),
+        at(60),
+        key(0x24),
+        at(7),
+        // the list of the key 3 that names the author no more
+        key(3),
+        at(9),
+        key(0x25)
+    );
+    record::ch(db, &format!("INSERT INTO {spans}")).await;
 }
 
 /// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a
@@ -153,12 +226,11 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         path,
         holds: (pointer, value),
     };
-    let stats = |schema, question: &str, rest: &str| {
-        let args = format!("stats {question}");
+    let stats = |schema, question: &str| {
         of(
             schema,
-            &args,
-            format!("/v1/stats/{question}{rest}"),
+            &format!("stats {question}"),
+            format!("/v1/stats/{question}"),
             "/format",
             format!("bigbrotr.{schema}/1").into(),
         )
@@ -253,8 +325,8 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "author",
             &format!("author {author}"),
             format!("/v1/authors/{author}"),
-            "/pubkey",
-            author.into(),
+            "/rank/run/run",
+            41.into(),
         ),
         of(
             "coverage",
@@ -267,22 +339,29 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "kinds",
             "kinds",
             "/v1/kinds".to_owned(),
-            "/format",
-            "bigbrotr.kinds/1".into(),
+            "/items/0/kind_min",
+            0.into(),
         ),
         of(
             "rank",
-            "rank",
-            "/v1/rank".to_owned(),
-            "/format",
-            "bigbrotr.rank/1".into(),
+            "rank --limit 2",
+            "/v1/rank?limit=2".to_owned(),
+            "/run",
+            41.into(),
+        ),
+        of(
+            "rank_estimate",
+            &format!("rank --from {author}"),
+            format!("/v1/rank?from={author}"),
+            "/run/run",
+            41.into(),
         ),
         of(
             "stats",
             "stats",
             "/v1/stats".to_owned(),
-            "/format",
-            "bigbrotr.stats/1".into(),
+            "/items/0/now/value",
+            40.into(),
         ),
         of(
             "stats.relay",
@@ -291,22 +370,82 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/format",
             "bigbrotr.stats.relay/1".into(),
         ),
-        stats("stats.arrival_spread", "arrival-spread", ""),
-        stats("stats.author_volume", "author-volume", ""),
-        stats("stats.authors", "authors", ""),
-        stats("stats.cited", "cited", ""),
-        stats("stats.delay", "delay", ""),
-        stats("stats.deletion_compliance", "deletion-compliance", ""),
-        stats("stats.deletions", "deletions", ""),
-        stats("stats.events", "events", ""),
-        stats("stats.no_holder_left", "no-holder-left", ""),
-        stats("stats.overlap", "overlap", ""),
-        stats("stats.relay_reach", "relay-reach", ""),
-        stats("stats.replication", "replication", ""),
-        stats("stats.selective_absence", "selective-absence", ""),
-        stats("stats.spot_checks", "spot-checks", ""),
-        stats("stats.summary", "summary", ""),
-        stats("stats.zaps", "zaps", ""),
+        of(
+            "stats.arrival_spread",
+            "stats arrival-spread --month 2026-11 --kinds 1",
+            "/v1/stats/arrival-spread?month=2026-11&kinds=1".to_owned(),
+            "/items/0/p50_ms/to_ms",
+            16.into(),
+        ),
+        stats("stats.author_volume", "author-volume"),
+        stats("stats.authors", "authors"),
+        of(
+            "stats.cited",
+            "stats cited --reference reaction",
+            "/v1/stats/cited?reference=reaction".to_owned(),
+            "/params/reference",
+            "reaction".into(),
+        ),
+        stats("stats.delay", "delay"),
+        of(
+            "stats.deletion_compliance",
+            &format!("stats deletion-compliance --relay wss://{HOST}"),
+            format!("/v1/stats/deletion-compliance?relay=wss://{HOST}"),
+            "/items/0/still_served",
+            1.into(),
+        ),
+        stats("stats.deletions", "deletions"),
+        of(
+            "stats.events",
+            "stats events --by all --period month",
+            "/v1/stats/events?by=all&period=month".to_owned(),
+            "/params/by",
+            "all".into(),
+        ),
+        of(
+            "stats.no_holder_left",
+            "stats no-holder-left",
+            "/v1/stats/no-holder-left".to_owned(),
+            "/items/0/none_left",
+            2.into(),
+        ),
+        stats("stats.overlap", "overlap"),
+        of(
+            "stats.relay_reach",
+            &format!(
+                "stats relay-reach --days 2 --min-checks 1 --network clearnet --relay wss://{HOST}"
+            ),
+            format!(
+                "/v1/stats/relay-reach?days=2&min_checks=1&network=clearnet&relay=wss://{HOST}"
+            ),
+            "/items/0/reachable_s",
+            86_000.into(),
+        ),
+        stats("stats.replication", "replication"),
+        // an author with 85 % missing stands out only under a lower share than that of the start
+        of(
+            "stats.selective_absence",
+            "stats selective-absence --author-share 0.8",
+            "/v1/stats/selective-absence?author_share=0.8".to_owned(),
+            "/authors/0/expected",
+            20.into(),
+        ),
+        // one answer too few
+        of(
+            "stats.spot_checks",
+            "stats spot-checks --min-answers 21 --sort relay",
+            "/v1/stats/spot-checks?min_answers=21&sort=relay".to_owned(),
+            "/items/0/announced/not_served_share",
+            Value::Null,
+        ),
+        of(
+            "stats.summary",
+            "stats summary --name events_month",
+            "/v1/stats/summary?name=events_month".to_owned(),
+            "/items/0/last/value",
+            40.into(),
+        ),
+        stats("stats.zaps", "zaps"),
     ]
 }
 
@@ -428,14 +567,14 @@ fn pair_list_complete() {
 }
 
 /// Property: a command with `--json` and its request with an `ops` token give one document, byte for byte but for the
-/// escapes of the terminal, and each page after the first with the same cursor, to the last. Two answers of the command that are equal have the
-/// answer of the route between them, so what a role writes meanwhile is no difference. What is not here exits 4 and is
-/// `404` alike. Source of truth: the two surfaces, each against the other, and the rows written here.
+/// escapes of the terminal, and each page after the first with the same cursor, to the last. Two answers of the command
+/// that are equal have the answer of the route between them, so what a role writes meanwhile is no difference. What is
+/// not here exits 4 and is `404` alike. Source of truth: the two surfaces, each against the other, and the rows written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_equals_http() {
     let db = record::database().await;
     let [event, author] = world(&db).await;
-    let (folder, env) = installed(&db, "").await;
+    let (folder, env) = installed(&db, &format!("[rank]\nseeds = [\"{SEED}\"]")).await;
     let (role, addr, _) = serving(&env).await;
     // the first heartbeat of the role is a row of the status document
     wait_until("serve has its row", &role, || async {
@@ -460,7 +599,9 @@ async fn cli_equals_http() {
     let page = |addr, path: &str, headers: &[&str]| {
         let mut answer = page(addr, path, headers);
         for _ in 0..30 {
-            if !(answer.0 == 422 && is_late(&answer.2)) {
+            // `busy`: the graph of the ranking is still on its way
+            let is_busy = answer.0 == 503 && answer.2.contains("problems#busy");
+            if !(answer.0 == 422 && is_late(&answer.2) || is_busy) {
                 break;
             }
             answer = page(addr, path, headers);
@@ -537,9 +678,27 @@ async fn cli_equals_http() {
             args.extend(["--cursor".to_owned(), next.to_owned()]);
             doc = same(schema, &args, &format!("{path}&cursor={next}"));
         }
-        let has_more = ["checks", "events", "nip11", "relays"].contains(&schema);
+        let has_more = ["checks", "events", "nip11", "rank", "relays"].contains(&schema);
         assert_eq!(pages > 1, has_more, "{schema}: {pages} pages");
     }
+
+    // one key of the ranking, and the counts beside its rank
+    let one = ["rank", &author].map(str::to_owned);
+    let doc = same("rank", &one, &format!("/v1/rank?pubkey={author}"));
+    assert_eq!(doc["items"][0]["position"], 2, "{doc}");
+    let one = ["author", &author].map(str::to_owned);
+    let doc = same("author", &one, &format!("/v1/authors/{author}"));
+    assert_eq!(
+        (&doc["counts"]["followers"], &doc["rank"]["position"]),
+        (&2.into(), &2.into())
+    );
+    assert_eq!(
+        (
+            &doc["follows_change"]["gained"],
+            &doc["follows_change"]["lost"]
+        ),
+        (&1.into(), &1.into())
+    );
 
     // a relay with no version has an empty list, and is no unknown relay
     let quiet = ["relay", "show", "quiet.example.com", "--nip11"].map(str::to_owned);

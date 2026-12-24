@@ -2,7 +2,7 @@
 //! facts of the machine are only compared with the answers; the answers alone decide the files.
 
 pub(crate) mod answers;
-mod files;
+pub(crate) mod files;
 mod session;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -87,6 +87,9 @@ pub(crate) struct InitDoc {
     warnings: Vec<String>,
     /// The kind of the backup target, `file` or `s3`; `null`: none.
     backup: Option<String>,
+    /// With `--restore` the files of `secrets/` that were there and stay; `null` without it. `bigbrotr.toml` is a
+    /// placeholder then: `bigbrotr restore` puts the file of the backup in its place.
+    kept: Option<Vec<String>>,
     /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`.
     hash: String,
     /// The keys of `bigbrotr.toml` that are active lines.
@@ -155,6 +158,8 @@ struct AnswersDoc {
     kinds: Option<String>,
     /// The level of the encrypted kinds.
     encrypted: String,
+    /// The largest content that is stored of a kind that people do not read, in bytes; null: every content.
+    content_max_bytes: Option<u32>,
     /// The installation records which relay gave each event.
     provenance: bool,
     /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
@@ -189,24 +194,22 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         return secrets(out);
     }
     let data = data_folder(args.data.as_deref().unwrap_or("./data"))?;
-    let backup = args.backup.as_deref().map(target).transpose()?;
-    let found = files::found(&data);
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let backup = url.map(target).transpose()?;
+    let kept = args.restore.as_ref().and_then(|_| files::kept());
+    let mut found = files::found(&data);
+    found.retain(|name| kept.is_none() || name != "secrets/");
     if !found.is_empty() {
         return Err(files::never_overwrites(&found));
     }
     let compose = files::release_compose(Path::new(COMPOSE))?;
     let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    if !args.yes && !asks {
+    if !args.yes && args.restore.is_none() && !asks {
         return Err(needs_yes(args));
     }
-    let seeds = match Seeds::load() {
-        Some(seeds) => seeds,
-        None => Err(format!(
-            "this build ships no seed list (config/seeds.txt) and {} names none",
-            crate::config::seeds::ENV
-        )),
-    }
-    .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let seeds = Seeds::load()
+        .unwrap_or_else(|| Ok(Seeds::none()))
+        .map_err(|why| Failure::config("the seed list cannot be read".into(), why, Vec::new()))?;
     if out.style().tty && !out.style().quiet {
         out.line(machine::probe::RUNS);
     }
@@ -241,7 +244,8 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         }
     };
     let doc = run(args, &host, &compose, backup.as_ref(), &mut terminal)?;
-    Ok(out.document(&doc, |style| text::installed(&doc, &host, args.yes, style)))
+    let facts = args.yes || args.restore.is_some();
+    Ok(out.document(&doc, |style| text::installed(&doc, &host, facts, style)))
 }
 
 /// `init` after its checks of the folder: the questions unless `--yes`, then the files.
@@ -254,18 +258,42 @@ fn run(
 ) -> Result<InitDoc, Failure> {
     let mut answers = Answers::of(args, host.seeds)?;
     let fits = host.memory.available >= SMALLEST_MEMORY || args.force;
-    if !args.yes {
+    let asks = !args.yes && args.restore.is_none();
+    if asks {
         terminal(&text::head(host, fits), None);
     }
     if !fits {
         return Err(too_small(host));
     }
+    let kept = args.restore.as_ref().and_then(|_| files::kept());
+    if kept.is_some() {
+        // The answers are in the backup. The engines need memory to restore it: all that is there, up to a limit.
+        let whole = host.memory.available / crate::config::GB * crate::config::GB;
+        answers.which = Which::Own(vec![example_relay()?]);
+        answers.memory = answers.memory.or(Some(whole.max(SMALLEST_MEMORY)));
+    }
     let mut draft = draft(&answers, host)?;
-    if !args.yes {
+    if asks {
         let session = Session::new(host, terminal);
         (answers, draft) = session.run(answers, draft, &Given::of(args))?;
     }
-    let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
+    if host.seeds.date.is_none() && matches!(answers.which, Which::Discovered) {
+        return Err(Failure::config(
+            "init has no seed list".into(),
+            format!(
+                "this build ships none and {} names none: it cannot find relays, only read those that you name. \
+                 Nothing was written.",
+                crate::config::seeds::ENV
+            ),
+            vec!["bigbrotr init --relay wss://relay.example.com".into()],
+        ));
+    }
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let mut files = files::plan(&answers, &draft, host, url)?;
+    if kept.is_some() {
+        files.toml = files::placeholder(draft.derived.memory);
+        files.restores = true;
+    }
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
     let toml = Toml::of(&checked).ok_or_else(|| {
@@ -278,7 +306,15 @@ fn run(
         )
     })?;
     let installed = files::write(&files, compose, &toml, Owner::of(host.uid, host.gid))?;
-    Ok(document(args, host, &answers, &draft, backup, installed))
+    Ok(document(
+        args, host, &answers, &draft, backup, installed, kept,
+    ))
+}
+
+/// The relay of the placeholder.
+fn example_relay() -> Result<RelayUrl, Failure> {
+    bigbrotr_core::url::canonical("wss://relay.example.com")
+        .map_err(|e| Failure::internal("the example relay is no URL".into(), e.to_string()))
 }
 
 fn draft(answers: &Answers, host: &Host<'_>) -> Result<Draft, Failure> {
@@ -298,10 +334,15 @@ fn document(
     draft: &Draft,
     backup: Option<&Address>,
     installed: files::Installed,
+    kept: Option<Vec<String>>,
 ) -> InitDoc {
     let derived = &draft.derived;
-    let need = Need::of(&draft.config, derived, host.cores);
-    let (probe, slow) = host.speed.judge(Some(&need));
+    // The answers of a restore are in the backup: no need and no misfit is known before it.
+    let need = kept
+        .is_none()
+        .then(|| Need::of(&draft.config, derived, host.cores));
+    let (probe, slow) = host.speed.judge(need.as_ref());
+    let misfits = need.map_or(Vec::new(), |_| misfits(answers, draft, host));
     let mut same = vec!["bigbrotr init --yes".to_owned()];
     same.extend(answers.flags(draft));
     for (flag, value) in [("--data", &args.data), ("--backup", &args.backup)] {
@@ -313,9 +354,14 @@ fn document(
     let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
         .map(str::to_owned)
         .into();
-    files.extend(files::secrets().map(|name| format!("secrets/{name}")));
+    files.extend(
+        installed
+            .secrets
+            .iter()
+            .map(|name| format!("secrets/{name}")),
+    );
     files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
-    files.extend(["bigbrotr".to_owned(), "README".to_owned()]);
+    files.push("README".to_owned());
     InitDoc {
         format: InitFormat::V1,
         ok: true,
@@ -344,6 +390,7 @@ fn document(
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
+            content_max_bytes: answers.content_max,
             provenance: answers.provenance,
             search: answers.search_name(),
             since: answers.since.to_string(),
@@ -354,11 +401,7 @@ fn document(
         warnings: slow
             .iter()
             .map(Short::sentence)
-            .chain(
-                misfits(answers, draft, host)
-                    .iter()
-                    .map(|m| m.sentence(true)),
-            )
+            .chain(misfits.iter().map(|m| m.sentence(true)))
             .collect(),
         backup: backup.map(|target| match target {
             Address::File { .. } => "file".to_owned(),
@@ -369,7 +412,7 @@ fn document(
         files,
         folders: deployed.folders,
         not_mounted: deployed.unseen,
-        same: (!answers.has_secret()).then(|| same.join(" ")),
+        same: (kept.is_none() && !answers.has_secret()).then(|| same.join(" ")),
         next: deployed
             .make
             .into_iter()
@@ -379,11 +422,25 @@ fn document(
                     .is_another()
                     .then(|| format!("chown {}:{} .", host.uid, host.gid)),
             )
-            .chain([
-                "docker compose up -d".to_owned(),
-                "./bigbrotr status".to_owned(),
-            ])
+            .chain(
+                match kept {
+                    None => &[
+                        "docker compose up -d",
+                        "./bigbrotr status",
+                        "./bigbrotr open",
+                    ][..],
+                    Some(_) => &[
+                        "./bigbrotr backup list",
+                        "./bigbrotr restore <id>",
+                        "docker compose up -d",
+                        "./bigbrotr doctor --full",
+                    ],
+                }
+                .iter()
+                .map(|command| (*command).to_owned()),
+            )
             .collect(),
+        kept,
     }
 }
 
@@ -395,7 +452,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         let of = |config| crate::config::written_value(&path, config);
         of(&draft.config) != of(defaults())
     };
-    let set = ["since", "provenance", "default"].into_iter();
+    let set = ["since", "provenance", "default", "content_max"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
     if draft.config.kinds.encrypted.line.is_some() {
         keys.push("encrypted".into());
@@ -414,8 +471,8 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
 struct Misfit {
     /// What it needs and what is there, without the full stop.
     what: String,
-    /// What happens with it.
-    then: &'static str,
+    /// What happens with it, or what helps.
+    then: String,
     /// The narrower answers that fit.
     narrower: Vec<Narrower>,
 }
@@ -530,9 +587,10 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
             gb1(available)
         ),
         then: if of_index {
-            "With less memory the text index can stop by itself; collection goes on."
+            "With less memory the text index can stop by itself; collection goes on.".to_owned()
         } else {
             "With less memory live comes first: the relays beyond the live sockets get one revisit a day."
+                .to_owned()
         },
         narrower,
     })
@@ -591,10 +649,15 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
             size(free),
             size(disk.guard)
         ),
-        then: if narrower.is_empty() {
-            "No shorter history fits: this disk is too small for these relays."
-        } else {
-            ""
+        then: match (narrower.is_empty(), disk.large_history) {
+            (true, _) => {
+                "No shorter history fits: this disk is too small for these relays.".to_owned()
+            }
+            (false, 0) => String::new(),
+            (false, large) => format!(
+                "--content-max 16KiB leaves out about {} of it, large contents that people do not read.",
+                size(large)
+            ),
         },
         narrower,
     })

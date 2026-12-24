@@ -42,7 +42,7 @@ fn add_names_the_one_way() {
     };
     let spec = include_str!("../../../../docs/spec/cli.md");
     let (_, example) = spec
-        .split_once("a list of 100 URLs. To collect the new relay,\n")
+        .split_once("a list of 100 URLs. To collect this relay,\n")
         .unwrap();
     let (example, _) = example.split_once("$ echo $?").unwrap();
     let one = add::text(&doc(&["wss://relay.example.org"]), &TTY);
@@ -368,6 +368,7 @@ async fn in_time<T>(ask: impl AsyncFn() -> Result<T, crate::cli::Failure>) -> T 
 async fn text_renders_from_document() {
     use bigbrotr_store::ops::page::Page;
 
+    use crate::cli::read::AsFile;
     use crate::cli::{EventArgs, PresenceWord, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
@@ -466,6 +467,7 @@ async fn text_renders_from_document() {
         country: Vec::new(),
         count_by: None,
         sort: None,
+        file: AsFile::default(),
         page: Page::default(),
         candidates: false,
         aliases: false,
@@ -578,7 +580,7 @@ async fn show_where_no_collect_runs() {
         assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
         // No collect of this database gave a tick.
         assert_eq!(doc.collect, None);
-        let text = crate::render::relay::relay(&doc, &crate::render::screens::TTY);
+        let text = crate::render::relay::relay(&doc, &TTY);
         assert_eq!(text.contains("not collected"), !runs, "{text}");
     }
 }
@@ -905,4 +907,44 @@ fn free_port(ip: Ipv4Addr) -> u16 {
     let port = socket.local_addr().unwrap().port();
     drop(socket);
     port
+}
+
+/// Property: with a list in the file, the line of a relay that is not on it says that the file is what collect reads,
+/// for a new relay and for one that was known, and the lines to add name both; a relay of the list and a blocked one
+/// say nothing of it. Without a list a new relay is active at once. Source of truth: docs/spec/cli.md#relays.
+#[test]
+fn an_added_relay_that_the_file_does_not_name() {
+    use crate::config::Relays;
+    use bigbrotr_core::doc::RelayState;
+    use bigbrotr_core::url::canonical;
+    use std::path::Path;
+    let url = |host: &str| format!("wss://{host}.example.com");
+    let item = |host: &str, result, state| AddItem {
+        input: url(host),
+        url: Some(url(host)),
+        result,
+        relay_id: Some(7),
+        state: Some(state),
+        reason: None,
+        next_attempt_ms: None,
+    };
+    let items = || {
+        vec![
+            item("new", AddResult::Added, RelayState::Active),
+            item("known", AddResult::Known, RelayState::Active),
+            item("listed", AddResult::Known, RelayState::Active),
+            item("blocked", AddResult::Known, RelayState::Blocked),
+        ]
+    };
+    let unread = |relays: &Relays| -> (Vec<bool>, Option<Vec<String>>) {
+        let doc = add::document(items(), relays, Path::new("bigbrotr.toml"));
+        let shown = add::text(&doc, &TTY);
+        let lines = shown.lines().take(4);
+        let unread = lines.map(|l| l.ends_with(" · not read: the file names its relays"));
+        (unread.collect(), doc.listed.map(|l| l.add))
+    };
+    let list = Relays::Listed(vec![canonical(&url("listed")).unwrap()]);
+    let both = vec![url("new"), url("known")];
+    assert_eq!(unread(&list), (vec![true, true, false, false], Some(both)));
+    assert_eq!(unread(&Relays::Discovered), (vec![false; 4], None));
 }

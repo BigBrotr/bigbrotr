@@ -524,7 +524,7 @@ pub async fn run() -> Result<String, String> {
 
     let now = 1_800_000_000;
     let staging =
-        "/work/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
+        "/data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
     let (text, summary) = build::build(ch, (f, t), staging, now).await?;
     check_list(&text, &served, &events, (f, t), now, staging)?;
 
@@ -682,9 +682,10 @@ fn check_list(
         if bytes[i].first() != Some(name)
             || bytes[i].get(1) != Some(&share.as_str())
             || per_event <= 0.0
+            || bytes[i].get(3) != Some(&"0")
         {
             return fail(format!(
-                "the bytes line of {name}: want share {share} and bytes above 0"
+                "the bytes line of {name}: want share {share}, bytes above 0 and no large content"
             ));
         }
     }

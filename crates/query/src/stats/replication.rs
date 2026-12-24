@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, kinds};
 use super::events::{Which, of_kinds};
-use super::frame::{Frame, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
+use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -22,15 +22,15 @@ pub(super) const SEEN: Tables = Tables {
     needed: &["replication"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: false,
-    sightings: true,
+    by_run: None,
+    origin: Origin::Sightings,
 };
 const GROUPS: Tables = Tables {
     needed: &["replication_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: true,
-    sightings: true,
+    by_run: Some("month"),
+    origin: Origin::Sightings,
 };
 
 #[derive(Clone, Debug)]
@@ -99,7 +99,7 @@ pub async fn replication(
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
-    let next = next.map(|h| frame.next([h.month, h.kind.into()]));
+    let next = next.map(|h| frame.next([h.month.into(), h.kind.into()]));
     // the first kind of the last month
     let last = if frame.is_part(has_next) {
         read(Which::Last).await?.first().map(|h| (h.month, h.kind))
@@ -109,7 +109,7 @@ pub async fn replication(
         first.map(|h| (h.month, h.kind))
     };
     let page = found.iter().map(|h| (h.month, h.kind)).collect();
-    let (coverage, denominator) = of_months_and_kinds(r, page, last, frame.day).await?;
+    let coverage = of_months_and_kinds(r, page, last, frame.day).await?;
 
     let runs: BTreeMap<u32, u16> = found.iter().map(|h| (h.month, h.as_of)).collect();
     let items = found.into_iter().filter_map(|h| {
@@ -121,6 +121,7 @@ pub async fn replication(
         )
     });
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     Ok(ReplicationDoc {
         format: ReplicationFormat::V1,
         meaning: ReplicationMeaning::Sentence,
@@ -128,11 +129,11 @@ pub async fn replication(
         count_by: ask.count_by,
         not_recorded: frame.months_not_recorded(),
         items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
-        coverage,
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
         kept: kept_months(frame.kept(table, &runs)),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.replication".to_owned(),

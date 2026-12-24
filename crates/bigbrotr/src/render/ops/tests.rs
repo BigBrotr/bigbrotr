@@ -135,7 +135,7 @@ fn not_applied() -> Value {
     let mut doc = healthy();
     doc["config"]["config_applied"] = false.into();
     doc["config"]["generated_current"] = false.into();
-    let left = "not applied: collect, census, maintain · generated files stale";
+    let left = "not applied: collect, census, serve, maintain · generated files stale";
     let fix = bigbrotr_store::ops::apply_steps();
     doc["findings"] =
         json!([{ "key": "config", "severity": "warning", "detail": left, "fix": fix }]);
@@ -632,6 +632,27 @@ fn probe_warns() {
             "host\tnot_measured\tthe network: see bigbrotr status while collect runs",
         ]
     );
+}
+
+// restore::says_what_is_back. Property: a restore, whatever it repaired, ends with the line that what a later prune
+// took is back and that each must run again, `prune --marked` by its name. Source of truth: docs/spec/deploy.md#restore
+// ("A restore brings back what was removed after the backup").
+#[test]
+fn restore_says_what_is_back() {
+    use crate::render::screens::TTY;
+
+    for doc in [restored(), badly_restored(), largest_restore()] {
+        let text = restore(&read::<RestoreDoc>(doc), &TTY);
+        let end: Vec<&str> = text
+            .lines()
+            .rev()
+            .take(2)
+            .flat_map(str::split_whitespace)
+            .collect();
+        let said = |words: &str| words.split(' ').all(|word| end.contains(&word));
+        assert!(said("pruned removed lowered after backup again"), "{text}");
+        assert!(text.contains("bigbrotr prune --marked"), "{text}");
+    }
 }
 
 // render::doctor_in_a_pipe. Property: in a pipe each check is one line that starts with `ok` or `error:`, a warning

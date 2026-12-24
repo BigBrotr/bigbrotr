@@ -1217,10 +1217,12 @@ async fn three_in_a_row_move_down() {
     role.stop().await;
 }
 
-// Property: an `ok` revisit between them ends no run of failed months: a NIP-77 relay that hides an event of each month
-// from 2023-08 to 2023-11, and nothing of its last 48 h, fails each month once, with an `ok` revisit after each failure,
-// as a step of the plan is 30 min; the third failure moves it to `paged`. Hostile: the relay lies about ids of the old months
-// only. Oracles: `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row").
+// Property: an `ok` revisit between two failed months does not start the count of the failures again: a NIP-77 relay that
+// hides an event of each month from 2023-08 to 2023-11, and nothing of its last 48 h, keeps its class after two failed
+// months and is `paged` after the third. The test moves the clock of the plan and starts each session once the one
+// before it has ended: 30 min after a revisit history has its turn, and 1 h after a month a revisit is due and the wait
+// of a failed month is over. Hostile: the relay lies about ids of the old months only. Oracles: `sessions FINAL`, read
+// with SQL of this test; docs/spec/collect.md#spot-checks ("3 sessions in a row"), #recent-walk and #history-wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_months_beside_ok_revisits() {
     let db = TempDb::new().await;
@@ -1242,36 +1244,52 @@ async fn failed_months_beside_ok_revisits() {
     sightings_by_writer_as(&db, &own, Method::Live).await;
     let wiring = Wiring {
         step_s: 1_800,
+        every: Duration::from_secs(86_400),
         plan_net: true,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, AUG_1, wiring).await;
     let board = role.board.clone();
-    role.until("the relay is paged", || async {
-        board.judged_of(h).is_some_and(|a| a.class == Class::Paged)
-    })
-    .await;
-    role.stop().await;
-    let rows: Vec<(bool, String)> = db
-        .clickhouse()
-        .query(
-            "SELECT JSONExtractBool(filter, 'revisit'), toString(status) FROM sessions FINAL \
-             WHERE relay = ? AND method = 'neg' AND status IN ('ok', 'inconsistent') ORDER BY id",
-        )
-        .bind(h.0)
-        .fetch_all()
-        .await
-        .unwrap();
-    let failed: Vec<usize> = (0..rows.len())
-        .filter(|&n| rows[n].1 == "inconsistent")
-        .collect();
-    // The third one is judged once its row is in the record: another month can fail before.
-    assert!(failed.len() >= 3, "{rows:?}");
-    for pair in failed.windows(2) {
-        let between = &rows[pair[0] + 1..pair[1]];
-        assert!(!between.is_empty(), "{rows:?}");
-        assert!(between.iter().all(|r| *r == (true, "ok".to_owned())));
+    let class = || board.judged_of(h).map(|a| a.class);
+    // The sessions that ended, oldest first: whether it is a revisit, and its status.
+    let ended = || async {
+        let rows: Vec<(bool, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT JSONExtractBool(filter, 'revisit'), toString(status) FROM sessions FINAL \
+                 WHERE relay = ? AND method = 'neg' AND status != 'open' ORDER BY id",
+            )
+            .bind(h.0)
+            .fetch_all()
+            .await
+            .unwrap();
+        rows
+    };
+    // The first step asks the newest window, which holds nothing that the relay hides.
+    let mut sessions = vec![(false, "ok")];
+    role.until("the newest window", || async { !ended().await.is_empty() })
+        .await;
+    let (month, revisit) = ((false, "inconsistent"), (true, "ok"));
+    for next in [month, revisit, month, revisit, month] {
+        if next == revisit {
+            role.skip(1);
+        }
+        role.step().await;
+        sessions.push(next);
+        role.until(format!("the end of session {}", sessions.len()), || async {
+            ended().await.len() == sessions.len()
+        })
+        .await;
     }
+    let rows = ended().await;
+    let rows: Vec<(bool, &str)> = rows.iter().map(|(r, s)| (*r, s.as_str())).collect();
+    assert_eq!(rows, sessions);
+    assert_eq!(class(), None, "two failed months");
+    // The first of these steps reads the third failure, and it has ended once the second one begins.
+    role.step().await;
+    role.step().await;
+    assert_eq!(class(), Some(Class::Paged), "three failed months");
+    role.stop().await;
 }
 
 // spot::depth_limit_keeps_class. Property: a relay that answers a broad filter for its last 30 days only, and serves

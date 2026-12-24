@@ -20,8 +20,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    ConfigCheckDoc, EstimateDoc, KeepPlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan,
-    SearchSource,
+    ConfigCheckDoc, EstimateDoc, KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan,
+    SearchPlan, Source,
 };
 use crate::site::here;
 
@@ -285,7 +285,7 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         computed(s, doc);
     }
     if let Some(f) = &doc.filters {
-        summary(s, style, "filters", &filter_lines(f));
+        summary(s, style, "filters", &filter_lines(doc, f));
     }
     // After the software and its page comes who runs the installation, on a line of its own.
     let see = match doc.relays_see.split_once("; ") {
@@ -510,7 +510,7 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
     if stops {
         roles.retain(|role| *role != "collect");
-        lines.push("it stops collect: no kind is stored, so no relay is read".to_owned());
+        lines.push("it stops collect, so no relay is read".to_owned());
     }
     if let Some((last, others)) = roles.split_last() {
         let roles = if others.is_empty() {
@@ -593,7 +593,10 @@ fn summary(s: &mut String, style: &Style, label: &str, lines: &[String]) {
 }
 
 /// What the filters of live and of history ask for, in the words of docs/spec/config.md#filters.
-fn filter_lines(f: &FilterPlan) -> Vec<String> {
+fn filter_lines(doc: &ConfigCheckDoc, f: &FilterPlan) -> Vec<String> {
+    if doc.estimate.as_ref().is_some_and(|e| !e.collects) {
+        return vec!["none: collect does not run".to_owned()];
+    }
     let who = match &f.history_kinds {
         Some(kinds) if kinds.is_empty() => "live asks",
         _ => "live and history ask",
@@ -607,7 +610,6 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),
         ],
-        Some(kinds) if kinds.is_empty() => vec!["no kind: collect does not run".to_owned()],
         Some(kinds) => vec![format!(
             "{who} for kinds {} only",
             kinds::runs(kinds.iter().copied())
@@ -665,7 +667,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ];
     let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
         format!(
-            "(maintain with {} for the ranking, 1/16 of memory)",
+            "(maintain and serve with {} each for the ranking, 1/16 of memory)",
             gb(m.rank_bytes)
         )
     }));
@@ -717,12 +719,24 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     summary(s, style, "disk", &disk);
 
     if e.collects {
-        summary(s, style, "traffic", &traffic_lines(t, e, &written));
+        summary(
+            s,
+            style,
+            "traffic",
+            &traffic_lines(t, c.live_month_bytes, e, &written),
+        );
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
+        if let Some(large) = &e.large_content {
+            summary(s, style, "large", &large_lines(large));
+        }
     }
     if let Some(search) = &e.search {
-        let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
+        let lines = search_lines(
+            search,
+            m.clickhouse_bytes,
+            e.seeds_date.as_deref().unwrap_or_default(),
+        );
         summary(s, style, "search", &lines);
     }
     if let Some(keep) = &doc.keep {
@@ -789,6 +803,7 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
 /// What live and history may take from the network; `written` gives the text of a key.
 fn traffic_lines<'a>(
     t: &TrafficPlan,
+    live_month: u64,
     e: &EstimateDoc,
     written: &dyn Fn(&str) -> &'a str,
 ) -> Vec<String> {
@@ -800,10 +815,7 @@ fn traffic_lines<'a>(
         let cap = written("resources.transfer_per_month");
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
-    let live = format!(
-        "live about {} a month (estimate)",
-        about_bytes(t.live_month_bytes)
-    );
+    let live = format!("live about {} a month (estimate)", about_bytes(live_month));
     let mut traffic = vec![live, history];
     if let Some(download) = &e.history_download {
         let end = match download.cause {
@@ -1031,15 +1043,16 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         let why = e.bytes_unknown.as_deref().unwrap_or_default();
         return vec![format!("not read: {why}")];
     };
-    let word = if e.at_most { "at most" } else { "about" };
-    let mut first = format!("{word} {} B per event", per_event.total);
+    let low = e.bytes_per_event_low.as_ref().map(|low| low.total);
+    let each = e.sized(low, per_event.total, |bytes| format!("{bytes} B"));
+    let mut first = format!("{each} per event");
     let mut then = Vec::new();
-    match (e.history_bytes, e.month_bytes) {
-        (Some(0), Some(month)) => then.push(format!("{word} {} a month", disk_size(month))),
-        (Some(once), Some(month)) => {
-            let _ = write!(first, "{DOT}history {word} {} once", disk_size(once));
-            then.push(format!("then {word} {} a month", disk_size(month)));
+    match (e.once(), e.monthly()) {
+        (Some(once), Some(month)) if e.history_bytes > Some(0) => {
+            let _ = write!(first, "{DOT}history {once} once");
+            then.push(format!("then {month} a month"));
         }
+        (Some(_), Some(month)) => then.push(format!("{month} a month")),
         _ => then.push("size unknown until 24 h of collection".to_owned()),
     }
     if let Some(months) = e.months_to_history_guard {
@@ -1050,7 +1063,37 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
     vec![
         first,
         then.join(DOT),
-        format!("(estimate; seeds.txt {})", e.seeds_date),
+        match &e.seeds_date {
+            Some(date) => format!("(estimate; seeds.txt {date})"),
+            None => "(this build has no seed list)".to_owned(),
+        },
+    ]
+}
+
+/// What `content_max` saves (docs/spec/config.md#content-max).
+fn large_lines(p: &LargePlan) -> Vec<String> {
+    let much = match (p.events, p.month_bytes) {
+        (Some(events), _) => format!(
+            "about {} in {} events of this archive",
+            disk_size(p.bytes),
+            thousands(events)
+        ),
+        (None, month) => {
+            let month = format!(
+                "{} a month (estimate)",
+                disk_size(month.unwrap_or_default())
+            );
+            if p.bytes > 0 {
+                format!("about {} of history, then {month}", disk_size(p.bytes))
+            } else {
+                format!("about {month}")
+            }
+        }
+    };
+    vec![
+        "contents above 16 KiB of kinds that people do not read:".to_owned(),
+        much,
+        "to leave them out: content_max = \"16KiB\" in [collect]".to_owned(),
     ]
 }
 
@@ -1064,11 +1107,11 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     };
     let least = if p.at_least { "at least " } else { "" };
     let (part, basis) = match p.source {
-        SearchSource::Estimate => (
+        Source::Estimate => (
             "a month",
             format!("(estimate; seeds.txt {seeds_date}; the archive gives its own numbers)"),
         ),
-        SearchSource::Archive => ("the largest part", "(archive)".to_owned()),
+        Source::Archive => ("the largest part", "(archive)".to_owned()),
     };
     vec![
         text_index(disk, p.month_bytes, p.at_most),
@@ -1122,8 +1165,7 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
 
 /// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
 fn computed(s: &mut String, doc: &ConfigCheckDoc) {
-    let (Some(m), Some(c), Some(d), Some(t)) = (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
-    else {
+    let (Some(m), Some(c), Some(d)) = (&doc.memory, &doc.collect, &doc.disk) else {
         return;
     };
     for (k, v) in [
@@ -1143,7 +1185,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ("collect.cold_total_bytes", c.cold_total_bytes),
         ("collect.message_limit_bytes", c.message_limit_bytes),
         ("collect.need_bytes", c.need_bytes),
-        ("traffic.live_month_bytes", t.live_month_bytes),
+        ("collect.live_month_bytes", c.live_month_bytes),
     ] {
         let _ = writeln!(s, "{k}\t{v}\tcomputed");
     }
@@ -1168,8 +1210,18 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
             "bytes_per_event.total",
             e.bytes_per_event.as_ref().map(|b| b.total),
         ),
+        (
+            "bytes_per_event_low.total",
+            e.bytes_per_event_low.as_ref().map(|b| b.total),
+        ),
         ("month_bytes", e.month_bytes),
+        ("month_bytes_low", e.month_bytes_low),
         ("history_bytes", e.history_bytes),
+        ("history_bytes_low", e.history_bytes_low),
+        (
+            "large_content.bytes",
+            e.large_content.as_ref().map(|l| l.bytes),
+        ),
         ("disk_free_min_bytes", e.disk_free_min_bytes),
         ("history_guard_bytes", e.history_guard_bytes),
         ("months_to_history_guard", e.months_to_history_guard),
@@ -1255,7 +1307,7 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     };
     table(s, style, "", &columns, &rows);
     if let Some(f) = &doc.filters {
-        summary(s, style, "filters", &filter_lines(f));
+        summary(s, style, "filters", &filter_lines(doc, f));
     }
 }
 

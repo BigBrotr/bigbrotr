@@ -50,6 +50,10 @@ impl Group {
     }
 }
 
+/// The content that the header counts as large, in bytes, and the value of `content_max` that leaves it out: of a kind
+/// that people do not read, a content above it (docs/spec/config.md#content-max).
+pub(crate) const LARGE: u32 = 16 * 1024;
+
 /// The `bytes` lines of the header: what a stored event takes at the default levels, by kind group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bytes {
@@ -57,14 +61,17 @@ pub(crate) struct Bytes {
     pub(crate) share: [u64; 4],
     /// The bytes of the `events` rows of each group, per event of the group.
     pub(crate) events: [u64; 4],
+    /// The part of `events` that is large content (`LARGE`). A few authors write most of it, so it is another one in
+    /// each archive: the numbers with it and without it are the range of the estimate.
+    pub(crate) large: [u64; 4],
     /// The bytes of the whole record, per event.
     pub(crate) total: u64,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Seeds {
-    /// `# date:` of the header.
-    pub(crate) date: String,
+    /// `# date:` of the header; `None`: this is `Seeds::none`.
+    pub(crate) date: Option<String>,
     /// `# network_rate:`: distinct events a day.
     pub(crate) network_rate: u64,
     /// `# relays_per_event:` over the whole staging registry, in millionths.
@@ -84,6 +91,9 @@ pub(crate) struct Seeds {
     /// The 1-based line of each URL: a list of thousands of relays is matched against the seed list at once.
     index: HashMap<String, usize>,
 }
+
+/// The share of the distinct events that the largest relay serves, where no list says it (test corpus, bucket 00).
+const LARGEST_RELAY: u64 = 178_000;
 
 /// One URL line: the numbers are those of the first N lines, N being its line number.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +127,32 @@ impl Seeds {
             .then(|| parse(SHIPPED).map_err(|e| format!("the shipped config/seeds.txt: {e}")))
     }
 
+    /// What stands for the list in a build with none, when the file names its relays: no line, and two bounds
+    /// (docs/spec/config.md#shares, "Without a seed list"). Every estimate of the disk and the traffic of such a relay is
+    /// not known, as for each relay outside a list.
+    pub(crate) fn none() -> Seeds {
+        let why = || "unknown until 24 h of collection".to_owned();
+        Seeds {
+            date: None,
+            network_rate: 3_000_000,
+            // No bound: it is the mean over a registry that no one measured.
+            relays_per_event: u64::MAX,
+            nip77_share: Err(why()),
+            bytes: Err(why()),
+            text: Err(why()),
+            text_all: Err(why()),
+            lines: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    /// `seed list 2026-12-14`, as a text names the source of a number.
+    pub(crate) fn name(date: Option<&str>) -> String {
+        date.map_or("no seed list".to_owned(), |date| {
+            format!("seed list {date}")
+        })
+    }
+
     /// The events a day of the first `n` lines: the network rate × the share of line `n`.
     pub(crate) fn rate(&self, n: usize) -> u64 {
         match n.checked_sub(1).and_then(|i| self.lines.get(i)) {
@@ -125,9 +161,12 @@ impl Seeds {
         }
     }
 
-    /// The rate of the first line, the relay with the most events: the upper bound of one relay outside the list.
+    /// The rate of the relay with the most events, the first line: the upper bound of one relay outside the list.
     pub(crate) fn first_rate(&self) -> u64 {
-        self.rate(1)
+        match self.lines.is_empty() {
+            true => mul_ppm(self.network_rate, LARGEST_RELAY),
+            false => self.rate(1),
+        }
     }
 
     /// The 1-based number of the line of each URL, by its canonical form.
@@ -164,9 +203,9 @@ fn content(n: usize, value: &str) -> Result<[u64; 2], String> {
     }
 }
 
-/// The five `bytes` lines, each `<group> <share> <bytes>` with its line number.
+/// The five `bytes` lines, each with its line number: `<group> <share> <bytes> <large>`, and `total 1 <bytes>`.
 fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
-    let read = |name: &str| -> Result<(usize, u64, u64), String> {
+    let read = |name: &str| -> Result<(usize, u64, u64, u64), String> {
         let mut named = lines
             .iter()
             .filter(|(_, l)| l.split_whitespace().next() == Some(name));
@@ -176,19 +215,28 @@ fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
             ));
         };
         let mut words = line.split_whitespace().skip(1);
-        let (share, bytes) = (words.next().and_then(decimal), words.next());
-        match (share, bytes.and_then(|b| b.parse().ok()), words.next()) {
-            (Some(share), Some(bytes), None) if share <= PPM => Ok((*n, share, bytes)),
+        let is_group = name != "total";
+        let share = words.next().and_then(decimal).filter(|s| *s <= PPM);
+        let bytes: Option<u64> = words.next().and_then(|b| b.parse().ok());
+        let large: Option<u64> = match words.next() {
+            None if !is_group => Some(0),
+            large => large.filter(|_| is_group).and_then(|b| b.parse().ok()),
+        };
+        match (share, bytes, large, words.next()) {
+            (Some(share), Some(bytes), Some(large), None) if large <= bytes => {
+                Ok((*n, share, bytes, large))
+            }
             _ => Err(format!(
-                "line {n}: write \"# bytes: {name} <share> <bytes>\", the share at most 1"
+                "line {n}: write \"# bytes: {name} <share> <bytes>{}\", the share at most 1",
+                if is_group { " <large>" } else { "" }
             )),
         }
     };
-    let (mut share, mut events) = ([0; 4], [0; 4]);
+    let (mut share, mut events, mut large) = ([0; 4], [0; 4], [0; 4]);
     for (i, group) in Group::ALL.into_iter().enumerate() {
-        (_, share[i], events[i]) = read(group.name())?;
+        (_, share[i], events[i], large[i]) = read(group.name())?;
     }
-    let (n, _, total) = read("total")?;
+    let (n, _, total, _) = read("total")?;
     // The shares are written with three decimals each, so their sum can miss 1 by a little.
     let sum: u64 = share.iter().sum();
     if !(PPM - PPM / 100..=PPM + PPM / 100).contains(&sum) {
@@ -197,6 +245,7 @@ fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
     let bytes = Bytes {
         share,
         events,
+        large,
         total,
     };
     if bytes.of_events() > total {
@@ -292,7 +341,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     }
     Ok(Seeds {
         index,
-        date: date.ok_or_else(|| missing("date"))?,
+        date: Some(date.ok_or_else(|| missing("date"))?),
         network_rate: network_rate.ok_or_else(|| missing("network_rate"))?,
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
         nip77_share,
@@ -327,11 +376,11 @@ mod tests {
     /// the shares of config.md#shares (0.648 of 3.0 M = 1.944 M; the first line 0.178 = 534,000).
     #[test]
     fn header_and_lines() {
-        let text = "# date: 2027-01-20\n# staging: /work/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
+        let text = "# date: 2027-01-20\n# staging: /data/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
                     # relays_per_event: 9.69\n# bytes: total 1 478\nwss://a.example.com  # 0.178 1\n\
                     wss://B.example.com/  # 0.648 1.56\n";
         let seeds = parse(text).unwrap();
-        assert_eq!(seeds.date, "2027-01-20");
+        assert_eq!(seeds.date.as_deref(), Some("2027-01-20"));
         assert_eq!(seeds.network_rate, 3_000_000);
         assert_eq!(seeds.relays_per_event, 9_690_000);
         assert_eq!(seeds.first_rate(), 534_000);
@@ -343,15 +392,27 @@ mod tests {
         // Only the disk estimates need the bytes, so a header without all of them still reads.
         assert!(seeds.bytes.unwrap_err().contains("encrypted"));
         let with = |total: &str| {
-            let lines = "# bytes: encrypted 0.098 169\n# bytes: app 0.026 600\n# bytes: social 0.764 245\n\
-                         # bytes: other 0.112 559\n";
+            let lines = "# bytes: encrypted 0.098 169 0\n# bytes: app 0.026 600 480\n# bytes: social 0.764 245 0\n\
+                         # bytes: other 0.112 559 559\n";
             let text = text.replace("# bytes: total 1 478\n", &format!("{lines}{total}"));
             parse(&text).unwrap().bytes
         };
         let bytes = with("# bytes: total 1 481\n").unwrap();
         assert_eq!(bytes.share, [98_000, 26_000, 764_000, 112_000]);
         assert_eq!(bytes.events, [169, 600, 245, 559]);
+        assert_eq!(bytes.large, [0, 480, 0, 559]);
         assert_eq!(bytes.total, 481);
+        for wrong in ["169", "169 170", "169 x", "169 0 0"] {
+            let text = text.replace(
+                "# bytes: total 1 478\n",
+                &format!("# bytes: encrypted 0.098 {wrong}\n"),
+            );
+            let e = parse(&text).unwrap().bytes.unwrap_err();
+            assert!(
+                e.contains("line 5") && e.contains("<large>"),
+                "{wrong}: {e}"
+            );
+        }
         for (total, why) in [
             ("# bytes: total 1 x\n", "line 9"),
             ("# bytes: total 1.1 481\n", "line 9"),

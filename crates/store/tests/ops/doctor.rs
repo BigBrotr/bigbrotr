@@ -1665,7 +1665,7 @@ async fn detached_record_part() {
         .unwrap();
     assert_eq!(doctor(&db).await.1.detached_parts, Some(0));
 
-    ch.query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+    ch.query("INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd')")
         .execute()
         .await
         .unwrap();
@@ -1700,7 +1700,7 @@ async fn detached_record_part() {
 async fn break_a_part_waits_for_a_detached_parts_read() {
     let db = TempDb::new().await;
     db.clickhouse()
-        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd')")
         .execute()
         .await
         .unwrap();

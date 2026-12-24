@@ -410,11 +410,13 @@ async fn the_rest_is_asked_next() {
 }
 
 // Property: a revisit that covers nothing stops no history of its relay. One relay closes the socket at each page of its
-// recent window: it is asked again no earlier than 1 h after, and its older months are covered in between. The other one
-// refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of collect, and it is
-// asked again no earlier than a day after. Race: the first older page of that one comes 2 s late, so the other relay is
-// asked twice before it. Hostile: both answer the `COUNT` of the window that they then fail. Source of truth:
-// `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#recent-walk and #history-asks.
+// recent window: the next window that it is asked ends at least 1 h later, and its older months are covered in between.
+// The other one refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of
+// collect, and the next window that it is asked ends at least a day later. The end of an asked window is the clock of
+// the plan at the start of its revisit; its row starts later, by the time of the `COUNT`. Race: the first older page of
+// the second relay comes 2 s late, so the other relay is asked twice before it. Hostile: both answer the `COUNT` of the
+// window that they then fail. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#recent-walk and #history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_goes_on_beside_a_failed_revisit() {
     let db = TempDb::new().await;
@@ -502,27 +504,24 @@ async fn history_goes_on_beside_a_failed_revisit() {
     assert!(months(&rows[at[0]..at[1]]) > 0, "none between: {rows:?}");
     let [first, second] = [&rows[at[0]], &rows[at[1]]];
     assert_eq!(first.status, "interrupted");
-    assert!(
-        second.started_ms >= first.started_ms + 3_600_000,
-        "{rows:?}"
-    );
     // The window of the next one goes up to its own clock.
     assert_eq!(second.asked.0, first.asked.0);
-    assert!(second.asked.1 >= first.asked.1 + HOUR_S);
+    assert!(second.asked.1 >= first.asked.1 + HOUR_S, "{rows:?}");
 
     let rows = ended(&db, refuses).await;
     let at = revisits(&rows);
     assert_eq!(rows[at[0]].status, "refused_auth");
     assert!(months(&rows[at[0]..]) > 0, "none after it: {rows:?}");
-    let (before, refused_ms) = (rows.len(), rows[at[0]].started_ms);
+    let before = rows.len();
+    // The second month past this hour comes from a step after it, and a step starts a revisit that is due first.
+    let hour_ms = i64::try_from((rows[at[0]].asked.1 + HOUR_S) * 1_000).unwrap();
     let mut role = Role::start_with(&db, &relays, 0, wiring(first_step)).await;
     role.until(
         "two older months after the restart, past the hour of a revisit that failed",
         || async {
             let rows = ended(&db, refuses).await;
-            let last = rows[before..].iter().rfind(|r| r.is_month());
-            months(&rows[before..]) >= 2
-                && last.is_some_and(|r| r.started_ms >= refused_ms + 3_600_000)
+            let past = |r: &&Ended| r.is_month() && r.started_ms >= hour_ms;
+            rows[before..].iter().filter(past).count() >= 2
         },
     )
     .await;
@@ -530,7 +529,7 @@ async fn history_goes_on_beside_a_failed_revisit() {
     let rows = ended(&db, refuses).await;
     for pair in revisits(&rows).windows(2) {
         assert!(
-            rows[pair[1]].started_ms >= rows[pair[0]].started_ms + 86_400_000,
+            rows[pair[1]].asked.1 >= rows[pair[0]].asked.1 + DAY_S,
             "{rows:?}"
         );
     }

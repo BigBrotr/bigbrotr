@@ -310,6 +310,8 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    /// The days of `by_arrival` that stay.
+    arrivals: u32,
     /// `None` with no `[rank] seeds`.
     rank: Option<View>,
     search: Search,
@@ -373,6 +375,8 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Settings {
     pub(crate) keep: Keep,
+    /// The days of `by_arrival` that stay.
+    pub(crate) arrivals: u32,
     pub(crate) quiet_hour: QuietHour,
     /// `None` with no `[rank] seeds`.
     pub(crate) rank: Option<View>,
@@ -428,6 +432,7 @@ impl Jobs {
                 config,
                 facts,
                 keep: settings.keep,
+                arrivals: settings.arrivals,
                 rank: settings.rank,
                 search: Search::new(settings.search),
                 quiet_ms: settings.quiet_hour.utc_ms(),
@@ -910,7 +915,16 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             }
             Ok(End::Done)
         }
-        Work::Keep => removal(with, now).await,
+        Work::Keep => {
+            let weeks = rebuild::trim_arrivals(store, with.arrivals, now).await?;
+            if weeks > 0 {
+                tracing::info!(
+                    weeks,
+                    "the weeks of by_arrival before its window are removed"
+                );
+            }
+            removal(with, now).await
+        }
         Work::Statistics => statistics(with, now).await,
         Work::Rank => rank(with).await,
         Work::Nip85 => assertions(with, now).await,
@@ -1114,9 +1128,16 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     Ok(End::Done)
 }
 
-/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job), then the ended days of the census that
-/// `relay_health_day` lacks.
+/// The ended days of the census that `relay_health_day` lacks, then the closed days that the statistics tables lack
+/// (docs/spec/statistics.md#day-job), of which `relay_census_day` reads the first. An error of the first holds back no day of
+/// the others.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
+    let health = Box::pin(health::run(with.in_turns(), now)).await;
+    if let Ok(Some(days)) = &health
+        && !days.is_empty()
+    {
+        tracing::info!(?days, "the health of the relays is written by day");
+    }
     let Some(report) = Box::pin(day::run(with.in_turns(), now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
@@ -1126,13 +1147,13 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     let days: Vec<_> = report.days.iter().map(|d| d.days).collect();
     tracing::info!(?days, closed = ?report.closed, "the statistics tables have more insert days");
     if report.waits && report.failed.is_empty() {
+        if let Err(error) = &health {
+            tracing::warn!(%error, "the health of the relays by day was not written");
+        }
         return Ok(End::Again(AFTER_THIS_TICK_MS));
     }
-    let Some(days) = Box::pin(health::run(with.in_turns(), now)).await? else {
+    if health?.is_none() {
         return Ok(End::Again(TAKEN_MS));
-    };
-    if !days.is_empty() {
-        tracing::info!(?days, "the health of the relays is written by day");
     }
     Ok(if report.failed.is_empty() {
         End::Done

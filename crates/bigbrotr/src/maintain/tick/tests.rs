@@ -56,7 +56,7 @@ pub(in crate::maintain) async fn maintain<'a>(
     Maintain {
         store: db.store(),
         coordination,
-        derived: derived(),
+        keys: derived().keys,
         listed: None,
         target: None,
         disk_free_min: DiskFreeMin::Auto,
@@ -152,7 +152,7 @@ fn doc(got: &Got) -> NotifyDoc {
 // other rule has its series at 0, also before the first tick; the next maintain, whose first evaluation waits for
 // collect, shows the alert that still fires. Each post that the webhook refuses, and each heartbeat that is sent, adds 1
 // to its counter, and a post that is accepted adds none. `bb_verdict` has 1 for the verdict of each tick and 0 for the
-// three others, and no series before the first tick; the time of the last backup is 0 before the first and then its end,
+// four others, and no series before the first tick; the time of the last backup is 0 before the first and then its end,
 // in Unix seconds. Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the
 // rule list, the requests that the two receivers read.
 #[tokio::test]
@@ -210,14 +210,15 @@ async fn alert_metrics() {
         )
     };
     let verdict = || {
-        ["ok", "warn", "fail", "unknown"].map(|s| value(&format!("bb_verdict{{state=\"{s}\"}}")))
+        ["ok", "warn", "fail", "starting", "unknown"]
+            .map(|s| value(&format!("bb_verdict{{state=\"{s}\"}}")))
     };
     let last_backup = || value("bb_jobs_backup_last_success_timestamp_seconds");
     assert!(!scrape().contains("bb_verdict{"));
     let (_, beat) = read(&mut m, NOW).await;
     assert_eq!(beat, 1);
     assert_eq!((rules(), counted()), (vec![], (0, 1)));
-    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], 0));
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0, 0], 0));
 
     let late = NOW + 26 * HOUR + 1;
     let mut sent = (0, 1);
@@ -227,7 +228,7 @@ async fn alert_metrics() {
         sent = (sent.0 + 1, sent.1 + u64::try_from(beat).unwrap());
         assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
         assert_eq!(counted(), sent);
-        assert_eq!((verdict(), last_backup()), ([0, 1, 0, 0], 0));
+        assert_eq!((verdict(), last_backup()), ([0, 1, 0, 0, 0], 0));
     }
 
     // The next maintain, on the handles of a new process: collect is silent, so it evaluates no rule yet.
@@ -252,7 +253,7 @@ async fn alert_metrics() {
     assert!(post > 0);
     assert_eq!(rules(), []);
     let ended = u64::try_from(late + 30 * 60_000).unwrap() / 1000;
-    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], ended));
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0, 0], ended));
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
@@ -309,7 +310,7 @@ async fn governor_row_with_no_collect() {
     let db = TempDb::new().await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
-    m.derived = monitor_only();
+    m.keys = monitor_only().keys;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for now in [NOW, NOW + 40_000] {
         m.tick(at(now)).await;
@@ -317,7 +318,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());
@@ -400,7 +401,7 @@ async fn collection_paused_is_critical() {
         }
 
         let rows = status::read(&mut reader, at(now)).await.unwrap();
-        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
         let (role, verdict) = (doc.roles.collect.unwrap().state, doc.verdict);
         let sent: Vec<(String, Kind)> = std::iter::from_fn(|| posts.try_recv().ok())
             .map(|got| super::tests::doc(&got))

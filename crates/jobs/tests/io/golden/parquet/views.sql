@@ -56,6 +56,12 @@ SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, CASE WHEN e.leve
        folder.path(e.filename, 'events') AS path
 FROM read_parquet(folder.files('events/**/*.parquet'), hive_partitioning = false, filename = true) AS e;
 
+-- The requests to delete and to vanish of the folders, also those outside the filter, which no other view shows.
+CREATE OR REPLACE VIEW folder.request_row AS
+SELECT q.kind, q.pubkey, q.created_at, q.tags FROM folder.event_row AS q WHERE q.kind IN (5, 62)
+UNION ALL
+SELECT o.kind, o.pubkey, o.created_at, o.tags FROM read_parquet(folder.files('requests/*.parquet')) AS o;
+
 -- The value of the first tag of a name. A parameter here has the name of no column: DuckDB would take one for the other.
 CREATE OR REPLACE MACRO folder.tag(list, named) AS list_filter(list, lambda t: t[1] = named)[1][2];
 -- The coordinate of a replaceable event, as an a tag names it.
@@ -71,7 +77,7 @@ WITH twice AS (SELECT e.id, min(e.insert_day) AS insert_day, arg_max(e.path, (m.
                FROM folder.event_row AS e JOIN folder.manifest AS m ON m.path = e.path
                GROUP BY e.id HAVING count(*) > 1),
      request AS (SELECT q.kind, q.pubkey, q.created_at AS asked, unnest(q.tags) AS tag
-                 FROM folder.event_row AS q WHERE q.kind IN (5, 62)),
+                 FROM folder.request_row AS q),
      deleted AS (SELECT DISTINCT q.pubkey, lower(q.tag[2]) AS target FROM request AS q
                  WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-fA-F]{64}')),
      deleted_up_to AS (SELECT q.pubkey, q.tag[2] AS target, max(q.asked) AS asked FROM request AS q
@@ -173,9 +179,11 @@ WHERE folder.path(s.filename, 'stats.' || of) = (SELECT c.newest FROM folder.cut
 
 CREATE OR REPLACE VIEW bb.delay_first AS SELECT * FROM folder.stats('delay_first');
 CREATE OR REPLACE VIEW bb.kind_day AS SELECT * FROM folder.stats('kind_day');
+CREATE OR REPLACE VIEW bb.relay_first AS SELECT * FROM folder.stats('relay_first');
 CREATE OR REPLACE VIEW bb.relay_lag AS SELECT * FROM folder.stats('relay_lag');
 CREATE OR REPLACE VIEW bb.relay_removal_month AS SELECT * FROM folder.stats('relay_removal_month');
 CREATE OR REPLACE VIEW bb.replication AS SELECT * FROM folder.stats('replication');
+CREATE OR REPLACE VIEW bb.restricted_served AS SELECT * FROM folder.stats('restricted_served');
 
 -- One relay by one of its URLs, or each one with '': FROM bb.relay_day(relay := 'wss://relay.example').
 CREATE OR REPLACE MACRO folder.is_of(canonical, asked) AS

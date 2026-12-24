@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
+    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
     SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
     TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
-use roles::{Life, ROLE_DOWN, ROLE_LATE, RoleRow, role_fix};
+use roles::{Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, role_fix};
 use stages::{Collect, Inputs};
 
 /// The epochs whose chain times give `lag.chain_s`.
@@ -171,7 +171,8 @@ pub fn setup_gaps(backup: bool, notify: bool, heartbeat: bool, ranking: bool) ->
         (!heartbeat).then(|| gap(SetupId::Heartbeat, SetupState::Off, secret("heartbeat_url"))),
         (!ranking).then(|| {
             let fix = [
-                "set [rank] seeds in bigbrotr.toml, for example your own key",
+                "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
+                "bigbrotr config check",
                 "bigbrotr config env",
                 "docker compose up -d",
             ];
@@ -336,10 +337,27 @@ fn judged_now(maintain: &RoleStatus, now_ms: i64) -> bool {
         .is_some_and(|at| (-STALE_MS..=STALE_MS).contains(&now_ms.saturating_sub(at)))
 }
 
+/// maintain started in the last 3 ticks, and has evaluated no rule since.
+fn starts(maintain: &RoleStatus, now_ms: i64) -> bool {
+    let since = unix_ms(maintain.since);
+    (0..=STALE_MS).contains(&now_ms.saturating_sub(since))
+        && field::<i64>(maintain, EVALUATED).is_none_or(|at| at < since)
+}
+
+/// The roles have just started, and the first rules come.
+fn starting() -> Verdict {
+    Verdict {
+        state: VerdictState::Starting,
+        reason: None,
+        value: Some("the first check comes in the first 30 s".to_owned()),
+        fix: Vec::new(),
+    }
+}
+
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
 /// row or by what collect counted of the starts of maintain (`maintain_down`); a critical rule that maintain left
 /// firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule that fires
-/// then means nothing; the other rules. `migrates`: a `migrate` lives.
+/// then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a `migrate` lives.
 fn judged(
     rules: &[Rule],
     lives: &[RoleRow],
@@ -408,6 +426,7 @@ fn judged(
             "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
             "docker compose logs postgres --tail 50".to_owned(),
         ),
+        Some(r) if starts(r, now_ms) => return starting(),
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
                 Some(at) if at > now_ms => {
@@ -421,6 +440,13 @@ fn judged(
             },
             "docker compose logs maintain --tail 50".to_owned(),
         ),
+        // It has no row yet, and collect started in the last 3 ticks: Compose starts both at once.
+        None if lives
+            .iter()
+            .any(|r| r.role == MAINTAIN && r.no_row && r.age_ms <= STALE_MS) =>
+        {
+            return starting();
+        }
         None => {
             let [start] = start("maintain");
             ("maintain does not run".to_owned(), start)
@@ -496,6 +522,9 @@ impl View {
         }
         if let Some(role) = &mut doc.roles.census {
             role.config_applied = applied.census;
+        }
+        if let Some(role) = &mut doc.roles.serve {
+            role.config_applied = applied.serve;
         }
         if let Some(role) = &mut doc.roles.maintain {
             role.config_applied = applied.maintain;
@@ -599,7 +628,7 @@ pub struct Limits {
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,
-    /// The file stores some kind, so a collect is to run.
+    /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
     /// The alert rules of maintain, in the order in which one of two firing rules is the reason of the verdict.
     pub rules: &'static [Rule],
@@ -723,10 +752,18 @@ pub async fn view(
     now_ms: i64,
 ) -> Result<(View, Rows), ReadError> {
     let rows = read(c, instant(now_ms)).await?;
-    let view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
+    let mut view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
         why,
         writer: limits.writer(),
     })?;
+    view.doc.imported = c.last_import().await?.map(|i| Imported {
+        import_id: i.run,
+        source: i.source,
+        started_ms: i.started_ms,
+        ended_ms: i.ended.map(unix_ms),
+        events: i.events,
+        ok: i.ok,
+    });
     Ok((view, rows))
 }
 
@@ -947,6 +984,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         collects: limits.collects,
         roles,
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
+        // `view` fills it: no rule judges it.
+        imported: None,
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),

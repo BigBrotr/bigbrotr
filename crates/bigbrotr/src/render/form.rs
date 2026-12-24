@@ -144,6 +144,15 @@ pub(crate) fn disk_size(bytes: u64) -> String {
     }
 }
 
+/// Two sizes, each a number and its unit: `37 to 74 TB`, `980 GB to 1.1 TB`, or one of them when they are the same.
+pub(crate) fn range(low: String, high: String) -> String {
+    match low.split_once(' ').zip(high.split_once(' ')) {
+        _ if low == high => high,
+        Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
+        _ => format!("{low} to {high}"),
+    }
+}
+
 /// The disk of the text index: `disk` now or for history, and the growth in a month, which nothing gives for an archive.
 pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String {
     let about = if at_most { "at most" } else { "about" };
@@ -502,6 +511,8 @@ pub(crate) struct Listing {
     pub(crate) all: bool,
     /// Another page of the walk follows, so the footer waits.
     pub(crate) more: bool,
+    /// What the footer says of the pages so far: a label and its facts, each once.
+    pub(crate) under: Vec<(String, Vec<String>)>,
 }
 
 impl Listing {

@@ -28,24 +28,12 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
   wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
           (docs/spec/code.md#flaky); the PR trains when that issue closes. This step comes before review and owner: a
           PR that waits is read by nobody.
-  check   its head has a run of the hosted check pr-tests (.github/workflows/pr-tests.yml: the tests of the crates
-          that the diff touches) with a job that is queued or in progress: a wait before the review, so that no
-          review reads a head that a test is about to refuse. At most CHECK_WAIT minutes since the oldest job that
-          still runs started (else since the last commit): a run again of failed jobs, or of a draft made ready,
-          waits anew. Then the PR goes on as if it had no run, unless a job failed. A run that is green, skipped
-          or cancelled, and no run at all (a head older than the workflow, a draft, a PR to which GitHub gave no
-          merge commit) hold nothing: the train runs every test, so the check is an early signal and never the
-          gate. A failed job is a fix, below.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from the round of the escalation row of DECISIONS.md with its model (tools/status).
   fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
-          after it (on a plan PR the planner fixes it); or a job of its run of the check pr-tests failed or timed out
-          and the wait of the step check is over (reason "pr-tests red: <the jobs>"; before the review). A red head
-          is one fix round: steps counts it at its first reading, and a train run writes one comment "pr-tests red
-          on <head>: <the jobs>" per head, which counts from then on, so a PR that stays red reaches the
-          escalation model; not again for a run again of the same head, and not for a head whose reason is a
-          must-fix or a red gate. Or a box of the body is open and names no open issue (#N). round = the comments that started a
+          after it (on a plan PR the planner fixes it).
+          Or a box of the body is open and names no open issue (#N). round = the comments that started a
           fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
           "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
           model (review "risk"), round 4 with the escalation model (review "every"). The row of the PR names the role
@@ -136,7 +124,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
      jobs run and when it is red by one of them (cargo audit, release-build). When the red train failed in
      release-build, that job of dev counts too: with a broken image on dev, no PR is dropped for it. Red there: red,
      as a run of dev alone. Still running: the tool reads it until those jobs or the run end, and never cancels it.
-     No verdict from it (a newer push cancelled it, no end in LIMIT seconds) or no such run: dev alone gets a run of
+     No verdict from it (it waits for the push run before it, it was cancelled, no end in LIMIT seconds) or no such run: dev alone gets a run of
      its own, which always has release-build (ci.yml, job changed). The gate line says "(dev alone, its push run)".
    - The runner jobs. A run holds 7 runner jobs at a time (6 shares and checks) and the plan runs 20 (GitHub Free).
      With dev alone read, the round of a train of 2 PRs is 2 runs, 14 jobs: nothing waits. A larger train has a round
@@ -196,8 +184,7 @@ import argparse, datetime, fcntl, functools, glob, itertools, json, os, re, shut
 FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,changedFiles,"
           "author,isCrossRepository,state")
 SELF_TEST = False  # GATE (a gate command in place of tools/gate full) counts only in the self-test
-CAUSE = ("Review: must-fix", "The merge train dropped this PR", "pr-tests red on ")  # a comment that starts a fix round
-CHECK, CHECK_WAIT = "pr-tests", 20  # the workflow of the hosted check of a pull request; the minutes a PR waits for its run: a choice
+CAUSE = ("Review: must-fix", "The merge train dropped this PR")  # a comment that starts a fix round
 RULE = re.compile(r"Escalation: fix round (\d+) and later run with the (\w+) model")  # the one row of DECISIONS.md
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # the logins of hosted CI
 PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000
@@ -285,17 +272,14 @@ def after_review(p, last):
     return max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
 
 def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", protected=(),
-          review="risk", rule=None, denied=(), owner_paths=(), plan_paths=(), now=None):
+          review="risk", rule=None, denied=(), owner_paths=(), plan_paths=()):
     """One row per open PR, oldest first. critical: the open issues with that label; red: the open issues that hold
     critical PRs (holding()); denied: the Edit deny paths (denied_paths());
     approved: the PRs that the owner sends to the train (--owner); open_issues: every open issue number (None: not
     checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path);
     protected, owner_paths, plan_paths: "protected", "owner_paths" and "plan_paths" of tools/profile;
-    rule: (round, role) of escalation() (None: the kit default); now: the time that the wait for the check pr-tests
-    is counted to (None: this moment)."""
+    rule: (round, role) of escalation() (None: the kit default)."""
     first, role = rule or escalation("", review)
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    when = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
     rows, red, numbers = [], list(red or []), {p["number"] for p in prs}
     ok = lambda x: trusted is None or login(x) in trusted
     for p in sorted(prs, key=lambda p: p["createdAt"]):
@@ -305,13 +289,6 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         closes = [c["number"] for c in p.get("closingIssuesReferences") or []]
         refers = [int(n) for n in re.findall(r"(?i)\brefs?\s+#(\d+)", body)]
         gate = next((c.get("state", "").lower() for c in p.get("statusCheckRollup") or [] if c.get("context") == "gate/full"), "none")
-        jobs = [c for c in p.get("statusCheckRollup") or [] if c.get("workflowName") == CHECK]  # the run of the check on this head
-        running = [c for c in jobs if (c.get("status") or "").upper() != "COMPLETED"]
-        begun = min([c["startedAt"] for c in running if (c.get("startedAt") or "") > "2000"] or
-                    [max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) or p.get("createdAt") or ""])
-        checking = bool(running) and (now - when(begun)).total_seconds() < CHECK_WAIT * 60
-        broken = [c.get("name") or "" for c in jobs if (c.get("conclusion") or "").upper() in ("FAILURE", "TIMED_OUT")]
-        tests = "" if checking or not broken else "%s red: %s" % (CHECK, ", ".join(broken))
         files = [f["path"] for f in p.get("files") or []]
         cut = (p.get("changedFiles") or 0) > len(files)  # its file list is not read whole: it may touch the core
         outside = [f for f in files if not under(f, plan_paths)]
@@ -335,7 +312,7 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         critical_pr = bool(set(closes + refers) & set(critical))
         wants = p["isDraft"] or critical_pr or (owners and not guarded) or p["title"].startswith("Plan ")
         every = review == "every"
-        fix = "gate failure" if gate in ("failure", "error") else "must-fix" if must else tests or ("box names no open issue" if open_box else "")
+        fix = "gate failure" if gate in ("failure", "error") else "must-fix" if must else "box names no open issue" if open_box else ""
         fixing = fix  # the reason of a fix step; a spec conflict or a wait replaces it below
         again = pushed  # any commit after the last review: the diff since it is reviewed
         conflict = re.search(r"^Spec conflict: *\S", body, re.M)
@@ -353,22 +330,16 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         step = ("blocked" if conflict else
                 "fix" if fixing == "spec answer" else  # the answer first: a review of a half-built draft is wasted
                 "wait" if waits else  # before review: nobody reads or trains a PR that waits
-                "check" if checking else  # before review too: its tests run on GitHub, and a red run is a fix
-                "owner" if tests and locked and p["number"] not in approved else
-                "fix" if tests and not locked else
                 "review" if not reviews and (wants or every) or again or plan and not planned else
                 "blocked" if fixing in ("gate failure", "must-fix") and rounds >= 4 and not every else
                 "owner" if fixing and locked and p["number"] not in approved else
                 "fix" if fixing and not locked else
                 "owner" if guarded and p["number"] not in approved else
                 "wait" if stakes == "high" and critical_pr and red and not set(red) & set(closes) else "train")
-        untold = step in ("fix", "owner") and bool(tests) and fix == tests and not any(
-            (c.get("body") or "").startswith("%s red on %s" % (CHECK, p["headRefOid"])) for c in comments)
-        rounds += untold  # a red head counts from its first reading, and once: record() writes its comment under the lock
         since = max([(last or {}).get("createdAt") or ""] + [c.get("committedDate") or "" for c in p.get("commits") or []]) or p.get("createdAt")
         fix += ", files no agent can edit" if step == "owner" and fixing and locked else ""
         rows.append({"number": p["number"], "step": step, "gate": gate, "closes": closes, "title": p["title"], "head": p["headRefOid"],
-                     "draft": p["isDraft"], "untold": untold, "round": rounds, "critical": critical_pr, "since": since,
+                     "draft": p["isDraft"], "round": rounds, "critical": critical_pr, "since": since,
                      "reason": fix or ("file list cut: %d of %d" % (len(files), p["changedFiles"]) if step == "owner" and cut else
                                        "protected path" if step == "owner" else
                                        "a Mode: plan review counts for nothing: " + why if ignored and step == "review" else ""), "plan": plan,
@@ -415,11 +386,20 @@ def push_run(commit):
                    "--json", "databaseId,headSha") or []
     return next((r["databaseId"] for r in runs if r.get("headSha") == commit), None)
 
+def proved_tree():
+    """A green train run of ci.yml has the tree of dev now (the rule of its job changed), so dev is green whatever an
+    older push run says; also True when gh does not answer: no baseline. A run that is green by the baseline ended red."""
+    trees = gh_json("api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=20",
+                    "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | .head_commit.tree_id]')
+    return trees is None or git("rev-parse", "origin/dev^{tree}", cwd=".") in trees
+
 def hosted_red(issues, trusted):
     """(the open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that is red (red_jobs) in the newest push run
     of ci.yml on dev with a verdict (concluded), that run); None when that run is green, when no such job is red in it (cargo
-    audit, release-build and fuzz: a train is not red for them), when its issue is not open, or when gh does not answer. A push run cancels
-    the one before it on dev, so a cancelled run with no red job is passed over; its jobs are read to know.
+    audit, release-build and fuzz: a train is not red for them), when its issue is not open, when gh does not answer, or when a
+    green train run has the tree of dev now (proved_tree): a push run goes on to its end, also behind the repair of its red
+    test. A newer push run takes the place of one that waits, which then ends as cancelled with no job: a cancelled run with
+    no red job is passed over; its jobs are read to know.
     issues: the open issues; no call to gh when none of them is such an issue."""
     found = {i["title"].strip(): i["number"] for i in issues if red_issue(i, trusted)}
     if not any("ci/%s failed" % job in found for job in TRAIN_JOBS):
@@ -431,9 +411,10 @@ def hosted_red(issues, trusted):
             return None
         if r.get("conclusion") in ("failure", "timed_out", "cancelled"):
             jobs = (gh_json("run", "view", str(r["databaseId"]), "--json", "jobs") or {}).get("jobs")
-            if not jobs or concluded(r["conclusion"], jobs) is False:  # no answer of gh: the hosted gate
+            if jobs is None or concluded(r["conclusion"], jobs) is False:  # no answer of gh: the hosted gate
                 failed = {name.split()[0] for name in red_jobs(jobs)}  # "tests 2/4" is the job tests
-                return next(((found["ci/%s failed" % job], r["databaseId"]) for job in TRAIN_JOBS if job in failed and "ci/%s failed" % job in found), None)
+                red = next(((found["ci/%s failed" % job], r["databaseId"]) for job in TRAIN_JOBS if job in failed and "ci/%s failed" % job in found), None)
+                return None if red and proved_tree() else red
     return None
 
 def failed_tests(lines):
@@ -583,14 +564,12 @@ def stamp(repo):
     log(repo, "--- %s train" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), quiet=True)
 
 def record(repo, rows, blocked):
-    """A fix line once per PR and head (tools/profile counts them); one comment per head whose check pr-tests is red; the
-    label blocked and a rewrite line once per issue."""
+    """A fix line once per PR and head (tools/profile counts them); the label blocked and a rewrite line once per
+    issue."""
     seen, first = set(logged(repo)), True
     for r in rows:
         if r["reason"].startswith("spec "):  # no fix round: a spec conflict or its answer is the plan's turn, not a rework
             continue
-        if r.get("untold"):  # one comment per red head: it counts as a fix round, as a dropped train does (CAUSE)
-            run("gh", "pr", "comment", str(r["number"]), "--body", "%s red on %s: %s" % (CHECK, r["head"], r["reason"].partition(": ")[2]))
         line = "fix #%d %s" % (r["number"], r["head"][:9])
         if r["step"] in ("fix", "blocked") and not any(l == line or l.startswith(line + " ") for l in seen):
             first and stamp(repo); first = False
@@ -751,6 +730,8 @@ def hosted(repo, asks, enough=None):
             return end(r, True, where + "success", sum(int(n) for n, _, _ in counts) if counts else None, sum(int(k or 0) for _, _, k in counts),
                        sum(int(t or 0) for _, t, _ in counts))
         if r["push"]:  # not ours to cancel
+            if state.get("status") == "pending" and not jobs:  # it waits for the push run before it (ci.yml, concurrency)
+                return own(r, "the push run %d waits for another one" % r["run"])
             return age > LIMIT and own(r, "the push run %d did not end in %d s" % (r["run"], LIMIT))
         if jobs == [] and age > STUCK:  # GitHub answered, and the run has no job
             run("gh", "run", "cancel", str(r["run"]), check=False)
@@ -866,8 +847,10 @@ def stale_trains(repo, where=None):
     run("git", "worktree", "prune", cwd=repo, check=False)
 
 def stale_branches(repo):
-    """Delete the branches of the hosted gates of trains that died (train/* on origin): the lock says no other train runs."""
+    """Delete the branches of the hosted gates of trains that died (train/* on origin): the lock says no other train runs.
+    A branch train/try-* is a try that somebody started by hand (docs/spec/code.md#ci): it stays."""
     heads = run("git", "ls-remote", "--heads", "origin", BRANCH + "*", cwd=repo, check=False).stdout.split()[1::2]
+    heads = [h for h in heads if not h.startswith("refs/heads/%stry-" % BRANCH)]
     heads and push(repo, *[":" + h for h in heads])
     return heads
 
@@ -1165,6 +1148,10 @@ if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusi
 # [the lines of the failed steps of each of its attempts]}}; the attempts of a run have the same jobs. A run of the
 # list with "headSha" is the push run of that commit; "status" says when it still runs
 dev = json.loads(os.environ.get("FAKE_DEV", "{}"))
+if a[:1] == ["api"] and "/runs?" in a[1]:  # the trees of the green train runs, newest first; "trees" null: an HTTP error, its body on stdout
+    trees = dev.get("trees", [])
+    print(json.dumps({"message": "Server Error"} if trees is None else trees))
+    trees is None and sys.exit(1)
 if a[:2] == ["run", "list"]:
     print(json.dumps([r for r in dev.get("list", []) if "--commit" not in a or r.get("headSha") == a[a.index("--commit") + 1]]))
 if a[:2] == ["run", "view"] and a[-1] == "jobs":
@@ -1446,39 +1433,6 @@ def self_test():
         got = steps([c for c, _ in spec], critical=[], red=None, review="every", open_issues={70})
         assert [r["step"] for r in got] == [w for _, w in spec], got
         assert got[0]["reason"] == "spec conflict" and got[1]["reason"] == "waits on #70", got
-        print("--- the hosted check pr-tests: a running job waits at most 20 minutes, a red run is a fix before the review, any other state holds nothing")
-        clock = datetime.datetime(2026, 2, 7, 12, 0, tzinfo=datetime.timezone.utc)
-        job = lambda name, status, conclusion="", started="2026-02-07T11:50:00Z": {
-            "workflowName": "pr-tests", "name": name, "status": status, "conclusion": conclusion, "startedAt": started}
-        done = lambda conclusion: [job("scope", "COMPLETED", "SUCCESS"), job("crate tests (1)", "COMPLETED", conclusion)]
-        clean = [{"body": "Review: no must-fix"}]
-        checks = [(pr(70, statusCheckRollup=[job("scope", "COMPLETED", "SUCCESS"), job("crate tests (1)", "IN_PROGRESS")]), "check", ""),
-                  (pr(71, statusCheckRollup=[job("scope", "QUEUED", started="")], commits=[{"committedDate": "2026-02-07T11:55:00Z"}]), "check", ""),
-                  (pr(72, statusCheckRollup=[job("crate tests (1)", "IN_PROGRESS", started="2026-02-07T11:39:00Z")]), "review", ""),
-                  (pr(73, statusCheckRollup=done("FAILURE")), "fix", "pr-tests red: crate tests (1)"),
-                  (pr(74, statusCheckRollup=[job("scope", "COMPLETED", "SUCCESS"), job("crate tests (2)", "COMPLETED", "TIMED_OUT")]), "fix", "pr-tests red: crate tests (2)"),
-                  (pr(75, statusCheckRollup=[job("scope", "COMPLETED", "FAILURE")]), "fix", "pr-tests red: scope"),
-                  (pr(76, statusCheckRollup=done("SUCCESS")), "review", ""),
-                  (pr(77, statusCheckRollup=done("SUCCESS"), comments=clean), "train", ""),
-                  (pr(78, statusCheckRollup=done("SKIPPED"), comments=clean), "train", ""),
-                  (pr(79, statusCheckRollup=done("CANCELLED"), comments=clean), "train", ""),
-                  (pr(80, comments=clean), "train", ""),
-                  (pr(81, statusCheckRollup=done("FAILURE"), comments=clean), "fix", "pr-tests red: crate tests (1)"),
-                  (pr(82, statusCheckRollup=done("FAILURE") + [job("crate tests (1)", "IN_PROGRESS")], comments=clean), "check", ""),
-                  (pr(83, statusCheckRollup=done("FAILURE"), files=[{"path": "tests/acceptance/v0.3-x.sh"}]), "owner", "pr-tests red: crate tests (1), files no agent can edit"),
-                  (pr(84, statusCheckRollup=done("FAILURE") + [{"context": "gate/full", "state": "FAILURE"}], comments=clean), "fix", "gate failure"),
-                  (pr(85, body="Waits on: #70\n", statusCheckRollup=done("FAILURE")), "wait", "waits on #70"),
-                  (pr(86, statusCheckRollup=[{"workflowName": "ci", "name": "tests 1/4", "status": "IN_PROGRESS", "conclusion": ""}], comments=clean), "train", ""),
-                  # a job failed and another still runs after the wait: a fix, never a train; failed jobs that run again: the wait starts anew
-                  (pr(87, statusCheckRollup=[job("scope", "COMPLETED", "SUCCESS", "2026-02-07T11:38:00Z"), job("crate tests (1)", "COMPLETED", "FAILURE", "2026-02-07T11:38:00Z"),
-                                             job("crate tests (2)", "IN_PROGRESS", started="2026-02-07T11:38:00Z")], comments=clean), "fix", "pr-tests red: crate tests (1)"),
-                  (pr(88, statusCheckRollup=[job("scope", "COMPLETED", "SUCCESS", "2026-02-07T09:00:00Z"), job("crate tests (1)", "IN_PROGRESS", started="2026-02-07T11:59:00Z")],
-                      comments=clean), "check", "")]
-        got = steps([c for c, _, _ in checks], critical=[], red=None, review="every", open_issues={70}, now=clock, denied=("tests/acceptance",))
-        assert [(r["number"], r["step"], r["reason"]) for r in got] == [(c["number"], s, why) for c, s, why in checks], \
-            [(r["number"], r["step"], r["reason"]) for r in got]
-        assert [(r["number"], r["round"], r["untold"]) for r in got if r["round"]] == [(n, 1, True) for n in (73, 74, 75, 81, 83, 87)], \
-            "a red head whose reason is the check is one round, not yet told; a red gate beside it is the reason, and no round of the check"
         answered = lambda n, text: pr(n, body="Spec conflict: data.md#sessions: x", comments=[{"body": text}])
         got = steps([answered(64, "Spec answer: data.md#sessions: erratum in plan PR #65"), pr(65, title="Plan decision: data.md#sessions"),
                      answered(66, "Spec answer: data.md#sessions: erratum in plan PR #99, merged"), answered(67, "Spec answer: no change: the row holds")],
@@ -1597,23 +1551,6 @@ def self_test():
         record(work, [{"number": 70, "head": "a" * 40, "step": "fix", "reason": "must-fix", "round": 2, "closes": []},
                       {"number": 71, "head": "b" * 40, "step": "fix", "reason": "spec answer", "round": 0, "closes": []}], set())
         record(work, [{"number": 70, "head": "a" * 40, "step": "fix", "reason": "must-fix", "round": 2, "closes": []}], set())
-        print("--- a red pr-tests counts one fix round per head: one comment, the same round before and after it, none for a head with a must-fix")
-        said = lambda: [c for c in calls() if c.startswith("pr comment 9")]
-        rule = dict(critical=[], red=None, review="every", rule=(2, "escalation"), now=clock)
-        read = lambda sha, texts, checks=None: steps([pr(90, headRefOid=sha * 40, statusCheckRollup=done("FAILURE") if checks is None else checks,
-                                                         comments=[{"body": b} for b in texts])], **rule)
-        one, two = "pr-tests red on %s: crate tests (1)" % ("a" * 40), "pr-tests red on %s: crate tests (1)" % ("b" * 40)
-        first = read("a", []); before = len(said()); record(work, first, set())
-        assert said()[before:] == ["pr comment 90 --body " + one] and (first[0]["step"], first[0]["round"], first[0]["escalate"]) == ("fix", 1, ""), (first, said())
-        again = read("a", [one]); record(work, again, set())
-        assert len(said()) == before + 1 and (again[0]["step"], again[0]["round"]) == ("fix", 1), "the same head: no second comment, no second round"
-        second = read("b", [one]); record(work, second, set())
-        assert said()[-1].endswith(two) and (second[0]["round"], second[0]["escalate"]) == (2, "escalation"), "a second red head is round 2"
-        green = read("a", [one], done("SUCCESS")); assert (green[0]["step"], green[0]["round"]) == ("review", 1), "a rerun that is green: the PR goes on"
-        must = read("a", ["Review: must-fix\nHead: " + "a" * 40]); record(work, must, set())
-        assert (must[0]["reason"], must[0]["round"]) == ("must-fix", 1) and len(said()) == before + 2, "a head with a must-fix counts once"
-        wait = steps([pr(92, body="Waits on: #70\n", statusCheckRollup=done("FAILURE"))], open_issues={70}, **rule); record(work, wait, set())
-        assert (wait[0]["step"], wait[0]["round"]) == ("wait", 0) and len(said()) == before + 2, "a PR that waits: no comment"
         text = open(os.path.join(work, ".git", "loop.log")).read()
         assert text.count("fix #70 aaaaaaaaa round 2: must-fix") == 1 and "#71" not in text, text[-200:]
         print("--- a bundle PR (several Closes lines): critical by any issue; a block at round 4 marks each issue")
@@ -1822,7 +1759,9 @@ def self_test():
         git("worktree", "add", "--quiet", "--detach", os.path.join(tmp, "wt-add"), "origin/dev", cwd=work)
         assert add(os.path.join(tmp, "wt-add"), {"head": "origin/n1", "title": "x (#607) (#9)"}), "n1 applies"
         assert git("log", "-1", "--format=%s", cwd=os.path.join(tmp, "wt-add")) == "x (no. 607) (no. 9)", "GitHub links no pushed commit on a PR page"
-        assert stale_branches(work) == ["refs/heads/train/dead"] and not on_origin("refs/heads/train/*")
+        git("push", "-q", "origin", "HEAD:refs/heads/train/try-7", cwd=work)
+        assert stale_branches(work) == ["refs/heads/train/dead"] and on_origin("refs/heads/train/try-7") and not on_origin("refs/heads/train/dead"), "a try stays"
+        git("push", "-q", "origin", ":refs/heads/train/try-7", cwd=work)
         print("--- 21. ci.yml: a run of a branch train/* has the jobs of the gate, and no long job, fuzz or reporter issue of a failed job; a flaky test has its issue")
         yml = open(os.path.join(os.path.dirname(os.path.dirname(SELF)), ".github", "workflows", "ci.yml")).read()
         job = lambda name: re.search(r"^  %s:\n(.*?)(?=^  [\w-]+:\n|\Z)" % name, yml, re.M | re.S).group(1)
@@ -1832,7 +1771,7 @@ def self_test():
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
         assert when("report") == "failure() && github.ref == 'refs/heads/dev'", "a reporter issue of a failed job only for dev"
         filed = job("tests").split("- name: One issue per flaky test\n")[1]
-        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train"
+        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "&& !startsWith(github.ref, 'refs/heads/train/try-')" in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train, not for a try"
         assert all("failed_%s: ${{ steps.failed.outputs.failed_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its failed tests to the job report"
         assert not re.search(r"^  gate:", yml, re.M), "no job sums the others: it would wait for a runner"
         limits = lambda name, deep: [int(n) for n in re.findall(r"^ {%d}timeout-minutes: (\d+)" % deep, job(name), re.M)]  # 4: the job, 8: its steps
@@ -1875,7 +1814,15 @@ def self_test():
         before = len(calls())
         assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901) and calls()[before:] == [
             "run list --workflow ci.yml --branch dev --event push --status completed --limit 20 --json databaseId,conclusion",
-            "run view 900 --json jobs", "run view 901 --json jobs"], calls()[before:]
+            "run view 900 --json jobs", "run view 901 --json jobs", made := [c for c in calls()[before:] if c.startswith("api ")][0]], calls()[before:]
+        assert "event=workflow_dispatch&status=success" in made, made
+        said, mine = json.loads(os.environ["FAKE_DEV"]), git("rev-parse", "origin/dev^{tree}", cwd=work)
+        for trees, want in ((["older", mine], None), (["older"], (34, 901)), ([], (34, 901)), (None, None)):
+            os.environ["FAKE_DEV"] = json.dumps(dict(said, trees=trees))
+            assert hosted_red([ci(34, "tests")], {"o"}) == want, "the red push run of an older dev excuses nothing once a green train run has the tree of dev, or when gh fails: %s" % trees
+        said["jobs"]["900"] = []  # a run that was replaced while it waited has no job
+        os.environ["FAKE_DEV"] = json.dumps(said)
+        assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901), "a replaced run is passed over"
         assert hosted_red([ci(33, "long"), ci(34, "tests", "o"), {"number": 35, "title": "x"}], {"o"}) == (34, 901), "the issue of the job that failed, by a trusted login too"
         before = len(calls())
         assert hosted_red([ci(33, "long"), ci(36, "fuzz"), {"number": 35, "title": "ci/tests failed later"}], {"o"}) is None and len(calls()) == before, \
@@ -2066,7 +2013,7 @@ def self_test():
         assert code == 0 and "merged: v9;" in text and "dropped v10" in text and runs(made) == 3 and not cancels(made), text
         assert re.search(r"gate: green in \d+s \(dev alone, its push run\), run 900\n", text), "dev alone is green at once\n%s" % text
         branches(("v5", "v5.txt"), ("v6", "BAD"))
-        pushed_dev("cancelled")  # a newer push cancelled it
+        pushed_dev("cancelled")  # a newer push took its place
         code, text, made = far("v5", "v6")
         assert code == 0 and "merged: v5;" in text and "dropped v6" in text and runs(made) == 4 and not cancels(made), text
         assert re.search(r"dev alone: hosted run \S+/900: its conclusion is cancelled; a run of its own\n", text) and re.search(r"gate: green in \d+s, 12 tests \(dev alone\), run \d+", text), text
@@ -2081,6 +2028,12 @@ def self_test():
         code, text, made = far("v8")
         LIMIT = 4500
         assert code == 0 and "dev alone: the push run 900 did not end in -1 s; a run of its own\n" in text and "dropped v8" in text and runs(made) == 2 and not cancels(made), text
+        pushed_dev("success", status="pending")  # it waits for the push run before it: nobody waits for it
+        dev = json.loads(os.environ["FAKE_DEV"]); dev["jobs"]["900"] = []
+        os.environ["FAKE_DEV"] = json.dumps(dev)
+        branches(("pw1", "pw1.txt"), ("pw2", "BAD"))
+        code, text, made = far("pw1", "pw2")
+        assert code == 0 and "dev alone: the push run 900 waits for another one; a run of its own\n" in text and "merged: pw1;" in text and runs(made) == 4 and not cancels(made), text
         code, text, made = far("v7")
         assert code == 0 and "dev alone" not in text and "merged: v7;" in text and runs(made) == 1, "a green train asks nothing of dev alone\n%s" % text
         os.environ.pop("FAKE_DEV")

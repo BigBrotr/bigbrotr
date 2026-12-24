@@ -3,52 +3,96 @@
 <h1 align="center">BigBrotr</h1>
 <p align="center"><b>Nostr Network Observatory</b></p>
 
-BigBrotr discovers Nostr relays, checks them, archives the public events they serve together with
-their provenance (which relay had which event, first seen when), and serves all of it through a CLI,
-read-only SQL, exports, an HTTP API and web pages. It is open-source software that anyone self-hosts on
-one host: one Rust binary, ClickHouse as the store of record, PostgreSQL for coordination, Docker Compose.
-You choose what to collect and store, and how many resources to use.
+BigBrotr finds the relays of the Nostr network, checks them, and keeps the public events that they serve, with where and
+when each one was seen. You run it on your own machine, and you ask it: in a browser, on the command line, in SQL, over
+HTTP, or in files that you export.
 
-## Status
+- **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
+- **Every relay with its history:** is it up, how fast is it, what does it serve, what did it delete.
+- **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
+- **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
+  name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.
 
-**The build phase.** v0.1 is done, and the features of v0.2 to v0.10 are in the build. The stages:
+> **There is no release yet.** The first one is `0.1.0`, and the image in the commands below comes with it. Until `1.0.0` an
+> installation is for trying it: a later version may need new databases.
 
-- **v0.1 tracer**: live collection from 20 relays into a verified record that an independent oracle confirms.
-- **v0.2 engine**: live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical data model.
-- **v0.3 keep**: the first stage that installs: Docker Compose on one host, collection from every relay of the registry, backup and restore, the minimal census; the physical layout.
-- **v0.4 to v0.10**: reads, the observatory, the web surfaces, stable, analytics, protocols, the graph.
-- **v1.0 validate**: every long proof at size; the data model and the layout freeze; the first release that keeps data and supports upgrades.
+## What it looks like
 
-The stages are groups of features, built in two phases. Build: every feature of v0.2 to v0.10, in the order of its
-dependencies, up to the tag `0.1.0`, where the data model and the layout are settled. Harden: v1.0, which judges
-the exit table of every stage and ends with the tag `1.0.0`.
+```text
+$ bigbrotr status
+verdict   ok · it works; its setup has a part left
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
+bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
+collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
+                      3 refuse
+                      34.7 events/s stored · live 1.9 s behind
+census    ● running   last check 12 min ago
+maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
+stored    about 857 M events · 8.30 billion sightings
+          on 1,688 relays · today 1.2 M · yesterday 3.0 M
+history   1,211 of 1,812 relays done · about 9 days left
+disk      412 GB used · 3.19 TB free · about 6 years left
+backup    s3 · last ok 3 h ago · last proven 12 d ago
+alerts    none · ended in the last 24 h: none
+notify    on · heartbeat off
+more      bigbrotr status collect|history|relays|census|disk|backup
+```
 
-Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Each stage has its exit table in
-[`docs/EXIT.md`](docs/EXIT.md); the train is in [`ROADMAP.md`](ROADMAP.md).
+## What it costs
 
-## Where things are
+Two sizes of an installation; every number is an estimate, and `init` prints those of your answers. The seed list is the
+list of relays that comes with BigBrotr, the best first.
+
+| | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
+|---|---|---|
+| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
+| Memory for BigBrotr | 6 GB | 9 GB |
+| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
+| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+
+## Install
+
+Linux on x86_64 or arm64 with Docker 27 or newer. An empty folder, a command that asks four questions, a command that
+starts it:
+
+```sh
+docker version --format '{{.Server.Version}}'
+mkdir bigbrotr && cd bigbrotr
+docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init
+docker compose up -d
+./bigbrotr status
+```
+
+In the first half minute `status` says `starting`: type it again.
+`./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
+best 20 relays and the third with `7d`.
+
+**Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. The image that ran `init` is the last
+thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.
+
+The [documentation](https://bigbrotr.com/docs/0.1/) goes on from here: alerts, backup, restore, upgrade, and what to do when
+something is wrong. Until the domain has moved, the same pages are at https://bigbrotr.github.io/bigbrotr/docs/dev/.
+
+**You run a relay** and see `bigbrotr` in your log? [What it asks of you, and how to slow or block
+it](https://bigbrotr.com/operators).
+
+## For contributors
+
+One Rust binary, ClickHouse for the record, PostgreSQL for coordination, Docker Compose.
 
 | What | Where |
 |---|---|
-| Specification of every mechanism | [`docs/spec/`](docs/spec/) |
-| What is settled, what freezes, and why | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| Release train, lanes, studies | [`ROADMAP.md`](ROADMAP.md) |
-| Exit table of each stage | [`docs/EXIT.md`](docs/EXIT.md) |
-| Decisions and their reasons | [`DECISIONS.md`](DECISIONS.md) |
-| Documents, references and site | [`docs/guide/`](docs/guide/), built with the binary to https://bigbrotr.github.io/bigbrotr/ |
-| Design system | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/design/ |
-| Rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
+| How everything works | [`docs/spec/`](docs/spec/) |
+| What comes when | [`ROADMAP.md`](ROADMAP.md), with the proofs of each stage in [`docs/EXIT.md`](docs/EXIT.md) |
+| Why it is so | [`DECISIONS.md`](DECISIONS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| How it looks | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/design/ |
+| Rules, set-up and commands | [`AGENTS.md`](AGENTS.md) |
 
-## Build
-
-```
-docker compose up -d --wait --no-recreate clickhouse postgres   # ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1
-tools/gate fast                                                 # format, lints, design site check
-cargo test --workspace --locked
-cargo run -p bigbrotr -- --version
-```
-
-The toolchain is pinned in `rust-toolchain.toml` (rustup installs it).
+`tools/gate fast` checks the format and the lints, and `cargo test --workspace --locked` runs the tests on the engines of
+`compose.yaml`. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## License
 

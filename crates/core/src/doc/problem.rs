@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::present;
+use super::{RankOver, RankRun, RankSurface, present};
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
 
@@ -69,6 +69,9 @@ problem_types! {
     CutNotKept = "cut-not-kept", 422,
         "This installation cannot answer the question at that cut: `as_of` is outside the days that it keeps, or the question keeps only its last state.",
         "Ask for a day of `available`, or leave out `as_of`.";
+    ArrivalNotKept = "arrival-not-kept", 422,
+        "The walk by arrival no longer goes back to the position of the cursor or of `arrived_since`; the record still holds these events.",
+        "Run `bigbrotr export`, then walk with no cursor from the day after `as_of` in its `MANIFEST.json`.";
     SearchUnavailable = "search-unavailable", 422,
         "The text search is off here, or the search text gives no word.",
         "Search by author, kind or tag.";
@@ -171,6 +174,9 @@ problem_types! {
     StatusRow = "status-row", 500,
         "A status row cannot be read.",
         "Read the logs of the role that writes it.";
+    ServeUnavailable = "serve-unavailable", 503,
+        "serve does not answer where the login link would lead, or another program has its port.",
+        "Start it: `docker compose up -d serve`.";
     RelayUnreachable = "relay-unreachable", 503,
         "The relay gave no answer to measure.",
         "Try again later.";
@@ -359,6 +365,30 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "u8")]
     pub progress: Option<u8>,
+    /// `rank-unavailable`: why there is no ranking, `no_converged_run` or `over_memory_bound`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "RankSurface")]
+    pub state: Option<RankSurface>,
+    /// `rank-unavailable`: the newest run, which did not converge; `null` before the first.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<RankRun>")]
+    pub last: Option<Option<RankRun>>,
+    /// `rank-unavailable` with `over_memory_bound`: the graph that does not fit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "RankOver")]
+    pub over: Option<RankOver>,
     /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
     #[serde(
         default,
@@ -398,6 +428,9 @@ impl ProblemDoc {
             needs: None,
             quota: None,
             progress: None,
+            state: None,
+            last: None,
+            over: None,
             retry_after_s: None,
             fix,
             request_id: None,
@@ -452,7 +485,7 @@ impl ProblemDoc {
                 )
             }
             None => format!(
-                "this question keeps only its last state, so it has no answer as of {as_of}"
+                "this question is not kept per insert day: it keeps only its last state, so it has no answer as of {as_of}"
             ),
         };
         let (recipe, methods, other) = match instead {
@@ -502,6 +535,8 @@ pub enum Quota {
     Address,
     /// Of all anonymous readers together.
     Global,
+    /// The requests of this kind at once, those of all callers together.
+    Busy,
 }
 
 /// What a request looked for and did not find. An open list.
@@ -517,6 +552,8 @@ pub enum Sought {
     Nip11,
     /// A statistics question.
     Question,
+    /// The ranking of an installation with no `[rank] seeds`.
+    Ranking,
     Backup,
     /// A name of the tokens file.
     Token,
@@ -536,6 +573,7 @@ impl Sought {
             Sought::Relay => "relay",
             Sought::Nip11 => "nip11",
             Sought::Question => "question",
+            Sought::Ranking => "ranking",
             Sought::Backup => "backup",
             Sought::Token => "token",
             Sought::Release => "release",

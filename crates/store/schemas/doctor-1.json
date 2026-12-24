@@ -481,6 +481,7 @@
       ]
     },
     "DiskState": {
+      "description": "The speed of the disk against the need. An open list.",
       "oneOf": [
         {
           "description": "It gives the least that BigBrotr runs on, or more.",

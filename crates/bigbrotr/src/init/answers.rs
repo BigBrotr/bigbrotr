@@ -4,14 +4,13 @@
 
 use std::fmt::Write as _;
 
-use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::{RelayUrl, typed};
-use bigbrotr_core::{Kind, Level, shell_word};
+use bigbrotr_core::{Level, shell_word};
 
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::estimate::Disk;
-use crate::config::kinds::{Left, SearchKinds, level_name, rank};
+use crate::config::kinds::{Left, SearchKinds, content_max, level_name};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
@@ -35,6 +34,8 @@ pub(super) struct Answers {
     pub(super) kinds: Vec<Left>,
     /// `--encrypted`, when it is another level than `store` and `kinds` give.
     pub(super) encrypted: Option<Level>,
+    /// `--content-max`; `None`: every content.
+    pub(super) content_max: Option<u32>,
     pub(super) provenance: bool,
     /// `[search] kinds`; `None`: no search.
     pub(super) search: Option<SearchKinds>,
@@ -57,6 +58,7 @@ impl Default for Answers {
             store: Level::Full,
             kinds: Vec::new(),
             encrypted: None,
+            content_max: None,
             provenance: true,
             search: Some(SearchKinds::Text),
             since: Since::All,
@@ -68,7 +70,7 @@ impl Default for Answers {
 /// `discovered` or `seeds:N`. `Err` names the flag of a URL; a URL that can hold a secret is not repeated.
 pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     if text == "discovered" {
-        return Ok(Which::Discovered);
+        return listed(seeds).map(|_| Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
         let url = typed(text).ok().filter(|url| !url.secret_path());
@@ -80,9 +82,17 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     best(n, seeds)
 }
 
+/// The lines of the seed list; `Err` in a build with none.
+fn listed(seeds: &Seeds) -> Result<usize, String> {
+    match seeds.lines.len() {
+        0 => Err("this build has no seed list: name your own relays".to_owned()),
+        lines => Ok(lines),
+    }
+}
+
 /// The best `n` relays of the seed list.
 pub(super) fn best(n: &str, seeds: &Seeds) -> Result<Which, String> {
-    let most = seeds.lines.len();
+    let most = listed(seeds)?;
     match n.parse() {
         Ok(n) if (1..=most).contains(&n) => Ok(Which::Seeds(n)),
         _ => Err(format!(
@@ -197,6 +207,12 @@ impl Answers {
             let bytes = size::parse(text).map_err(|e| e.to_string());
             answers.memory = Some(bytes.map_err(usage("--memory is not a size"))?);
         }
+        if let Some(text) = args.content_max.as_deref().filter(|text| *text != "none") {
+            let bytes = size::parse(text).map_err(|e| e.to_string());
+            let bytes =
+                bytes.and_then(|b| u32::try_from(b).map_err(|_| "it is too large".to_owned()));
+            answers.content_max = Some(bytes.map_err(usage("--content-max is not a size"))?);
+        }
         if let Some(level) = args.encrypted {
             let level = level.into();
             answers.encrypted = Some(level).filter(|l| *l != answers.implied());
@@ -237,34 +253,21 @@ impl Answers {
         (self.encrypted.is_some() || level != Level::Lean).then_some(level)
     }
 
-    /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `lean`, without
+    /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `full`, without
     /// which a list with a replaceable or an addressable kind shows deleted events as live. Some of the encrypted kinds
-    /// are such kinds; `nothing` keeps no kind of the list.
+    /// are such kinds; `nothing` keeps no kind of the list. A request can end in a removal for good, so no file that
+    /// `init` writes names it at `lean`, where its id proves nothing.
     pub(super) fn rules(&self) -> Vec<(Left, Level)> {
         let mut rules: Vec<_> = self.kinds.iter().map(|k| (*k, self.store)).collect();
-        let current = |left: &Left| {
-            let (a, b) = left.span().unwrap_or((0, 0));
-            (a..=b).any(|k| {
-                matches!(
-                    Kind(k).class(),
-                    Some(KindClass::Replaceable | KindClass::Addressable)
-                )
-            })
-        };
-        let nothing = self.store == Level::Skip;
-        let all = self.kinds.is_empty() && self.store == Level::Meta;
-        let listed = !nothing && self.kinds.iter().any(current);
-        let encrypted = (nothing || !self.kinds.is_empty())
-            && self.encrypted.is_some_and(|level| level != Level::Skip);
-        if all || listed || encrypted {
-            for request in [5, 62] {
-                let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
-                let kept =
-                    rules.iter().any(|(l, _)| holds(l)) && rank(self.store) >= rank(Level::Lean);
-                if !kept {
-                    rules.retain(|(l, _)| *l != Left::Kind(request));
-                    rules.push((Left::Kind(request), Level::Lean));
-                }
+        let stores_events =
+            self.store != Level::Skip || self.encrypted.is_some_and(|level| level != Level::Skip);
+        for request in [5, 62] {
+            let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
+            let is_whole = self.store == Level::Full
+                && (self.kinds.is_empty() || rules.iter().any(|(l, _)| holds(l)));
+            if stores_events && !is_whole {
+                rules.retain(|(l, _)| *l != Left::Kind(request));
+                rules.push((Left::Kind(request), Level::Full));
             }
         }
         rules.sort_by_key(|(l, _)| l.span());
@@ -302,6 +305,9 @@ impl Answers {
         if !self.provenance {
             text.push_str("provenance = \"off\"\n");
         }
+        if self.content_max.is_some() {
+            let _ = writeln!(text, "content_max = \"{}\"", content_max(self.content_max));
+        }
         text.push_str("[collect.kinds]\n");
         if let Some(level) = self.encrypted() {
             let _ = writeln!(text, "encrypted = \"{}\"", level_name(level));
@@ -326,18 +332,14 @@ impl Answers {
             let checked = config::check_text(self.keys(seeds, memory), today, seeds);
             match checked.valid {
                 Some((config, derived)) => Ok(Draft { config, derived }),
-                None => {
-                    let error = checked.errors.first();
-                    Err(self.masked(error.map_or("", |f| f.message.as_str())))
-                }
+                None => Err(self.masked(checked.errors.first().map_or("", |f| f.message.as_str()))),
             }
         };
-        let memory = match self.memory {
-            Some(memory) => memory,
-            // No answer but the memory depends on the memory, so any size that holds them all gives the need.
-            None => read(1_000_000 * GB)?.need(),
-        };
-        read(memory)
+        // No answer but the memory depends on the memory, so any size that holds them all gives the need.
+        match self.memory {
+            Some(memory) => read(memory),
+            None => read(read(1_000_000 * GB)?.need()),
+        }
     }
 
     /// `--relays` and the other flags of the answers that differ from their default, each a word of a shell. A relay
@@ -365,6 +367,9 @@ impl Answers {
         }
         if let Some(level) = self.encrypted {
             flag("--encrypted", level_name(level));
+        }
+        if self.content_max.is_some() {
+            flag("--content-max", &content_max(self.content_max));
         }
         if !self.provenance {
             flag("--provenance", "off");

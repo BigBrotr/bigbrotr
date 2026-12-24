@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_store::testkit::fresh_name;
 
 use super::generated::{BASE, BIN};
-use super::stack::{PINNED, VERSION, release_files, text};
+use super::stack::{PINNED, VERSION, edge_subnet, release_files, text};
 use super::{Removed, read, root, until};
 
 /// A new, empty staging folder, removed when the first value goes; its name is also a Compose project name of its own
@@ -791,19 +791,29 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         let line = format!("  {name}: *role\n");
         (line, format!("  {name}: {{<<: *role, {check}}}\n"))
     };
-    let (collect, maintain) = (role("collect", quick), role("maintain", quick));
+    let [collect, maintain, serve] = ["collect", "maintain", "serve"].map(|name| role(name, quick));
     let census = role(
         "census",
         "healthcheck: {test: [CMD, \"true\"], interval: 1s, start_period: 1s}",
     );
     let staging = at.join("deploy/staging");
     std::fs::create_dir_all(&staging).unwrap();
-    for name in ["install", "restore-drill"] {
+    // The ports and the networks of the host are for the real staging stack.
+    let (edge, edge_of_drill) = (edge_subnet(), edge_subnet());
+    let install = [
+        ("HTTP_PORT=27070", "HTTP_PORT=0"),
+        ("172.31.254.0/28", edge.as_str()),
+    ];
+    let drill = [("172.31.253.0/28", edge_of_drill.as_str())];
+    for (name, own) in [("install", &install[..]), ("restore-drill", &drill)] {
         let file = staging.join(name);
         std::fs::copy(root().join("deploy/staging").join(name), &file).unwrap();
         std::fs::write(
             &file,
-            changed(read(&format!("deploy/staging/{name}")), &names),
+            changed(
+                read(&format!("deploy/staging/{name}")),
+                &[&names[..], own].concat(),
+            ),
         )
         .unwrap();
     }
@@ -817,6 +827,7 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
             ("clickhouse: {", &engine),
             (&collect.0, &collect.1),
             (&maintain.0, &maintain.1),
+            (&serve.0, &serve.1),
             (&census.0, &census.1),
         ],
     );
@@ -840,6 +851,7 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         })
         .collect();
     std::fs::write(image.join("compose.yaml"), compose.join("\n") + "\n").unwrap();
+    // No link: the build folder can be on another file system.
     std::fs::copy(env!("CARGO_BIN_EXE_bigbrotr"), image.join("bigbrotr")).unwrap();
     std::fs::write(
         image.join("Dockerfile"),
@@ -916,7 +928,7 @@ impl Staging {
         }
     }
 
-    /// `deploy/staging/install SHA`, which has to end well with every service healthy. Its stderr.
+    /// `deploy/staging/install SHA`, which has to end well with every service up and healthy. Its stderr.
     fn install(&self, sha: &str) -> String {
         let mut run = install_command(&self.repo, &self.dir, &[sha]);
         let out = run.env("BACKUP", &self.backup).output().unwrap();
@@ -951,8 +963,18 @@ impl Staging {
         let ps = self.compose(&["ps", "--format", "{{.Service}} {{.Health}}"]);
         let mut ps: Vec<&str> = ps.lines().collect();
         ps.sort_unstable();
-        let services = ["census", "clickhouse", "collect", "maintain", "postgres"];
-        assert_eq!(ps, services.map(|s| format!("{s} healthy")));
+        let services = [
+            "census",
+            "clickhouse",
+            "collect",
+            "maintain",
+            "postgres",
+            "serve",
+        ];
+        let mut want = services.map(|s| format!("{s} healthy")).to_vec();
+        want.push("reader ".to_owned()); // it runs, with no check of its own
+        want.sort_unstable();
+        assert_eq!(ps, want);
     }
 
     fn sql(&self, sql: &str) -> String {
@@ -1050,4 +1072,18 @@ fn install_keeps_the_data_of_the_same_schema() {
     let said = at.install(one);
     assert!(said.contains("another build made this database"), "{said}");
     assert_eq!(at.sql(mark), "");
+}
+
+/// Property: an installation takes the next release by the commands of docs/spec/deploy.md#upgrade, with its record, a
+/// backup from before it and the old `compose.yaml`.
+#[test]
+fn upgrade() {
+    super::moves::upgrade();
+}
+
+/// Property: with the backups and the kept identity key of a host that is gone, the commands of
+/// docs/spec/deploy.md#restore make the installation again: the same events, key and `bigbrotr.toml`.
+#[test]
+fn restore_on_another_host() {
+    super::moves::restore_on_another_host();
 }

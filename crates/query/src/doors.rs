@@ -17,14 +17,14 @@ use bigbrotr_store::lookup::{
 };
 
 use crate::filter::{MAX_LIMIT, invalid};
-use crate::stats::collections;
+use crate::stats::{collections, reach};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// What a client changes in every lookup that does not fit its budget.
 pub(crate) const USE_SQL: &str = "use SQL for scans";
 
 /// The limits of SQL, those of the profile `bb_reader`: no row limit, and its `max_execution_time`.
-const SQL: Budget = Budget {
+pub(crate) const SQL: Budget = Budget {
     max_rows_to_read: u64::MAX,
     max_time: Duration::from_secs(600),
 };
@@ -71,7 +71,8 @@ impl Query {
     ) -> Result<RelaysDoc, ReadError> {
         let limit = rows(limit)?;
         let rest = Rest::of(budget);
-        let all = collections(self, None, rest).await?;
+        let mut all = collections(self, None, rest).await?;
+        all.reach = reach(self, rest).await?;
         let (door, now_ms) = (self.door(rest), Wall.now_ms());
         lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
             .await
@@ -327,7 +328,7 @@ fn late(what: &str) -> LookupError {
     unread(what, clickhouse::error::Error::TimedOut)
 }
 
-fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
+pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
     LookupError::Store(bigbrotr_store::Error::ClickHouse {
         at: format!("read {what}"),
         source,

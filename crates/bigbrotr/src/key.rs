@@ -16,7 +16,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::shell_word;
-use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey};
+use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey, Signer};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_store::migrations::secret::{Refused, most, read_secret};
 use rustix::fs::OFlags;
@@ -170,6 +170,12 @@ pub(crate) fn random<const N: usize>() -> std::io::Result<[u8; N]> {
     Ok(bytes)
 }
 
+/// A new password or MAC key as its secret file has it: 32 random bytes in hex, one line.
+pub(crate) fn random_line() -> std::io::Result<String> {
+    let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    random().map(|bytes| hex(bytes) + "\n")
+}
+
 /// A new secret key from 32 random bytes; a number outside the range of a key (one draw in about 2^128) draws again.
 fn random_key() -> std::io::Result<SecretKey> {
     loop {
@@ -320,9 +326,10 @@ struct KeyLine {
     mode: Option<String>,
     /// The last write of the file.
     written_ms: Option<i64>,
-    /// The roles that use the key with the values of `bigbrotr.toml`; `[]` when none does.
+    /// `export` for the identity key, and the roles that use the key with the values of `bigbrotr.toml`; `[]` when none
+    /// does.
     used_by: Vec<String>,
-    /// What each role of `used_by` uses the key for.
+    /// What each of `used_by` uses the key for.
     used_for: Vec<String>,
 }
 
@@ -444,6 +451,10 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
             used_by: used().map(|need| need.role.to_owned()).collect(),
             used_for: used().map(|need| need.purpose.to_owned()).collect(),
         };
+        if file == KeyFile::Identity {
+            line.used_by.insert(0, EXPORT.0.to_owned());
+            line.used_for.insert(0, EXPORT.1.to_owned());
+        }
         match crate::deploy::owner_of_key(&path)?.read(&path) {
             Ok(secret) => {
                 let (key, _) =
@@ -659,6 +670,9 @@ fn below(text: &str, values: &[String]) -> String {
 /// The column of the facts of a key.
 const AT: usize = 10;
 
+/// The command that uses the identity key with every configuration, and what for.
+const EXPORT: (&str, &str) = ("export", "signs each folder");
+
 /// What stands in place of the roles of a key that no role uses with the values of the file.
 fn unused(name: &str) -> &'static str {
     match name {
@@ -679,11 +693,14 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
             .zip(&key.used_for)
             .map(|(role, purpose)| format!("{role} ({purpose})"))
             .collect();
-        let used = if used.is_empty() {
-            unused(&key.name).to_owned()
-        } else {
-            inert(&format!("used by {}", used.join(", ")))
-        };
+        let by_no_role = key.used_by.iter().all(|by| by == EXPORT.0);
+        let mut uses = Vec::new();
+        if !used.is_empty() {
+            uses.push(inert(&format!("used by {}", used.join(", "))));
+        }
+        if by_no_role {
+            uses.push(unused(&key.name).to_owned());
+        }
         // In a pipe the second field is a key, or says that there is none.
         let npub = key.npub.as_deref().map_or("none".to_owned(), inert);
         let Some(file) = &key.file else {
@@ -707,7 +724,10 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
         if !style.tty {
             let fields = [Some(file), key.mode.as_ref(), key.view.as_ref()];
             let fields = fields.into_iter().flatten().map(|field| inert(field));
-            let all = std::iter::once(npub).chain(fields).chain([used]).collect();
+            let all = std::iter::once(npub)
+                .chain(fields)
+                .chain([uses.join("; ")])
+                .collect();
             s.row(&name, &[all]);
             continue;
         }
@@ -726,7 +746,9 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
         if let Some(written) = key.written_ms {
             s.whole("", &format!("written {} UTC", minute(written)));
         }
-        s.whole("", &used);
+        for line in &uses {
+            s.whole("", line);
+        }
         for note in doc.notes.iter().filter(|_| key.name == "identity") {
             s.whole("", &inert(note));
         }
@@ -820,16 +842,22 @@ fn named(
     })
 }
 
-/// The npub of the key file at `path`, which belongs to `owner`; `None` when there is none. `Err` says why it cannot be
+/// The signer of the key file at `path`, which belongs to `owner`; `None` when there is none. `Err` says why it cannot be
 /// used.
-pub(crate) fn npub_of(path: &Path, owner: Owner) -> Result<Option<String>, String> {
+pub(crate) fn signer_of(path: &Path, owner: Owner) -> Result<Option<Signer>, String> {
     let secret = match owner.read(path) {
         Ok(secret) => secret,
         Err(Refused::Missing) => return Ok(None),
         Err(why) => return Err(why.to_string()),
     };
     let (key, _) = parse_key(secret.bytes()).map_err(|why| why.to_string())?;
-    Ok(Some(npub(&key)))
+    Ok(Some(Signer::from(key)))
+}
+
+/// The npub of the same file.
+pub(crate) fn npub_of(path: &Path, owner: Owner) -> Result<Option<String>, String> {
+    let signer = signer_of(path, owner)?;
+    Ok(signer.map(|signer| npub_text(signer.public_key())))
 }
 
 fn npub(key: &SecretKey) -> String {

@@ -26,6 +26,7 @@ pub(crate) mod size;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -60,8 +61,8 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN,
-    MESSAGE_POOL, POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MESSAGE_POOL,
+    POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -85,6 +86,8 @@ const RELEASE: &str = "v0.4";
 pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
+/// The days that the walk by arrival goes back by default: as long as the backups stay (start value).
+pub(crate) const ARRIVALS: u32 = 35;
 /// The WebSocket message limit is `max_event_size` plus this (docs/spec/config.md#event-size).
 const MESSAGE_MARGIN: u64 = KIB;
 const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
@@ -135,6 +138,8 @@ pub(crate) struct Config {
     pub(crate) search: Search,
     /// When the daily jobs of maintain start.
     pub(crate) quiet_hour: QuietHour,
+    /// The days that the walk by arrival goes back (docs/spec/data.md#arrival-window).
+    pub(crate) arrivals: u32,
 }
 
 impl Default for Config {
@@ -162,6 +167,7 @@ impl Default for Config {
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
             search: Search::default(),
             quiet_hour: QuietHour::default(),
+            arrivals: ARRIVALS,
         }
     }
 }
@@ -196,10 +202,15 @@ impl Config {
         }
     }
 
-    /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
-    /// `relays` (docs/spec/config.md#questions).
+    /// `relays` names a relay and some kind is stored. With every kind `skip` the census measures the relays alone
+    /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
+    /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.kept().next().is_some()
+    }
+
+    fn names_relays(&self) -> bool {
+        !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
 }
 
@@ -283,22 +294,14 @@ impl Since {
     }
 }
 
-/// What the keys give, in bytes and sockets.
+/// What the keys give by themselves, in bytes: a build with no seed list has it too.
 #[derive(Debug)]
-pub(crate) struct Derived {
+pub(crate) struct FromKeys {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
-    /// `Config::collects`: `false` in a file where no kind is stored.
+    /// `Config::collects`.
     pub(crate) collects: bool,
-    /// What the relays bring, from the seed list.
-    pub(crate) load: Load,
-    pub(crate) collect: Collect,
-    // docs/spec/config.md#shares.
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
-    pub(crate) need: u64,
-    /// The text that the index of the search reads; `None` with search off, and where collect does not run.
-    pub(crate) text: Option<Result<Text, String>>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -308,12 +311,69 @@ pub(crate) struct Derived {
     pub(crate) census_gap: Duration,
     pub(crate) since: Window,
     pub(crate) filters: Filters,
+}
+
+/// What the keys give with the rates of the seed list, in bytes and sockets.
+#[derive(Debug)]
+pub(crate) struct Derived {
+    pub(crate) keys: FromKeys,
+    /// What the relays bring, from the seed list.
+    pub(crate) load: Load,
+    pub(crate) collect: Collect,
+    // docs/spec/config.md#shares.
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
+    pub(crate) need: u64,
+    /// The text that the index of the search reads; `None` with search off, and where collect does not run.
+    pub(crate) text: Option<Result<Text, String>>,
     /// What the record takes on the disk; `Err` names the line of the seed list that does not give it.
     pub(crate) estimate: Result<Estimate, String>,
     /// `None`: no history, or a listed relay is not on the seed list.
     pub(crate) history_download: Option<HistoryDownload>,
     /// The `# date:` of the seed list the estimates read.
-    pub(crate) seeds_date: String,
+    pub(crate) seeds_date: Option<String>,
+}
+
+impl Deref for Derived {
+    type Target = FromKeys;
+
+    fn deref(&self) -> &FromKeys {
+        &self.keys
+    }
+}
+
+impl FromKeys {
+    fn of(config: &Config, memory: u64, today: Date) -> FromKeys {
+        FromKeys {
+            memory,
+            split: Split::of(memory, config.helpers()),
+            message_limit: config.max_event_size + MESSAGE_MARGIN,
+            collects: config.collects(),
+            bandwidth: config.bandwidth,
+            transfer_per_month: config.transfer_per_month,
+            new_connections_per_second: config.new_connections_per_second,
+            collect_gap: derived::collect_gap(config.new_connections_per_second),
+            census_gap: derived::census_gap(config.new_connections_per_second),
+            since: config.since.resolve(today),
+            filters: Filters::of(&config.kinds),
+        }
+    }
+
+    /// What `status` takes from the file, for the alert rules and for a serve with no seed list. The two pools of
+    /// collect are 0: the seed list sizes them, and the bottleneck rule leaves out a pool of 0.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            bandwidth: self.bandwidth.filter(|b| *b > 0),
+            live_pool: 0,
+            cold_quota: 0,
+            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
+            new_connections_per_second: self.new_connections_per_second,
+            collect_memory: self.split.collect,
+            clickhouse_memory: self.split.clickhouse,
+            postgres_memory: self.split.postgres,
+            collects: self.collects,
+            rules: alerts::said(),
+        }
+    }
 }
 
 impl Derived {
@@ -330,8 +390,8 @@ impl Derived {
     }
 
     pub(crate) fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(memory, config.helpers());
-        let collects = config.collects();
+        let keys = FromKeys::of(config, memory, today);
+        let (split, collects) = (keys.split, keys.collects);
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
@@ -343,10 +403,7 @@ impl Derived {
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
         Derived {
-            memory,
-            split,
-            message_limit: config.max_event_size + MESSAGE_MARGIN,
-            collects,
+            keys,
             load,
             collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
             need: if collects {
@@ -355,15 +412,8 @@ impl Derived {
                     config.helpers(),
                 )
             } else {
-                split.fixed
+                split.fixed + split.rank
             },
-            bandwidth: config.bandwidth,
-            transfer_per_month: config.transfer_per_month,
-            new_connections_per_second: config.new_connections_per_second,
-            collect_gap: derived::collect_gap(config.new_connections_per_second),
-            census_gap: derived::census_gap(config.new_connections_per_second),
-            since: config.since.resolve(today),
-            filters: Filters::of(&config.kinds),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -371,19 +421,12 @@ impl Derived {
         }
     }
 
-    /// What `status` takes from the file, for the command, the alert rules and the serve role.
+    /// What `status` takes from the file, for the command and the serve role.
     pub(crate) fn limits(&self) -> Limits {
         Limits {
-            bandwidth: self.bandwidth.filter(|b| *b > 0),
             live_pool: self.collect.live_bytes,
             cold_quota: self.collect.cold_total,
-            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
-            new_connections_per_second: self.new_connections_per_second,
-            collect_memory: self.split.collect,
-            clickhouse_memory: self.split.clickhouse,
-            postgres_memory: self.split.postgres,
-            collects: self.collects,
-            rules: alerts::said(),
+            ..self.keys.limits()
         }
     }
 
@@ -412,7 +455,7 @@ pub(crate) struct Finding {
     /// The column in the line, counted from 1; null when the finding has no place in the file.
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
-    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `since-future`,
+    /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
     /// `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
@@ -458,6 +501,8 @@ pub(crate) struct Checked {
     /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
     pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
+    /// The file when its one error is a seed list that cannot be read (`sound`).
+    no_seeds: Option<(Config, FromKeys)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
     /// The file as it was read; empty when it was not.
@@ -465,6 +510,18 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
+    /// The keys of the file, when `sound` gives them.
+    pub(crate) fn config(&self) -> Option<&Config> {
+        let valid = self.valid.as_ref().map(|(config, _)| config);
+        valid.or_else(|| self.no_seeds.as_ref().map(|(config, _)| config))
+    }
+
+    /// The file for a reader that takes nothing of the seed list: a build that ships none is no fault of the file.
+    pub(crate) fn sound(self) -> Option<(Config, FromKeys)> {
+        let valid = self.valid.map(|(config, derived)| (config, derived.keys));
+        valid.or(self.no_seeds)
+    }
+
     /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
     /// one key are errors (docs/spec/config.md#errors). `env` reads a variable.
     pub(crate) fn key_files(&mut self, env: impl Fn(&str) -> Option<String>) {
@@ -491,6 +548,8 @@ impl Checked {
     }
 }
 
+/// The rule of the error of a seed list that is missing or cannot be read.
+const NO_SEEDS: &str = "seeds";
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
@@ -521,11 +580,22 @@ pub(crate) fn check_text(text: String, today: Date, seeds: &Seeds) -> Checked {
 }
 
 fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
-    let valid = file.config().and_then(|config| {
-        let derived = file.derived(&config, seeds)?;
-        file.errors.is_empty().then_some((config, derived))
+    let Some(config) = file.config() else {
+        return file.finish(None);
+    };
+    let derived = file.derived(&config, seeds);
+    if let Some(derived) = derived.filter(|_| file.errors.is_empty()) {
+        return file.finish(Some((config, derived)));
+    }
+    let but_seeds = file.errors.iter().all(|e| e.rule == NO_SEEDS);
+    let no_seeds = config.memory.filter(|_| but_seeds).map(|memory| {
+        let keys = FromKeys::of(&config, memory, file.today);
+        (config, keys)
     });
-    file.finish(valid)
+    Checked {
+        no_seeds,
+        ..file.finish(None)
+    }
 }
 
 /// Every setup gap of docs/spec/deploy.md#setup-gaps that is open: no backup target, no `notify_url`, no
@@ -717,9 +787,9 @@ impl File {
         }
     }
 
-    /// Phase two: what the keys give, checked across keys. `None` when the seed list cannot be read, and for a service
-    /// that does not read both of its inputs: what the relays bring is an estimate of the seed list, the rest a share
-    /// of `memory`.
+    /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
+    /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
+    /// serve only shows what it gives.
     fn derived(
         &mut self,
         config: &Config,
@@ -727,23 +797,30 @@ impl File {
     ) -> Option<Derived> {
         self.outward(config);
         self.ranking(config);
-        if !self.reads(&["collect.relays"]) {
+        if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
-        let why = match seeds {
-            Some(Ok(seeds)) => {
+        let seeds = seeds.unwrap_or_else(|| match config.relays {
+            Relays::Listed(_) => Ok(Seeds::none()),
+            Relays::Discovered => Err(format!(
+                "this build ships no seed list (config/seeds.txt) and {} names none, and \"discovered\" starts from it",
+                seeds::ENV
+            )),
+        });
+        match seeds {
+            Ok(seeds) => {
                 let derived = Derived::of(config, config.memory?, self.today, &seeds);
                 self.phase_two(config, &derived);
-                return Some(derived);
+                Some(derived)
             }
-            Some(Err(why)) => why,
-            None => format!(
-                "this build ships no seed list (config/seeds.txt) and {} names none",
-                seeds::ENV
-            ),
-        };
-        self.no_seeds(why);
-        None
+            Err(why) => {
+                // `config env` has read the list for the roles that need it; serve shows no plan of collect without one.
+                if self.service != Some(Service::Serve) {
+                    self.no_seeds(why);
+                }
+                None
+            }
+        }
     }
 
     /// Whether every key of `paths` is read here: a check across keys runs only then.
@@ -778,6 +855,7 @@ impl File {
             service_key: None,
             publish_key: None,
             valid,
+            no_seeds: None,
         }
     }
 
@@ -819,10 +897,9 @@ impl File {
         let f = self.finding(
             "collect.relays",
             self.at("collect.relays"),
-            "seeds",
+            NO_SEEDS,
             format!(
-                "{why}; the memory need and the estimates read its header: set {} to a \
-                 seed list file",
+                "{why}: set {} to a seed list file, or name your own relays",
                 seeds::ENV
             ),
         );
@@ -1097,17 +1174,6 @@ impl File {
                 return None;
             }
         };
-        if relays && list.is_empty() {
-            self.error_at(
-                key,
-                at,
-                "empty-relays",
-                "relays = []: the list is empty, so nothing is collected; write at least one relay URL, or remove \
-                 the line for \"discovered\""
-                    .into(),
-            );
-            return None;
-        }
         let mut out: Vec<RelayUrl> = Vec::new();
         let mut first: HashMap<RelayUrl, usize> = HashMap::new();
         let mut failed = false;
@@ -1282,7 +1348,7 @@ impl File {
     /// A level: `"full"`, `"lean"`, `"meta"` or `"skip"`. `shown` is the key as the message writes it.
     fn level(&mut self, key: &str, shown: &str, item: &Item<'_>) -> Option<Level> {
         let level = match item.get_ref() {
-            DeValue::String(s) => kinds::parse_level(s),
+            DeValue::String(s) => Level::named(s),
             _ => None,
         };
         if level.is_none() {
@@ -1406,7 +1472,7 @@ impl File {
         if !self.errors.is_empty() {
             return None;
         }
-        let kinds = match Kinds::new(read.default, read.encrypted, read.rules) {
+        let kinds = match Kinds::new(read.default, read.encrypted, read.rules, read.content_max) {
             Ok(k) => k,
             Err(e) => {
                 let f = self.finding(
@@ -1518,6 +1584,25 @@ impl File {
         None
     }
 
+    /// `Some(None)` for `"none"`.
+    fn content_max(&mut self, item: &Item<'_>) -> Option<Option<u32>> {
+        const KEY: &str = "collect.content_max";
+        if matches!(item.get_ref(), DeValue::String(s) if s == "none") {
+            return Some(None);
+        }
+        let bytes = self.size(KEY, item, "16KiB")?;
+        if (MIN_EVENT_SIZE..=MAX_EVENT_SIZE).contains(&bytes) {
+            return Some(u32::try_from(bytes).ok());
+        }
+        let message = format!(
+            "content_max = {} is {bytes} bytes, outside \"1KiB\" to \"512KiB\" (1,024 to 524,288 bytes); a larger \
+             content of a kind that people do not read is not stored; write a size in that range, or \"none\"",
+            self.written(item)
+        );
+        self.error_at(KEY, item.span().start, "content-max", message);
+        None
+    }
+
     fn memory(&mut self, item: &Item<'_>) -> Option<u64> {
         let bytes = self.size("resources.memory", item, "11GB")?;
         if bytes >= SMALLEST_MEMORY {
@@ -1618,6 +1703,22 @@ impl File {
             self.written(item)
         );
         self.error_at("resources.quiet_hour", item.span().start, "type", message);
+        None
+    }
+
+    /// `arrivals`: whole days, from a week, which is a partition, to ten years.
+    fn arrivals(&mut self, item: &Item<'_>) -> Option<u32> {
+        if let DeValue::String(text) = item.get_ref()
+            && let Some(Since::Back(days, Unit::Days)) = duration(text)
+            && (7..=3_650).contains(&days)
+        {
+            return Some(days);
+        }
+        let message = format!(
+            "arrivals = {}: write how many days sort=arrived_ms goes back, from \"7 days\" to \"3650 days\"",
+            self.written(item)
+        );
+        self.error_at("resources.arrivals", item.span().start, "type", message);
         None
     }
 

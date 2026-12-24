@@ -15,7 +15,7 @@ use crate::error::date;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cursor {
-    k: Vec<u32>,
+    k: Vec<u64>,
     f: String,
     c: String,
 }
@@ -26,7 +26,7 @@ impl Cursor {
     pub(super) fn after(
         (question, args): (Question, &str),
         runs: &BTreeMap<u32, u16>,
-        key: &[u32],
+        key: &[u64],
         cut: u16,
     ) -> Cursor {
         Cursor {
@@ -52,7 +52,7 @@ impl Cursor {
         question: Question,
         args: &str,
         runs: &BTreeMap<u32, u16>,
-    ) -> Result<([u32; N], u16), ReadError> {
+    ) -> Result<([u64; N], u16), ReadError> {
         if self.f != hash(question, args, runs) {
             return Err(ReadError::CursorFilterMismatch);
         }
@@ -133,7 +133,7 @@ mod tests {
             wire("[1]", "2026-12-09", ""),
             wire("[1,2,3]", "2026-12-09", ""),
             wire("[1,-2]", "2026-12-09", ""),
-            wire("[1,4294967296]", "2026-12-09", ""),
+            wire("[1,18446744073709551616]", "2026-12-09", ""),
             wire("[1,2]", "2026-12-32", ""),
             wire("[1,2]", "2026-13-01", ""),
             wire("[1,2]", "2026-12-00", ""),

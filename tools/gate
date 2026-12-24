@@ -24,10 +24,10 @@
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
-# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
+# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the profile caps, the design site check when the branch changes design/. Under one minute when warm.
 # full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, the tests
 # of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
-# each test binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
+# each test binary is in a share of "tests", and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds, the tests run ("N passed" of
 # the test runner, summed), the test seconds and the flaky tests, when there are any; tools/merge-train logs them,
 # tools/profile compares seconds per test, and tools/signs holds the test seconds against a ceiling.
@@ -176,7 +176,16 @@ state() {
   echo "$tree $(git rev-parse --verify --quiet refs/remotes/origin/dev || echo none)"
 }
 
-fast() {
+# True when no file that differs from the merge base with origin/dev is read by rustfmt or clippy: texts, the design, the
+# tools and the workflows alone, and none of them deleted or renamed (a crate can include one). The train proved that base. $1: the line of state.
+texts_only() {
+  base=$(git merge-base HEAD refs/remotes/origin/dev 2>/dev/null) || return 1
+  changed=$(git -c core.quotePath=false diff --no-renames --name-status "$base" "${1%% *}" 2>/dev/null) || return 1
+  if printf '%s\n' "$changed" | grep -q '^D'; then return 1; fi
+  if printf '%s\n' "$changed" | cut -f2 | grep -qvE '^$|^(docs|design|tools|tests/acceptance|\.github|\.claude)/|^[^/]+\.md$'; then return 1; fi
+}
+
+rust() {
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --locked -- -D warnings
   # One build directory for them and the workspace: where cargo's build-dir names a path for each workspace
@@ -186,17 +195,30 @@ fast() {
     [ -f "$m" ] || continue
     CARGO_BUILD_BUILD_DIR="$build" cargo clippy --locked --all-targets --manifest-path "$m" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}" -- -D warnings
   done
+}
+
+# $1: the line of state, from "tools/gate fast" alone. The train and hosted CI always run the whole of it.
+fast() {
+  # The words of the rule files, the agents and the host against tools/profile (0.1 s), before
+  # the compiler: its lines show only when red.
+  out=$(python3 tools/profile --check --offline 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+  if [ -n "${1:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${GATE_TRAIN:-}" != 1 ] && texts_only "$1"; then
+    echo "format and clippy: skipped, no file that they read differs from origin/dev"
+  else
+    rust
+  fi
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
   # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
   # The design site check reads only design/ and renders it in two browsers (minutes):
-  # it runs when a file under design/ differs from origin/dev, or with no origin/dev.
-  # A missing ref makes git diff exit 128, so the check runs; the full name is not shadowed by a branch or tag.
-  if ! git diff --quiet refs/remotes/origin/dev -- design/ 2>/dev/null; then
+  # it runs when a file under design/ differs from the merge base with origin/dev (a design that only dev has is proved
+  # there). A checkout with no common commit (a train on hosted CI, depth 1) compares with origin/dev itself. With no
+  # origin/dev git diff exits 128, so the check runs; the full name is not shadowed by a branch or tag.
+  if ! git diff --quiet "$(git merge-base HEAD refs/remotes/origin/dev 2>/dev/null || echo refs/remotes/origin/dev)" -- design/ 2>/dev/null; then
     out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
     echo "design check: ran"
   else
-    echo "design check: skipped, design/ equals origin/dev"
+    echo "design check: skipped, this branch changes nothing in design/"
   fi
 }
 
@@ -255,8 +277,7 @@ engines() {
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
 # binary (100 to 160 s against 35 to 70 s), and the share that draws postgres::tcp_answers_right_after_up_wait (120
 # PostgreSQL starts, 137 to 262 s) runs it beside 1/N of every other test. A cut by test pays when no test takes
-# minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
-# crates of its diff, which these shares cannot choose, in at most 2 jobs.
+# minutes.
 WEIGHTS='
 --bin bigbrotr 4040
 --test stats 3282
@@ -675,7 +696,6 @@ SELF_TESTS=6
 # gate runs that case when tools/longrun differs from origin/dev, and with no origin/dev; the other cases always.
 longrun_differs() { ! git diff --quiet origin/dev HEAD -- tools/longrun 2> /dev/null; }
 rest() {
-  python3 tools/profile --check --offline
   {
     for t in profile next status merge-train promote publish-issues tick signs; do
       if [ -f "tools/$t" ]; then echo "python3 tools/$t --self-test"; fi
@@ -767,7 +787,7 @@ self_test() {
   if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a unit that is no test target of cargo passed"; fi
   sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  covered$' || fail "7. full does not run covered"
   sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
-  sed -n '/^fast() {/,/^}/p' "$self" | grep -q '^  cargo clippy --workspace --all-targets --locked -- -D warnings$' \
+  sed -n '/^rust() {/,/^}/p' "$self" | grep -q '^  cargo clippy --workspace --all-targets --locked -- -D warnings$' \
     || fail "7. fast does not run the clippy that covered runs again on the test targets"
   # The self-tests at once: a red one is named with its output, the others run all the same, a green one is silent.
   printf '#!/bin/sh\necho "out of $1"; : > "%s/ran-$1"; exit "$2"\n' "$ws" > "$ws/one"
@@ -928,7 +948,32 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     echo b > doc; git add .; ci doc; short || exit 3
     echo b > tools/longrun; git add .; ci tool; whole || exit 4 ) || fail "18. the self-test of tools/longrun: case $?"
   rm -rf "$ws"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept"
+  # 19. fast skips format and clippy for a change of texts and tools alone; never for a crate, a deleted file, no
+  # origin/dev, the train or hosted CI. A new file that git does not know counts.
+  ws=$(mktemp -d)
+  ( cd "$ws"; unset GITHUB_ACTIONS GATE_TRAIN; git init -q .; mkdir -p tools docs crates/a design
+    echo a > tools/x; echo a > docs/a.md; echo a > crates/a/a.rs; git add .
+    ci() { git add -A; git -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
+    rust() { echo ran; }; python3() { :; }; out() { fast "$(state)" 2> /dev/null | grep -qx ran; }
+    ci base; out || exit 1
+    git update-ref refs/remotes/origin/dev HEAD; echo b > tools/x; echo b > "docs/due à.md"
+    if out; then exit 2; fi
+    ci texts; if out; then exit 3; fi
+    GITHUB_ACTIONS=true; out || exit 4; unset GITHUB_ACTIONS; GATE_TRAIN=1; out || exit 5; unset GATE_TRAIN
+    fast | grep -qx ran || exit 6
+    echo b > crates/a/new.rs; out || exit 7; rm crates/a/new.rs; if out; then exit 8; fi
+    rm docs/a.md; out || exit 9; git checkout -q docs/a.md
+    mkdir -p design/x; echo a > design/x/a; git add design; ci design
+    drew() { rm -f drawn; ( python3() { case "$1" in study/*) echo drawn > "$ws/drawn" ;; esac; }; fast "$(state)" > /dev/null 2>&1 ); [ -e drawn ]; }
+    drew || exit 10; git update-ref refs/remotes/origin/dev HEAD; git switch -q -c mine; if drew; then exit 11; fi
+    git switch -q -c theirs; echo b > design/x/a; ci theirs; git update-ref refs/remotes/origin/dev HEAD; git branch dev-now; git switch -q mine
+    if drew; then exit 12; fi
+    git switch -q --orphan alone; git checkout -q dev-now -- . ; ci alone; if drew; then exit 13; fi  # no common commit, the same design
+    echo c > design/x/a; drew || exit 14
+    # A rule file over its cap stops fast before the compiler.
+    if said=$(python3() { return 1; }; fast "$(state)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "19. fast and a change of texts: case $?"
+  rm -rf "$ws"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
 }
 
 mode=${1:-}
@@ -937,7 +982,7 @@ case "$mode" in
   fast)
     cd "$(git rev-parse --show-toplevel)"
     before=$(state)            # taken first: a file that changes during the checks is not in it
-    fast
+    fast "$before"
     echo "$before" > "$(git rev-parse --git-dir)/gate-fast-passed" ;;
   state)
     cd "$(git rev-parse --show-toplevel)" && state ;;

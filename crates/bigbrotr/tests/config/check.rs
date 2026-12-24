@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
-use crate::doc::{ConfigCheckDoc, SearchSource};
+use crate::doc::{ConfigCheckDoc, Source};
 use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
@@ -584,6 +584,7 @@ fn example_file_passes_with_origins() {
         ("collect.keep", "default".to_owned()),
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
+        ("collect.content_max", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
         ("collect.auth", "default".to_owned()),
         ("collect.kinds.encrypted", "default".to_owned()),
@@ -608,6 +609,7 @@ fn example_file_passes_with_origins() {
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
+        ("resources.arrivals", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -1079,7 +1081,7 @@ fn network_limits() {
     );
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"][0]["rule"], "transfer");
-    let live = doc["traffic"]["live_month_bytes"].as_u64().unwrap();
+    let live = doc["collect"]["live_month_bytes"].as_u64().unwrap();
     assert!(
         (2_150_000_000_000..2_250_000_000_000).contains(&live),
         "{live}"
@@ -1836,6 +1838,18 @@ fn estimate_line() {
         line.split_whitespace().last().unwrap().parse().unwrap()
     };
     let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
+    // Without the large contents: the share of each group times the last number of its line.
+    let of_group = |line: &str| -> Option<f64> {
+        let line = line.strip_prefix("# bytes: ")?;
+        let numbers: Vec<f64> = line
+            .split(' ')
+            .skip(1)
+            .map(|n| n.parse().unwrap())
+            .collect();
+        (!line.starts_with("total")).then(|| numbers[0] * numbers[2])
+    };
+    let large = list.lines().filter_map(of_group).sum::<f64>().round();
+    let low = total - format!("{large}").parse::<u64>().unwrap();
     let month = rate * 304 / 10 * total;
     let history = 1_400_000_000 * total;
     // A month of `events` is 282 B an event, and its search 2.04 × the 42 B of its text; the guard is 5/3 of 1.2 × that
@@ -1856,8 +1870,10 @@ fn estimate_line() {
     let (mut doc, _) = on_terminal(&default, &[]);
     let gb = |bytes: u64| (bytes + 500_000_000) / 1_000_000_000;
     let sizes = format!(
-        "estimate about {total} B per event · history about {} GB once then about {} GB a month",
+        "estimate about {low} to {total} B per event · history about {} to {} GB once then about {} to {} GB a month",
+        gb(1_400_000_000 * low),
         gb(history),
+        gb(rate * 304 / 10 * low),
         gb(month)
     );
     let date = "(estimate; seeds.txt 2027-01-20)";
@@ -1896,7 +1912,8 @@ fn estimate_line() {
     assert_eq!(
         none,
         format!(
-            "estimate about {total} B per event about {} GB a month {date}",
+            "estimate about {low} to {total} B per event about {} to {} GB a month {date}",
+            gb(rate * 304 / 10 * low),
             gb(month)
         )
     );
@@ -1906,7 +1923,7 @@ fn estimate_line() {
         "{unknown}"
     );
 
-    let wrong = list.replace("# bytes: social 0.764 245", "# bytes: social much 245");
+    let wrong = list.replace("# bytes: social 0.764", "# bytes: social much");
     assert_ne!(wrong, list);
     let line = 1 + wrong.lines().position(|l| l.contains("much")).unwrap();
     let seeds = crate::config::seeds::parse(&wrong);
@@ -2211,7 +2228,7 @@ fn search_cost_of_the_archive() {
     };
 
     let (_, search, warned) = check(&all, &urls.1);
-    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+    assert_eq!((search.source, warned), (Source::Estimate, true));
 
     let wide =
         "ALTER TABLE events MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0";
@@ -2235,7 +2252,7 @@ fn search_cost_of_the_archive() {
             .unwrap()
     });
     let (doc, search, warned) = check(&all, &urls.1);
-    assert_eq!((search.source, warned), (SearchSource::Archive, false));
+    assert_eq!((search.source, warned), (Source::Archive, false));
     assert_eq!(search.disk_bytes, Some(compressed * 204 / 100));
     assert_eq!(search.month_bytes, None);
     let largest = search.largest_text_bytes.unwrap();
@@ -2258,7 +2275,7 @@ fn search_cost_of_the_archive() {
 
     let all = of("\"all\"");
     let (doc, search, warned) = check(&all, "postgres://nobody:secret@127.0.0.1:1/none");
-    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+    assert_eq!((search.source, warned), (Source::Estimate, true));
     let notes = doc.notes.join("\n");
     assert!(
         notes.contains("the text of the record is not read"),
@@ -2812,8 +2829,9 @@ fn kinds_flag() {
 /// Property: the `setup` line names only the open gaps and the page that closes them, and is not there when all are
 /// closed; `relays_see` is the
 /// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
-/// "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
-/// of #example-default, `bigbrotr_net::USER_AGENT`.
+/// "off"` it exits 3; with a seed the default `memory` is too small for every relay live: the check says that the ranking
+/// takes 2/16 of it, and names the memory that is enough. Source of truth: docs/spec/config.md#setup-gaps and
+/// #config-check (`--strict`), the default file of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
 fn setup_line_names_the_page() {
     let file_text = default_file();
@@ -2837,6 +2855,18 @@ fn setup_line_names_the_page() {
     // Seeds, a backup target and notify_url set: only the heartbeat is named; all four set: no setup line.
     let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
     let seeds = file_text.replace("# seeds = []", &format!("seeds = [\"{seed}\"]"));
+    // The ranking takes 2/16 of `memory`, so the file with a seed gets the memory that the check names for it.
+    let (code, doc) = check(&named("setup-short", &seeds), &["--strict"]);
+    let warning = doc["warnings"][0]["message"].as_str().unwrap();
+    // 9 GB × 2 / 16
+    for part in [
+        "memory 9.00 GB (1.13 GB of it for the ranking) holds",
+        "write memory = \"10GB\" for every relay live, or list fewer relays, or set no [rank] seeds",
+    ] {
+        assert!(warning.contains(part), "{part}: {warning}");
+    }
+    assert_eq!((code, &doc["warnings"][1]), (3, &Value::Null));
+    let seeds = seeds.replace("\"9GB\"", "\"10GB\"");
     let path = named("setup-seeds", &seeds);
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
@@ -2853,7 +2883,7 @@ fn setup_line_names_the_page() {
         }
         let host = Host { env: &env, ..PLAIN };
         let (code, json) = run(&path, &["--strict"], true, &host);
-        assert_eq!(code, 0);
+        assert_eq!(code, 0, "{json}");
         let (_, shown) = run(&path, &[], false, &host);
         let doc: Value = serde_json::from_str(&json).unwrap();
         (doc["setup"].clone(), shown)
@@ -2909,6 +2939,13 @@ fn errors_v03() {
             "relay",
         ),
         (
+            "`marked` in [collect]; remove it",
+            collect("marked = \"meta\"\n"),
+            "unknown-key",
+            3,
+            "marked",
+        ),
+        (
             "write it in [census]",
             collect("write_probe = true\n"),
             "unknown-key",
@@ -2935,13 +2972,6 @@ fn errors_v03() {
             "unit",
             4,
             "resources.memory",
-        ),
-        (
-            "empty relays",
-            format!("[collect]\nrelays = []\n{res}"),
-            "empty-relays",
-            2,
-            "collect.relays",
         ),
         (
             "credentials",
@@ -3067,7 +3097,65 @@ fn errors_v03() {
     }
 }
 
-/// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
+/// Property: each file that stores an event and has kind 5 or 62 below `full` gets one warning, which names the rule that
+/// decides, what is lost at that level and the lines that end it; a file with both at `full`, or with no event, gets
+/// none. Source of truth: docs/spec/config.md#filters, by hand.
+#[test]
+fn requests_below_full_warn() {
+    const BOTH: &str = "deletion and vanish requests (kinds 5 and 62)";
+    const ADD: &str = "add \"5\" = \"full\" and \"62\" = \"full\"";
+    const LIVE: &str = "deleted and vanished events show as live";
+    const PROOF: &str = "a request without its content proves nothing in another installation";
+    let whole = "\"5\" = \"full\"\n\"62\" = \"full\"\n";
+    let both = |rule: &str, why: &str| {
+        Some(format!(
+            "{rule} does not keep the {BOTH} whole: {why}; {ADD}"
+        ))
+    };
+    let lean = "default = \"lean\"";
+    for (n, (default, kinds, says)) in [
+        (lean, String::new(), both(lean, PROOF)),
+        (lean, whole.to_owned(), None),
+        (
+            lean,
+            "\"5\" = \"full\"\n".to_owned(),
+            Some(format!(
+                "{lean} does not keep the vanish requests (kind 62) whole: {PROOF}; add \"62\" = \"full\""
+            )),
+        ),
+        (
+            "default = \"full\"",
+            "\"5\" = \"meta\"\n\"62\" = \"lean\"\n".to_owned(),
+            both("\"5\" = \"meta\"", LIVE),
+        ),
+        ("default = \"meta\"", String::new(), both("default = \"meta\"", LIVE)),
+        (
+            "default = \"skip\"",
+            "encrypted = \"skip\"\n\"1\" = \"full\"\n".to_owned(),
+            both("default = \"skip\"", LIVE),
+        ),
+        ("default = \"skip\"", "encrypted = \"skip\"\n".to_owned(), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = named(
+            &format!("requests-{n}"),
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n{default}\n[collect.kinds]\n{kinds}[resources]\nmemory = \"6GB\"\n"
+            ),
+        );
+        let (_, doc) = check(&file, &[]);
+        let warnings = doc["warnings"].as_array().unwrap().iter();
+        let found: Vec<&str> = warnings
+            .filter(|w| w["rule"] == "deletions")
+            .map(|w| w["message"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, Vec::from_iter(says.as_deref()), "{default} {kinds}");
+    }
+}
+
+/// Property: a kind list without kinds 5 and 62 warns and proposes `full`, a `skip` inside an
 /// open default warns and proposes `meta`, the filters list the kept kinds with at most 64 of them, whatever the
 /// default is, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
 /// the text, with no mark on the `encrypted` row. Source of truth: the bullets and the example warning of
@@ -3094,12 +3182,11 @@ fn level_warnings_and_filters() {
     assert_eq!(w["line"], 3);
     let message = w["message"].as_str().unwrap();
     assert!(
-        message
-            .starts_with("default = \"skip\" keeps replaceable or addressable kinds 0, 3, 10002"),
+        message.starts_with("default = \"skip\" does not keep the deletion"),
         "{message}"
     );
     assert!(
-        message.ends_with("add \"5\" = \"lean\" and \"62\" = \"lean\""),
+        message.ends_with("add \"5\" = \"full\" and \"62\" = \"full\""),
         "{message}"
     );
     assert_eq!(
@@ -3123,7 +3210,7 @@ fn level_warnings_and_filters() {
     let honest = file(
         "kind-list-honest",
         "default = \"skip\"\n",
-        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"lean\"\n\"62\" = \"lean\"\n",
+        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"full\"\n\"62\" = \"full\"\n",
     );
     let (code, doc) = check(&honest, &["--strict"]);
     assert_eq!(code, 0, "{doc}");

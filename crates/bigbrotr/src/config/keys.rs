@@ -40,13 +40,13 @@ impl Service {
 }
 
 impl Service {
-    /// The services of the release `compose.yaml` of this build, in the order in which they start: each has a file in
-    /// `deploy/roles/`. It has no `serve` yet.
-    pub(crate) const INSTALLED: [Service; 4] = [
+    /// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start.
+    pub(crate) const INSTALLED: [Service; 5] = [
         Service::Migrate,
         Service::Collect,
         Service::Census,
         Service::Maintain,
+        Service::Serve,
     ];
 }
 
@@ -201,6 +201,20 @@ pub(crate) const KEYS: &[Key] = &[
             }
         },
         write: |c| Some(kind_rules(&c.kinds)),
+    },
+    Key {
+        table: "collect",
+        name: "content_max",
+        release: "v0.5",
+        takes: r#"`"none"`, or a size, `"1KiB"` to `"512KiB"`"#,
+        unit: Some("bytes"),
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| {
+            if let Some(most) = file.content_max(item) {
+                config.kinds.content_max = most;
+            }
+        },
+        write: |c| Some(string(&kinds::content_max(c.kinds.content_max))),
     },
     Key {
         table: "collect",
@@ -403,6 +417,20 @@ pub(crate) const KEYS: &[Key] = &[
             }
         },
         write: |c| Some(string(&c.quiet_hour.to_string())),
+    },
+    Key {
+        table: "resources",
+        name: "arrivals",
+        release: "v0.5",
+        takes: r#"`"7 days"` to `"3650 days"`"#,
+        unit: Some("days"),
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(days) = file.arrivals(item) {
+                config.arrivals = days;
+            }
+        },
+        write: |c| Some(string(&format!("{} days", c.arrivals))),
     },
     Key {
         table: "census",

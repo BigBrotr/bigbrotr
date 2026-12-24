@@ -1,8 +1,11 @@
 //! What a request asks of a statistics question: the periods, the kinds and the page, each checked, and the same filter
 //! as the `cite` line prints it.
 
+use bigbrotr_core::Kind;
 use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
+use bigbrotr_core::url::RelayUrl;
 
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
@@ -13,7 +16,7 @@ use crate::filter::{MAX_VALUES, invalid};
 /// as 1 (docs/spec/data.md#conventions).
 const FIRST_MONTH: u32 = 197_001;
 /// The last month that a day number of 16 bits holds whole.
-const LAST_MONTH: u32 = 214_905;
+pub(super) const LAST_MONTH: u32 = 214_905;
 
 /// An end of a range of `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +30,11 @@ pub enum When {
 impl When {
     /// A day `2026-11-28` or a month `2026-11`, the two forms of a statistic (docs/spec/api.md#time-values).
     pub fn parse(text: &str) -> Result<When, String> {
-        match DayOrMonth::parse(text)? {
+        When::of(DayOrMonth::parse(text)?)
+    }
+
+    pub fn of(period: DayOrMonth) -> Result<When, String> {
+        match period {
             DayOrMonth::Day(day) => day_number(day).map(When::Day),
             DayOrMonth::Month(first) => day_number(first).map(|day| When::Month(month_of(day))),
         }
@@ -125,7 +132,8 @@ pub fn insert_day(text: &str) -> Result<u16, String> {
     day_number(day)
 }
 
-fn day_number(day: Date) -> Result<u16, String> {
+/// The days since 1970-01-01 of a day that the statistics can hold.
+pub fn day_number(day: Date) -> Result<u16, String> {
     u16::try_from(day.days()).map_err(|_| "not a day from 1970-01-01 to 2149-06-06".to_owned())
 }
 
@@ -147,6 +155,20 @@ pub(super) fn kinds(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
         return Err(invalid(vec![ProblemField::new("kinds", reason)]));
     }
     Ok(kinds)
+}
+
+/// `kinds` for a question that leaves the restricted kinds out: one of them is refused by name, as an empty answer would
+/// say that it has no event.
+pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
+    let kinds = kinds(asked)?;
+    match kinds.iter().find(|kind| Kind(**kind).is_restricted()) {
+        Some(kind) => {
+            let reason =
+                format!("{kind} is not counted here: a relay gives it to its parties alone");
+            Err(invalid(vec![ProblemField::new("kinds", reason)]))
+        }
+        None => Ok(kinds),
+    }
 }
 
 /// The filter of an answer as its `cite` line prints it: in words, and as the arguments of the command that repeats
@@ -202,6 +224,21 @@ impl Filter {
             // `, ` and never `,`: two kinds must not read as one number with a thousands separator
             self.word(format!("kinds {}", kinds.join(", ")));
             self.arg("--kinds", &kinds.join(","));
+        }
+    }
+
+    /// The relay `url` of the parameter `name`, `relay_a`, whose flag has hyphens in place of `_`.
+    pub(super) fn relay(&mut self, name: &str, url: &RelayUrl) {
+        self.word(format!("{name} {}", url.as_str()));
+        let flag = format!("--{}", name.replace('_', "-"));
+        self.arg(&flag, &shell_word(url.as_str()));
+    }
+
+    /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.
+    pub(super) fn read<T: PartialEq + ToString>(&mut self, name: &str, value: &T, start: &T) {
+        if value != start {
+            let flag = format!("--{}", name.replace('_', "-"));
+            self.arg(&flag, &value.to_string());
         }
     }
 

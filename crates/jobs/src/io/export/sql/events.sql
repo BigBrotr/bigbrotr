@@ -1,22 +1,10 @@
--- The rows of `events` that a filter selects up to a cut, with the marks at that cut (docs/spec/data.md#current-state,
--- docs/spec/data.md#export). `own` is the rows of one file. The marks read the requests of kind 5 and 62 of the whole
--- record that entered up to the cut, and keep those that name a row of `own`, so their memory follows from the file.
--- `seen` is the ids of the relay of the filter, once for a sighting that entered in the window and once for one before.
+-- The signed events of a file (`own`) up to a cut, with the marks at that cut (docs/spec/data.md#current-state,
+-- docs/spec/data.md#export): the rows of `events_own.sql`, or those of `requests_own.sql`. The marks read the requests of
+-- kind 5 and 62 of the whole record that entered up to the cut, and keep those that name a row of `own`, so their memory
+-- follows from the file.
 WITH
   toUInt64(toUInt32({as_of:UInt16}) + 1) * 86400 - 1 AS last_second,
-  seen AS (
-    SELECT id, ins >= {first_ins:UInt16} AS late FROM sightings
-    WHERE relay IN (SELECT id FROM relays
-                    WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
-      AND created_at BETWEEN {from:UInt64} AND {to:UInt64} AND ins <= {as_of:UInt16}),
-  own AS (
-    SELECT e.kind AS k1, e.pubkey AS k2, e.created_at AS k3, e.id AS k4, e.*
-    FROM events AS e FINAL
-    -- before FINAL merges their tags; right for columns of the sorting key alone
-    PREWHERE (empty({kinds:Array(UInt16)}) OR e.kind IN {kinds:Array(UInt16)})
-      AND e.created_at BETWEEN {from:UInt64} AND {to:UInt64}
-    WHERE {{entered}}
-      AND {{range}}),
+{{own}},
   versions AS (
     SELECT pubkey, id, created_at,
            concat(toString(kind), ':', lower(hex(pubkey)), ':',

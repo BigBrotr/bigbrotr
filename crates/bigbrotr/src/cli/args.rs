@@ -11,6 +11,8 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 use crate::date::Date;
 use crate::upgrade::Version;
 
+use super::read::AsFile;
+
 /// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
 // The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +38,9 @@ pub(crate) struct InitArgs {
     /// The level of the encrypted kinds; full keeps the ciphertext
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) encrypted: Option<KeepLevel>,
+    /// The most content of an event of a kind that people do not read, as 16KiB; default: none, every content
+    #[arg(long, value_name = "SIZE")]
+    pub(crate) content_max: Option<String>,
     /// off: no record of which relay sent which event
     #[arg(long, value_enum, value_name = "off")]
     pub(crate) provenance: Option<Off>,
@@ -48,6 +53,11 @@ pub(crate) struct InitArgs {
     /// The backup target: file:///<folder> or s3://<bucket>/<prefix>
     #[arg(long, value_name = "URL")]
     pub(crate) backup: Option<String>,
+    /// Make the folder for a restore of the backups at this target; it asks nothing
+    #[arg(long, value_name = "URL", conflicts_with_all = [
+        "relays", "relay", "store", "since", "kinds", "encrypted", "provenance", "search", "backup",
+    ])]
+    pub(crate) restore: Option<String>,
     /// Ask nothing: every question without its flag takes its default
     #[arg(long)]
     pub(crate) yes: bool,
@@ -171,9 +181,12 @@ pub(crate) struct RelayListArgs {
     pub(crate) sort: Option<Sort>,
     #[command(flatten)]
     pub(crate) page: Page,
+    #[command(flatten)]
+    pub(crate) file: AsFile,
     /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
     #[arg(long, conflicts_with_all = [
         "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "sort",
+        "format",
     ])]
     pub(crate) candidates: bool,
     /// List the aliases instead
@@ -348,7 +361,7 @@ pub(crate) enum RelaysBy {
     Country,
 }
 
-/// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.
+/// The orders of the relay list; `unexplained_share` is v0.5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum Sort {
@@ -358,6 +371,7 @@ pub(crate) enum Sort {
     Url,
     OpenP50Ms,
     LastCheckMs,
+    ReachableShare,
     // No build prints this order yet.
     #[value(hide = true)]
     UnexplainedShare,

@@ -7,6 +7,8 @@
 #[path = "read/backup.rs"]
 mod backup;
 mod common;
+#[path = "read/csv.rs"]
+mod csv;
 #[path = "read/discover.rs"]
 mod discover;
 #[path = "read/event.rs"]
@@ -17,6 +19,8 @@ mod meta;
 mod pages;
 #[path = "read/query.rs"]
 mod query;
+#[path = "read/rank.rs"]
+mod rank;
 #[path = "common/record.rs"]
 mod record;
 #[path = "read/relay.rs"]
@@ -27,6 +31,8 @@ mod relay_check;
 mod relay_list;
 #[path = "read/restore.rs"]
 mod restore;
+#[path = "read/statistics.rs"]
+mod statistics;
 #[path = "read/upgrade.rs"]
 mod upgrade;
 
@@ -34,6 +40,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use bigbrotr_core::doc::QUESTIONS;
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -227,10 +234,10 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also
-// one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
-// exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
-// release" of docs/spec/api.md#res-stats.
+// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also each one of a later release, is
+// `question`; each exits 4. A reference that is no reference and a word that is no command exit 2 with no `what`. Source
+// of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later release" of
+// docs/spec/api.md#res-stats; its names are the documents that this build does not answer.
 #[tokio::test]
 async fn not_found_says_what() {
     let db = record::database().await;
@@ -244,21 +251,24 @@ async fn not_found_says_what() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         (out.status.code().unwrap(), doc)
     };
-    for (args, what) in [
-        (&["event", &id][..], "event"),
-        (&["event", &coordinate], "coordinate"),
-        (&["relay", "show", url], "relay"),
-        (&["stats", "nosuch"], "question"),
-        (
-            &["stats", "arrival-spread", "--since", "2026-11"],
-            "question",
-        ),
-    ] {
+    let mut cases = vec![
+        (vec!["event", &id], "event"),
+        (vec!["event", &coordinate], "coordinate"),
+        (vec!["relay", "show", url], "relay"),
+        (vec!["stats", "nosuch"], "question"),
+    ];
+    // with every question built, the word that is no question is the whole rule
+    let later = QUESTIONS.iter().filter(|question| question.built.is_none());
+    let later: Vec<String> = later.map(|q| q.name.replace('_', "-")).collect();
+    for question in &later {
+        cases.push((vec!["stats", question, "--since", "2026-11"], "question"));
+    }
+    for (args, what) in &cases {
         let (code, doc) = refused(args);
         assert_eq!(code, 4, "{args:?}: {doc}");
         assert_eq!(doc["type"], "/docs/problems#not-found", "{args:?}");
         assert_eq!(doc["status"], 404, "{args:?}");
-        assert_eq!(doc["what"], what, "{args:?}");
+        assert_eq!(doc["what"], *what, "{args:?}");
     }
     for args in [
         &["event", "no-reference"][..],
@@ -463,6 +473,41 @@ async fn terminal_output_is_inert() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc = inert_json(&out);
     assert_eq!(doc["refused"]["answer"]["server"], HIDDEN, "{doc}");
+
+    // The profile and the content through the read core, as text and as JSON.
+    let profile = Ev {
+        id: record::hex_of(1, 2),
+        kind: 0,
+        content: serde_json::json!({ "name": hostile, "about": hostile }).to_string(),
+        ..e.clone()
+    };
+    record::event(&db, &profile).await;
+    let key = format!("unhex('{}')", e.pubkey);
+    let (at, day) = (e.created_at, e.ins());
+    for sql in [
+        format!("INSERT INTO author_kind SELECT {key}, arrayJoin([0, 1]), 1, {at}, {at}, {day}"),
+        format!(
+            "INSERT INTO current SELECT 0, {key}, '', ({at}, bitNot(unhex('{}'))), 1",
+            profile.id
+        ),
+    ] {
+        record::ch(&db, &sql).await;
+    }
+    record::closed(&db, day).await;
+    for args in [
+        &["author", &e.pubkey][..],
+        &["query", "--authors", &e.pubkey],
+    ] {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let shown = text(&out.stdout);
+        let is_raw = |c: char| c.is_control() && c != '\n' && c != '\t' || HIDDEN.contains(c);
+        assert!(!shown.chars().any(is_raw), "{shown:?}");
+        assert!(shown.contains("\\u{202e}"), "{shown}");
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(inert_json(&out).to_string().contains("onerror"), "{args:?}");
+    }
 
     let wrong = format!("--x{HIDDEN}");
     let out = bigbrotr(&["--json", "event", &e.id, &wrong], &env, "");

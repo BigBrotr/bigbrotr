@@ -9,8 +9,10 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
     let checked = crate::config::check_text(text, Date::new(2026, 12, 23).unwrap(), &seeds);
     let env = "BIGBROTR_DATA=./data\nBIGBROTR_UID=1000\nBIGBROTR_GID=1000\n";
     plan(Input {
+        read: Vec::new(),
         env: DotEnv::parse(env.to_owned()).ok().unwrap(),
         toml: Toml::of(&checked).unwrap(),
+        made: Vec::new(),
         admin: String::new(),
         npub: None,
         notify: false,

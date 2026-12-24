@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
 use bigbrotr_core::kinds::ONE_TIME_KEY;
+use bigbrotr_core::sign::Signer;
+use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,17 +18,31 @@ use sha2::{Digest, Sha256};
 
 pub const FORMAT: &str = "bigbrotr.export/1";
 pub const MANIFEST: &str = "MANIFEST.json";
+/// The signature of `MANIFEST.json`: one line of hex (docs/spec/data.md#export).
+pub const SIGNATURE: &str = "MANIFEST.sig";
 
 /// The months of the two partitions of `created_at` that are no month (docs/spec/data.md#conventions).
 pub(super) const BEFORE_2020: &str = "1970-01";
 pub(super) const FROM_2040: &str = "2040-01";
 
-/// The first and the last second of `created_at` in the folder `month=<month>`.
-pub(super) fn seconds_of(month: &str) -> Option<(u64, u64)> {
+/// The month of the folder `month=<month>` of a partition of `created_at`.
+pub(super) fn month_of(partition: Partition) -> String {
+    match partition {
+        Partition::BEFORE_2020 => BEFORE_2020.to_owned(),
+        Partition::FROM_2040 => FROM_2040.to_owned(),
+        month => format!("{:04}-{:02}", month.value() / 100, month.value() % 100),
+    }
+}
+
+/// The partition of the folder `month=<month>`.
+pub(super) fn partition_of(month: &str) -> Option<Partition> {
     match month {
-        BEFORE_2020 => Some((0, 1_577_836_799)),
-        FROM_2040 => Some((2_208_988_800, u64::MAX)),
-        _ => super::time::month_ends(month),
+        BEFORE_2020 => Some(Partition::BEFORE_2020),
+        FROM_2040 => Some(Partition::FROM_2040),
+        _ => {
+            let (year, month) = month.split_once('-')?;
+            Partition::new(year.parse::<u32>().ok()? * 100 + month.parse::<u32>().ok()?)
+        }
     }
 }
 
@@ -64,6 +80,8 @@ pub struct Manifest {
     pub filter: Filter,
     pub collect: Vec<Period>,
     pub left_out: LeftOut,
+    pub removed: Vec<Removed>,
+    pub evidence: Option<Evidence>,
     pub tables: BTreeMap<String, TableFiles>,
     pub files: Vec<FileEntry>,
 }
@@ -77,7 +95,7 @@ pub struct Software {
 }
 
 /// The installation that made the folder, and from where it observed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     #[serde(flatten)]
     pub named: doc::Source,
@@ -137,6 +155,80 @@ pub struct Period {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub secret_paths: u64,
+}
+
+/// What the installation removed on purpose from the rows of the filter, by `prune` or `keep`: actions of one form as one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removed {
+    pub gone: Gone,
+    pub by: By,
+    /// Of `month`: the months of `created_at`, `YYYY-MM`; `1970-01` is every time before 2020, `2040-01` every one from
+    /// 2040.
+    pub months: Option<Vec<String>>,
+    /// Of `kind`: the kinds.
+    pub kinds: Option<Vec<u16>>,
+    /// Only the events before this month; null for no bound.
+    pub before: Option<String>,
+    /// Of `content`: the level that the events have now, `lean` or `meta`.
+    pub to: Option<String>,
+    /// The time of the newest of the actions, Unix milliseconds.
+    pub last_ms: i64,
+}
+
+/// What went. An open list.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Gone {
+    /// The events, with their sightings.
+    Events,
+    /// The sightings; the events are there.
+    Sightings,
+    /// What the level `to` does not keep; the events are there.
+    Content,
+}
+
+/// What named the rows. An author and an event that went are not named. An open list.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Month,
+    Kind,
+    Author,
+    Id,
+    /// An import that was undone.
+    Import,
+    /// The events that were deleted, expired or vanished.
+    Mark,
+}
+
+/// The sightings of a folder that holds rows of an import: what the installation saw itself, apart from what others
+/// state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// Its own sightings, and the events that they name.
+    pub own: Seen,
+    /// The sightings that came with an import, and the events that no sighting of its own names.
+    pub imported: Seen,
+    /// The imports of `cut.imports`.
+    pub sources: Vec<Brought>,
+}
+
+/// An import whose rows are in the files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    pub import_id: u16,
+    /// What it read, as `imports.source` names it: `export:<name>` or `jsonl:<name>`.
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub events: u64,
+    pub sightings: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -245,8 +337,74 @@ const IMPORT_ID: Column = col(
     "The import run that brought the row; NULL: the installation saw it itself.",
 );
 
+/// The columns of a signed event, and the keys of its line in a JSONL folder.
+const EVENT: &[Column] = &[
+    ID,
+    col(
+        "pubkey",
+        "VARCHAR",
+        "Public key of the author, lower-case hex.",
+    ),
+    KIND,
+    CREATED_AT,
+    col(
+        "tags",
+        "VARCHAR[][]",
+        "The tags; at level meta only the tags that the level keeps.",
+    ),
+    col(
+        "content",
+        "VARCHAR",
+        "The content; NULL unless level = full.",
+    ),
+    col(
+        "sig",
+        "VARCHAR",
+        "Signature, lower-case hex; zeros at level meta.",
+    ),
+    col(
+        "level",
+        "VARCHAR",
+        "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
+    ),
+    col(
+        "content_bytes",
+        "UINTEGER",
+        "Bytes of content as received, at every level.",
+    ),
+    INSERT_DAY,
+    col(
+        "deletion_requested",
+        "BOOLEAN",
+        "The author asked to delete it (kind 5) up to the cut of the folder.",
+    ),
+    col(
+        "expired",
+        "BOOLEAN",
+        "Its expiration tag (NIP-40) is at or before the last second of the cut.",
+    ),
+    col(
+        "vanish_requested",
+        "BOOLEAN",
+        "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
+    ),
+];
+const EVENT_LINE: &[Column] = &[
+    ID,
+    col(
+        "pubkey",
+        "VARCHAR",
+        "Public key of the author, lower-case hex.",
+    ),
+    CREATED_AT,
+    KIND,
+    col("tags", "VARCHAR[][]", "The tags."),
+    col("content", "VARCHAR", "The content."),
+    col("sig", "VARCHAR", "Signature, lower-case hex."),
+];
+
 /// The tables of a folder, in the order in which `export` writes them.
-pub const TABLES: [Table; 8] = [
+pub const TABLES: [Table; 9] = [
     Table {
         name: "relays",
         what: "One row per relay URL of the registry, with its state at the cut.",
@@ -655,70 +813,16 @@ pub const TABLES: [Table; 8] = [
         name: "events",
         what: "One row per event id.",
         monthly: true,
-        parquet: &[
-            ID,
-            col(
-                "pubkey",
-                "VARCHAR",
-                "Public key of the author, lower-case hex.",
-            ),
-            KIND,
-            CREATED_AT,
-            col(
-                "tags",
-                "VARCHAR[][]",
-                "The tags; at level meta only the tags that the level keeps.",
-            ),
-            col(
-                "content",
-                "VARCHAR",
-                "The content; NULL unless level = full.",
-            ),
-            col(
-                "sig",
-                "VARCHAR",
-                "Signature, lower-case hex; zeros at level meta.",
-            ),
-            col(
-                "level",
-                "VARCHAR",
-                "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
-            ),
-            col(
-                "content_bytes",
-                "UINTEGER",
-                "Bytes of content as received, at every level.",
-            ),
-            INSERT_DAY,
-            col(
-                "deletion_requested",
-                "BOOLEAN",
-                "The author asked to delete it (kind 5) up to the cut of the folder.",
-            ),
-            col(
-                "expired",
-                "BOOLEAN",
-                "Its expiration tag (NIP-40) is at or before the last second of the cut.",
-            ),
-            col(
-                "vanish_requested",
-                "BOOLEAN",
-                "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
-            ),
-        ],
-        jsonl: Some(&[
-            ID,
-            col(
-                "pubkey",
-                "VARCHAR",
-                "Public key of the author, lower-case hex.",
-            ),
-            CREATED_AT,
-            KIND,
-            col("tags", "VARCHAR[][]", "The tags."),
-            col("content", "VARCHAR", "The content."),
-            col("sig", "VARCHAR", "Signature, lower-case hex."),
-        ]),
+        parquet: EVENT,
+        jsonl: Some(EVENT_LINE),
+    },
+    Table {
+        name: "requests",
+        what: "One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the \
+               filter leaves it out, and that names an event of the filter: a mark rests on it.",
+        monthly: false,
+        parquet: EVENT,
+        jsonl: Some(EVENT_LINE),
     },
     Table {
         name: "sightings",
@@ -765,7 +869,7 @@ const AS_OF: Column = col(
 );
 
 /// The statistics files: the statistics views of the tables per period, Parquet in either form.
-pub const STATS: [Table; 7] = [
+pub const STATS: [Table; 9] = [
     Table {
         name: "stats/delay_first",
         what: "The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.",
@@ -837,6 +941,36 @@ pub const STATS: [Table; 7] = [
             COUNTED_RELAY,
             col("day", "DATE", "Day of created_at, UTC."),
             col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_first",
+        what: "Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            col(
+                "declared",
+                "VARCHAR",
+                "Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown.",
+            ),
+            col(
+                "arrived_first",
+                "UBIGINT",
+                "Events whose first live arrival came from the relay.",
+            ),
+            col(
+                "arrived_live",
+                "UBIGINT",
+                "Events that the relay delivered live on the day they were first seen: the denominator.",
+            ),
             AS_OF,
         ],
         jsonl: None,
@@ -980,11 +1114,216 @@ pub const STATS: [Table; 7] = [
         ],
         jsonl: None,
     },
+    Table {
+        name: "stats/restricted_served",
+        what: "Events of the restricted kinds that each canonical relay gave the installation, never a party of them, with no AUTH, per month of `created_at` and kind, whatever the filter. It says nothing of a relay that the installation does not read live or with REQ.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "events",
+                "UBIGINT",
+                "Events of the kind that the relay gave with no AUTH.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
 ];
 
-/// Every table of a folder, in the order of `SCHEMA.md`.
+/// The files of the follow graph, for graph tools: Parquet in either form. A folder has those that its installation can
+/// fill.
+pub const GRAPH: [Table; 4] = [
+    Table {
+        name: "follows",
+        what: "One row per current follow of the whole installation, whatever the filter: a key in the newest follow \
+               list (kind 3) of an author. In a folder whose installation stores these lists with their tags.",
+        monthly: false,
+        parquet: &[
+            col("followed", "VARCHAR", "The followed key, lower-case hex."),
+            col(
+                "follower",
+                "VARCHAR",
+                "The author of the list, lower-case hex.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "follow_span",
+        what: "Which author followed which key, from when to when, in the lists that the installation holds, whatever \
+               the filter: one row per unbroken run of lists that name the key, and one per list.",
+        monthly: false,
+        parquet: &[
+            col(
+                "followed",
+                "VARCHAR",
+                "The followed key, lower-case hex; NULL: the row of a list itself, also of an empty one.",
+            ),
+            col(
+                "follower",
+                "VARCHAR",
+                "The author of the lists, lower-case hex.",
+            ),
+            col(
+                "t_from",
+                "UBIGINT",
+                "created_at of the first list of the span, Unix seconds.",
+            ),
+            col(
+                "t_to",
+                "UBIGINT",
+                "created_at of the first list after it that does not name the key; NULL: the newest list names it.",
+            ),
+            col(
+                "list_id",
+                "VARCHAR",
+                "Id of the first list of the span, a kind 3 event, lower-case hex.",
+            ),
+            col("insert_day", "DATE", "The UTC day that list entered."),
+            col(
+                "tags_known",
+                "BOOLEAN",
+                "false: the list is stored at meta, so its follows are not known.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "rank",
+        what: "The keys of the newest converged run of the ranking, by position. In a folder whose installation has \
+               seeds; a rank is an opinion of these seeds.",
+        monthly: false,
+        parquet: &[
+            col("pubkey", "VARCHAR", "The key, lower-case hex."),
+            col(
+                "position",
+                "UINTEGER",
+                "Place of the key by its score, from 1; equal scores by key.",
+            ),
+            col(
+                "rank",
+                "UTINYINT",
+                "The scaled rank: 100 the closest key to the seeds, 0 no closer than a key picked at random.",
+            ),
+            col(
+                "score",
+                "DOUBLE",
+                "Score of the key; the scores of a run sum to 1.",
+            ),
+            col(
+                "followers",
+                "UINTEGER",
+                "Followers of the key in the graph of the run.",
+            ),
+            col(
+                "notes",
+                "UBIGINT",
+                "At the cut of the run, as the next five: kind 1 events of the key, the replies too.",
+            ),
+            col("replies", "UBIGINT", "Of them, the replies."),
+            col(
+                "reactions_recd",
+                "UBIGINT",
+                "Kind 7 events of other authors whose last p tag is the key.",
+            ),
+            col(
+                "reports_recd",
+                "UBIGINT",
+                "Kind 1984 events of other authors that name the key.",
+            ),
+            col("reports_sent", "UBIGINT", "Kind 1984 events of the key."),
+            col(
+                "first_created_at",
+                "UBIGINT",
+                "Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.",
+            ),
+            col("run", "UINTEGER", "The run (rank_runs.run)."),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "rank_runs",
+        what: "Every run of the ranking up to the cut, with its seeds and its graph, also those that did not converge.",
+        monthly: false,
+        parquet: &[
+            col(
+                "run",
+                "UINTEGER",
+                "Number of the run; a larger one is newer.",
+            ),
+            col(
+                "as_of",
+                "DATE",
+                "The cut of its graph: the last insert day in it, UTC.",
+            ),
+            col(
+                "started",
+                "TIMESTAMP WITH TIME ZONE",
+                "Start of the computation, UTC milliseconds.",
+            ),
+            col(
+                "ended",
+                "TIMESTAMP WITH TIME ZONE",
+                "End of the computation, UTC milliseconds.",
+            ),
+            col(
+                "seeds",
+                "VARCHAR[]",
+                "The keys that the ranking starts from, lower-case hex, in order.",
+            ),
+            col(
+                "seeds_hash",
+                "VARCHAR",
+                "SHA-256 of the seeds one after the other as bytes, lower-case hex.",
+            ),
+            col("algorithm", "USMALLINT", "Version of the computation."),
+            col(
+                "nodes",
+                "UINTEGER",
+                "Keys in the graph: each key of a follow, and the seeds.",
+            ),
+            col(
+                "listed",
+                "UINTEGER",
+                "Keys with a follow list whose follows are known.",
+            ),
+            col("dangling", "UINTEGER", "Keys that follow nobody."),
+            col("edges", "UBIGINT", "Follows in the graph."),
+            col(
+                "aged_lists",
+                "UINTEGER",
+                "Follow lists older than 365 days at the cut.",
+            ),
+            col("passes", "USMALLINT", "Passes of the computation."),
+            col("l1", "DOUBLE", "Change of the scores in the last pass."),
+            col(
+                "converged",
+                "BOOLEAN",
+                "false: the run stopped at its limit of passes and ranked no key.",
+            ),
+            col("floor", "UINTEGER", "Keys with a score above 1 / nodes."),
+            col("max_score", "DOUBLE", "The largest score."),
+            col(
+                "service_key",
+                "VARCHAR",
+                "NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off.",
+            ),
+        ],
+        jsonl: None,
+    },
+];
+
+/// Every table that a folder can have, in the order of `SCHEMA.md`.
 pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
-    TABLES.iter().chain(&STATS)
+    TABLES.iter().chain(&STATS).chain(&GRAPH)
 }
 
 /// The `bb.*` views over the files of one or more folders, in DuckDB form. The lines of a JSONL folder hold no insert
@@ -1010,13 +1349,13 @@ fn views(form: Form) -> String {
     )
 }
 
-/// `SCHEMA.md`: every column of the files of a folder.
-fn dictionary(form: Form) -> String {
+/// `SCHEMA.md`: every column of the files of a folder with the tables `held`.
+fn dictionary(form: Form, held: &BTreeMap<String, TableFiles>) -> String {
     let mut text = String::from(
         "# The columns of this folder\n\n`MANIFEST.json` says what the folder holds. To read the files under the \
          names of the `bb.*` views, start DuckDB in this folder: `duckdb -init views.sql`.\n",
     );
-    for table in tables() {
+    for table in tables().filter(|table| held.contains_key(table.name)) {
         let (form, columns) = table.columns(form);
         let months = if table.monthly { "month=YYYY-MM/" } else { "" };
         let end = extension(form);
@@ -1123,17 +1462,18 @@ impl Folder {
         Ok(())
     }
 
-    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files. `readme` makes `README.md`
-    /// of the manifest.
+    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files, before it its signature by
+    /// `signer`. `readme` makes `README.md` of the manifest.
     pub(super) fn finish(
         mut self,
         form: Form,
         mut manifest: Manifest,
         readme: impl FnOnce(&Manifest) -> String,
+        signer: Option<&Signer>,
     ) -> io::Result<Manifest> {
         for (name, text) in [
             ("README.md", readme(&manifest)),
-            ("SCHEMA.md", dictionary(form)),
+            ("SCHEMA.md", dictionary(form, &manifest.tables)),
             ("views.sql", views(form)),
         ] {
             let mut part = self.file(name.to_owned())?;
@@ -1150,6 +1490,9 @@ impl Folder {
         manifest.files = std::mem::take(&mut self.files);
         let mut text = serde_json::to_string_pretty(&manifest)?;
         text.push('\n');
+        if let Some(sig) = signer.and_then(|signer| signer.sign_manifest(text.as_bytes())) {
+            self.text(SIGNATURE, &format!("{}\n", hex::encode(sig)))?;
+        }
         // Under another name until its last byte is on the disk: a manifest that is there is whole.
         let part = self.root.join("MANIFEST.json.part");
         write_synced(&part, &text)?;

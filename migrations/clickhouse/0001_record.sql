@@ -180,8 +180,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-  ins        UInt16         CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
@@ -208,7 +207,8 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ORDER BY (pk8, created_at, kind, id8)
 SETTINGS index_granularity = 1024, storage_policy = 'derived';
 
--- Body rows in acknowledged order: written in the step of events, so synced like a record table
+-- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
+-- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.
 CREATE TABLE IF NOT EXISTS by_arrival (
   epoch      UInt64         COMMENT 'Number of the batch that acknowledges the row.' CODEC(Delta, ZSTD(3)),
   id8        FixedString(8) COMMENT 'First 8 bytes of the event id.' CODEC(ZSTD(3)),
@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS by_arrival (
   created_at UInt64         COMMENT 'created_at of the event.' CODEC(ZSTD(3)),
   pk4        FixedString(4) COMMENT 'First 4 bytes of the author.' CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
+PARTITION BY intDiv(epoch, 604800000)
 ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'derived';
@@ -270,9 +271,12 @@ CREATE TABLE IF NOT EXISTS prune_log (
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes, written before any delete
+-- The keys of the events that one prune action removes or lowers, written before any change: the key of events, so that a
+-- statement on it reads only their granules. An import names an event by its sightings: its rows have no kind and no pubkey
 CREATE TABLE IF NOT EXISTS prune_keys (
   run        UInt64,                       -- prune_log.id
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
@@ -601,7 +605,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   created_at  UInt64                                       COMMENT 'created_at of the event.',
   id          FixedString(32)                              COMMENT 'Event id.',
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row that counts, as events keeps it.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
@@ -1022,8 +1026,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- Who holds the events of a month; no restricted kind but in the rank rows
 CREATE TABLE IF NOT EXISTS holder_month (
   month    Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
-  dim      LowCardinality(String) COMMENT 'rank, cover, no_other_host or no_other_network.',
-  key      String                 COMMENT 'rank, cover: the relay id; no_other_host: the host id; no_other_network: the network.',
+  dim      LowCardinality(String) COMMENT 'rank, cover, no_other_host, no_other_network, or a dim of holder_groups.',
+  key      String                 COMMENT 'rank, cover: the relay id; no_other_host: the host id; no_other_network: the network; else holder_groups.name.',
   position UInt32                 COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else 0.',
   events   UInt64                 COMMENT 'rank: the events of the relay. cover: the events whose best-placed holder is this relay. no_other: the events whose every holder is in this group.',
   notes    UInt64                 COMMENT 'Of them, the events of kind 1; 0 in the rank rows.',
@@ -1076,24 +1080,6 @@ CREATE TABLE IF NOT EXISTS restricted_served (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- relay_removal_month over all relays: a day step writes the audit months of its rows again, the newest run wins
-CREATE TABLE IF NOT EXISTS gone_month (
-  month    Date      COMMENT 'Month of the audit day.',
-  w_month  Date      COMMENT 'Month of the created_at window.',
-  retention   UInt64 COMMENT 'Ids gone below the horizon of a relay.',
-  superseded  UInt64 COMMENT 'Ids gone with a newer version stored.',
-  deleted     UInt64 COMMENT 'Ids gone after a request of the author to delete or to vanish.',
-  expired     UInt64 COMMENT 'Ids gone after their expiration.',
-  unexplained UInt64 COMMENT 'Ids gone with no cause in the record.',
-  back        UInt64 COMMENT 'Ids that a relay gave again.',
-  audited     UInt64 COMMENT 'The ids of one audit pass of each relay, summed over the relays.',
-  unexplained_audited UInt64 COMMENT 'unexplained, of the relays with audited above 0: the numerator of the share.',
-  relays      UInt32 COMMENT 'Relays with audited above 0 in this window month: never summed over rows.',
-  as_of       UInt16 COMMENT 'Insert day of the run.'
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, w_month)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
-
 CREATE TABLE IF NOT EXISTS relay_census_day (
   day    Date                                COMMENT 'The ended UTC day.',
   scope  Enum8('known' = 1, 'answered' = 2)  COMMENT 'known: every relay of the registry at the end of the day; answered: those with an answered round on the day.',
@@ -1108,7 +1094,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 -- The seconds of each address per ended UTC day by what the census and collect knew of it, and its latency values. The
--- address keeps its rows, as in relay_state_log: the read maps it (docs/spec/statistics.md#relay-reach)
+-- address keeps its rows, as in relay_state_log: the read maps it. A read is of the last days of every relay, so the day
+-- is first in the key (docs/spec/statistics.md#relay-reach)
 CREATE TABLE IF NOT EXISTS relay_reach (
   relay         UInt32  COMMENT 'The address, as relay_state_log.relay.' CODEC(Delta, ZSTD(1)),
   day           Date    COMMENT 'The ended UTC day.' CODEC(Delta, ZSTD(1)),
@@ -1119,7 +1106,7 @@ CREATE TABLE IF NOT EXISTS relay_reach (
   checks        UInt32  COMMENT 'Census open checks of the day with status ok or fail.' CODEC(ZSTD(1)),
   open_ms Array(UInt32) COMMENT 'Times of the answered census open checks of the day, milliseconds.' CODEC(ZSTD(3)),
   read_ms Array(UInt32) COMMENT 'Times from REQ to the first EVENT or EOSE of the answered census read checks.' CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree ORDER BY (relay, day)
+) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first two have ins in the key, so a
@@ -1315,9 +1302,12 @@ CREATE TABLE IF NOT EXISTS rank_runs (
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the two newest converged runs, one partition each
+-- The keys of the two newest converged runs, one partition each. The keys above 1 / nodes come first: they are the ranking
+-- that people read and that NIP-85 publishes, a hundredth of the graph, so a page of them reads no other key. Behind them
+-- a key is found by its bytes in two ranges, and a node by the index, as the nodes follow the keys
 CREATE TABLE IF NOT EXISTS rank (
   run            UInt32 COMMENT 'The run (rank_runs).' CODEC(ZSTD(3)),
+  below          UInt8 COMMENT '1: the score is not above 1 / nodes; the others are the floor keys of rank_runs.' CODEC(ZSTD(3)),
   pubkey         FixedString(32) COMMENT 'The key.' CODEC(ZSTD(3)),
   node           UInt32 COMMENT 'Place of the key in byte order, from 0.' CODEC(ZSTD(3)),
   score          Float64 COMMENT 'Score of the key; the scores of a run sum to 1.' CODEC(ZSTD(3)),
@@ -1329,9 +1319,10 @@ CREATE TABLE IF NOT EXISTS rank (
   replies        UInt64 COMMENT 'Replies.' CODEC(ZSTD(3)),
   reactions_recd UInt64 COMMENT 'Reactions of other authors.' CODEC(ZSTD(3)),
   reports_recd   UInt64 COMMENT 'Reports by other authors.' CODEC(ZSTD(3)),
-  reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3))
-) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+  reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3)),
+  INDEX node node TYPE minmax GRANULARITY 1
+) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The graph of the two newest converged runs: serve walks the one of the newest from any key
 CREATE TABLE IF NOT EXISTS rank_edges (
@@ -1445,7 +1436,6 @@ REVOKE INSERT ON holder_groups FROM collect;
 REVOKE INSERT ON relay_list_stats FROM collect;
 REVOKE INSERT ON relay_first FROM collect;
 REVOKE INSERT ON restricted_served FROM collect;
-REVOKE INSERT ON gone_month FROM collect;
 REVOKE INSERT ON relay_census_day FROM collect;
 REVOKE INSERT ON relay_reach FROM collect;
 
@@ -1697,6 +1687,19 @@ FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc   -- a tuple: argMax itself 
       FROM bigbrotr.relay_latest WHERE type = 'nip11' GROUP BY relay) AS l
 INNER JOIN (SELECT sha256, argMax(facts, rule_version) AS facts FROM bigbrotr.docs GROUP BY sha256) AS d
         ON d.sha256 = l.doc;
+
+-- Where the address databases of the user put each address, by the checks up to {until}: the AS and the country, each of
+-- the edition that the newest row of its own check names, because the two come from two databases. A row counts at any
+-- age: an address is looked up when it is new and when an edition is new, not in each round. Not a view of bb.
+CREATE OR REPLACE VIEW address_place AS
+SELECT c.address AS ip, anyIf(i.asn, c.type = 'net') AS asn, anyIf(toStringCutToZero(i.country), c.type = 'geo') AS country
+FROM (SELECT assumeNotNull(ip) AS address, type, argMax(ifNull(toString(ip_edition), ''), at) AS edition
+      FROM bigbrotr.checks
+      WHERE type IN ('net', 'geo') AND method < 128 AND status = 'ok' AND ip IS NOT NULL AND at < {until:DateTime64(3)}
+      GROUP BY address, type) AS c
+INNER JOIN (SELECT ip, toString(edition) AS edition, asn, country FROM bigbrotr.ip_info FINAL) AS i
+        ON i.ip = c.address AND i.edition = c.edition
+GROUP BY c.address;
 
 CREATE OR REPLACE VIEW bb.relay (
   relay_id          UInt32                   COMMENT 'Registry number of the address.',
@@ -2541,8 +2544,8 @@ COMMENT 'How the authors of the record are spread over their events, kinds, life
 
 CREATE OR REPLACE VIEW bb.holder_month (
   month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
-  dim              String            COMMENT 'What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only.',
-  key              String            COMMENT 'rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network.',
+  dim              String            COMMENT 'What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network, no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software: the events seen on relays of one such group only.',
+  key              String            COMMENT 'rank, cover: the canonical relay (relay map). no_other_*: the name of the group; cdn:<provider> for an address of a CDN; the relay itself when it has no value of the dim.',
   position         Nullable(UInt32)  COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else NULL.',
   events           UInt64            COMMENT 'Distinct events seen; none of a restricted kind, but in the rank rows.',
   notes            Nullable(UInt64)  COMMENT 'Of them, the events of kind 1; NULL in the rank rows.',
@@ -2559,7 +2562,8 @@ SELECT t.month AS month, toString(t.dim) AS dim, coalesce(r.url, h.name, t.key) 
        d.covered AS relays_covered, d.share AS weighted_share, toBool(d.low) AS low_coverage, toDate(t.run) AS as_of
 FROM (SELECT month, dim, key, position, sum(events) AS events, sum(notes) AS notes,
              sum(on_one_relay) AS on_one_relay, max(as_of) AS run,
-             if(dim IN ('rank', 'cover'), key, '') AS relay, if(dim = 'no_other_host', key, '') AS host
+             multiIf(dim IN ('rank', 'cover'), key, startsWith(key, 'relay:'), substring(key, 7), '') AS relay,
+             if(dim = 'no_other_host', key, '') AS host
       FROM bigbrotr.holder_month
       GROUP BY month, dim, key, position) AS t
 LEFT JOIN (SELECT toString(id) AS id, toNullable(argMax(url, discovered_at)) AS url FROM bigbrotr.relays GROUP BY id) AS r
@@ -2672,7 +2676,7 @@ FROM (SELECT relay, month, declared, sum(arrived_first) AS arrived_first, sum(ar
       FROM bigbrotr.relay_first FINAL WHERE ins <= done
       GROUP BY relay, month, declared) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-COMMENT 'Live events per relay and month, and those of which the first live arrival at this host came from the relay. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.';
+COMMENT 'Live events per relay and month, and those of which the first live arrival at this host came from the relay. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.';
 
 CREATE OR REPLACE VIEW bb.restricted_served (
   relay  String         COMMENT 'The relay that the table counted, as its canonical URL (relay map).',
@@ -2702,12 +2706,20 @@ CREATE OR REPLACE VIEW bb.gone_month (
   unexplained_audited UInt64          COMMENT 'unexplained, of the relays with audited above 0.',
   unexplained_share Nullable(Float64) COMMENT 'unexplained_audited / audited, the one share of this view; NULL when no relay was audited.',
   relays       UInt32 COMMENT 'Relays with audited above 0 in this window month: never sum it over rows.',
-  as_of        Nullable(Date)         COMMENT 'The insert day of the run that counted the row, UTC.'
+  as_of        Nullable(Date)         COMMENT 'The last audit day in the counts, UTC.'
 ) AS
-SELECT month, w_month AS window_month, retention, superseded, deleted, expired, unexplained, back, audited,
-       unexplained_audited, if(audited = 0, NULL, unexplained_audited / audited) AS unexplained_share, relays,
-       toDate(nullIf(as_of, 0)) AS as_of
-FROM bigbrotr.gone_month FINAL
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS done
+SELECT toDateOrZero(toString(t.m * 100 + 1)) AS month, toDateOrZero(toString(t.w * 100 + 1)) AS window_month,
+       sum(t.retention) AS retention, sum(t.superseded) AS superseded, sum(t.deleted) AS deleted,
+       sum(t.expired) AS expired, sum(t.unexplained) AS unexplained, sum(t.back) AS back, sum(t.pass) AS audited,
+       sumIf(t.unexplained, t.pass > 0) AS unexplained_audited,
+       if(audited = 0, NULL, unexplained_audited / audited) AS unexplained_share, toUInt32(countIf(t.pass > 0)) AS relays,
+       toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, month AS m, w_month AS w, sum(retention) AS retention, sum(superseded) AS superseded,
+             sum(deleted) AS deleted, sum(expired) AS expired, sum(unexplained) AS unexplained, sum(back) AS back,
+             max(audited) AS pass   -- as in bb.relay_removal_month
+      FROM bigbrotr.relay_removal_month FINAL WHERE ins <= done GROUP BY relay, m, w) AS t
+GROUP BY t.m, t.w
 COMMENT 'Copies that the relays stopped returning, over all relays, per audit month and month of the event, by removal cause. Only unexplained has no reason in the protocol.';
 
 CREATE OR REPLACE VIEW bb.relay_census_day (
@@ -3118,7 +3130,7 @@ CREATE OR REPLACE VIEW bb.rank (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.',
   run              UInt32           COMMENT 'The run, and with the columns after it what bb.rank_runs says of it.',
   as_of            Nullable(Date)   COMMENT 'The cut of the graph and of the counts: the last insert day in them, UTC.',
   started          DateTime64(3)    COMMENT 'Start of the computation, UTC milliseconds.',
@@ -3556,7 +3568,11 @@ CREATE OR REPLACE VIEW bb.relay_reach (
   read_values     UInt64           COMMENT 'The times that this median is of.',
   as_of           Nullable(Date)   COMMENT 'The last day of the window, UTC: the last day that the table holds.'
 ) AS
-WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_reach') AS done
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_reach') AS done,
+     toDate(greatest(toInt32(done) - {days:UInt16} + 1, 0)) AS first,
+     -- the relay map is asked once for each address: a call for each row is most of the cost of this read
+     addresses AS (SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical
+                   FROM (SELECT DISTINCT id FROM bigbrotr.relays))
 SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, sum(t.unreachable_s) AS unreachable_s,
        sum(t.unknown_s) AS unknown_s, sum(t.refused_s) AS refused_s,
        if(checks < 5 OR reachable_s + unreachable_s = 0, NULL, reachable_s / (reachable_s + unreachable_s)) AS reachable_share,
@@ -3566,18 +3582,27 @@ SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, 
        toDate(nullIf(done, 0)) AS as_of
 -- a relay and its aliases can each have a row of one day, of the same seconds: the row of the canonical address stands
 -- for the day, else the one of the alias with the most checks
-FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
-      FROM bigbrotr.relay_reach FINAL
-      WHERE toUInt16(day) <= done AND toUInt16(day) + {days:UInt16} > done
-      ORDER BY relay != canonical, checks DESC, relay
-      LIMIT 1 BY canonical, day) AS t
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network
-            FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.canonical
+FROM (SELECT * FROM bigbrotr.relay_reach FINAL
+      WHERE day BETWEEN first AND toDate(done) AND (relay, day) NOT IN (
+        SELECT relay, day
+        FROM (SELECT w.relay AS relay, w.day AS day,
+                     row_number() OVER (PARTITION BY a.canonical, w.day
+                                        ORDER BY w.relay != a.canonical, w.checks DESC, w.relay) AS place
+              FROM (SELECT relay, day, checks FROM bigbrotr.relay_reach FINAL
+                    WHERE day BETWEEN first AND toDate(done)
+                      AND relay IN (SELECT arrayJoin([id, canonical]) FROM addresses WHERE id != canonical)) AS w
+              INNER JOIN addresses AS a ON a.id = w.relay)
+        WHERE place > 1)) AS t
+INNER JOIN (SELECT a.id AS id, c.url AS url, c.network AS network
+            FROM addresses AS a
+            INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network
+                        FROM bigbrotr.relays GROUP BY id) AS c ON c.id = a.canonical) AS r ON r.id = t.relay
 GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 
--- Not views of bb: the graph of the follows at a cut (docs/spec/statistics.md#rank), in one place for every reader. {cut}
--- is an insert day: only the versions that had entered by its end, and are not dated after it, compete.
+-- Not views of bb: the lists of a kind at a cut (docs/spec/statistics.md#rank), in one place for every reader: the graph
+-- of the follows ({kind} = 3) and the public mutes (10000). {cut} is an insert day: only the versions that had entered by
+-- its end, and are not dated after it, compete.
 
 -- The list of each author at the cut. known = 0: the version is stored at meta, or no version of the author competes
 CREATE OR REPLACE VIEW lists_at AS
@@ -3585,19 +3610,20 @@ SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
 FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)),
                               t_from < (toUInt64({cut:UInt16}) + 1) * 86400 AND ins <= {cut:UInt16}) AS win
       FROM bigbrotr.list_span FINAL
-      WHERE kind = 3 AND target = toFixedString('', 32)
+      WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
       GROUP BY author);
 
--- The follows of these lists. Only an author with a version that came after the cut or is dated after it has another list
--- at the cut than now: these authors are few, so the join holds few keys and the read of the others is one pass
-CREATE OR REPLACE VIEW follows_at AS
+-- The keys that these lists name. Only an author with a version that came after the cut or is dated after it has another
+-- list at the cut than now: these authors are few, so the join holds few keys and the read of the others is one pass
+CREATE OR REPLACE VIEW named_at AS
 SELECT f.target AS target, f.author AS author
 FROM (SELECT target, author, t_from, t_to, list FROM bigbrotr.list_span FINAL
-      WHERE kind = 3 AND target != toFixedString('', 32)) AS f
+      WHERE kind = {kind:UInt16} AND target != toFixedString('', 32)) AS f
 LEFT JOIN (
-  SELECT author, list, t_from, t_to, known, 1 AS hit FROM bigbrotr.lists_at(cut = {cut:UInt16})
+  SELECT author, list, t_from, t_to, known, 1 AS hit
+  FROM bigbrotr.lists_at(kind = {kind:UInt16}, cut = {cut:UInt16})
   WHERE author IN (SELECT author FROM bigbrotr.list_span
-                   WHERE kind = 3 AND target = toFixedString('', 32)
+                   WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
                      AND (t_from >= (toUInt64({cut:UInt16}) + 1) * 86400 OR ins > {cut:UInt16}))
 ) AS w ON w.author = f.author
 -- the span that the list is in; a version that lost at its created_at has rows of its own
@@ -4004,7 +4030,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT t_from, t_to, sessions FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
   ('bb.relay_reach', 'lookup', 'days UInt16',
    'Which share of the last days was each relay reachable from here, and how fast did it answer?',
-   'ms: one row per address and day',
+   'about 2 s with 20,000 relays and 30 days: one row per address and day',
    'SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = ''clearnet'' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20'),
   ('bb.kind_day', 'statistics', NULL,
    'How many events have a created_at on this day, per kind, NIP or family?',
@@ -4152,7 +4178,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY relay, kind ORDER BY events DESC LIMIT 20'),
   ('bb.gone_month', 'statistics', NULL,
    'What did the audited relays stop returning, by cause, and how old were the events?',
-   'ms: one row per audit month and month of the event',
+   'about 1 s with a year of audits: it sums every row of relay_removal_month',
    'SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = ''2026-11-01'' ORDER BY window_month'),
   ('bb.relay_census_day', 'statistics', NULL,
    'How many relays have each network, software, country, tested NIP or requirement, per day?',
@@ -4216,7 +4242,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_absence_author WHERE month = ''2026-11-01'' AND missing_share >= 0.9 ORDER BY relay, author, kind'),
   ('bb.follow_span', 'statistics', NULL,
    'Who followed a key, and from when to when?',
-   'seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target',
+   'seconds on a large record: a filter on a key reads every row; bigbrotr.list_span is sorted by kind and target',
    'SELECT count() AS followers FROM bb.follow_span WHERE followed = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'' AND t_to IS NULL'),
   ('bb.mutes', 'statistics', NULL,
    'Who mutes a key in public?',

@@ -7,8 +7,8 @@ use bigbrotr_core::doc::thousands;
 use bigbrotr_core::url::HIDDEN_PATH;
 use serde_json::Value;
 
-use super::words;
-use crate::io::folder::{Form, Manifest, Period, Source, extension, tables};
+use super::{removed, words};
+use crate::io::folder::{Brought, Evidence, Form, Manifest, Period, Source, extension, tables};
 use crate::io::text::counted;
 use crate::io::time;
 
@@ -137,6 +137,7 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          - Software: bigbrotr {version}{commit}, ClickHouse {clickhouse}\n\
          - Filter: {filter} · {window}\n\
          - Cut: {cut}\n\
+         - Seen by: {seen}\n\
          - Licence: {licence} for the observations of this installation (its sightings, sessions and checks). The \
          events belong to their authors.\n\n\
          ## What is in it\n\n\
@@ -154,10 +155,38 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          ## Cite it\n\n\
          ```text\n{cite}\n```\n",
         maker = maker(manifest.source.as_ref()),
+        seen = seen(manifest),
         joined = joined(manifest),
         version = software.version,
         clickhouse = software.clickhouse,
         cite = manifest.cite.as_deref().unwrap_or_default(),
+    )
+}
+
+/// Who saw the copies of the events: this installation, or the sources of its imports.
+fn seen(manifest: &Manifest) -> String {
+    let Some(Evidence {
+        own,
+        imported,
+        sources,
+    }) = &manifest.evidence
+    else {
+        return "this installation: every sighting is its own".to_owned();
+    };
+    // A foreign manifest gave the name, so nothing in it may end the code.
+    let source =
+        |of: &Brought| format!("import {}, `{}`", of.import_id, of.source.replace('`', "'"));
+    let sources: Vec<String> = sources.iter().map(source).collect();
+    let sources = match sources.join("; ") {
+        none if none.is_empty() => none,
+        some => format!(" ({some})"),
+    };
+    format!(
+        "this installation {}, {}; imported, so others state it: {}, {}{sources}",
+        counted(own.events, "event"),
+        counted(own.sightings, "sighting"),
+        counted(imported.events, "more event"),
+        counted(imported.sightings, "sighting"),
     )
 }
 
@@ -182,6 +211,21 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
          still exist."
             .to_owned(),
     ];
+    // The key that signs the manifest is the one that names its maker.
+    let npub = manifest
+        .source
+        .as_ref()
+        .and_then(|of| of.named.npub.as_ref());
+    limits.push(npub.map_or_else(
+        || "Nobody signed this folder, so nothing in it proves who made it.".to_owned(),
+        |npub| {
+            format!(
+                "`MANIFEST.sig` is the signature of `MANIFEST.json` by the key {npub}: the holder of that key made this \
+                 folder, and a file whose SHA-256 is not that of the manifest was changed since. It does not prove that a \
+                 relay served an event, or when: that is the word of the maker."
+            )
+        },
+    ));
     limits.extend(manifest.collect.last().map(|now| {
         let before = match manifest.collect.len() {
             1 => "",
@@ -189,7 +233,11 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
         };
         format!(
             "The levels of the kinds: `full` keeps an event whole, `lean` drops its content, `meta` also its signature \
-             and most tags, and an event of a kind at `skip` is not stored. At the cut: {}{before}.",
+             and most tags, and an event of a kind at `skip` is not stored.{} At the cut: {}{before}.",
+            match now.levels.get("content_max") {
+                Some(_) => " Above `content_max` a content of a kind that people do not read is not here: its event is `lean`.",
+                None => "",
+            },
             levels(now)
         )
     }));
@@ -208,6 +256,15 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if let Some(last_ms) = manifest.removed.iter().map(|one| one.last_ms).max() {
+        let what: Vec<String> = manifest.removed.iter().map(removed::words).collect();
+        limits.push(format!(
+            "This installation removed on purpose (`prune`, `keep`), the last time on {}: {}. An import can have \
+             brought some of it back; what is not here says nothing about a relay.",
+            time::date(u64::try_from(last_ms / 86_400_000).unwrap_or(0)),
+            what.join("; ")
+        ));
+    }
     if manifest.left_out.secret_paths > 0 {
         limits.push(format!(
             "The path of a relay URL can be a secret. Here {} with such a path {} in `{HIDDEN_PATH}`, and two of one host \
@@ -222,10 +279,10 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
              got in full only after that cut is not in this folder. A new export with no `--after` has it."
                 .to_owned(),
         );
-        limits.extend(super::no_requests(&manifest.filter).map(|kinds| {
+        limits.extend(super::no_requests(&manifest.filter).map(|left_out| {
             format!(
-                "The filter leaves out {kinds}, so with the folders before this one an event does not show a deletion \
-                 or vanish request that entered after their cut."
+                "The filter leaves out {left_out}, so with the folders before this one an event of theirs does not show \
+                 a deletion or vanish request that entered after their cut."
             )
         }));
     }
@@ -249,12 +306,15 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     limits
 }
 
-/// `default full, 7 lean`: the level of each rule of a configuration.
+/// `default full, 7 lean, content_max 16,384 bytes`: the level of each rule of a configuration, and its limit.
 fn levels(of: &Period) -> String {
     let Some(rules) = of.levels.as_object() else {
         return "unknown".to_owned();
     };
-    let word = |level: &Value| level.as_str().unwrap_or("unknown").to_owned();
+    let word = |level: &Value| match level.as_u64() {
+        Some(most) => format!("{} bytes", thousands(most)),
+        None => level.as_str().unwrap_or("unknown").to_owned(),
+    };
     let default = rules
         .get("default")
         .map(|level| format!("default {}", word(level)));
@@ -264,4 +324,28 @@ fn levels(of: &Period) -> String {
         .chain(others.map(|(kind, level)| format!("{kind} {}", word(level))))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Period, levels};
+
+    // Property: the line of the levels has the default first and the limit of a large content in bytes. Source of truth:
+    // the row of `config_log` in docs/spec/data.md#small-record, by hand.
+    #[test]
+    fn levels_and_their_limit() {
+        let of = Period {
+            from_ms: 0,
+            to_ms: None,
+            config_hash: String::new(),
+            provenance: "all".to_owned(),
+            levels: json!({"7": "lean", "content_max": 16_384, "default": "full"}),
+        };
+        assert_eq!(
+            levels(&of),
+            "default full, 7 lean, content_max 16,384 bytes"
+        );
+    }
 }

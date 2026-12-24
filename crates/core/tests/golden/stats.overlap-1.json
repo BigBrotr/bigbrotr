@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.overlap/1",
-  "meaning": "Pairs of relays by month of created_at, by the events that this installation saw on both.",
+  "meaning": "Pairs of relays by month of created_at, by the published events that this installation saw on both.",
   "params": {
     "group_containment": 0.99,
     "group_min_shared": 10000

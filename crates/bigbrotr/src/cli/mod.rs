@@ -2,11 +2,12 @@
 //! logs on stderr; with `--json` one document on stdout, a `bigbrotr.problem/1` for a failed command.
 
 use std::borrow::Cow;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::CensusCmd;
+use bigbrotr_core::csv;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
@@ -14,8 +15,10 @@ use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::caller;
 use crate::render::form::Listing;
 use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
@@ -34,7 +37,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs, StatsArgs};
 pub(crate) use reference::relay_reference;
 
 #[derive(Parser, Debug)]
@@ -155,22 +158,33 @@ pub(crate) enum Command {
     /// One event with its provenance (hex, note, nevent, naddr)
     Event(EventArgs),
     /// An author's summary (hex, npub, nprofile)
-    #[command(hide = true)]
     Author(AuthorArgs),
     /// What was collected per relay and month, and what is unknown
-    #[command(hide = true)]
     Coverage(CoverageArgs),
     /// Run a NIP-01 filter through the query core
     Query(QueryArgs),
-    /// The statistics, by the question
-    #[command(subcommand, hide = true)]
-    Stats(StatsCmd),
+    /// The kind registry: name, NIP, family and the storage level here
+    Kinds(KindsArgs),
+    /// Every statistic with its answer now, or one question
+    Stats(StatsArgs),
+    /// The newest ranking run, one key in it, or --from a key
+    Rank(RankArgs),
     /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),
+    /// Stay up: Compose runs it in the service reader
+    Wait,
 }
 
 impl Command {
+    /// It shows texts that strangers wrote: a name of a relay, a content.
+    pub(crate) fn shows_strangers(&self) -> bool {
+        matches!(
+            self,
+            Command::Event(_) | Command::Author(_) | Command::Query(_) | Command::Relay(_)
+        )
+    }
+
     /// The role that it runs, `None` for a command: a role runs until a signal and logs from `info`, a command from
     /// `warn` (docs/spec/code.md#roles).
     pub(crate) fn role(&self) -> Option<&'static str> {
@@ -372,6 +386,8 @@ pub(crate) struct Out {
     clears: bool,
     style: Style,
     stderr_style: Style,
+    /// The document holds texts of strangers, which stay as they are: only the ways forward are commands.
+    strangers: bool,
     /// `kept`: what the command prints on stdout goes here, and what it prints on stderr goes nowhere.
     kept: Option<Mutex<String>>,
 }
@@ -392,6 +408,7 @@ impl Out {
             clears: false,
             style: plain(),
             stderr_style: plain(),
+            strangers: false,
             kept: Some(Mutex::default()),
         }
     }
@@ -411,10 +428,7 @@ impl Out {
             Color::Never => false,
             Color::Auto => tty && !no_color() && !dumb,
         };
-        let (out_tty, err_tty) = (
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
-        );
+        let (out_tty, err_tty) = (caller::stdout_is_terminal(), caller::stderr_is_terminal());
         let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok();
         let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
@@ -435,8 +449,14 @@ impl Out {
                 detail: global.verbose > 0,
                 width,
             },
+            strangers: false,
             kept: None,
         }
+    }
+
+    /// This output, for a command that shows what strangers wrote.
+    pub(crate) fn of_strangers(self, strangers: bool) -> Out {
+        Out { strangers, ..self }
     }
 
     /// The result of a command: its JSON document with `--json`, else its text, rendered from the same document.
@@ -475,7 +495,12 @@ impl Out {
         text: impl FnOnce(&Style) -> String,
     ) -> Result<String, u8> {
         if !self.json {
-            return Ok(self.people(text(&self.style)));
+            let text = text(&self.style);
+            return Ok(if self.strangers {
+                self.shown(text)
+            } else {
+                self.people(text)
+            });
         }
         json_line(doc).map_err(|e| {
             self.stderr(&format!(
@@ -486,8 +511,13 @@ impl Out {
         })
     }
 
-    /// Text for people as this terminal shows it: ASCII when it wants ASCII.
+    /// Text for people, each command with the name that the person typed.
     fn people(&self, text: String) -> String {
+        self.shown(caller::named(&text).into_owned())
+    }
+
+    /// Text as this terminal shows it: ASCII when it wants ASCII.
+    fn shown(&self, text: String) -> String {
         if self.ascii {
             render::ascii(&text)
         } else {
@@ -522,23 +552,81 @@ impl Out {
         let text = if self.json {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(self.people(text.to_owned()))
+            Cow::Owned(self.shown(text.to_owned()))
         };
         self.write(&text)
     }
 
-    /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
-    /// null or the cursor of the request again, the end of the data of a walk by arrival (docs/spec/api.md#arrival),
-    /// each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
-    /// problem after the pages before it.
+    /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line.
     pub(crate) async fn pages<D: Serialize>(
         &self,
         page: &Page,
-        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
         next: impl Fn(&D) -> Option<&String>,
         text: impl Fn(&D, &Style, &mut Listing) -> String,
     ) -> Result<u8, Failure> {
         let mut listing = Listing::new(page);
+        self.walk(page, read, next, |doc, more| {
+            if self.json {
+                return json_line(doc);
+            }
+            listing.more = more;
+            Ok(self.people(text(doc, &self.style, &mut listing)))
+        })
+        .await
+    }
+
+    /// A list as one CSV file (`--format csv`, docs/spec/api.md#res-stats): one header and a row per item. A file that is
+    /// not the whole list says so on stderr.
+    pub(crate) async fn csv<D: Serialize + JsonSchema>(
+        &self,
+        page: &Page,
+        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        next: impl Fn(&D) -> Option<&String>,
+    ) -> Result<u8, Failure> {
+        let mut file = None;
+        let after = &next;
+        self.walk(page, read, &next, |doc, more| {
+            let (items, header) = match file.take() {
+                Some(items) => (items, String::new()),
+                None => {
+                    let items = csv::Items::of(doc)?;
+                    let header = items.header();
+                    (items, header)
+                }
+            };
+            let (rows, n) = items.rows(doc)?;
+            if let (false, false, Some(cursor)) = (more || page.all, self.style.quiet, after(doc)) {
+                self.line(&format!(
+                    "more: {n} rows printed; next page: --cursor {cursor}"
+                ));
+            }
+            file = Some(items);
+            let text = header + &rows;
+            // A file has the bytes of each value; on a terminal the texts of strangers are inert.
+            Ok(if self.style.tty {
+                let lines = text.split_terminator("\r\n");
+                lines
+                    .map(|line| render::inert::inert(line) + "\n")
+                    .collect()
+            } else {
+                text
+            })
+        })
+        .await
+    }
+
+    /// The page that `page` names or, with `--all`, page after page until `next` is null or the cursor of the request
+    /// again, the end of the data of a walk by arrival (docs/spec/api.md#arrival), each printed as it is read, so the
+    /// memory holds one page. `text` gets each page and whether another one follows it. A page that fails ends the walk
+    /// with its problem after the pages before it.
+    async fn walk<D>(
+        &self,
+        page: &Page,
+        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        next: impl Fn(&D) -> Option<&String>,
+        mut text: impl FnMut(&D, bool) -> Result<String, serde_json::Error>,
+    ) -> Result<u8, Failure> {
         let mut cursor = page.cursor.clone();
         loop {
             let doc = read(cursor.as_deref()).await?;
@@ -546,15 +634,10 @@ impl Out {
             cursor = next(&doc)
                 .filter(|next| page.all && asked.as_ref() != Some(*next))
                 .cloned();
-            listing.more = cursor.is_some();
-            let text = if self.json {
-                json_line(&doc).map_err(|e| {
-                    Failure::internal("a page cannot be written as JSON".into(), e.to_string())
-                })?
-            } else {
-                text(&doc, &self.style, &mut listing)
-            };
-            match self.part(&text) {
+            let text = text(&doc, cursor.is_some()).map_err(|e| {
+                Failure::internal("a page cannot be written as JSON".into(), e.to_string())
+            })?;
+            match self.write(&text) {
                 Ok(()) if cursor.is_some() => {}
                 Ok(()) => return Ok(0),
                 // A closed pipe (`| head`) is the reader's choice: no further page is read.
@@ -638,10 +721,11 @@ fn closed(e: &std::io::Error) -> u8 {
 /// The help or the version, printed before a command is known.
 pub(crate) fn own_text(text: &str) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
+    let text = caller::named(text);
     let done = if ascii_terminal(&env) {
-        write(&render::ascii(text))
+        write(&render::ascii(&text))
     } else {
-        write(text)
+        write(&text)
     };
     done.map_or_else(|e| closed(&e), |()| 0)
 }

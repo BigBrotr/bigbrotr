@@ -1,0 +1,41 @@
+# Upgrade
+
+`./bigbrotr upgrade` with no version names the next release and changes nothing. Read the notes of that release first: they
+name what changes for you.
+
+> **Before 1.0.0 an installation is for trying BigBrotr.** A later build may need new databases. It says so, writes nothing
+> and never guesses: from 1.0.0 on, an upgrade keeps your data.
+
+## The steps
+
+1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a backup
+   with the tag `pre-0.2.0`, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
+   writes what this version needs, and names a key of `bigbrotr.toml` that it does not know. The installation runs on as
+   before.
+2. The rest is what it prints at its end:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr migrate --dry-run
+docker compose up -d
+./bigbrotr doctor
+```
+
+`migrate --dry-run` is there to read: which changes the databases get, and how long each takes. `docker compose up -d`
+makes the change. The old roles end their work first, so the start can take some minutes. `doctor` proves the result.
+
+With no [backup target](setup.md#backup) there is no way back, and `upgrade` asks you to confirm that.
+
+## When it goes wrong
+
+- `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. The old
+  roles go on. Type the same command again some minutes later.
+- `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
+  the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
+  `compose.yaml.0.1.0` and `compose.yaml`:
+  - Both are the same: `mv compose.yaml.0.1.0 compose.yaml`, then `./bigbrotr config env && docker compose up -d`.
+  - One is not: the newer database has opened your data, so [go back with the backup](restore.md#rollback).
+
+  To run the new version all the same, give it an empty data folder. It cannot read the old one.
+- Anything else: [back to the version before](restore.md#rollback). The data of the old version is in the backup, and the
+  data folder of the new one stays until you delete it.

@@ -12,16 +12,16 @@ use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
-use super::frame::{Frame, Reads, Start, Tables};
+use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cursor::hex32;
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["cited_day"],
     daily: &[],
     monthly: &[],
-    by_run: false,
-    sightings: false,
+    by_run: None,
+    origin: Origin::Record,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -115,7 +115,7 @@ pub async fn cited(
     } else {
         None
     };
-    let places = u32::try_from(places).unwrap_or(u32::MAX);
+    let places = u64::try_from(places).unwrap_or(u64::MAX);
     let next = has_next.then(|| frame.next([before.saturating_add(places)]));
     Ok(CitedDoc {
         format: CitedFormat::V1,
@@ -135,7 +135,7 @@ pub async fn cited(
 }
 
 /// Why no reference of this kind is known: no event of its kinds is stored with its tags.
-fn unknown(q: &Query, reference: Reference) -> Option<MissingWord> {
+pub(super) fn unknown(q: &Query, reference: Reference) -> Option<MissingWord> {
     let levels = reference.kinds().iter().map(|k| q.kinds.level(Kind(*k)));
     let levels: Vec<Level> = levels.collect();
     if levels.iter().all(|level| *level == Level::Skip) {

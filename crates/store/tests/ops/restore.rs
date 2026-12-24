@@ -2,6 +2,7 @@
 //! of the backup is A, the empty pair is B. The truths: the rows written into A here, the manifests at the target,
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
+use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,10 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
 
-use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::backup::{
+    DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
+    target_url,
+};
 use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::canon_loader;
@@ -205,6 +209,7 @@ fn plan_of<'a>(
         users,
         config_out,
         lock_wait: Duration::from_secs(5),
+        s3_tries: 12,
         sample: SAMPLE,
     }
 }
@@ -2159,13 +2164,13 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 }
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
-// a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
-// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. A name that the
-// schema does not have as a table queues nothing, and the document names it apart. Source of truth: the row "a restore" of
-// the triggers in docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+// a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
+// them again); `statistics_queued` names the same tables. A name that the schema does not have as a table queues
+// nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
+// docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
-    let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
+    let rows = ["relay_day", "id_index", "rank_runs", "current"];
     let more = ["rank", "headline_log", "kind_day", "gone_since"];
     let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
@@ -2179,7 +2184,7 @@ async fn queues_statistics_rebuild() {
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
-    let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
+    let (_b, doc, jobs) = with_derived(&["id_index", "headline_log"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
 }
@@ -2275,6 +2280,58 @@ async fn interrupted_restore_says_what_it_left() {
     let stopped = format!("a restore of {} stopped here", backup.id);
     assert!(e.to_string().starts_with(&stopped), "{e}");
     let e = restore::run(c.store(), &target, &r).await.unwrap_err();
+    assert!(
+        e.exit_code() == 2 && e.to_string().starts_with(&stopped),
+        "{e}"
+    );
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a restore ends
+// the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
+// address that refuses the connection once the plan is there: exit 1, and the error names the partition, the answer, that
+// the restore does not continue, and the command that reads the target, with no byte of the secret. The next restore is
+// refused, as the engines hold a part of the backup. Source of truth: the address set here, where nothing listens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_goes_away_ends_the_restore() {
+    let a = TempDb::new().await;
+    let own = OwnCollection::new(&a);
+    let target = own.target(&a, SECRET).await;
+    super::backup::insert(&a, DEC, 5, 0).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = Restore {
+        s3_tries: 4,
+        ..plan_of(&backup.id, &secrets, &users, &toml)
+    };
+
+    // The plan comes after the write of the collection and before the first `RESTORE`.
+    let mut away = |_: &Plan| {
+        let set = own.set("url = 'http://127.0.0.1:1/bigbrotr-test/'");
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set));
+    };
+    let e = restore::run_until(b.store(), &target, &r, &mut away, pending())
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let Error::BackupFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    let stopped = format!("a restore of {} stopped here", backup.id);
+    for part in ["the partition ", "Connection refused", &stopped] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert!(fix.contains("bigbrotr backup list"), "{fix}");
+    assert!(!format!("{e:?}").contains(SECRET), "{e:?}");
+
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
     assert!(
         e.exit_code() == 2 && e.to_string().starts_with(&stopped),
         "{e}"

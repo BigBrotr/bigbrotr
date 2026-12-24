@@ -537,6 +537,7 @@ async fn ended_session_opens_again() {
         import: None,
         provenance: false,
         kinds: None,
+        marked: false,
         to: None,
         author: None,
         id: None,

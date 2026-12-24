@@ -9,8 +9,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
-use bigbrotr_jobs::io::folder::{self, Form, Manifest};
+use bigbrotr_jobs::io::folder::{self, By, Form, Gone, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
 use bigbrotr_jobs::stats::run::Job;
@@ -23,12 +24,14 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::fixture::{
-    self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, Seen,
-    Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of, files,
-    has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
+    self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, SPANS,
+    Seen, Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of,
+    files, has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
+use crate::import;
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
 use crate::views::{self, DEC, LAST, author, every, id, read, record_of};
@@ -138,6 +141,8 @@ async fn byte_identical() {
     let request = stored(9, NOV + 6, 5, &[&["a", &address]], "", CUT);
     put_events(&db, &[bare]).await;
     put_events(&db, &[whole.clone(), request]).await;
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&db).await;
     let jsonl = |out: &str| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1, 0, 1],
@@ -154,6 +159,9 @@ async fn byte_identical() {
     exec(&db, &sightings(100_000, 50_000)).await;
     exec(&db, "OPTIMIZE TABLE events FINAL").await;
     exec(&db, "OPTIMIZE TABLE sightings FINAL").await;
+    exec(&db, "OPTIMIZE TABLE list_span FINAL").await;
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(42, TODAY).write(&db).await;
     exec(&db, &sightings(200_000, 20_000)).await;
     let entered = stored(9, NOV, 1, &[], "entered between the exports", TODAY);
     put_events(&db, std::slice::from_ref(&entered)).await;
@@ -233,7 +241,7 @@ async fn byte_identical() {
             .filter(|f| f.starts_with(&format!("{table}/month=2026-11/")));
         assert_eq!(month.count(), 2, "{table}");
     }
-    let groups = "SELECT file_name, num_row_groups FROM parquet_file_metadata('**/*.parquet') WHERE num_row_groups <> 1";
+    let groups = "SELECT file_name, num_row_groups FROM parquet_file_metadata('**/*.parquet') WHERE num_row_groups <> least(num_rows, 1)";
     assert_eq!(duckdb(&a, groups), Vec::<String>::new());
     let first =
         "SELECT num_rows FROM parquet_file_metadata('sightings/month=2026-11/part-0000.parquet')";
@@ -1082,6 +1090,8 @@ async fn filters() {
             // the counts of the whole installation
             ("bb.kind_day", false),
             ("bb.relay_day('')", false),
+            ("bb.relay_first", false),
+            ("bb.restricted_served", false),
             ("bb.relay_kind_month('')", false),
             ("bb.delay_first", false),
             ("bb.relay_lag", false),
@@ -1877,8 +1887,8 @@ async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreEr
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
-// collect does not stop, and beside the lowering of the marked events, which the day job does each day. Source of
-// truth: the folder that was written before.
+// collect does not stop, and beside the lowering of the marked events, whose row is as `prune --marked` writes it
+// (docs/spec/data.md#small-record). Source of truth: the folder that was written before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_takes_nothing() {
     let db = fixture::record().await;
@@ -1891,7 +1901,7 @@ async fn a_prune_takes_nothing() {
     let lock = "x'6262636f6c6c6563'::bigint";
     let lowers = |id: u64, state: &str| {
         format!(
-            "INSERT INTO prune_log VALUES ({id}, now64(3), 'level', '{{\"marked\":true,\"to\":\"lean\",\"day\":{CUT}}}', \
+            "INSERT INTO prune_log VALUES ({id}, now64(3), 'level', '{{\"marked\":true,\"to\":\"lean\"}}', \
              ['events'], '{state}', 1, 0, now64(3))"
         )
     };
@@ -1996,7 +2006,8 @@ async fn manifest_is_a_dataset() {
     let out = dir.join("whole");
     let whole = export(&db, command(&out)).await.unwrap().0.unwrap();
     let source = whole.source.clone().unwrap();
-    assert_eq!(source.named, observatory().source);
+    assert_eq!(source.named.name.as_deref(), Some("observatory"));
+    assert_eq!(source.named.npub.as_deref(), Some(NPUB));
     assert_eq!(source.vantage.as_deref(), Some("u0"));
     assert_eq!(source.networks, ["clearnet"]);
     assert_eq!(whole.licence.as_deref(), Some("CC0-1.0"));
@@ -2172,12 +2183,12 @@ async fn readme_from_manifest() {
 async fn no_name_no_licence() {
     let db = fixture::record().await;
     let dir = Dir::new(&db);
-    for (name, npub, starts) in [
-        ("key", Some(NPUB), NPUB),
-        ("nothing", None, "unnamed installation"),
+    for (name, signer, npub, starts) in [
+        ("key", Some(fixture::key()), Some(NPUB), NPUB),
+        ("nothing", None, None, "unnamed installation"),
     ] {
         let out = dir.join(name);
-        let of = Installation::of(None, npub, None);
+        let of = Installation::of(None, signer, None);
         let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
         let text = std::fs::read_to_string(out.join("MANIFEST.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -2195,8 +2206,69 @@ async fn no_name_no_licence() {
     }
 }
 
+// Property: `MANIFEST.sig` is the BIP-340 signature of the SHA-256 of `MANIFEST.json` by the key that `source.npub`
+// names, in both forms of a folder; it is no signature of a manifest with one other byte. `SHA256SUMS` does not list it.
+// With no key file there is no `MANIFEST.sig` and `npub` is null. Source of truth: BIP-340 by its text (`sig_holds`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_signature_verifies() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for format in [Form::Parquet, Form::Jsonl] {
+        let out = dir.join(format.as_str());
+        let cmd = ExportCmd {
+            format,
+            ..command(&out)
+        };
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        assert_eq!(manifest.source.unwrap().named.npub.as_deref(), Some(NPUB));
+        assert!(fixture::sig_holds(&out, NPUB));
+        sums_hold(&out);
+        let sums = std::fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+        assert!(!sums.contains("MANIFEST"), "{sums}");
+
+        let at = out.join("MANIFEST.json");
+        let text = std::fs::read_to_string(&at).unwrap();
+        std::fs::write(&at, text.replacen("0.4.0", "0.4.1", 1)).unwrap();
+        assert!(!fixture::sig_holds(&out, NPUB));
+    }
+    let out = dir.join("none");
+    let of = Installation::of(Some("observatory"), None, None);
+    let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
+    assert_eq!(manifest.source.unwrap().named.npub, None);
+    assert!(!out.join("MANIFEST.sig").exists());
+}
+
+// Property: two exports of one cut at one instant have the same bytes of `MANIFEST.json` and of `MANIFEST.sig`: one
+// manifest has one signature. The key that signs is the one that names the installation: another key gives another npub
+// and a signature that this one verifies. Source of truth: `sig_holds`, and the npub of the secret 7 by the `nostr` crate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signature_of_the_key_that_names() {
+    use nostr::prelude::{Keys, SecretKey, ToBech32 as _};
+
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let bytes = |name: &str| {
+        let folder = dir.join(name);
+        ["MANIFEST.json", "MANIFEST.sig"].map(|file| std::fs::read(folder.join(file)).unwrap())
+    };
+    for name in ["one", "two"] {
+        export(&db, command(&dir.join(name))).await.unwrap();
+    }
+    assert_eq!(bytes("one"), bytes("two"));
+
+    let secret = [7; 32];
+    let npub = Keys::new(SecretKey::from_slice(&secret).unwrap()).public_key();
+    let npub = npub.to_bech32().unwrap();
+    let signer = Signer::from_secret(secret).unwrap();
+    let of = Installation::of(Some("observatory"), Some(signer), Some("CC0-1.0"));
+    let out = dir.join("other");
+    let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
+    assert_eq!(manifest.source.unwrap().named.npub, Some(npub.clone()));
+    assert!(fixture::sig_holds(&out, &npub) && !fixture::sig_holds(&out, NPUB));
+}
+
 /// The columns of the statistics files, a Float64 as both engines print it.
-const STATS: [(&str, &str, &str); 7] = [
+const STATS: [(&str, &str, &str); 9] = [
     (
         "delay_first",
         "month, kind, from_s, to_s, late, events, as_of",
@@ -2208,6 +2280,11 @@ const STATS: [(&str, &str, &str); 7] = [
         "",
     ),
     ("relay_day", "relay, day, events, as_of", ""),
+    (
+        "relay_first",
+        "relay, month, declared, arrived_first, arrived_live, as_of",
+        "",
+    ),
     ("relay_kind_month", "relay, month, kind, events, as_of", ""),
     (
         "relay_lag",
@@ -2224,6 +2301,7 @@ const STATS: [(&str, &str, &str); 7] = [
         "month, kind, relays, events, relays_collected, relays_covered, low_coverage, as_of",
         "weighted_share",
     ),
+    ("restricted_served", "relay, month, kind, events, as_of", ""),
 ];
 
 /// The rows of these statistics views of the installation, in the order of `STATS`.
@@ -2385,10 +2463,10 @@ async fn stats_files_equal_views() {
 async fn a_rebuild_while_it_runs() {
     let rig = record_of(&views::events()).await;
     let dir = Dir::new(&rig.db);
-    let rebuild = async {
+    let rebuild = Box::pin(async {
         let ran = counted::run(rig.job(), &["relay_day"], Removed::Keep, end_of(LAST), ONE).await;
         assert!(ran.unwrap().unwrap().failed.is_empty());
-    };
+    });
     let out = dir.join("out");
     let (code, text) = refusal(export_beside(&rig.db, command(&out), "plan", rebuild).await);
     assert_eq!(code, 1, "{text}");
@@ -2826,6 +2904,8 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         "INSERT INTO relay_day SELECT 6, * EXCEPT relay FROM relay_day FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_lag SELECT 6, * EXCEPT relay FROM relay_lag FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO relay_first SELECT 6, * EXCEPT relay FROM relay_first FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO restricted_served SELECT 6, * EXCEPT relay FROM restricted_served FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_removal_month SELECT 6, * EXCEPT relay FROM relay_removal_month FINAL WHERE relay = 3"
             .to_owned(),
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
@@ -2873,9 +2953,9 @@ pub(crate) async fn with_secret_paths() -> TempDb {
 
 /// Each column of text of a folder with what keeps a secret path out of it in a public one: the columns that name a relay
 /// have `/…` for it (`sql/urls.sql`), and the words of a relay are NULL where they can name one (`sql/texts.sql`). In the
-/// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events`, what an
-/// author signed, which stays (docs/spec/data.md#export).
-const TEXTS: [(&str, &str, &str, &str); 14] = [
+/// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events` and
+/// `requests`, what an author signed, which stays (docs/spec/data.md#export).
+const TEXTS: [(&str, &str, &str, &str); 21] = [
     (
         "relays",
         "url relay alias_of",
@@ -2899,13 +2979,20 @@ const TEXTS: [(&str, &str, &str, &str); 14] = [
          ip_edition probe_event conformance",
     ),
     ("events", "", "", "id pubkey tags content sig level"),
+    ("requests", "", "", "id pubkey tags content sig level"),
     ("sightings", "url relay", "", "id method access"),
     ("stats/delay_first", "", "", "late"),
     ("stats/kind_day", "", "", "name nip family"),
     ("stats/relay_day", "relay", "", ""),
+    ("stats/relay_first", "relay", "", "declared"),
+    ("stats/restricted_served", "relay", "", ""),
     ("stats/relay_kind_month", "relay", "", ""),
     ("stats/relay_lag", "relay", "", ""),
     ("stats/relay_removal_month", "relay", "", ""),
+    ("follows", "", "", "followed follower"),
+    ("follow_span", "", "", "followed follower list_id"),
+    ("rank", "", "", "pubkey"),
+    ("rank_runs", "", "", "seeds seeds_hash service_key"),
 ];
 
 // Property: every column of text that a folder has is in `TEXTS`, so a new one is red until somebody says what keeps a
@@ -2913,7 +3000,8 @@ const TEXTS: [(&str, &str, &str, &str); 14] = [
 // `export` writes.
 #[test]
 fn every_text_has_its_rule_in_a_public_folder() {
-    let of_the_folder: BTreeSet<String> = (folder::TABLES.iter().chain(&folder::STATS))
+    let tables = folder::TABLES.iter().chain(&folder::STATS);
+    let of_the_folder: BTreeSet<String> = (tables.chain(&folder::GRAPH))
         .flat_map(|t| {
             let texts = t.parquet.iter().filter(|c| c.kind.contains("VARCHAR"));
             texts.map(|c| format!("{}.{}", t.name, c.name))
@@ -3049,10 +3137,12 @@ async fn public_leaves_out() {
             "month=2026-11",
             "month=2040-01",
             "relay_day",
+            "relay_first",
             "relay_kind_month",
             "relay_lag",
             "relay_removal_month",
             "relays",
+            "restricted_served",
             "retention",
             "samples",
             "sessions",
@@ -3156,6 +3246,8 @@ async fn public_leaves_out() {
         ("bb.relay_day('')", "relay, day", "events"),
         ("bb.relay_kind_month('')", "relay, month, kind", "events"),
         ("bb.relay_lag", "relay, month, from_ms, to_ms", "events"),
+        ("bb.relay_first", "relay, month, declared", "arrived_live"),
+        ("bb.restricted_served", "relay, month, kind", "events"),
         // two relays under one name have twice the copies gone, and one share
         (
             "bb.relay_removal_month",
@@ -3258,7 +3350,10 @@ async fn public_keeps_the_record() {
             continue;
         }
         let lines = |text: &str| sorted(text.lines().map(str::to_owned).collect());
-        if path.starts_with("stats/relay_") {
+        if ["stats/relay_", "stats/restricted_served/"]
+            .iter()
+            .any(|of_relays| path.starts_with(of_relays))
+        {
             // one row for the two relays: `public_leaves_out`
             let others = |text: &str| -> Vec<String> {
                 lines(text)
@@ -3379,4 +3474,731 @@ async fn private_plan_names_public() {
             .collect::<Vec<_>>()
     });
     assert_eq!(one, other);
+}
+
+// Property: a folder holds, beside the events of its filter, each request of the record that a mark of these events rests
+// on and that the filter leaves out: by id, by address, to vanish from every relay or from some; of another month, or of
+// a kind that the filter does not name. Not one by another author, one before the version or the event, one about an event
+// outside the filter or on another relay, or one that entered after the cut. So an import into an empty installation has
+// each mark of the source once its first day is closed. A delta has the requests of its own events. Source of truth: the rules of docs/spec/data.md#current-state on the rows
+// that this test writes, each with what it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_of_its_marks() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let later = OCT + 62 * 86_400;
+    let address = |key: u8, d: &str| {
+        let author = hex::encode(stored(key, 0, 1, &[], "", CUT).event.pubkey.0);
+        format!("30023:{author}:{d}")
+    };
+    let note = stored(1, NOV, 1, &[], "by id", CUT).deleted();
+    let article = stored(1, NOV + 3, 30_023, &[&["d", "x"]], "by address", CUT).deleted();
+    let newer = stored(1, NOV + 4, 30_023, &[&["d", "y"]], "after the request", CUT);
+    let gone = Stored {
+        vanish_requested: true,
+        ..stored(2, NOV + 5, 1, &[], "from every relay", CUT)
+    };
+    let from_one = stored(3, NOV + 6, 1, &[], "from one relay", CUT);
+    let kept = stored(4, NOV + 7, 1, &[], "asked by nobody", CUT);
+    let elsewhere = stored(6, NOV + 8, 1, &[], "on another relay", CUT).deleted();
+    let of_october = stored(1, OCT, 1, &[], "outside the window", CUT);
+    let events = [&note, &article, &newer, &gone, &from_one, &kept, &elsewhere];
+
+    let request = |key, at, tags: &[&[&str]], ins| stored(key, at, 5, tags, "", ins);
+    let all: &[&[&str]] = &[&["relay", "ALL_RELAYS"]];
+    let by_id = request(1, later, &[&["e", &note.id()]], CUT);
+    let of_another_kind = request(1, NOV + 9, &[&["e", &note.id()]], CUT);
+    let by_address = request(1, later + 1, &[&["a", &address(1, "x")]], CUT);
+    let of_elsewhere = request(6, later + 2, &[&["e", &elsewhere.id()]], CUT);
+    let vanish = stored(2, later + 3, 62, all, "", CUT);
+    let vanish_from = stored(3, later + 4, 62, &[&["relay", "wss://a.example"]], "", CUT);
+    let after_the_cut = request(4, later + 5, &[&["e", &kept.id()]], TODAY);
+    let late = stored(4, NOV + 20, 1, &[], "entered after its request", TODAY).deleted();
+    let of_late = request(4, later + 6, &[&["e", &late.id()]], CUT);
+    let named = [
+        &by_id,
+        &of_another_kind,
+        &by_address,
+        &of_elsewhere,
+        &vanish,
+        &vanish_from,
+    ];
+    let others = [
+        &request(5, later, &[&["e", &kept.id()]], CUT),
+        &request(1, OCT, &[&["a", &address(1, "y")]], CUT),
+        &request(
+            1,
+            later,
+            &[&["e", &of_october.id()], &["e", "no id"], &["a"], &[]],
+            CUT,
+        ),
+        &stored(4, OCT, 62, all, "", CUT),
+        &after_the_cut,
+        &of_october,
+        &late,
+        &of_late,
+    ];
+    let record: Vec<Stored> = [&events[..], &named[..], &others[..]]
+        .concat()
+        .into_iter()
+        .cloned()
+        .collect();
+    put_events(&db, &record).await;
+    let seen: Vec<(&Stored, Seen)> = record
+        .iter()
+        .map(|e| {
+            let relay = if e.id() == elsewhere.id() { 3 } else { 1 };
+            let at = i64::from(e.ins) * 86_400_000;
+            (
+                e,
+                Seen {
+                    relay,
+                    method: "req",
+                    src: 0,
+                    at,
+                    ins: e.ins,
+                },
+            )
+        })
+        .collect();
+    put_sightings(&db, &seen).await;
+    close_day(&db, CUT).await;
+    let ids = |of: &[&Stored]| sorted(of.iter().map(|e| e.id()).collect());
+    let read = has_duckdb();
+    let holds = |folder: &Path, table: &str, of: &[&Stored]| {
+        let sql = format!(
+            "SELECT id FROM read_parquet('{table}/**/*.parquet', hive_partitioning = false)"
+        );
+        if read {
+            assert_eq!(sorted(rows(folder, &sql)), ids(of), "{table}");
+        }
+    };
+    let export_to = async |name: &str, relay: Option<&str>, format: Form| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds: vec![1, 30_023],
+            month: Some("2026-11".to_owned()),
+            relay: relay.map(str::to_owned),
+            format,
+            ..command(&out)
+        };
+        let (manifest, said) = export(&db, cmd).await.unwrap();
+        let manifest = manifest.unwrap();
+        valid(&out);
+        (out, manifest, said)
+    };
+
+    let (base, manifest, said) = export_to("base", None, Form::Parquet).await;
+    holds(&base, "events", &events);
+    holds(&base, "requests", &named);
+    assert_eq!(manifest.tables["requests"].rows, count(named.len()));
+    assert!(
+        said.contains(&format!("requests  {} rows · ", named.len())),
+        "{said}"
+    );
+    let (one, ..) = export_to("one", Some("wss://a.example"), Form::Parquet).await;
+    let on_a: Vec<&Stored> = named
+        .into_iter()
+        .filter(|e| e.id() != of_elsewhere.id())
+        .collect();
+    holds(&one, "requests", &on_a);
+    let (as_lines, ..) = export_to("lines", None, Form::Jsonl).await;
+    let lines = lines(&as_lines, "requests").into_iter().map(|(_, line)| {
+        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        line["id"].as_str().unwrap().to_owned()
+    });
+    assert_eq!(sorted(lines.collect()), ids(&named));
+
+    // the marks of the source, by hand, on the installation that imports, once its first day is closed
+    let marks = |of: &Stored| {
+        format!(
+            "{} {} {}",
+            of.id(),
+            of.deletion_requested,
+            of.vanish_requested
+        )
+    };
+    let expected = sorted(events.map(marks).to_vec());
+    let sql = "SELECT concat(id, ' ', ifNull(toString(deletion_requested), '-'), ' ', ifNull(toString(vanish_requested), '-')) FROM bb_event \
+               WHERE kind IN (1, 30023)";
+    for folder in [&base, &as_lines] {
+        let here = import::Here::new().await;
+        let (report, _) = here.import(folder, None).await.unwrap();
+        assert!(report.ok, "{report:?}");
+        assert!(here.ch(sql).await.iter().all(|line| line.ends_with("- -")));
+        here.close_today().await;
+        assert_eq!(here.ch(sql).await, expected, "{}", folder.display());
+    }
+
+    // a delta has the request of an event that entered since, also one that is older than the event; the one that names
+    // an event of the folder before is in neither, which the README says
+    close_day(&db, TODAY).await;
+    let cmd = ExportCmd {
+        kinds: vec![1, 30_023],
+        month: Some("2026-11".to_owned()),
+        after: Some(base.join("MANIFEST.json")),
+        ..command(&dir.join("delta"))
+    };
+    let (_, said) = fixture::export_at(&db, cmd, NOON + 86_400_000)
+        .await
+        .unwrap();
+    let says = "kinds 5 and 62 left out: read with a later folder,";
+    assert!(said.contains(says), "{said}");
+    let readme = std::fs::read_to_string(dir.join("delta/README.md")).unwrap();
+    assert!(
+        readme.contains("an event of theirs does not show a deletion"),
+        "{readme}"
+    );
+    holds(&dir.join("delta"), "events", &[&late]);
+    holds(&dir.join("delta"), "requests", &[&of_late]);
+    let both = "SELECT concat(id, ' ', deletion_requested, ' ', vanish_requested) FROM bb.event";
+    let mut expected: Vec<String> = events.map(marks).to_vec();
+    expected.push(marks(&late));
+    if read {
+        let found = over(&dir.join("delta"), &["../base", "."], both);
+        assert_eq!(sorted(found), sorted(expected));
+    }
+}
+
+// Property: the manifest, the plan and `README.md` say what the installation removed on purpose from the rows of the
+// filter: a month, a kind, the content of a kind that was lowered, one event; and nothing that the filter does not name.
+// Source of truth: the removals that this test makes, by the commands of `prune`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pruned_month_says_removed() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let of = |at, kind, content| stored(1, at, kind, &[], content, CUT);
+    let one = of(NOV + 5, 1, "one event");
+    let record = [
+        of(OCT, 1, "of the month that goes"),
+        of(NOV, 1, "stays"),
+        of(NOV + 1, 4, "of the kind that goes"),
+        of(NOV + 2, 7, "content that goes"),
+        one.clone(),
+    ];
+    put_events(&db, &record).await;
+    let seen = |e| {
+        let at = i64::from(CUT) * 86_400_000;
+        let (relay, method, src, ins) = (1, "req", 0, CUT);
+        (
+            e,
+            Seen {
+                relay,
+                method,
+                src,
+                at,
+                ins,
+            },
+        )
+    };
+    put_sightings(&db, &record.iter().map(seen).collect::<Vec<_>>()).await;
+    // `--id` finds its event through this locator
+    exec(
+        &db,
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    close_day(&db, CUT).await;
+    let folder = async |name: &str, kinds: Vec<u16>, month: Option<&str>| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds,
+            month: month.map(str::to_owned),
+            ..command(&out)
+        };
+        let (manifest, said) = export(&db, cmd).await.unwrap();
+        valid(&out);
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        (manifest.unwrap().removed, said, readme)
+    };
+    let (none, said, readme) = folder("before", Vec::new(), None).await;
+    assert_eq!(none, []);
+    assert!(!said.contains("removed ") && !readme.contains("removed on purpose"));
+
+    let started = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+    drop_before(&db, "2026-11", Hooks::default()).await;
+    let kind = |list: &str, to, level| Action::Kinds {
+        list: KindList::parse(list).unwrap(),
+        to,
+        before: None,
+        stores: vec![level],
+    };
+    for action in [
+        kind("4", None, Level::Skip),
+        kind("7", Some(prune::Poorer::Lean), Level::Lean),
+        Action::Id(one.event.id),
+    ] {
+        again(&db, &action).await.unwrap();
+    }
+    close_day(&db, CUT).await;
+
+    let (all, said, readme) = folder("after", Vec::new(), None).await;
+    let texts = [
+        "the events of 2026-10, with their sightings",
+        "the events of kind 4, with their sightings",
+        "the events named one by one, with their sightings",
+        "the content of the events of kind 7",
+    ];
+    let what = |gone, by, months: Option<&[&str]>, kinds: Option<&[u16]>, to: Option<&str>| {
+        let months = months.map(|of| of.iter().map(|m| (*m).to_owned()).collect());
+        let kinds = kinds.map(<[u16]>::to_vec);
+        (gone, by, months, kinds, to.map(str::to_owned))
+    };
+    let removed: Vec<_> = all
+        .iter()
+        .map(|r| {
+            (
+                r.gone,
+                r.by,
+                r.months.clone(),
+                r.kinds.clone(),
+                r.to.clone(),
+            )
+        })
+        .collect();
+    let expected = [
+        what(Gone::Events, By::Month, Some(&["2026-10"]), None, None),
+        what(Gone::Events, By::Kind, None, Some(&[4]), None),
+        what(Gone::Events, By::Id, None, None, None),
+        what(Gone::Content, By::Kind, None, Some(&[7]), Some("lean")),
+    ];
+    assert_eq!(removed, expected);
+    assert!(all.iter().all(|r| r.last_ms >= started), "{all:?}");
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = format!(
+        "removed on purpose here, so in it only where an import brought it back: {} format",
+        texts.join("; ")
+    );
+    assert!(flat.contains(&line), "{said}");
+    assert!(readme.contains(&texts.join("; ")), "{readme}");
+    assert!(!readme.contains(&one.id()) && !said.contains(&one.id()));
+
+    // a filter that names no removed row but the ones by their ids
+    let (of_november, ..) = folder("november", vec![1], Some("2026-11")).await;
+    let by: Vec<By> = of_november.iter().map(|r| r.by).collect();
+    assert_eq!(by, [By::Id]);
+}
+
+// Property: a folder with rows of an import counts what the installation saw itself apart from what others state, in the
+// manifest and in `README.md`, and names the import; one with no such row says that every sighting is its own. Source of
+// truth: the copies of the fixture, counted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readme_counts_imported_apart() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let events: Vec<Stored> = [(NOV, 1), (NOV + 1, 1), (NOV + 2, 7), (OCT, 1)]
+        .map(|(at, kind)| stored(1, at, kind, &[], "an event", CUT))
+        .to_vec();
+    put_events(&db, &events).await;
+    let seen = |n: usize, relay, src| {
+        let (method, at) = (
+            if src == 0 { "live" } else { "import" },
+            i64::from(CUT) * 86_400_000,
+        );
+        let ins = CUT;
+        (
+            &events[n],
+            Seen {
+                relay,
+                method,
+                src,
+                at,
+                ins,
+            },
+        )
+    };
+    // event 0: seen here twice and imported; 1: seen here; 2 and 3: imported alone, one of them by two imports
+    let rows = [
+        seen(0, 1, 0),
+        seen(0, 3, 0),
+        seen(0, 4, 7),
+        seen(1, 1, 0),
+        seen(2, 4, 7),
+        seen(3, 4, 7),
+        seen(3, 4, 8),
+    ];
+    put_sightings(&db, &rows).await;
+    exec(
+        &db,
+        "INSERT INTO imports (id, job, source, format, relay, started) VALUES \
+         (7, 1, 'export:a `lab`', 'export', 4, now64(3)), (8, 2, 'jsonl:dump', 'jsonl', 4, now64(3))",
+    )
+    .await;
+    close_day(&db, CUT).await;
+    let folder = async |name: &str, kinds: Vec<u16>, month: Option<&str>| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds,
+            month: month.map(str::to_owned),
+            ..command(&out)
+        };
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        valid(&out);
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        (manifest, readme)
+    };
+    let (manifest, readme) = folder("all", Vec::new(), None).await;
+    let of = |manifest: &Manifest| serde_json::to_value(&manifest.evidence).unwrap();
+    let expected = json!({
+        "own": {"events": 2, "sightings": 3},
+        "imported": {"events": 2, "sightings": 4},
+        "sources": [
+            {"import_id": 7, "source": "export:a `lab`"},
+            {"import_id": 8, "source": "jsonl:dump"},
+        ],
+    });
+    assert_eq!(of(&manifest), expected);
+    let line = "- Seen by: this installation 2 events, 3 sightings; imported, so others state it: 2 more events, 4 \
+                sightings (import 7, `export:a 'lab'`; import 8, `jsonl:dump`)\n";
+    assert!(readme.contains(line), "{readme}");
+
+    exec(&db, "DELETE FROM sightings WHERE src != 0").await;
+    let (manifest, readme) = folder("own", Vec::new(), None).await;
+    assert!(of(&manifest).is_null());
+    let line = "- Seen by: this installation: every sighting is its own\n";
+    assert!(readme.contains(line), "{readme}");
+}
+
+// Property: the plan gives the size of the months that the filter names: a month of long notes is not counted at the
+// mean of a record of short ones. Source of truth: the bytes of the parts of the month in `system.parts`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn size_of_the_asked_months() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    // hexadecimal digits of a hash, which no codec packs to less than half
+    let noise = |n: u64| {
+        let part = |i: u64| hex::encode(Sha256::digest(format!("{n} {i}")));
+        (0..200).map(part).collect::<String>()
+    };
+    let short = (0..400).map(|n| stored(1, OCT + n, 1, &[], "short", CUT));
+    let long = (0..40).map(|n| stored(1, NOV + n, 1, &[], &noise(n), CUT));
+    put_events(&db, &short.chain(long).collect::<Vec<_>>()).await;
+    close_day(&db, CUT).await;
+    let plan = async |month: Option<&str>| {
+        let cmd = ExportCmd {
+            month: month.map(str::to_owned),
+            dry_run: true,
+            ..command(&dir.join("plan"))
+        };
+        match fixture::run(&db, cmd).await.unwrap().0 {
+            Done::Plan(plan) => plan,
+            Done::Folder(_) => panic!("a plan writes no folder"),
+        }
+    };
+    let on_disk = |month: &str| {
+        format!(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
+             AND table = 'events' AND partition_id = '{month}'"
+        )
+    };
+    for (month, id) in [("2026-10", "202610"), ("2026-11", "202611")] {
+        let query = db.store().clickhouse().query(&on_disk(id));
+        let events: u64 = query.fetch_one().await.unwrap();
+        let bytes = plan(Some(month)).await.bytes;
+        assert!(
+            (events..events + 50_000).contains(&bytes),
+            "{month}: {bytes}, {events}"
+        );
+    }
+}
+
+/// The files of a folder that belong to the follow graph, by table with their number.
+fn graph_of(manifest: &Manifest) -> Vec<(&str, u64, u64)> {
+    let of = manifest
+        .tables
+        .iter()
+        .filter(|(name, _)| folder::GRAPH.iter().any(|t| t.name == **name));
+    of.map(|(name, t)| (name.as_str(), t.rows, t.files))
+        .collect()
+}
+
+/// The rows that the files of `SPANS` hold, one line each: of `follow_span`, and of `follows`.
+fn lines_of_spans() -> [Vec<String>; 2] {
+    let key = |n: u8| format!("{n:02x}").repeat(32);
+    let null = || "NULL".to_owned();
+    let spans = SPANS.iter().map(|s| {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            s.followed.map_or_else(null, key),
+            key(s.follower),
+            s.from,
+            s.to.map_or_else(null, |to| to.to_string()),
+            key(s.list),
+            day(OLD),
+            s.known,
+            day(CUT)
+        )
+    });
+    let open = SPANS.iter().filter(|s| s.to.is_none());
+    let follows = open.filter_map(|s| Some(format!("{}|{}", key(s.followed?), key(s.follower))));
+    [sorted(spans.collect()), sorted(follows.collect())]
+}
+
+/// Every column of a file, one line a row: a missing value is `NULL`.
+fn all_columns(folder: &Path, table: &str) -> Vec<String> {
+    let columns = folder::GRAPH
+        .iter()
+        .find(|t| t.name == table)
+        .unwrap()
+        .parquet;
+    let texts: Vec<String> = columns
+        .iter()
+        .map(|c| format!("coalesce(CAST({} AS VARCHAR), 'NULL')", c.name))
+        .collect();
+    let line = texts.join(" || '|' || ");
+    rows(
+        folder,
+        &format!("SELECT {line} FROM read_parquet('{table}/*.parquet')"),
+    )
+}
+
+// Property (`export::edge_tables`): DuckDB reads the four tables of the graph with no join: every span and every list of
+// the follow history, the current follows, the keys of the newest converged run with its counts, and each run up to the
+// cut; keys as 64 lower-case hex, no mute and no older state of a row. A filter and JSONL leave them whole. A folder of an
+// installation with no seeds has no rank, and one with no list whose follows are known has no graph at all. Source of
+// truth: the rows of the fixture, written out here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edge_tables() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let bare = export(&db, command(&dir.join("bare")))
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(graph_of(&bare), []);
+    assert!(
+        !std::fs::read_to_string(dir.join("bare/SCHEMA.md"))
+            .unwrap()
+            .contains("follow")
+    );
+
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(40, OLD).write(&db).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    let stopped = fixture::ranking(42, CUT);
+    bigbrotr_store::testkit::ranking::Ranking {
+        converged: false,
+        ..stopped
+    }
+    .write(&db)
+    .await;
+    fixture::ranking(43, TODAY).write(&db).await;
+    let four = vec![
+        ("follow_span", 11, 1),
+        ("follows", 2, 1),
+        ("rank", 3, 1),
+        ("rank_runs", 3, 1),
+    ];
+    let (manifest, said) = export(&db, command(&dir.join("all"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), four);
+    // The plan has the rows of the table, those of an older state too.
+    for (most, (table, rows, _)) in [22, 22, 3, 3].iter().zip(&four) {
+        assert!(said.contains(&format!("{most} {table}\n")), "{said}");
+        assert!(said.contains(&format!("{rows} rows · 1 file\n")), "{said}");
+    }
+    valid(&dir.join("all"));
+    sums_hold(&dir.join("all"));
+    let few = ExportCmd {
+        format: Form::Jsonl,
+        kinds: vec![1],
+        ..command(&dir.join("few"))
+    };
+    assert_eq!(graph_of(&export(&db, few).await.unwrap().0.unwrap()), four);
+
+    let seedless = Installation {
+        ranks: false,
+        ..observatory()
+    };
+    let none = export_of(&db, command(&dir.join("seedless")), &seedless)
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(graph_of(&none), four[..2]);
+    if !has_duckdb() {
+        return;
+    }
+    let [spans, follows] = lines_of_spans();
+    let [key_1, key_2, key_3] = ["01", "02", "03"].map(|n| n.repeat(32));
+    for folder in [dir.join("all"), dir.join("few")] {
+        assert_eq!(all_columns(&folder, "follow_span"), spans);
+        assert_eq!(all_columns(&folder, "follows"), follows);
+        let counts = "0|0|0|0|0|NULL|41";
+        let expected = sorted(vec![
+            format!("{key_3}|1|100|0.5|1|{counts}"),
+            format!("{key_1}|2|0|0.25|1|{counts}"),
+            format!("{key_2}|3|0|0.25|0|{counts}"),
+        ]);
+        assert_eq!(all_columns(&folder, "rank"), expected);
+        let runs = "SELECT concat_ws('|', run, as_of, converged, nodes, edges, seeds[1], len(seeds), service_key IS NULL) \
+                    FROM read_parquet('rank_runs/*.parquet')";
+        let run = |n, at, converged| format!("{n}|{}|{converged}|3|2|{key_1}|1|true", day(at));
+        let expected = [run(40, OLD, true), run(41, CUT, true), run(42, CUT, false)];
+        assert_eq!(rows(&folder, runs), expected);
+    }
+}
+
+// Property: a folder whose cut is not the day of the follow lists has no follows, says why, and has the rest; so has one
+// whose follow lists are built again, and it names no other day; an export whose follow lists move on while
+// it reads them stops and leaves no manifest. Source of truth: the state of the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_lists_of_another_day() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    fixture::put_graph(&db, &SPANS, TODAY).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    let (manifest, said) = export(&db, command(&dir.join("ahead"))).await.unwrap();
+    let manifest = manifest.unwrap();
+    assert_eq!(manifest.cut.as_of, day(CUT));
+    assert_eq!(graph_of(&manifest), [("rank", 3, 1), ("rank_runs", 1, 1)]);
+    assert!(
+        said.contains(&format!(
+            "no follows: their table is of insert day {}",
+            day(TODAY)
+        )),
+        "{said}"
+    );
+
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], 'rebuilding', now64(3))"
+        ),
+    )
+    .await;
+    let (manifest, said) = export(&db, command(&dir.join("rebuilt"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()).len(), 2);
+    assert!(
+        said.contains("no follows: their table is not whole now")
+            && !said.contains("not of the cut"),
+        "{said}"
+    );
+
+    fixture::lists_at(&db, CUT, 2).await;
+    let moves = fixture::lists_at(&db, TODAY, 2);
+    let done = export_beside(&db, command(&dir.join("moved")), "follows", moves).await;
+    let (code, text) = refusal(done);
+    assert_eq!(code, 1);
+    assert!(
+        text.contains("follow lists were written while export read them"),
+        "{text}"
+    );
+    assert!(!dir.join("moved/MANIFEST.json").exists());
+}
+
+// Property: a folder never has a ranking with no key: `rank` holds the keys of two runs, and when both are of later cuts,
+// as while a statistics table holds the cut back, the folder has no ranking. Source of truth: the tables here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_keys_are_gone() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for (run, day) in [(40, OLD), (41, CUT), (42, TODAY), (43, TODAY)] {
+        fixture::ranking(run, day).write(&db).await;
+    }
+    for run in [40, 41] {
+        exec(&db, &format!("ALTER TABLE rank DROP PARTITION {run}")).await;
+    }
+    let (manifest, _) = export(&db, command(&dir.join("a"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), []);
+}
+
+// Property (`export::follow_span_split`): 2,500,000 spans fill files of 128 MiB before compression, 5 of them, in the
+// order of the key and each with the SHA-256 that the manifest gives, and no file has a row of another one. Source of
+// truth: a row weighs 235 bytes, and a file ends with the row that reaches a multiple of 128 MiB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_span_split() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO list_span SELECT 3, unhex(leftPad(hex(intDiv(number, 50)), 64, '0')), \
+             unhex(leftPad(hex(number), 64, '0')), 100, unhex(leftPad(hex(number), 64, '0')), 18446744073709551615, \
+             {OLD}, 1, {CUT}, 0 FROM numbers(2500000)"
+        ),
+    )
+    .await;
+    fixture::lists_at(&db, CUT, 1).await;
+    let manifest = export(&db, command(&dir.join("a")))
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    let table = &manifest.tables["follow_span"];
+    assert_eq!((table.rows, table.files), (2_500_000, 5));
+    let files = manifest
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("follow_span/"));
+    let files: Vec<(&str, u64)> = files.map(|f| (f.path.as_str(), f.rows.unwrap())).collect();
+    let end = |file: u64| (file << 27).div_ceil(235).min(2_500_000);
+    let rows_of = (1..=5).map(|file| end(file) - end(file - 1));
+    let expected: Vec<(String, u64)> = (0..)
+        .zip(rows_of)
+        .map(|(n, r)| (format!("follow_span/part-{n:04}.parquet"), r))
+        .collect();
+    let expected: Vec<(&str, u64)> = expected
+        .iter()
+        .map(|(path, r)| (path.as_str(), *r))
+        .collect();
+    assert_eq!(files, expected);
+    sums_hold(&dir.join("a"));
+    if !has_duckdb() {
+        return;
+    }
+    let ends = duckdb(
+        &dir.join("a"),
+        "SELECT min(followed || follower), max(followed || follower), count(DISTINCT follower) \
+         FROM read_parquet('follow_span/*.parquet', filename = true) GROUP BY filename ORDER BY filename",
+    );
+    let ends: Vec<Vec<&str>> = ends.iter().map(|line| line.split(',').collect()).collect();
+    assert!(ends.windows(2).all(|two| two[0][1] < two[1][0]), "{ends:?}");
+    let distinct: u64 = ends.iter().map(|end| end[2].parse::<u64>().unwrap()).sum();
+    // the row 0 is that of a list itself: its key is 32 zero bytes, as those of the 49 after it
+    assert_eq!(distinct, 2_500_000);
+}
+
+// Property (`export::after_rewrites_edge_tables`): an export with `--after` has the follow history and the follows in
+// full, also the rows of the days before the base, and of the ranking the newest converged run alone. Source of truth:
+// the rows of the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_rewrites_edge_tables() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    export(&db, command(&dir.join("base"))).await.unwrap();
+    close_day(&db, TODAY).await;
+    fixture::lists_at(&db, TODAY, 1).await;
+    fixture::ranking(42, TODAY).write(&db).await;
+    let after = ExportCmd {
+        after: Some(dir.join("base/MANIFEST.json")),
+        ..command(&dir.join("delta"))
+    };
+    let manifest = export(&db, after).await.unwrap().0.unwrap();
+    assert_eq!(
+        (manifest.cut.as_of.clone(), manifest.cut.after.clone()),
+        (day(TODAY), Some(day(CUT)))
+    );
+    let four = [
+        ("follow_span", 11, 1),
+        ("follows", 2, 1),
+        ("rank", 3, 1),
+        ("rank_runs", 2, 1),
+    ];
+    assert_eq!(graph_of(&manifest), four);
+    if !has_duckdb() {
+        return;
+    }
+    let delta = dir.join("delta");
+    let [_, follows] = lines_of_spans();
+    assert_eq!(all_columns(&delta, "follows"), follows);
+    let same = |folder: &Path| {
+        let sql = "SELECT concat_ws('|', followed, follower, t_from, t_to, list_id) FROM read_parquet('follow_span/*.parquet')";
+        rows(folder, sql)
+    };
+    assert_eq!(same(&delta), same(&dir.join("base")));
+    let run = "SELECT DISTINCT run FROM read_parquet('rank/*.parquet')";
+    assert_eq!(rows(&delta, run), ["42"]);
 }

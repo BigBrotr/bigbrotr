@@ -42,23 +42,27 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
-/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
+/// The limits of the file of `init --store nothing`: collect does not run.
 pub(crate) fn monitor_only() -> Derived {
-    monitor_only_start().derived.unwrap()
+    of_monitor_only(derived_of)
 }
 
+/// What maintain starts from on that file.
 pub(crate) fn monitor_only_start() -> config::Start {
+    let today = Date::parse_day("2027-01-21").unwrap();
+    of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
+}
+
+fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
     let (process, thread) = (std::process::id(), std::thread::current().id());
     let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
-    let today = Date::parse_day("2027-01-21").unwrap();
-    let seeds = config::check_tests::fixture(3_000_000);
-    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    let read = read(&path);
     std::fs::remove_file(&path).unwrap();
-    start.unwrap()
+    read
 }
 
 /// `derived` of the file at `path`.
@@ -513,7 +517,7 @@ const DAY_10: i64 = 1_809_993_600_000;
 /// The view at the end of day 10 with `used` bytes received in the month and the cap `cap`.
 fn month(used: Option<u64>, cap: Option<u64>) -> View {
     let mut d = derived();
-    d.transfer_per_month = cap;
+    d.keys.transfer_per_month = cap;
     let mut g = governor(DAY_10 - 1_000, Some(part(DAY_10 - 1_000)));
     let day = u64::try_from((DAY_10 - 1) / 86_400_000).unwrap();
     g.stages["transfer"] = match used {
@@ -710,7 +714,7 @@ const GB: u64 = 1_000_000_000;
 /// month, then of this day by live and by history, and the live of the day before, in GB.
 fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
     let mut d = derived();
-    d.transfer_per_month = Some(2_000 * GB);
+    d.keys.transfer_per_month = Some(2_000 * GB);
     let now = (day + 1) * 86_400_000 - 1;
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
@@ -1705,7 +1709,8 @@ fn ranking_off_setup_line() {
     assert_eq!(line(&on), None);
     assert_eq!(off.verdict, on.verdict);
     let steps = [
-        "set [rank] seeds in bigbrotr.toml, for example your own key",
+        "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
+        "bigbrotr config check",
         "bigbrotr config env",
         "docker compose up -d",
     ];
@@ -2470,7 +2475,8 @@ fn a_role_with_no_row() {
 }
 
 // status::never_ok_without_an_evaluation. Property: with every role well and no rule firing, the verdict is `ok` only
-// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, or that a clock was set
+// when maintain evaluated the rules in the last 30 s; else it is `starting` for the first 30 s of maintain, and after
+// them `unknown` and says since when, or that a clock was set
 // back when the time is still to come, with the command that shows why, and no heartbeat is said to go; a maintain that
 // its operator stopped does not evaluate, whatever its row says. A critical rule that fires keeps `fail` while maintain
 // waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
@@ -2485,6 +2491,23 @@ fn never_ok_without_an_evaluation() {
             .collect(),
         ..ticked(Role::Maintain, NOW)
     };
+    let started = |ago: u64, evaluated: Option<i64>| RoleStatus {
+        since: UNIX_EPOCH + Duration::from_millis(u64::try_from(NOW).unwrap() - ago),
+        ..maintain(State::Idle, evaluated)
+    };
+    let first = "the first check comes in the first 30 s";
+    // maintain has no row yet, and collect started just now, or longer ago.
+    for (ago, state) in [
+        (30_000, VerdictState::Starting),
+        (30_001, VerdictState::Unknown),
+    ] {
+        let mut part = part(NOW);
+        part["since_ms"] = json!(NOW - ago);
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, state, "{ago}");
+    }
     let start = "docker compose up -d maintain";
     let log = "docker compose logs maintain --tail 50";
     for (row, value, fix) in [
@@ -2505,6 +2528,14 @@ fn never_ok_without_an_evaluation() {
             Some("maintain has checked nothing yet"),
             Some(log),
         ),
+        // Its last check was before this start.
+        (Some(started(30_000, Some(NOW - 90_000))), Some(first), None),
+        (Some(started(30_000, None)), Some(first), None),
+        (
+            Some(started(30_001, None)),
+            Some("maintain has checked nothing yet"),
+            Some(log),
+        ),
         (
             Some(maintain(State::Stopped, Some(NOW - 1_000))),
             Some("maintain does not run"),
@@ -2519,10 +2550,10 @@ fn never_ok_without_an_evaluation() {
         rows.roles.extend(row.clone());
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
         let v = &doc.verdict;
-        let state = if value.is_none() {
-            VerdictState::Ok
-        } else {
-            VerdictState::Unknown
+        let state = match value {
+            None => VerdictState::Ok,
+            Some(value) if value == first => VerdictState::Starting,
+            Some(_) => VerdictState::Unknown,
         };
         assert_eq!(
             (v.state, &v.reason, v.value.as_deref()),
@@ -2530,7 +2561,7 @@ fn never_ok_without_an_evaluation() {
             "{row:?}"
         );
         assert_eq!(v.fix.first().map(String::as_str), fix, "{row:?}");
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|value| *value != first) {
             let mut doc = doc.clone();
             doc.heartbeat = Some(Delivery {
                 on: true,

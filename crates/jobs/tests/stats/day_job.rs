@@ -174,6 +174,7 @@ async fn steps_in_order() {
         ("relay_declared", "write_relay_span.attach"),
         ("relay_declared", "author_relay.attach"),
         ("relay_lag", "write_relay_span.attach"),
+        ("relay_first", "write_relay_span.attach"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -590,9 +591,11 @@ async fn a_table_that_waits_holds_the_export() {
             version: "0.4.0",
             commit: "3f9c2ab",
             site: "https://bigbrotr.com",
-            source: &bigbrotr_core::doc::Source::default(),
+            name: None,
+            signer: None,
             licence: None,
             networks: &[],
+            ranks: false,
             now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
         };
         let mut day = String::new();
@@ -612,6 +615,7 @@ async fn a_table_that_waits_holds_the_export() {
     let waits = [
         ("write_relay_span", D, "failed"),
         ("relay_lag", D, "ok"),
+        ("relay_first", D, "ok"),
         ("relay_list_stats", D, "ok"),
         ("relay_declared", D, "ok"),
     ];

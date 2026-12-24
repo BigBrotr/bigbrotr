@@ -11,10 +11,11 @@
 // In `mod rank`, so that the names are `rank::<name>`; `rank::walk_vectors` and `rank::walk_rules` are in src/rank.rs.
 mod rank {
     use std::num::{NonZeroU32, NonZeroUsize};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use bigbrotr_core::PubKey;
     use bigbrotr_core::rank::{
-        Edge, Graph, GraphError, NotConverged, OutGraph, Scores, Source, Stop, WALKS, scale, walks,
+        Edge, Graph, GraphError, NotConverged, OutGraph, Scores, Source, Stop, Visits, WALKS, scale,
     };
     use sha2::{Digest, Sha256};
 
@@ -34,6 +35,17 @@ mod rank {
     /// The computation that nothing ends early.
     fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores, NotConverged> {
         bigbrotr_core::rank::power(graph, stop, threads, || true)
+    }
+
+    /// The walks that nothing ends early.
+    fn walks(
+        graph: &OutGraph,
+        source: Source,
+        run: u32,
+        walks: NonZeroU32,
+        threads: NonZeroUsize,
+    ) -> Result<Visits, GraphError> {
+        bigbrotr_core::rank::walks(graph, source, run, walks, threads, || true).map(Option::unwrap)
     }
 
     /// SplitMix64, written apart from the one of `core::rank`: the generator of tests/data/rank_reference.py.
@@ -601,6 +613,60 @@ mod rank {
         };
         assert_eq!(of(&[0.1, 0.3, 0.0, 0.3, 0.3, 0.0]), [1, 3, 4, 0, 2, 5]);
         assert_eq!(of(&[]), Vec::<u32>::new());
+    }
+
+    /// Property: a caller that goes away ends the walks: `go_on` is asked before each walk of each thread, no walk begins
+    /// after a `false`, and there are no counts. Source of truth: the calls counted here.
+    #[test]
+    fn walks_stop() {
+        let graph = out_graph(3, &[(0, 1), (1, 0), (1, 2)]);
+        let ended = |last: u32, threads: NonZeroUsize| {
+            let asked = AtomicU32::new(0);
+            let go_on = || asked.fetch_add(1, Ordering::Relaxed) < last;
+            let visits =
+                bigbrotr_core::rank::walks(&graph, source(0), 412, number(1_000), threads, go_on);
+            (visits.unwrap().is_none(), asked.into_inner())
+        };
+        assert_eq!(ended(400, threads(1)), (true, 401));
+        // Each of the two threads asks once more than it walks.
+        assert_eq!(ended(400, threads(2)), (true, 402));
+        assert_eq!(ended(1_000, threads(2)), (false, 1_000));
+    }
+
+    /// Property: the first keys of an estimate: the most visits first, equal visits by node number, none without a
+    /// visit, and never more than were asked for. Source of truth: the counts written here
+    /// (docs/spec/api.md#res-rank).
+    #[test]
+    fn first_nodes_of_the_visits() {
+        let visits = Visits {
+            counts: vec![4, 9, 0, 4, 9, 1],
+            total: 27,
+        };
+        assert_eq!(visits.first(10), [1, 4, 0, 3, 5]);
+        assert_eq!(visits.first(3), [1, 4, 0]);
+        assert_eq!(visits.first(0), Vec::<u32>::new());
+        // The whole order of random counts, by a sort of all of them.
+        let mut rng = Rng(5);
+        let counts: Vec<u64> = (0..5_000).map(|_| u64::from(rng.below(40))).collect();
+        let mut sorted: Vec<(u64, u32)> = counts.iter().copied().zip(0..).collect();
+        sorted.sort_by_key(|&(count, node)| (u64::MAX - count, node));
+        let sorted: Vec<u32> = sorted.into_iter().map(|(_, node)| node).collect();
+        let visits = Visits { counts, total: 1 };
+        assert_eq!(visits.first(1_000), sorted[..1_000]);
+    }
+
+    /// Property: the memory of a graph and of the counters of an estimate is what they hold: with the walks of two
+    /// requests at once no more than the need of the ranking of the same graph, so a graph that was ranked under a bound
+    /// has its estimates under the same one. Source of truth: 4 bytes an edge and 24 a node
+    /// (docs/spec/statistics.md#rank, "The memory").
+    #[test]
+    fn an_estimate_needs_no_more_than_the_ranking() {
+        assert_eq!(OutGraph::bytes(3, 5), 4 * (4 + 5));
+        assert_eq!(Visits::bytes(3), 24);
+        for (nodes, edges) in [(1, 0), (2, 1), (6_728_225, 50_676_898), (1 << 31, 1 << 31)] {
+            let walked = OutGraph::bytes(nodes, edges) + 2 * Visits::bytes(nodes);
+            assert!(walked <= 4 * edges + 24 * nodes, "{nodes}, {edges}");
+        }
     }
 
     /// The walks from one key estimate the power iteration from that key: the mean score of 100 runs of 10,000 walks

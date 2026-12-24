@@ -12,7 +12,7 @@ use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod common;
 #[path = "cli/errors.rs"]
@@ -748,7 +748,7 @@ async fn every_json_document_starts_with_format_then_ok() {
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
     let bad = format!("{}/bad.toml", env!("CARGO_TARGET_TMPDIR"));
-    std::fs::write(&bad, "[collect]\nrelays = []\n").unwrap();
+    std::fs::write(&bad, "[collect]\nrelays = 5\n").unwrap();
     let example = example();
     let runs: Vec<(Vec<&str>, Env)> = vec![
         (vec!["config", "check", &example, "--json"], &[]),
@@ -1189,7 +1189,7 @@ fn v04_tree() {
         "coverage --by month --since 2026-11 --until 2026-12-31 --limit 500 --cursor abc",
         "coverage --by relay --relay wss://Relay.Example.com/ --month 2026-11",
         "coverage --since 9999-06-01 --until 9999-12-31",
-        "coverage --network clearnet,tor --state active,blocked --method neg --status ok,refused_auth",
+        "coverage --network clearnet,tor --state active,blocked --method neg --status refused_auth",
         "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
          --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats events --month 2026-11 --period month",
@@ -1203,6 +1203,10 @@ fn v04_tree() {
          --cursor abc",
         "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
         "stats relay wss://relay.example.com --month 2026-11",
+        "stats",
+        "stats summary",
+        "stats summary --name events_month,one_relay_share --since 2026-10 --until 2026-11 --as-of 2026-12-09 \
+         --limit 3 --cursor abc",
         "relay alias wss://relay.example.com/inbox --of wss://relay.example.com --confirm=relay.example.com",
         "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
     ] {
@@ -1219,6 +1223,7 @@ fn v04_tree() {
         "--count --by day",
         "--count --by month",
         "--count --by kind",
+        "--with relays --limit 100",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
@@ -1247,11 +1252,15 @@ fn v04_tree() {
         "author x",
         "coverage --by day",
         "coverage --status lost",
+        "coverage --status ok,refused_auth",
         "coverage --month 2026-11 --since 2026-11",
         "coverage --since 30d",
         "coverage --since=",
         "coverage --limit 501",
-        "stats",
+        "stats --month 2026-11",
+        "stats summary --name events",
+        "stats summary --name=",
+        "stats summary --kinds 1",
         "stats events --month 2026-11-03",
         "stats events --month 2026-13",
         "stats events --month 2026-11 --month 2026-12",
@@ -1275,7 +1284,6 @@ fn v04_tree() {
         "stats overlap --group-min-shared -1",
         "stats relay",
         "stats relay wss://relay.example.com --limit 3",
-        "rank",
         "query",
         "query --limit 2",
         "query --month 2026-11 --since 2026-11-01",
@@ -1293,6 +1301,7 @@ fn v04_tree() {
         "--count --by week",
         "--by day",
         "--count --sort arrived_ms",
+        "--count --with relays",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
@@ -1314,6 +1323,17 @@ fn v04_tree() {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses_field(&[&["query"][..], &flags].concat(), field);
     }
+    // the filter has one parser, so the two forms of it and the flag beside both refuse the same
+    for (flags, field) in [
+        ("--with relays --limit 101", "limit"),
+        ("--with fields", "with"),
+        ("--with=", "with"),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query", FILTER][..], &flags].concat(), field);
+        refuses_field(&[&["query", "--kinds", "1"][..], &flags].concat(), field);
+    }
+    refuses_field(&["query", r#"{"kinds":[1],"with":["fields"]}"#], "with");
     for line in [
         "coverage --since 2026-12 --until 2026-11",
         "stats events --since 2026-11-02 --until 2026-11-01",
@@ -1350,7 +1370,7 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["query"]
+    for name in ["query", "author", "coverage", "stats"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
         .filter(|name| *name != "refetch")
@@ -1361,9 +1381,6 @@ fn v04_tree() {
     assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
     let refetch = bigbrotr(&["refetch", "--help"], &[]);
     assert_eq!(refetch.status.code(), Some(0));
-    for name in ["author", "coverage", "stats"] {
-        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
-    }
     let relay = listed(&["relay", "--help"]);
     for name in ["check", "alias"] {
         assert!(relay.iter().any(|h| h == name), "no {name} in {relay:?}");
@@ -1382,6 +1399,8 @@ fn stats_flags() {
         &["replication"],
         &["deletions"],
         &["relay", RELAY],
+        &["arrival-spread"],
+        &["spot-checks"],
     ] {
         let ask = [&["stats"], question, &["--as-of"]].concat();
         reads_its_arguments(&[&ask[..], &["2026-12-09"]].concat());
@@ -1401,6 +1420,7 @@ fn stats_flags() {
     for (line, instead, recipe) in [
         ("stats authors", "recipe 12", Some(12)),
         ("stats overlap", "recipe 13", Some(13)),
+        ("stats author-volume", "bigbrotr stats author-volume", None),
         (
             "stats replication --count-by held_at_last_audit",
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
@@ -1411,13 +1431,29 @@ fn stats_flags() {
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
             None,
         ),
+        (
+            "stats deletion-compliance",
+            "bigbrotr stats deletion-compliance",
+            None,
+        ),
+        (
+            "stats no-holder-left",
+            "bigbrotr stats no-holder-left",
+            None,
+        ),
+        (
+            "stats selective-absence",
+            "bigbrotr stats selective-absence",
+            None,
+        ),
+        ("stats relay-reach", "bigbrotr stats relay-reach", None),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);
         let args = [&args[..], &["--as-of", "2026-12-09"]].concat();
         let text = refuses(&args, "cut-not-kept");
         assert!(
-            text.contains("keeps only its last state") && text.contains(instead),
+            text.contains("not kept per insert day") && text.contains(instead),
             "{line}: {text}"
         );
         let out = bigbrotr(&[&args[..], &["--json"]].concat(), &[]);
@@ -1432,8 +1468,8 @@ fn stats_flags() {
     refuses(&["stats", "replication", "--count-by", "held"], "usage");
 }
 
-/// Property: each v0.5 row of the command tree in lane app that this build does not run parses with its flags and says
-/// so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// Property: the statistics of the kinds, and each v0.5 row of the command tree in lane app, parse with their flags, and one
+/// that this build does not run says so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
 /// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
 #[test]
 fn v05_app_tree() {
@@ -1442,6 +1478,13 @@ fn v05_app_tree() {
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats delay --month 2026-11 --kinds 1",
+        "stats events --by nip --month 2026-11 --period month --sort events",
+        "stats events --family note,machine --sort start",
+        "stats author-volume --by family --month 2026-11 --sort events --limit 3 --cursor abc",
+        "stats author-volume --kinds 1,7 --since 2026-10 --until 2026-11",
+        "kinds",
+        "kinds --kinds 1,65000",
+        "kinds --family relay,list",
         "stats replication --count-by held_at_last_audit --month 2026-11 --kinds 1 --limit 3",
         "relay list --sort unexplained_share --state active --limit 3",
     ] {
@@ -1457,6 +1500,13 @@ fn v05_app_tree() {
         "relay list --sort unexplained",
         "relay list --store",
         "stats delay --period month",
+        "stats delay --by nip",
+        "stats events --by author",
+        "stats events --family notes",
+        "stats events --family note --kinds 1",
+        "stats author-volume --period day",
+        "kinds --kinds 1 --family note",
+        "kinds --kinds 65536",
         "stats delay --count-by held_at_last_audit",
         "stats delay --relay wss://relay.example.com",
         "stats events --count-by held_at_last_audit",
@@ -1466,9 +1516,83 @@ fn v05_app_tree() {
     }
 }
 
-/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference, and says that
-/// this build does not run it yet; it has no period, no event kind and no unknown reference, no engine asked for. Source
-/// of truth: the row of docs/spec/cli.md#stats.
+/// Property: `rank` of the command tree parses with every flag it names, and asks for the file next; the help lists it.
+/// What it refuses is in `v010_exit_codes`. Source of truth: the row of docs/spec/cli.md#command-tree marked v0.10 and
+/// docs/spec/cli.md#rank (the forms of a key, the flags, the largest `--limit` of an estimate).
+#[test]
+fn v010_tree() {
+    let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    for line in [
+        "rank",
+        "rank --all",
+        "rank --min-rank 100 --limit 500 --cursor abc",
+        &format!("rank {hex}"),
+        &format!("rank {npub}"),
+        &format!("rank --from {hex}"),
+        &format!("rank --from {npub} --limit 1000"),
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    assert!(listed(&["--help"]).iter().any(|name| name == "rank"));
+}
+
+/// Property: `kinds` answers with no engine: with no argument one item per line of the registry, at the level that the
+/// file gives each; a kind that no line names has its item too; a level that no kind can have ends it with the error of
+/// the file. Source of truth: config/kinds.tsv, the rules of docs/spec/config.md#kinds, and a file with `encrypted =
+/// "lean"` and kind 7 at `skip`.
+#[test]
+fn kinds_say_the_running_level() {
+    let kinds = |file: &str, args: &[&str]| -> Value {
+        let env = [("BIGBROTR_CONFIG", file)];
+        let out = bigbrotr(&[&["kinds"], args, &["--json"]].concat(), &env);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr));
+        })
+    };
+    let file = |name: &str, text: &str| {
+        let path =
+            std::env::temp_dir().join(format!("bigbrotr-kinds-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let lean = file(
+        "lean.toml",
+        "[resources]\nmemory = \"8GB\"\n[collect.kinds]\nencrypted = \"lean\"\n\"7\" = \"skip\"\n",
+    );
+    let asked = kinds(&lean, &["--kinds", "7,1059,65000"]);
+    let items = &asked["items"];
+    let levels: Vec<Value> = items
+        .as_array()
+        .unwrap_or_else(|| panic!("{asked}"))
+        .iter()
+        .map(|i| json!([i["kind_min"], i["name"], i["family"], i["level"]]))
+        .collect();
+    let want = json!([
+        [7, "reaction", "reaction", "skip"],
+        [1059, "gift wrap", "message", "lean"],
+        [65_000, null, "other", "full"]
+    ]);
+    assert_eq!(json!(levels), want);
+
+    let registry = include_str!("../../../config/kinds.tsv").lines();
+    let lines = registry.filter(|l| !l.starts_with('#') && !l.is_empty());
+    let whole = kinds(&file("plain.toml", "[resources]\nmemory = \"8GB\"\n"), &[]);
+    assert_eq!(whole["format"], "bigbrotr.kinds/1");
+    assert_eq!(whole["items"].as_array().unwrap().len(), lines.count());
+    let wrong = kinds(
+        &file(
+            "wrong.toml",
+            "[resources]\nmemory = \"8GB\"\n[collect.kinds]\n\"7\" = \"most\"\n",
+        ),
+        &[],
+    );
+    assert_eq!(wrong["type"], "/docs/problems#config");
+}
+
+/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference; it has no
+/// period, no event kind and no unknown reference, no engine asked for. Source of truth: the row of
+/// docs/spec/cli.md#stats.
 #[test]
 fn cited_args() {
     for line in [
@@ -1645,14 +1769,14 @@ fn refused_login_names_the_url() {
             wrong(&ch),
             pg.clone(),
             "BIGBROTR_CLICKHOUSE_URL",
-            "secrets/ch_",
+            "secrets/ch_<user>",
         ),
         (
             "PostgreSQL",
             ch.clone(),
             wrong(&pg),
             "BIGBROTR_POSTGRES_URL",
-            "secrets/pg_bigbrotr",
+            "secrets/pg_<user>",
         ),
     ] {
         let out = bigbrotr(
@@ -2719,6 +2843,75 @@ async fn long_commands_say_stop() {
         said.contains("it writes nothing, so nothing was changed"),
         "{said}"
     );
+}
+
+/// Property: SIGINT ends `backup run` with exit 130, while it waits for the job lock that the test holds, and in its work,
+/// here a read of a target that never answers: the text says how to tell whether the backup is complete, stdout holds the
+/// problem alone, and no `job` row says that the run goes on. Source of truth: docs/spec/cli.md#exit-codes and #backup.
+#[tokio::test]
+async fn backup_run_ends_at_ctrl_c() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("backup_{}", db.name()));
+    std::fs::create_dir_all(home.join("deploy/config")).unwrap();
+    for name in bigbrotr_store::ops::backup::COPIED {
+        std::fs::write(home.join("deploy/config").join(name), "").unwrap();
+    }
+    let secrets = Secrets(home.clone());
+    secrets.file("credentials", b"id secret\n", 0o600);
+    let credentials = home.join("credentials");
+    // It takes connections and gives no answer.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!(
+        "s3://bucket/x?endpoint=http://{}",
+        silent.local_addr().unwrap()
+    );
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_BACKUP_URL", target.as_str()),
+        (
+            "BIGBROTR_BACKUP_CREDENTIALS_FILE",
+            credentials.to_str().unwrap(),
+        ),
+    ];
+    let rows = db.postgres();
+    rows.batch_execute("SELECT pg_advisory_lock(hashtext('backup'))")
+        .await
+        .unwrap();
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    let works = "SELECT EXISTS (SELECT 1 FROM job WHERE name = 'backup' AND state = 'running')";
+    for (reached, left) in [(waits, &[][..]), (works, &["failed"])] {
+        let mut run = command(&["backup", "run", "--json"], &env);
+        let child = run
+            .current_dir(&home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !rows
+            .query_one(reached, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {}
+        let pid = child.id().to_string();
+        let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(sent.success());
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(130), "{out:?}");
+        let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.contains("stopped before its end"), "{problem}");
+        let states =
+            "SELECT coalesce(array_agg(state ORDER BY id), '{}') FROM job WHERE name = 'backup'";
+        let states: Vec<String> = rows.query_one(states, &[]).await.unwrap().get(0);
+        assert_eq!(states, left);
+        rows.batch_execute("SELECT pg_advisory_unlock_all()")
+            .await
+            .unwrap();
+    }
 }
 
 /// Property: `export` reads the npub of its folder from the key file: one that breaks a file rule ends it with exit 2

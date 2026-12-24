@@ -94,11 +94,17 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
         text.push_str(&format!("{prompt}{}\n", answer.unwrap_or("^D")));
         answer.map(str::to_owned)
     };
-    let backup = args.backup.as_deref().map(target).transpose().unwrap();
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let backup = url.map(target).transpose().unwrap();
     let doc = run(&args, host, COMPOSE_YAML, backup.as_ref(), &mut terminal);
     assert!(answers.is_empty(), "not asked for {answers:?}: {text}");
     if let Ok(doc) = &doc {
-        text.push_str(&text::installed(doc, host, args.yes, &TTY));
+        text.push_str(&text::installed(
+            doc,
+            host,
+            args.yes || args.restore.is_some(),
+            &TTY,
+        ));
     }
     Shown { text, doc }
 }
@@ -344,6 +350,34 @@ fn golden_files() {
     );
 }
 
+/// Property: the file of each answer to question 2 stores the deletion and the vanish requests whole, also with a list
+/// that does not name them and with the encrypted kinds alone; only a file that stores no event stores none of them.
+/// Source of truth: docs/spec/config.md#questions.
+#[test]
+fn every_answer_keeps_the_requests_whole() {
+    for (flags, both) in [
+        ("--store full", Level::Full),
+        ("--store lean", Level::Full),
+        ("--store meta", Level::Full),
+        ("--store nothing", Level::Skip),
+        ("--store nothing --encrypted lean", Level::Full),
+        ("--store full --kinds 1", Level::Full),
+        ("--store lean --kinds 1,5", Level::Full),
+        ("--store meta --kinds 0-100", Level::Full),
+    ] {
+        let flags: Vec<&str> = flags.split(' ').collect();
+        let checked = checked_file(&flags);
+        assert!(
+            checked.warnings.is_empty(),
+            "{flags:?}: {:?}",
+            checked.warnings
+        );
+        let (config, _) = checked.valid.unwrap();
+        let levels = [5, 62].map(|kind| config.kinds.level(kind));
+        assert_eq!(levels, [both; 2], "{flags:?}");
+    }
+}
+
 /// Property: the answer 4, and the word `nothing`, at question 2 write the bytes of `init --yes --store nothing`, and
 /// `init` then says that collect does not run and gives no size of a record, no history, no live traffic and no need of
 /// a machine for them; with the encrypted kinds stored collect runs. Source of truth: docs/spec/config.md#questions (the
@@ -364,7 +398,7 @@ fn store_nothing_interactive() {
             "    4 nothing: measure relays only                           —        — [1]",
             "  → nothing · collect does not run; the census measures the relays\n\n",
             "[all] \n  → collect does not run\n\n",
-            "(need: 2.1 GB)",
+            "(need: 6GB)",
             "[6GB] \n  → collect does not run\n\n",
         ] {
             assert!(asked.text.contains(said), "{said}: {}", asked.text);
@@ -429,7 +463,11 @@ fn enter_at_every_question() {
             assert_eq!((bytes.len(), mode), (long, 0o600), "{name}");
             Vec::new()
         } else {
-            let text = String::from_utf8(bytes).unwrap();
+            let mut text = String::from_utf8(bytes).unwrap();
+            // It holds hashes of the random secrets.
+            if name == "deploy/made" {
+                text = text.lines().map(|l| format!("{}\n", &l[64..])).collect();
+            }
             // What the random secrets decide: the hashes of the passwords, the npub, and the hash of all the secrets at
             // the end of the block of `config env`.
             let hash = |l: &&str| {
@@ -491,12 +529,21 @@ fn enter_at_every_question() {
     assert_eq!(text_of("bigbrotr.toml"), golden("discovered.toml"));
     assert_eq!(own_env(), of_user(&golden("env"), &host));
     assert_eq!(text_of("README"), golden("README"));
-    let wrapper = spec("deploy.md");
+    // No mark of its template is left, and a shell reads it.
+    let wrapper = text_of("bigbrotr");
     assert!(
-        wrapper.contains(text_of("bigbrotr").trim_end()),
-        "{}",
-        text_of("bigbrotr")
+        wrapper.contains("\nproject=${project:-bigbrotr}\n"),
+        "{wrapper}"
     );
+    assert!(
+        !wrapper.contains("@p") && !wrapper.contains("@m"),
+        "{wrapper}"
+    );
+    let read = std::process::Command::new("sh")
+        .args(["-n", "bigbrotr"])
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{read:?}");
 
     let checked = crate::config::check_text(text_of("bigbrotr.toml"), host.today, host.seeds);
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
@@ -671,6 +718,7 @@ fn names_a_slow_disk() {
             ".env",
             "deploy/compose.yaml",
             "deploy/clickhouse/users.d/users.xml",
+            "deploy/made",
         ] {
             assert!(files.remove(own).is_some(), "{own}");
         }
@@ -990,6 +1038,16 @@ fn history_download_lines() {
     );
 }
 
+/// The identity key of the old host in `secrets/` of the working folder, as the operator puts it there.
+fn keep_key() -> Vec<u8> {
+    let key = crate::key::new_file().unwrap();
+    fs::create_dir("secrets").unwrap();
+    let path = Path::new("secrets/identity_key");
+    fs::write(path, &key).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    key
+}
+
 /// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, a
 /// machine that is too small, no questions at all with a backup target, and a folder that is not empty. It moves to a
 /// folder of its own, as every test of `init`.
@@ -1015,15 +1073,20 @@ pub(crate) fn references() -> Vec<Reference> {
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
     let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
+    let restore = ["--restore", "s3://bucket/bigbrotr"];
     let cases = [
         ("init/init", host(&seeds), &[][..], &[""; 4][..]),
         ("init/changed", small(&seeds), &[], &again),
         ("init/too-small", little, &[], &[]),
         ("init/yes-backup", small(&seeds), &s3, &[]),
+        ("init/restore", small(&seeds), &restore, &[]),
         ("init/slow-disk", on_an_hdd, &[], &[""; 4]),
     ];
     let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
+        if flags == restore {
+            keep_key();
+        }
         let shown = session(flags, &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
@@ -1179,7 +1242,9 @@ fn secret_path_is_only_in_the_list() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
             let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
             let list = name.ends_with("bigbrotr.toml")
-                || ["collect", "census", "maintain"].into_iter().any(of);
+                || ["collect", "census", "serve", "maintain"]
+                    .into_iter()
+                    .any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }
@@ -1210,8 +1275,9 @@ fn a_failed_run_leaves_nothing() {
     yes(&[], &host(&seeds)).doc.unwrap();
 }
 
-/// Property: the kinds of a list are sorted, each once; an answer that is none is refused with the rule; a deletion
-/// request that the list keeps richer than `lean` stays so. Source of truth: docs/spec/config.md#questions, by hand.
+/// Property: the kinds of a list are sorted, each once; an answer that is none is refused with the rule; the requests to
+/// delete and to vanish are at `full` in each file that stores an event, also when the list has them for less. Source of
+/// truth: docs/spec/config.md#questions, by hand.
 #[test]
 fn kinds_and_since_at_the_edges() {
     let list = |text: &str| answers::kinds(text).map(|kinds| kind_list(&kinds));
@@ -1251,10 +1317,12 @@ fn kinds_and_since_at_the_edges() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert_eq!(rules(Level::Full, "1"), "1=full");
-    assert_eq!(rules(Level::Full, "0,5"), "0=full 5=full 62=lean");
-    assert_eq!(rules(Level::Meta, "0,5"), "0=meta 5=lean 62=lean");
-    assert_eq!(rules(Level::Lean, "30000"), "5=lean 62=lean 30000=lean");
+    assert_eq!(rules(Level::Full, "1"), "1=full 5=full 62=full");
+    assert_eq!(rules(Level::Full, "0,5"), "0=full 5=full 62=full");
+    assert_eq!(rules(Level::Meta, "0,5"), "0=meta 5=full 62=full");
+    assert_eq!(rules(Level::Lean, "30000"), "5=full 62=full 30000=lean");
+    assert_eq!(rules(Level::Meta, "0-100"), "0-100=meta 5=full 62=full");
+    assert_eq!(rules(Level::Skip, "0,5"), "0=skip 5=skip");
     assert_eq!(rules(Level::Full, "0-100"), "0-100=full");
 }
 
@@ -1405,6 +1473,45 @@ fn keep_line() {
     assert!(!summary.contains("keep = "), "{summary}");
 }
 
+/// Property: `--content-max` writes the key, which passes the check, and its file says how it was made; every size is
+/// then one number, the low end of the range that the default gives, and nothing offers the key again. A size that the
+/// file refuses is refused here. Source of truth: docs/spec/config.md#content-max, and the header of the fixture: 45 of
+/// its 481 B are large contents.
+#[test]
+fn content_max_flag() {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    let toml = planned(&["--content-max", "16KiB"], &host);
+    assert!(toml.contains("\ncontent_max = \"16KiB\" "), "{toml}");
+    assert!(
+        toml.contains("# same file: bigbrotr init --yes --content-max 16KiB\n"),
+        "{toml}"
+    );
+    let checked = crate::config::check_text(toml, host.today, &seeds);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    assert!(planned(&[], &host).contains("saves about 45 B per event"));
+
+    let of = |flags: &[&str]| {
+        empty("content-max");
+        yes(flags, &host).text
+    };
+    let (all, limited) = (of(&[]), of(&["--content-max", "16KiB"]));
+    assert!(all.contains("about 610 to 673 GB once"), "{all}");
+    assert!(limited.contains("about 610 GB once"), "{limited}");
+    let words = limited.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("no content above 16KiB of a kind that people do not read"),
+        "{limited}"
+    );
+    for wrong in ["16", "1MiB", "8GB"] {
+        let answers = Answers::of(&args(&["--content-max", wrong]), host.seeds);
+        assert!(
+            answers.is_err() || draft(&answers.unwrap(), &host).is_err(),
+            "{wrong}"
+        );
+    }
+}
+
 /// Property: `.env` names the Compose project after the install folder, as Compose names a folder: lower-case letters,
 /// digits, `-` and `_`, none of the last two at the start, and `bigbrotr` for a folder that has none of them; it has the
 /// SQL port, and `config env` takes both. The offset of the host from UTC, in the form of `date +%z`, stands in
@@ -1459,4 +1566,208 @@ fn env_names_the_project() {
         let checked = crate::config::check_text(toml, there.today, &seeds);
         assert_eq!(checked.valid.unwrap().0.quiet_hour, quiet_hour, "{zone}");
     }
+}
+
+/// Property: in a build with no seed list `init` takes the relays that the person names, with a flag or at the
+/// question, and writes a file that `config check` accepts there; each number that comes from the list is not known, and
+/// no answer offers the list. With no relay it is refused with the command that works, and writes nothing. Source of
+/// truth: docs/spec/config.md#shares ("Without a seed list"): 534,000 events a day for one relay, so 6GB.
+#[test]
+fn own_relays_need_no_list() {
+    let none = Seeds::none();
+    let host = host(&none);
+    let relay = "wss://relay.example.com";
+    empty("no-list");
+    let (code, text) = failure(yes(&[], &host));
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("bigbrotr init --relay wss://"), "{text}");
+    assert!(files().is_empty());
+
+    for (folder, flags, answers) in [
+        ("flag", &["--relay", relay, "--yes"][..], &[][..]),
+        ("enter", &[], &["", relay, "", "", "", ""]),
+        (
+            "typed",
+            &[],
+            &["2", "discovered", "seeds:20", relay, "", "", ""],
+        ),
+    ] {
+        empty(folder);
+        let shown = session(flags, &host, answers);
+        let doc = shown.doc.unwrap();
+        assert_eq!(doc.answers.relays, relay, "{}", shown.text);
+        assert_eq!(doc.answers.memory_bytes, 6 * GB);
+        assert_eq!(
+            (doc.estimate.month_bytes, doc.estimate.live_month_bytes),
+            (None, None)
+        );
+        assert_eq!(doc.estimate.seeds_date, None);
+        assert!(
+            shown
+                .text
+                .contains("not known: this build has no seed list")
+        );
+        for of_a_list in ["seed relays", "answer 2 with"] {
+            assert!(!shown.text.contains(of_a_list), "{}", shown.text);
+        }
+        let path = Path::new("bigbrotr.toml");
+        let checked = crate::config::check(path, host.today, None);
+        assert!(checked.valid.is_some(), "{:?}", checked.errors);
+        assert!(
+            checked.notes.iter().any(|n| n.contains("[census] canary")),
+            "{:?}",
+            checked.notes
+        );
+    }
+    fs::write(
+        "bigbrotr.toml",
+        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n",
+    )
+    .unwrap();
+    let checked = crate::config::check(Path::new("bigbrotr.toml"), host.today, None);
+    assert_eq!(checked.errors[0].rule, "seeds");
+}
+
+/// Property: question 4 accepts the need that it prints, for one relay, for many and for the whole registry, and the
+/// smallest size too, with fewer live sockets where the relays need more. Source of truth: the questions themselves:
+/// each size is typed; docs/spec/config.md#shares (635 live sockets at 6GB).
+#[test]
+fn the_printed_need_is_accepted() {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    let urls: Vec<String> = (0..4)
+        .map(|n| format!("wss://own{n}.example.com"))
+        .collect();
+    let own: Vec<&str> = std::iter::once("3")
+        .chain(urls.iter().map(String::as_str))
+        .chain([""])
+        .collect();
+    let one = ["wss://relay.example.com"];
+    for (name, which) in [("four", &own[..]), ("one", &one), ("all", &["1"])] {
+        empty(name);
+        let to_four = [which, &["", ""]].concat();
+        let shown = session(&[], &host, &[&to_four[..], &[""]].concat());
+        let printed = |text: &str| {
+            let (_, rest) = text.split_once("(need: ").unwrap();
+            rest.split_once(')').unwrap().0.to_owned()
+        };
+        let need = printed(&shown.text);
+        let whole: u64 = need.strip_suffix("GB").unwrap().parse().unwrap();
+        empty(name);
+        let shown = session(&[], &host, &[&to_four[..], &[need.as_str()]].concat());
+        assert_eq!(shown.doc.unwrap().answers.memory_bytes, whole * GB);
+        empty(name);
+        let shown = session(&[], &host, &[&to_four[..], &["6GB"]].concat());
+        assert_eq!(
+            shown.text.contains("live first: 635 of 1,812 live sockets"),
+            whole > 6,
+            "{name}"
+        );
+        assert_eq!(shown.doc.unwrap().answers.memory_bytes, 6 * GB);
+    }
+}
+
+/// Property: a list at a relay question is told to be one, in both places where a URL is asked for, and the relays then
+/// come one by one. Source of truth: docs/spec/cli.md#init.
+#[test]
+fn one_relay_for_each_answer() {
+    let seeds = fixture(3_000_000);
+    empty("list");
+    let both = "wss://a.example.com, wss://b.example.com";
+    let answers = [
+        both,
+        "3",
+        both,
+        "wss://a.example.com",
+        "wss://b.example.com",
+        "",
+        "",
+        "",
+        "",
+    ];
+    let shown = session(&[], &host(&seeds), &answers);
+    assert_eq!(
+        shown.text.matches("one relay for each answer").count(),
+        2,
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("host name"), "{}", shown.text);
+    assert_eq!(
+        shown.doc.unwrap().answers.relays,
+        "wss://a.example.com wss://b.example.com"
+    );
+}
+
+/// Property: `init --restore` makes an install folder whose `bigbrotr.toml` is a placeholder with the memory of this
+/// machine: a valid file of a relay that does not exist, so no start puts a row into the engines before the restore.
+/// It asks nothing, keeps the files that came from the old host, writes the target into `.env`, and gives the commands
+/// of the restore. A `secrets/` with an engine password is an installation, which it refuses. It measures the host, and
+/// warns of a slow disk, with no need: the relays are in the backup. Source of truth: docs/spec/cli.md#init-restore.
+#[test]
+fn a_folder_for_a_restore() {
+    let seeds = fixture(3_000_000);
+    let url = "s3://bucket/backups";
+    let host = host(&seeds);
+    empty("restore");
+    let key = keep_key();
+    assert_eq!(files::kept(), Some(vec!["identity_key".to_owned()]));
+    let shown = session(&["--restore", url], &host, &[]);
+    let doc = shown.doc.unwrap();
+    assert_eq!(fs::read("secrets/identity_key").unwrap(), key);
+    assert_eq!(doc.kept, Some(vec!["identity_key".to_owned()]));
+    assert!(!doc.files.contains(&"secrets/identity_key".to_owned()));
+    assert!(doc.files.contains(&"secrets/pg_reader".to_owned()));
+    assert_eq!((doc.same, doc.backup.as_deref()), (None, Some("s3")));
+    assert!(text_of(".env").contains(&format!("BIGBROTR_BACKUP_URL={url}\n")));
+    let commands: Vec<&str> = doc.next.iter().map(String::as_str).collect();
+    let last = [
+        "./bigbrotr backup list",
+        "./bigbrotr restore <id>",
+        "docker compose up -d",
+        "./bigbrotr doctor --full",
+    ];
+    assert!(commands.ends_with(&last), "{commands:?}");
+    let file = text_of("bigbrotr.toml");
+    assert!(file.starts_with(&format!("{}\n", files::PLACEHOLDER)));
+    let checked = crate::config::check(Path::new("bigbrotr.toml"), host.today, None);
+    let (config, derived) = checked.valid.unwrap();
+    assert_eq!(derived.memory, 58 * GB);
+    let crate::config::Relays::Listed(relays) = config.relays else {
+        panic!("not a list");
+    };
+    let relays: Vec<&str> = relays.iter().map(RelayUrl::as_str).collect();
+    assert_eq!(relays, ["wss://relay.example.com"]);
+
+    let shown = session_in("restore-7", &["--restore", url, "--memory", "7GB"], &host);
+    assert_eq!(shown.doc.unwrap().answers.memory_bytes, 7 * GB);
+    assert!(shown.text.contains("a new identity"), "{}", shown.text);
+    let slow = Host {
+        speed: Measured::hdd("./data"),
+        ..host
+    };
+    let shown = session_in("restore-slow", &["--restore", url], &slow);
+    let doc = serde_json::to_value(shown.doc.unwrap()).unwrap();
+    assert_eq!(doc["machine"]["probe"]["disk"]["state"], "too_slow");
+    assert_eq!(
+        doc["machine"]["probe"]["memory"]["needed_bytes"],
+        serde_json::Value::Null
+    );
+    let [warning] = doc["warnings"].as_array().unwrap().as_slice() else {
+        panic!("{}", doc["warnings"]);
+    };
+    let said = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains(warning.as_str().unwrap()), "{said}");
+    // The folder that it made is an installation now.
+    assert_eq!(files::kept(), None);
+    for flag in ["--backup=file:///b", "--relays=seeds:20", "--since=7d"] {
+        let words = ["bigbrotr", "init", "--restore", url, flag];
+        assert!(Cli::try_parse_from(words).is_err(), "{flag}");
+    }
+}
+
+/// `session` with no answers, in a new folder `name`.
+fn session_in(name: &str, flags: &[&str], host: &Host<'_>) -> Shown {
+    empty(name);
+    session(flags, host, &[])
 }

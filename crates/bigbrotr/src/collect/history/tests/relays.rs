@@ -497,10 +497,9 @@ async fn requests_behind_a_walk_leave_the_fetch() {
     .await;
     assert_eq!(walks().await, all, "a walk ended");
     let waiting = i64::try_from(FETCH_SLOTS).unwrap() + 9_000;
-    // In one read: the rows of the last relay go meanwhile.
-    let of_others = "SELECT count(*) FROM wanted WHERE relay != $1";
-    let left = pg_count(&db, of_others, last).await;
-    assert_eq!(left, waiting);
+    // The last row of the last relay goes after its sighting comes, so it can still be there.
+    let rows = "SELECT count(*) FROM wanted WHERE relay <> $1";
+    assert_eq!(pg_count(&db, rows, last).await, waiting);
     role.stop().await;
 }
 

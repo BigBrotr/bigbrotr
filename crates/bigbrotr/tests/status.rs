@@ -457,15 +457,19 @@ async fn an_installation_with_no_collect() {
         assert_eq!(doc["type"], "/docs/problems#no-status");
         doc
     };
-    for part in [
+    // Each waits for the first row for some seconds, all at one time.
+    let parts = [
         &["status"][..],
         &["status", "backup"],
         &["status", "relays"],
-    ] {
-        let doc = refused(part);
-        assert_eq!(doc["title"], "maintain has written no status row yet");
-        assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
-    }
+    ];
+    std::thread::scope(|scope| {
+        let runs = parts.map(|part| scope.spawn(|| refused(part)));
+        for doc in runs.map(|run| run.join().unwrap()) {
+            assert_eq!(doc["title"], "maintain has written no status row yet");
+            assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+        }
+    });
 
     let mut ticks = Vec::new();
     for (url, socket) in [
@@ -517,12 +521,108 @@ async fn an_installation_with_no_collect() {
     assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     let text = stdout(&run(&["status", "relays"]));
-    let head = "answer\tThis installation only measures relays: every kind is skip, so collect does not run. Nothing to \
-                do.\nwaiting\tpaused.example.net\t";
+    let head = "answer\tCollect does not run: the file names no relay, or stores no kind. Nothing to do.\n\
+                waiting\tpaused.example.net\t";
     assert!(text.starts_with(head), "{text}");
     let text = stdout(&run(&["status"]));
     assert!(!text.contains("collect\t"), "{text}");
     std::fs::remove_file(&path).unwrap();
+}
+
+// Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
+// and `status` shows the last one with what it stored; the same rows under a file that names a relay are a collect that
+// is down. Source of truth: docs/spec/cli.md#status, docs/spec/config.md#which-relays, and the 500 events and 1 line that
+// is no event in the file made here.
+#[tokio::test]
+async fn installation_that_only_imports() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    let (ch, pg) = (common::role::clickhouse_admin_url(&db), db.postgres_url());
+    row::upsert(db.postgres(), &unread_row(now, None))
+        .await
+        .unwrap();
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    db.postgres()
+        .execute("DELETE FROM alert_state WHERE alert = 'BackupLate'", &[])
+        .await
+        .unwrap();
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("only_imports_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let file = |name: &str, relays: &str| {
+        let path = home.join(name);
+        let text = format!(
+            "[collect]\nrelays = [{relays}]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (none, one) = (
+        file("none.toml", ""),
+        file("one.toml", "\"wss://relay.example.com\""),
+    );
+    let run = |config: &str, args: &[&str]| {
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ];
+        command(config, args, &env)
+            .current_dir(&home)
+            .output()
+            .unwrap()
+    };
+    let document = |config: &str| -> Value {
+        let doc: Value =
+            serde_json::from_str(&stdout(&run(config, &["status", "--json"]))).unwrap();
+        let schema = stdout(&bigbrotr(&["schema", "json", "status"], &[]));
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
+        doc
+    };
+    let first = document(&none);
+    assert_eq!(first["verdict"]["state"], "ok", "{first:#}");
+    assert_eq!(
+        (&first["collects"], &first["imported"]),
+        (&json!(false), &Value::Null)
+    );
+
+    let mut lines: Vec<String> = common::role::recent(500)
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    lines.push("no event".to_owned());
+    std::fs::write(home.join("mine.jsonl"), lines.join("\n")).unwrap();
+    let out = run(&none, &["import", "mine.jsonl", "--source", "mine"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+
+    let doc = document(&none);
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc:#}");
+    let i = &doc["imported"];
+    assert_eq!(
+        (&i["import_id"], &i["source"], &i["events"], &i["ok"]),
+        (&json!(1), &json!("jsonl:mine"), &json!(500), &json!(false)),
+        "{i:#}"
+    );
+    assert!(i["ended_ms"].as_i64() >= i["started_ms"].as_i64(), "{i:#}");
+    let text = stdout(&run(&none, &["status"]));
+    assert!(
+        text.contains(
+            "\nimport\trun 1 of jsonl:mine\t500 new events\trows were left out warning:\t"
+        ),
+        "{text}"
+    );
+    for word in ["\ncollect\t", "nothing yet", "first start"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    let doc = document(&one);
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
+        (&json!("fail"), &json!("RoleDown")),
+        "{doc:#}"
+    );
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 // Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that
@@ -1051,23 +1151,38 @@ async fn watch_second_frame() {
 }
 
 // Property: `bigbrotr health` prints nothing and exits 0 on an installation that is ready; on one whose collect is older
-// than 30 s it exits 1 with one line on stderr that has the reason, and with no file it exits 2. Source
-// of truth: docs/spec/cli.md#short-commands (`health`), docs/spec/cli.md#exit-codes.
+// than 30 s it exits 1 with one line on stderr that has the reason, and with no file it exits 2. A build with no seed
+// list has the same answer: no estimate decides it. Source of truth: docs/spec/cli.md#short-commands (`health`),
+// docs/spec/cli.md#exit-codes, docs/spec/census.md#seeds.
 #[tokio::test]
 async fn health_of_the_installation() {
     let db = TempDb::new().await;
     let pg = db.postgres_url();
     let now = SystemTime::now();
-    let health = |config: &str| {
-        let out = with_file(config, &["health"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
+    let health = |config: &str, seeds: &str| {
+        let env = [
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ("BIGBROTR_SEEDS", seeds),
+        ];
+        let out = with_file(config, &["health"], &env);
         let err = String::from_utf8(out.stderr).unwrap();
         (out.status.code(), out.stdout.len(), err)
     };
+    let (list, none) = (
+        common::seeds(3_000_000).display().to_string(),
+        "/nonexistent/seeds.txt",
+    );
     rows(&db, now, ms(now)).await;
     other_roles(&db, now, [("DiskLow", 3), ("ClockOffset", 5)]).await;
-    assert_eq!(health(&example()), (Some(0), 0, String::new()));
+    for seeds in [list.as_str(), none] {
+        assert_eq!(
+            health(&example(), seeds),
+            (Some(0), 0, String::new()),
+            "{seeds}"
+        );
+    }
     rows(&db, now, ms(now) - 40_000).await;
-    let (code, stdout, err) = health(&example());
+    let (code, stdout, err) = health(&example(), none);
     assert_eq!(
         (code, stdout, err.lines().count()),
         (Some(1), 0, 1),
@@ -1075,7 +1190,7 @@ async fn health_of_the_installation() {
     );
     let line = "the installation is not ready: RoleDown: collect status row ";
     assert!(err.starts_with(line), "{err}");
-    let (code, _, err) = health("/nonexistent/bigbrotr.toml");
+    let (code, _, err) = health("/nonexistent/bigbrotr.toml", &list);
     assert_eq!(code, Some(2), "{err}");
 }
 

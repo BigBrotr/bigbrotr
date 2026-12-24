@@ -22,7 +22,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 ## Time and tokens
 
-- Write a whole issue, code and tests, then compile: one `cargo check --tests`, all its errors in one pass. Tests run when the bundle is written, only those of your change, 5 minutes at most; the hosted `pr-tests` runs the rest.
+- Write a whole issue, code and tests, then compile: one `cargo check --tests`, all its errors in one pass. Tests run when the bundle is written, only those of your change, 5 minutes at most; the train runs the rest.
 - Independent reads and commands: one message or script; print few lines.
 - No command over 4 minutes (after 5 your whole context is paid again): run it in the background, do the next piece, then `timeout 175 tail --pid=<pid> -f /dev/null`, no `sleep`. `git push` stands alone in its command: a `-f` after it in the line is refused as a forced push.
 
@@ -63,6 +63,6 @@ Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
 ## Facts outside the code
 
 - Development VM, 28 cores, 70 GB. Scratch: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
-- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data only. No production credential here.
-- Staging: `/work/staging`.
+- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data, builds and staging. No production credential here.
+- Staging: `/data/staging`.
 - Simple Technical English. No AI attribution anywhere.

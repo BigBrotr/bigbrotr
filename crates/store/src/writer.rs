@@ -38,9 +38,9 @@ use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
-pub(crate) use level::Rewrite;
+pub(crate) use level::{Lowering, REQUESTS, Rewrite};
 #[cfg(feature = "testkit")]
-pub(crate) use level::lower;
+pub(crate) use level::{lower, lower_to};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 pub(crate) use stopped::Runs;
@@ -2131,7 +2131,6 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
                     kind: b.kind,
                     pk4: prefix(&b.pubkey),
                     id4: prefix(&b.id),
-                    ins: first_ins(b, found),
                 }),
                 _ => None,
             })
@@ -2377,7 +2376,6 @@ struct TagRow {
     kind: u16,
     pk4: [u8; 4],
     id4: [u8; 4],
-    ins: u16,
 }
 
 /// A `FixedString(N)` is a tuple of N bytes for the RowBinary serializer; serde derives it only up to 32 bytes.

@@ -25,7 +25,7 @@ use serde::Deserialize;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
-pub use denominators::{Count, Denominators, denominators};
+pub use denominators::{Count, Denominators, denominators, weighed};
 pub use history::{Closed, Coverage, History, Refused};
 pub(crate) use history::{Note, Row};
 

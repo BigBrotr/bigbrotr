@@ -1,19 +1,23 @@
-//! What this installation is and has (docs/spec/api.md#res-meta), its state and its configuration (#res-status), which
-//! are operator resources.
+//! What this installation is and has (docs/spec/api.md#res-meta), the kinds that it stores (#res-kinds), its state and
+//! its configuration (#res-status), which are operator resources.
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::State;
-use bigbrotr_core::doc::{MetaDoc, StatusDoc};
+use bigbrotr_core::doc::{KindsDoc, MetaDoc, StatusDoc};
+use bigbrotr_query::KindsAsk;
 use bigbrotr_query::config::ConfigDoc;
 
-use super::Answer;
-use crate::http::params::Params;
+use super::given::Registry;
+use super::{Answer, now_ms};
+use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
     routes
         .public(__path_meta, meta)
+        .public(__path_kinds, kinds)
         .ops(__path_status, status)
         .ops(__path_config, config)
 }
@@ -25,6 +29,21 @@ async fn meta(caller: Caller, State(app): State<Arc<App>>, p: Params) -> Answer<
     let core = caller.query();
     let doc = core.meta(&app.installation.about, caller.limits(), caller.budget());
     Ok(Document(doc.await?))
+}
+
+/// The kinds that this build knows, each with what the installation keeps of its events
+#[utoipa::path(get, path = "/v1/kinds", params(Registry))]
+async fn kinds(
+    // it asks no engine, so it takes no place among the reads of the caller
+    Extension(caller): Extension<Caller>,
+    mut p: Params,
+) -> Answer<KindsDoc> {
+    let ask = KindsAsk {
+        kinds: p.list("kinds", params::number),
+        families: p.list("family", params::word),
+    };
+    p.done()?;
+    Ok(Document(caller.query().kinds(&ask, now_ms())?))
 }
 
 // The two operator resources take no `Caller`: they ask ClickHouse nothing, so they answer also while the queue of its
@@ -41,5 +60,5 @@ async fn status(State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
 #[utoipa::path(get, path = "/v1/config")]
 async fn config(State(app): State<Arc<App>>, p: Params) -> Answer<ConfigDoc> {
     p.done()?;
-    Ok(Document(app.installation.config()))
+    Ok(Document(app.installation.config().await?))
 }

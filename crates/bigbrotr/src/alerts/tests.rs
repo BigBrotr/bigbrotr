@@ -856,8 +856,8 @@ async fn monitor_only_no_collect() {
     };
     beat(&c, Role::Census, NOW - 5_000).await;
     beat(&c, Role::Maintain, NOW).await;
-    let judged = |rows: &Rows, derived: &Derived| {
-        let i = inputs(rows, &[], derived, &Beside::default(), NOW).unwrap();
+    let judged = |rows: &Rows, keys: &FromKeys| {
+        let i = inputs(rows, &[], keys, &Beside::default(), NOW).unwrap();
         let e = evaluate(&i, &Previous::default(), NOW);
         let down = e.next.rows().into_iter().find(|r| r.alert == "RoleDown");
         (e.verdict.state, down.unwrap().value.clone())
@@ -923,7 +923,7 @@ fn rules_of_collect_end_with_it() {
         collected: BTreeSet::from([7]),
         ..Beside::default()
     };
-    let after = |file: &Derived| {
+    let after = |file: &FromKeys| {
         let i = inputs(&rows, &[], file, &beside, NOW).unwrap();
         let e = evaluate(&i, &Previous::restore(stored.to_vec()), NOW);
         let goes_on = |name: &str| {
