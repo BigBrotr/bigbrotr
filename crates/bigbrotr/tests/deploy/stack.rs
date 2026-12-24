@@ -205,7 +205,7 @@ impl Release {
             let name = engine.split(['/', ':']).next().unwrap();
             services[name] = service;
         }
-        for name in ["migrate", "collect", "census", "maintain", "cli"] {
+        for name in ["migrate", "collect", "census", "maintain", "reader", "cli"] {
             let mut role = json!({
                 "volumes": volumes, "environment": {"BIGBROTR_SEEDS": SEEDS}, "extra_hosts": relays,
             });
@@ -595,7 +595,8 @@ fn secrets_readable_under_compose() {
     let user = format!("{}:{}", own.uid(), own.gid());
 
     cases.run("each_role_has_its_own_secrets", || {
-        for (role, secrets) in ROLES {
+        let reader = ("reader", &["ch_reader", "pg_reader"][..]);
+        for (role, secrets) in ROLES.into_iter().chain([reader]) {
             let of = release.inspect(role);
             let mounted: BTreeSet<String> = of["Mounts"]
                 .as_array()
@@ -638,6 +639,7 @@ fn secrets_readable_under_compose() {
             "collect",
             "census",
             "maintain",
+            "reader",
             "prometheus",
         ] {
             let of = release.inspect(service);
@@ -667,7 +669,7 @@ fn secrets_readable_under_compose() {
             if service != "migrate" {
                 assert_ne!(host["Memory"], json!(0), "{service}");
             }
-            if ["migrate", "collect", "census", "maintain"].contains(&service) {
+            if ["migrate", "collect", "census", "maintain", "reader"].contains(&service) {
                 assert_eq!(host["ReadonlyRootfs"], json!(true), "{service}");
                 assert_eq!(host["CapDrop"], json!(["ALL"]), "{service}");
                 assert_eq!(host["Tmpfs"], json!({"/tmp": "size=64m"}), "{service}");
@@ -816,7 +818,14 @@ fn next_block_works_as_pasted() {
     let running = text(&running, "ps");
     assert_eq!(
         running.lines().collect::<BTreeSet<_>>(),
-        BTreeSet::from(["census", "clickhouse", "collect", "maintain", "postgres"])
+        BTreeSet::from([
+            "census",
+            "clickhouse",
+            "collect",
+            "maintain",
+            "postgres",
+            "reader"
+        ])
     );
 }
 

@@ -483,3 +483,11 @@ fn restore_sets_each_user_from_its_file() {
         );
     }
 }
+
+/// The commands that read, on the release stack: the cases and their truths are those of reader.rs.
+#[test]
+fn reads_at_once() {
+    let release = super::stack::Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    release.up();
+    super::reader::cases(&release);
+}

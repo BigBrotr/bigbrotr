@@ -690,7 +690,12 @@ fn with_store<T>(
             let store = Store::connect(&ch, &pg)
                 .await
                 .map_err(|e| Failure::store(&e))?;
-            work(store).await
+            // The reads of a person who went away end with it.
+            work(match user {
+                User::Reader => store.ending_dropped_reads(),
+                _ => store,
+            })
+            .await
         })
         .map_err(|failure| failure.print(out))
 }
