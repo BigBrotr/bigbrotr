@@ -13,7 +13,7 @@ ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
 # The paths whose change makes another build or another test: a load report or a run of an older commit counts only when
 # none of them changed since (the record path of docs/EXIT.md#runs is a part of them).
-ACC_BUILD_PATHS="crates design/study/system migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
+ACC_BUILD_PATHS="crates design/study/system design/brand/png/social-card.png migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
 ACC_RECORD_PATHS="crates/core crates/net crates/store crates/bigbrotr/src/collect migrations Cargo.toml Cargo.lock"
 ACC_SUBNETS=""
 
