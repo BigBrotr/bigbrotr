@@ -1172,12 +1172,13 @@ The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_mo
 
 ```
 $ ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1
-X
+Published events by kind, NIP or family, or all together, and by the day or
+month of their created_at, among the events that this installation stored.
 
-DAY         KIND  EVENTS   CONTENT
-2026-11-28     1  502,118   141 MB
-2026-11-29     1  488,904   131 MB
-2026-11-30     1  471,330   128 MB
+DAY         KIND  NAME             EVENTS   CONTENT
+2026-11-28     1  short text note  502,118   141 MB
+2026-11-29     1  short text note  488,904   131 MB
+2026-11-30     1  short text note  471,330   128 MB
 
 coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
 complete   to insert day 2026-12-09
@@ -1209,9 +1210,42 @@ map 14 · imports 1 · config e67d23e7820c · schema 8 ·
 relays covered 1,301 of 1,482 ·
 bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09
 $ ./bigbrotr stats author-volume --month 2026-11 --kinds 1
-X
+Authors with a published event of a kind, a NIP or a family in a month of
+created_at, and how those events are spread over them, among the events that
+this installation stored; an author counts once in each group, and kind 1059 is
+left out.
+
+MONTH    KIND  NAME             AUTHORS  EVENTS     TOP 10
+2026-11     1  short text note  412,806  4,809,521   0.4 %
+
+by events  1: 150,212 · 2-3: 98,110 · 4-7: 61,044 · 8-15: 41,220 · 16-31: 28,390
+           32-63: 18,244 · 64-127: 10,102 · 128-255: 4,205 · 256-511: 960
+           512-1,023: 264 · 1,024-2,047: 55
+coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · author-volume 2026-11, kinds 1 · as of insert day 2026-12-09 ·
+map 14 · imports 1 · config e67d23e7820c · schema 8 ·
+relays covered 1,294 of 1,482 ·
+bigbrotr stats author-volume --month 2026-11 --kinds 1
 $ ./bigbrotr stats delay --month 2026-11 --kinds 1
-X
+Published events by kind and month of created_at, by the time from created_at to
+their first live arrival at this installation.
+
+MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
+2026-11     1  9,918,932  5,989,067  < 2.0 s  < 2 h 17 min  433,992
+
+delay      early: 18,204 · < 1.0 s: 2,210,417 · < 2.0 s: 1,904,332
+           < 4.0 s: 1,102,008 · < 8.0 s: 320,114 · < 2 h 17 min: 402,118
+           < 4 h 33 min: 31,874
+late       402,118 sent in bulk by a relay · 22,004 backdated · 9,870 of no class
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · denominator none ·
+bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09
 ```
 
 The answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays, as `by events` is by the events that an author signed and `delay` by the time to the first live arrival: with more items in the page only `--json` has it. `HALF IN` and `95 % IN` are the ends of the buckets that hold the median and the 95th percentile, `early` for a first arrival before `created_at`; `LATE` counts the first live arrivals of 1 h and more, by class in `late`. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
@@ -1237,7 +1271,10 @@ Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`,
 
 ```
 $ ./bigbrotr kinds --kinds 1,1059,30023
-X
+KIND   NAME               NIP  FAMILY   CLASS        KEPT
+1      short text note    10   note     regular      full
+1059   gift wrap          59   message  regular      lean
+30023  long-form content  23   note     addressable  full
 ```
 
 `KEPT` is the storage level, `skip` for a kind that is not collected. A terminal of 100 columns or more also shows the marks of a kind; a pipe always has them.

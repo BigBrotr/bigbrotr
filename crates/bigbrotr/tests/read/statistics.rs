@@ -13,8 +13,11 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 6] = [
+const QUESTIONS: [&str; 9] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+    "events --period month --month 2026-11 --by nip --sort events",
+    "author-volume --month 2026-11 --by family",
+    "delay --month 2026-11 --kinds 1",
     "replication --month 2026-11 --kinds 1",
     "authors --period month --since 2026-10 --until 2026-11",
     "deletions --month 2026-11",

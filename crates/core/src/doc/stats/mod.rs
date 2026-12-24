@@ -158,6 +158,16 @@ pub struct KindGroup {
 }
 
 impl KindGroup {
+    /// The keys that an item has with `by`, in their order.
+    pub fn keys(by: By) -> &'static [&'static str] {
+        match by {
+            By::Kind => &["kind", "name", "nip", "family"],
+            By::Nip => &["nip"],
+            By::Family => &["family"],
+            By::All => &[],
+        }
+    }
+
     /// The group of one kind, with what the registry says of it.
     pub fn of_kind(kind: Kind) -> KindGroup {
         let word = |text: &str| (!text.is_empty()).then(|| text.to_owned());

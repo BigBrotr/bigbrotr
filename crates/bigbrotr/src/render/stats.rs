@@ -507,8 +507,11 @@ fn grouped(
     if by == By::Kind {
         right.push(1);
     }
-    // A name is the one long cell; the shares of more authors wait for a wide terminal.
-    let from: Vec<(usize, usize)> = (header.len().min(1 + of.len() + 4)..header.len())
+    // The authors that signed nothing else, and the shares of more authors than 10, wait for a wide terminal.
+    let from: Vec<(usize, usize)> = [2, 4, 5]
+        .map(|number| 1 + of.len() + number)
+        .into_iter()
+        .filter(|column| *column < header.len())
         .map(|column| (column, 100))
         .collect();
     let columns = Columns {
@@ -542,7 +545,7 @@ impl Answer for StatsDelayDoc {
             facts.extend(some("delay", bucket.collect()));
             let classes = [
                 (Late::Sync, "sent in bulk by a relay"),
-                (Late::Backdated, "dated back by the author"),
+                (Late::Backdated, "backdated"),
                 (Late::Unclassified, "of no class"),
             ];
             let late = classes.into_iter().filter_map(|(class, word)| {

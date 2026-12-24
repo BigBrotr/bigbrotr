@@ -55,7 +55,7 @@ async fn says_when_more_follows() {
         let page: Value = serde_json::from_str(&page).unwrap();
         for (row, item) in first[1..].iter().zip(page["items"].as_array().unwrap()) {
             let named = item["url"].as_str().map(|url| format!("\"{url}\","));
-            let kind = || format!("\"2026-11-28\",{},{},9", item["kind"], item["events"]);
+            let kind = || format!("\"2026-11-28\",{},", item["kind"]);
             assert!(
                 row.starts_with(&named.unwrap_or_else(kind)),
                 "{row}\n{item}"

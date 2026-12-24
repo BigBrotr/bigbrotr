@@ -401,7 +401,13 @@ fn cite_is_whole() {
 #[test]
 fn rows_of_a_pipe() {
     let doc: StatsEventsDoc = golden("stats.events");
-    let rows = "2026-11-28\t1\t502118\t141204410\n2026-11-29\t1\t488904\t130512004\n2026-11-30\t1\t471330\t127903311\n";
+    let rows = [
+        (28, 502_118, 141_204_410),
+        (29, 488_904, 130_512_004),
+        (30, 471_330, 127_903_311),
+    ]
+    .map(|(day, events, bytes)| format!("2026-11-{day}\t1\tshort text note\t{events}\t{bytes}\n"))
+    .concat();
     assert_eq!(page(&doc, &PIPE), rows);
     let mut listing = Listing::default();
     (listing.all, listing.more) = (true, true);
