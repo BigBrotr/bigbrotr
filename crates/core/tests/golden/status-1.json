@@ -22,7 +22,9 @@
     }
   ],
   "config_hash": "5e1d07c2",
+  "config_error": null,
   "config_applied": true,
+  "not_applied": [],
   "generated_current": true,
   "config_fix": [],
   "schema": {

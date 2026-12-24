@@ -1525,7 +1525,7 @@ fn no_collect_is_to_run() {
             assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
         }
         for text in [&screen, &disk, &relays] {
-            for word in ["docker compose up -d", "no state", "first"] {
+            for word in ["--no-recreate collect", "no state", "first"] {
                 assert!(!text.contains(word), "{word}: {text}");
             }
         }
