@@ -172,8 +172,8 @@ impl RoleRow {
     }
 }
 
-/// One listed relay with no answer since a failed round, by its id alone: the value of a rule goes into the log of maintain, which
-/// names a relay by its id (docs/spec/security.md#logs).
+/// One listed relay with no answer since a failed round, by its id alone: the value of a rule goes into the log of
+/// maintain, which names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayDown {
     pub(crate) relay: u32,

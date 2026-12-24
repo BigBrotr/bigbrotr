@@ -85,9 +85,9 @@ impl Family {
 }
 
 /// The pool of the day: the `active` clearnet relays of `relays` with the largest share of answered census checks in
-/// `counts`, one per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it: first the first
-/// `FIRST_SEEDS` lines in the order of the installation `of`, so that new installations do not all ask the same 9
-/// relays, then the others. Of two relays with the same share the lower id comes first.
+/// `counts`, one per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it:
+/// first the first `FIRST_SEEDS` lines in the order of the installation `of`, so that new installations do not all ask
+/// the same 9 relays, then the others. Of two relays with the same share the lower id comes first.
 ///
 /// The seed lines behind a short pool keep an installation of one or two relays from being its own canary: a relay
 /// that stops would then make every round `unknown`, and never be `down`.
