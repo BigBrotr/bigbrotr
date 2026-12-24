@@ -36,7 +36,7 @@ const MAX_QUERIES: u64 = 16;
 pub struct Machine {
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares).
     pub clickhouse_share: u64,
-    /// The cores of the process that runs `migrate`: its cgroup and its CPU set.
+    /// The cores that the installation gives ClickHouse.
     pub cores: u64,
 }
 

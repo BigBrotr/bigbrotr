@@ -81,7 +81,7 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = net
         .refused
         .get_or_create(&bigbrotr_net::metrics::AnswerLabel {
-            answer: "notice".into(),
+            answer: "429".into(),
         });
     let _ = net.received(bigbrotr_core::Method::Req);
     let _ = net
@@ -102,6 +102,8 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = census
         .relays
         .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Up));
+    // It has no series before the offset of the clock is known.
+    let _ = census.clock_offset_seconds.get_or_create(&[]);
     lag.set(crate::maintain::lag::STATS, Some(0));
     registry
 }

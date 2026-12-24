@@ -3,26 +3,27 @@ verdict   fail {dim}·{/} CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 {b}bigbrotr 0.5.0{/} {dim}·{/} up 58 d 2 h {dim}·{/} config 5e1d07c2 applied {dim}·{/} 2027-07-09 09:40 UTC
 collect   {err}○{/} paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    {ok}●{/} running   last check 4 min ago
-                      up 1,640 {dim}·{/} flaky 44 {dim}·{/} down 125 {dim}·{/} refuse 3
 maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
-seen      about 857 M events {dim}·{/} 8.30 billion sightings
-          on 1,702 relays {dim}·{/} yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard {warn}!{/}
+stored    about 857 M events {dim}·{/} 8.30 billion sightings
+          on 1,702 relays {dim}·{/} today 401,220 {dim}·{/} yesterday 1.1 M
+history   stopped: the disk is almost full {warn}!{/}
 disk      412 GB used {dim}·{/} 41 GB free of 466 GB {err}✗{/}
           history stops below 52 GB {dim}·{/} live below 41 GB {dim}·{/} inserts below 31 GB
 backup    s3 {dim}·{/} last ok 31 h ago {warn}!{/}
+          last proven 12 d ago
 alerts    CollectionPaused {dim}·{/} critical {dim}·{/} since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC
+          DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC {dim}·{/} 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero {dim}·{/} warn {dim}·{/} since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate {dim}·{/} warn {dim}·{/} since 2027-07-09 04:10 UTC
+          BackupLate {dim}·{/} warn {dim}·{/} since 04:40 UTC {dim}·{/} last backup 31 h ago
             fix: bigbrotr backup run
 notify    on {dim}·{/} last alert sent 09:12 UTC {dim}·{/} heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 $ echo $?
 0

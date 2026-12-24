@@ -233,7 +233,8 @@ fn check_and_collect_agree() {
 
 /// Property: a role with no file at its path exits 2 and logs the path and the one way to a file; one with an error in a
 /// key that it reads exits 2 and logs the count, the path and each message, and names `config check`; no line holds the
-/// login of a relay URL. Neither run asks an engine: none is set. Source of truth: the log lines of
+/// login of a relay URL. Neither run asks an engine: none is set. `migrate`, a command, stops with the same words as a
+/// problem. Source of truth: the log lines of
 /// docs/spec/config.md#errors ("A role reads a file that `config env` checked"), by hand.
 #[test]
 fn role_with_no_valid_file_says_what_to_run() {
@@ -243,6 +244,29 @@ fn role_with_no_valid_file_says_what_to_run() {
         "[collect]\nrelays = [\"wss://user:hunter2@relay.example.com\"]\n[resources]\nmemory = 6\n",
     );
     let wrong = wrong.to_str().unwrap();
+    for (path, detail, fix) in [
+        (
+            missing,
+            "no configuration file at /nonexistent/bigbrotr.toml",
+            "bigbrotr config env && docker compose up -d",
+        ),
+        (wrong, "memory = 6", "bigbrotr config check"),
+    ] {
+        let mut migrate = bin();
+        migrate.args(["-c", path, "migrate", "--json"]);
+        for url in ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"] {
+            migrate.env_remove(url);
+        }
+        let out = migrate.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "migrate -c {path}");
+        let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            problem["detail"].as_str().unwrap().starts_with(detail),
+            "{problem}"
+        );
+        assert_eq!(problem["fix"], serde_json::json!([fix]));
+        assert!(!problem.to_string().contains("hunter2"), "{problem}");
+    }
     for (role, errors) in [("collect", 2), ("census", 1), ("maintain", 2)] {
         let start = |path: &str| -> Vec<Value> {
             let out = bin()
@@ -509,7 +533,7 @@ async fn collect_with(
     }
 }
 
-// Property: `config check`, in `--json` and in the text, marks a row "not applied in this build" exactly when collect
+// Property: `config check`, in `--json` and in the text, marks a row "not applied yet" exactly when collect
 // of this build does not do what the row says, and `--kinds` names the level at which collect stores each kind; with
 // `encrypted` below `full` the note "encrypted content is not stored" prints. Two files: every key at its default (the
 // relays and `memory` aside), and other values of `since`, `provenance`, `default`, `encrypted`, two kind rules (one of
@@ -591,7 +615,7 @@ async fn not_applied_in_this_build() {
         }
         let shown = String::from_utf8(
             bin()
-                .args(["config", "check"])
+                .args(["config", "check", "-v"])
                 .arg(&path)
                 .output()
                 .unwrap()
@@ -606,7 +630,7 @@ async fn not_applied_in_this_build() {
                 .find(|l| l.starts_with(&format!("{key}\t")))
                 .unwrap_or_else(|| panic!("no line {key}: {shown}"));
             assert_eq!(
-                line.contains(" · not applied in this build: "),
+                line.contains(" · not applied yet: "),
                 !applied,
                 "{name}: {line}"
             );

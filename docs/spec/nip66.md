@@ -9,7 +9,7 @@ Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026
 
 - **Storage first.** Every check result is stored in `checks` and its documents tables, whether or not publication is on: `open` and `read` from v0.3, every check from v0.5 ([census.md#check-result](census.md#check-result)). Any later publication form is built from storage.
 - **Publication is opt-in** and needs an explicit setting ([enable](#enable)).
-- **Publication never probes.** The builder reads `relay_latest`, `rounds`, the outcome of the round that the census has just judged with the time of its evidence (G1, [rules](#rules)), the socket state of the relay in `relay_status`, and the census `open` and `read` rows of the last 24 h for `c open`, `c read` and the medians of `rtt-open` and `rtt-read`. It never opens a connection to a measured relay.
+- **Publication never probes.** The builder reads the census rows of `checks` of the last 24 h with the documents and the addresses that they name, `rounds`, the outcome of the round that the census has just judged with the time of its evidence (G1, [rules](#rules)), and the socket state of the relay in `relay_status`. It never opens a connection to a measured relay.
 
 Release: v0.5.
 
@@ -92,26 +92,30 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002
 - **The key.** Events are signed by `identity_key` (`BIGBROTR_IDENTITY_KEY_FILE`), the installation's one name on the network, or by the file of `key_file` for a user who already runs a public monitor key ([census.md#keys](census.md#keys)). A missing key file is an error (exit 2) that prints the command that makes it. The probe key never signs NIP-66.
 - **The setting.** Nothing is published without `enabled = true` (P12), so a key file alone never starts publishing. Before v0.9 `enabled = true` without `relays` is an error (exit 2). From v0.9 `relays` may be empty when `"relay"` is in `[serve] surfaces`: the events are then only served by the relay interface ([own events](#own-events)); with neither it is an error.
 - **The kind 0** is published with the first event; its `name` and `nip05` come from the `[identity]` table, and without them it still says what the key is ([monitor identity](#monitor-identity)).
-- **The clock.** While the clock of the host is off by more than 60 s (start value; the offset that the alert `ClockOffset` measures, [flow.md#alerts](flow.md#alerts)), the census signs no own event and sends no probe event, and collect answers no AUTH; `status` names the stop. Why: `created_at` would be wrong, relays refuse such events (NIP-42 checks about 10 minutes; relays state a `created_at_upper_limit` of 900 s), and a refusal for this host's clock must never be stored or published as a fact of a relay.
+- **The clock.** While the clock of the host is off by more than 60 s (start value; the offset of [census.md#clock](census.md#clock)), the census signs no own event and no probe event, and collect answers no AUTH. Everything else goes on: the checks, and the sends of the events that are signed already. Signing starts again at the first offset at or under the limit. `status` names the stop (`clock off by 90 s: nothing is signed`); an offset that is not known stops nothing, and `status` says `clock offset unknown`. Why: `created_at` would be wrong, relays refuse such events (NIP-42 checks about 10 minutes; relays state a `created_at_upper_limit` of 900 s), and a refusal for this host's clock must never be stored or published as a fact of a relay.
 - **`OK true` is not proof.** A relay can answer `OK true` and not keep an event, and the deliverer reads nothing back ([own events](#own-events)). `relaypag.es` and `relay.nostr.watch`, two of the three default NIP-66 relays of nostr.watch, answered `OK true` to the 10166 and the 30166 of three new keys and dropped each one that carried an `expiration` tag ([expiration](#expiration)); they kept the same events without the tag, the form that BigBrotr publishes. A user who doubts a relay reads the events back there with a `REQ` by the signing key.
 - Events are pushed only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate; from v0.9 they are also served to a `REQ` by the signing key ([own events](#own-events)).
 - `config check` shows what will go out:
 
 ```
 $ bigbrotr config check
-  changed  [census.publish] enabled = false → true
-  effect   census publishes NIP-66: yes
-  served   the relay interface answers REQ by npub16277…af3ram (from v0.9, with "relay" in [serve] surfaces)
-  key      identity_key (BIGBROTR_IDENTITY_KEY_FILE) · npub16277…af3ram
-  relays   wss://relay.damus.io, wss://nos.lol (2) · strictest max_event_tags 2000
-  30166    every hour per relay · about 43,200 events/day at 1,800 relays
-  10166    on change · checks open read nip11 http dns ssl geo
-  extended off (the facts stay in SQL and the API; extended = true publishes them)
-  kind 0   no name ([identity] name is not set): it says what the key is
-  g tag    most precise 4 (from geo_database and its accuracy radius); none for CDN addresses
-  vantage  u0 in the 10166 (auto: egress address in geo_database) · set [census.publish] vantage to change or drop it
-  ok       key file mode 0600, owner bigbrotr
+publication
+  effect    census publishes NIP-66: yes
+  key       identity_key (BIGBROTR_IDENTITY_KEY_FILE) · mode 0600
+            npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+  relays    2 relays: wss://relay.damus.io, wss://nos.lol
+            strictest max_event_tags 2000
+  30166     every hour per relay · about 43,200 events/day at 1,800 relays
+  10166     on change · checks open read nip11 http ssl dns geo
+  extended  off (the facts stay in SQL and the API; extended = true publishes
+            them)
+  kind 0    no name ([identity] name is not set): it says what the key is
+  g tag     most precise 4 (from geo_database and its accuracy radius); none for
+            CDN addresses
+  vantage   u0 in the 10166 (auto: egress address in geo_database)
 ```
+
+This is the file above with a `[census] geo_database`. The relays of the line `30166` are the active ones with health `up`. The limits are those of the stored NIP-11 of each publish relay; one that no census has read counts as having none. A publish relay below the smallest event of a relay that answered every check has a line of its own: `left out of the 30166 delivery: wss://relay.example.org (max_event_tags 13, the smallest event has 14 tags)` ([size](#size)). The place is the one of the newest round. Without the engines these are not known, and a note says why. With the publication off the block is the one line `effect    census publishes NIP-66: no`, also with a key in place. A key file that breaks a file rule is an error (exit 2), and what the edit changes is said with every other change ([config.md#config-check](config.md#config-check)). From v0.9 a line `served` says that the relay interface answers a `REQ` by the signing key.
 
 Release: v0.5.
 
@@ -135,7 +139,7 @@ Release: v0.5.
 |---|---|---|---|---|---|
 | `d` | relay URL: canonical form of [census.md#url-rules](census.md#url-rules), root written as `/` | | yes | RFC 3986 §6.2.3 gives `/` for an empty path; it is the majority form (W7). A path URL has no trailing slash. A URL with `secret_path` is never published. | `["d","wss://relay.example.com/"]` |
 | `n` | `clearnet`, `tor`, `i2p`, `loki` | | yes | network of the URL | `["n","tor"]` |
-| `rtt-open` | integer, decimal | ms | with `c open` (G1) | the median `ms` of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
+| `rtt-open` | integer, decimal | ms | with `c open` (G1) | the median `ms`, of the nearest rank, of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
 | `rtt-read` | integer | ms | with `c read` `ok` (G1) | the median of the `ok` census `read` checks of the same 24 h: `REQ` sent → first `EVENT` or `EOSE` | `["rtt-read","243"]` |
 | `rtt-write` | integer | ms | when `write` is ok | probe `EVENT` sent → `OK true` | `["rtt-write","198"]` |
 | `N` | integer, one per tag | | when `nip11` is ok | `declared_nips` (NIP-11 `supported_nips`), each number once and at most 64 tags: what the relay declares, as NIP-66 defines `N` | `["N","77"]` |
@@ -155,9 +159,9 @@ BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent 
 | `auth` | `read` failed with `auth-required` | `read` ok without AUTH and with no `AUTH` challenge on that connection, **and** either `write` ok without `after-auth` or NIP-11 `auth_required = false`. Otherwise no `auth` value |
 | `payment` | `write` failed with `payment-required`; else NIP-11 `payment_required = true` | `write` ok; else NIP-11 `payment_required = false` |
 | `writes` | NIP-11 `restricted_writes = true` | `write` ok without `after-auth`; else NIP-11 `restricted_writes = false` |
-| `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else NIP-11 `min_pow_difficulty` absent or 0 |
+| `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else a NIP-11 `limitation` whose `min_pow_difficulty` is absent or 0 |
 
-A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
+A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe; it does say `!payment` and `!pow`, as the relay took the event of a key that paid nothing and made no work. The difficulty of a refused `write` is the largest number from 1 to 256 in the answer of the relay, which can also name the smaller one of the event ("difficulty 2 is less than 30"); with no such number, or with a `min_pow_difficulty` over 256, `pow` has no 3rd element. A document with no `limitation`, or with a `min_pow_difficulty` that is no number, says nothing of `pow`. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
 
 Release: v0.5.
 
@@ -182,7 +186,7 @@ Check vocabulary (the same names as the `c` values of 10166):
 | `read` | `REQ` with `limit:1` until `EVENT` or `EOSE` | `rtt-read` |
 | `write` | the probe event is accepted (`OK true`) | `rtt-write`; informs `R` |
 | `stored` | the accepted probe event is read back on a second connection | none |
-| `retained` | the probe event is still there 1 h (slot `h`) or about 24 h (slot `d`) after its write | none (extended: `write-age`) |
+| `retained` | the probe event of the day before is still there, about 24 h after its write | none (extended: `write-age`) |
 | `nip11` | GET with `Accept: application/nostr+json` | `content`, `N`, `R`, `t`, `l` |
 | `ssl` | TLS handshake with chain verification for the host name | none (extended: `ssl-*`) |
 | `dns` | A, AAAA, CNAME, NS | none (extended: `dns-*`) |
@@ -196,7 +200,7 @@ Reason vocabulary:
 
 | Group | Values |
 |---|---|
-| connection | `timeout`, `dns`, `port-closed`, `unreachable`, `tls`, `http`, `protocol` |
+| connection | `timeout`, `no-name`, `dns`, `port-closed`, `unreachable`, `tls`, `http`, `protocol` |
 | NIP-01 `OK` and `CLOSED` prefixes, as written (NIP-42 adds `auth-required`) | `auth-required`, `payment-required`, `pow`, `restricted`, `blocked`, `rate-limited`, `invalid`, `unsupported`, `mute`, `error` |
 | probe | `missing`, `replaced` |
 | `ssl` verification | `expired`, `not-yet-valid`, `hostname`, `untrusted`, `self-signed`, `incomplete-chain`, `revoked` (and `tls` when the handshake itself failed) |
@@ -213,7 +217,7 @@ Release: v0.5
   `c open` and `c read` come from one census check, the newest one that ran, and carry its time. A check that is `skip` (its host is paused, for example), `unknown` or in an unknown round did not run: the health rule takes nothing from it, and the check before it counts. `c open` is `ok` or left out. `c read` is written when the health rule takes the `read` as an answer (`ok`, or `fail` with a reason such as `auth-required`), and left out after a refusal (`rate-limited`, `blocked`) or no answer (`timeout`, `protocol`); a `c open` that is `ok` stays. Why left out: a reader takes `c open` `fail` as "down", and this relay has answered since.
 - **G2. Values** are strings. Integers are decimal, without sign or leading zeros. Times are Unix seconds. Durations are integer milliseconds. A failed or not-run measurement never appears as `0`.
 - **G3. Absence.** No `c` tag for a check: not run, or not reported. `c … ok` and no value tag: it ran and there is no such value (for example no AAAA record). `c … fail`: it ran and failed, and the reason says why. Local faults and unknown rounds are never published.
-- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s; a value tag appears only when its `c` tag is `ok` and within that age, and a `c` tag older than that age is left out too. So a relay on the weekly write probe ([census.md#write-probe](census.md#write-probe)) has its `write` outcome in its 30166 for 28,800 s after each probe and no `c write` tag between two probes: the refusal stays in SQL, the API and the CLI. `rtt-open` and `rtt-read` are the medians of the 24 h before `created_at` (start value). Their time is that of the newest check, which `c open` and `c read` carry, and each is left out when its `c` tag is left out or `fail`, also when the 24 h hold older `ok` checks.
+- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s, but the facts of the write probe, `write`, `stored` and `retained`, which it takes once a day: they hold for 90,000 s (25 h). A value tag appears only when its `c` tag is `ok` and within that age, and a `c` tag older than that age is left out too. So a relay on the weekly write probe ([census.md#write-probe](census.md#write-probe)) has its `write` outcome in its 30166 for 25 h after each probe and no `c write` tag between two probes: the refusal stays in SQL, the API and the CLI. `rtt-open` and `rtt-read` are the medians of the 24 h before `created_at` (start value). Their time is that of the newest check, which `c open` and `c read` carry, and each is left out when its `c` tag is left out or `fail`, also when the 24 h hold older `ok` checks.
 - **G5. Unknown tags** are ignored by readers (NIP-01). A tag never changes meaning, unit or form; a change needs a new tag name. No version numbers in layers 1 and 2.
 - **G6. Detection.** A 30166 with at least one `c` tag carries outcomes.
 
@@ -270,7 +274,7 @@ Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, 
 | `L` / `l`, country namespace | alpha-2 country of `net-ip`; never for an address in the CDN ranges | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
 | `net-cdn` | the CDN provider when `net-ip` is in the shipped CDN ranges: the ASN and the prefix are then those of the edge network, not of the relay's host | | `net` | `["net-cdn","cloudflare"]` |
 | `http-server` | `Server` header of the upgrade response, at most 64 characters | | `http` | `["http-server","nginx/1.26.2"]` |
-| `write-age` | age of the probe event that `retained` found | s | `retained` | `["write-age","3594"]` |
+| `write-age` | age of the probe event that `retained` found | s | `retained` | `["write-age","86390"]` |
 | `read-empty` | `1` when `read` got `EOSE` with no event | | `read` | `["read-empty","1"]` |
 
 With the extension on, the 10166 also carries one `source` tag per database: `["source", <check>, <edition>]`, from the `.mmdb` metadata (`["source","geo","DBIP-Country-Lite 2026-12-01"]`).
@@ -318,13 +322,13 @@ Release: v0.5.
 <a id="cadence"></a>
 ## When a 30166 is published
 
-- Every 3,600 s per relay (start value): each relay has a fixed point in the hour, `hash(installation value, relay id) mod 3,600 s` ([census.md#pace](census.md#pace), rule 1), and the first answered round that starts after it gives the event of that hour, so the events of all relays are spread over the hour. A change of the tag set goes out with the next event. About 43,200 events per day at 1,800 relays (arithmetic: 1,800 × 24). Why 3,600 and not the 14,400 s of the crawler of the test corpus: the main readers judge freshness by the hour ([readers](#readers)), and the census measures every 30 min anyway, so a monitor that reports every 4 h reads as stale there for most of each cycle.
-- **A relay that the census checks less often than every 2 h is announced only while collect holds a live socket to it** (socket state `connected`, [collect.md#backoff](collect.md#backoff), while the `collect` part of the `governor` row is fresh, [flow.md#governor](flow.md#governor): a collect that stopped leaves its last state in the rows). That is a relay on a host with more than 10 `active` relays where collect runs, or more than 53 in a monitor-only installation, which has no live socket ([census.md#host-part](census.md#host-part)). A live socket gets a pong every 60 s, so each 5-min round has a `live` row, and the event comes each hour, with `c open` at the time of its check or without it.
+- Every 3,600 s per relay (start value): each relay has a fixed point in the hour, `hash(installation value, relay id) mod 3,600 s` ([census.md#pace](census.md#pace), rule 1), and the first answered round that starts after it gives the event of that hour, so the events of all relays are spread over the hour. A change of the tag set goes out with the next event. About 43,200 events per day at 1,800 relays (arithmetic: 1,800 × 24). Why 3,600 and not the 14,400 s of the crawler of the test corpus: the main readers judge freshness by the hour ([readers](#readers)), and each round of 5 min brings evidence of a relay that collect reads, so a monitor that reports every 4 h reads as stale there for most of each cycle.
+- **A relay that the census checks less often than every 2 h is announced only while collect holds a live socket to it** (socket state `connected`, [collect.md#backoff](collect.md#backoff), while the `collect` part of the `governor` row is fresh, [flow.md#governor](flow.md#governor): a collect that stopped leaves its last state in the rows). That is a relay on a host with more than 12 `active` relays where collect runs, or more than 60 in a monitor-only installation, which has no live socket ([census.md#host-part](census.md#host-part)). A live socket gets a pong every 60 s, so each 5-min round has a `live` row, and the event comes each hour, with `c open` at the time of its check or without it.
 - About the other relays of such a host BigBrotr says nothing, also when a check answers or a history session leaves a `live` row (the daily walk of a relay in `revisit`). Their event would expire hours before the next one, and a reader would take a relay that is up for one not reached; a missing event is no claim ([readers](#readers)). `status census` prints how many they are ([census.md#reading](census.md#reading)). A relay whose live socket is gone for 3 h reads as not reached: collect could not connect again, or does not run. When a host grows past the bound, the last event of each relay with no live socket expires once.
 - Up to an interval of 2 h each answered round counts. Two checks are at most the interval + 1 h apart, so at 2 h the next event comes when the last one expires at the latest (3 h, [expiration](#expiration)).
 - Only for relays that are up by rule G1 ([rules](#rules)).
-- Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
-- Never re-dated: a value older than 28,800 s is left out, not refreshed.
+- Never for `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a failed, refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
+- Never re-dated: a value older than the age of [G4](#rules) is left out, not refreshed.
 
 Release: v0.5.
 
@@ -338,21 +342,21 @@ Every event that the installation signs for the network is an *own event*: NIP-6
 
 ```mermaid
 flowchart LR
-  R[round results in relay_latest] --> B[nip66 builder]
+  R[stored checks of a judged round] --> B[nip66 builder]
   B -->|every hour per relay| S[sign with identity_key]
   K[rank run] -->|changed assertions| S2[sign with the service key]
   S --> O[(own_events, PostgreSQL: exact bytes)]
   S2 --> O
-  O -->|LISTEN/NOTIFY| D[deliverer]
+  O -->|due sends, every 10 s| D[deliverer]
   D -->|EVENT| P[listed relays]
   P -->|OK true| D
-  D -->|timeout or OK false: retry 1, 5, 30 min| O
+  D -->|timeout or OK false: again at 1, 5, 30 min| O
   O -->|REQ by a signing key| A[relay interface, v0.9]
 ```
 
 - The census holds the identity key (or the file of `[census.publish] key_file`) and signs NIP-66; maintain derives the service key and signs NIP-85.
-- **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when it expires: only a 30166 does, and at each round the census removes each one whose `created_at` is more than 3 × `frequency` ago ([expiration](#expiration); the table has no column for it); never because it was delivered or because a delivery gave up. One exception: the last kind 0 and the kind 62 of a NIP-85 view that ended ([nip85.md#signing](nip85.md#signing)). The key of a kind 62 is `62:<relay URL>`.
-- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). Retries at 1, 5 and 30 minutes, then every 30 minutes. A send of a NIP-66 event gives up after 28,800 s (its values are then too old); a send of a NIP-85 event does not give up while the event is in the table. At most 10 events per second go to one relay (start value). A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. A relay can also refuse an event for its age: `relaypag.es` answered `invalid: created_at too early` to three kind 5 events signed about 2 h before their send (measured 2026-12-14); such a send goes on by the retry steps: a NIP-66 send up to its limit, a NIP-85 send with no end. The due NIP-85 sends to one relay go newest first (by `created_at`), and a relay that refuses them all has a bound: after 10 answers in a row of `OK false` with a prefix other than `rate-limited:` and `auth-required:` (start value), it gets one NIP-85 send in 30 minutes, the newest due one, until an `OK true`; then the retry steps and the cap of 10 a second hold again (`DECISIONS.md`, "A relay that refuses every NIP-85 own event"). Through the dial guard, never over a connection with an unverified certificate.
+- **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when it expires: only a 30166 does, and at each round the census removes each one whose `created_at` is more than 3 × `frequency` ago ([expiration](#expiration); the table has no column for it); never because it was delivered or because a delivery gave up. Three exceptions: the last kind 0 and the kind 62 of a NIP-85 view that ended ([nip85.md#signing](nip85.md#signing)); the NIP-66 events of an earlier signing key, which speak for a monitor that is no more: a census that starts with the publication on removes them before anything goes out, also the kind 0 of a probe key that is not in use now; and a `restore`, which brings back no NIP-66 event ([deploy.md#restore](deploy.md#restore)). The key of a kind 62 is `62:<relay URL>`.
+- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). After the first try it is tried again at 1, 5 and 30 minutes, then every 30 minutes. A send of a 30166 gives up after 28,800 s (its values are then too old); a send of any other event does not give up while the event is in the table. At most 10 events per second go to one relay (start value), all on one connection, which stays open between the rounds: a new connection for each round would take the 12 of the hour that the checks and collect share ([collect.md#limits](collect.md#limits)). The deliverer sends no AUTH. A relay that answers a batch and takes no event of it gets the next batch of that publication by the same steps, its new events with it: the other publication goes on. A relay that gives no connection or no `OK`, or that asks to slow down, rests by the same steps for every publication, and from the first step again after an event that it took. A connection on which a batch got no `OK` is closed. A new connection leaves the live sockets their part of the hour ([collect.md#limits](collect.md#limits)). A relay that the user lists later gets the stored 10166, kind 10002 and kind 0 with their bytes. Only the events of a publication that is on go out: the deliverer reads what is due of a publication from the table alone, so it needs no signing key, and the last events of an ended NIP-85 view still go. A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. A relay can also refuse an event for its age: `relaypag.es` answered `invalid: created_at too early` to three kind 5 events signed about 2 h before their send (measured 2026-12-14); such a send goes on by the retry steps: the send of a 30166 up to its limit, another one with no end. The due sends of a publication to one relay go newest first (by `created_at`), at most 500 at a time, and those of NIP-66 before those of NIP-85: a first push of ranks takes hours, and a 30166 is of use for 3 h. A relay that refuses every NIP-85 event has a bound: after 10 answers in a row of `OK false` with a prefix other than `rate-limited:` and `auth-required:` (start value), it gets one NIP-85 send in 30 minutes, the newest due one, until an `OK true`; then the retry steps and the cap of 10 a second hold again (`DECISIONS.md`, "A relay that refuses every NIP-85 own event"). Through the dial guard, never over a connection with an unverified certificate.
 - **Served** events are read from `own_events`, never from `events`: own events are not rows of `events` or `sightings`. A copy that the collector later fetches from a relay is stored as any event of the network.
 - The write probe's test events are not own events: they are probes, signed by the probe key, sent to the probed relay only and never served, under the rules of [census.md#write-probe](census.md#write-probe). The probe key's kind 0 belongs to the write probe too.
 
@@ -363,7 +367,7 @@ Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-8
 
 | Tag | Value | Required | Rule | Example |
 |---|---|---|---|---|
-| `frequency` | seconds | yes | the real interval between two 30166 of an up relay (longer, up to 2 h, for a relay with no live socket on a host with 6 to 10 `active` relays, or 27 to 53 in a monitor-only installation, [cadence](#cadence)); readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
+| `frequency` | seconds | yes | the real interval between two 30166 of an up relay (longer, up to 2 h, for a relay with no live socket on a host with 7 to 12 `active` relays, or 35 to 60 in a monitor-only installation, [cadence](#cadence)); readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
 | `timeout` | check name, then ms | per check | written `["timeout", <check>, <ms>]` (the NIP example; 44 of 60 live monitors, measured). A reader accepts both orders: the integer element is the ms. The values are the clearnet values. | `["timeout","open","10000"]` |
 | `c` | check name | per check | only the checks that really run, from the [vocabulary](#layer-2). `write`, `stored`, `retained` only with the write probe; `net`, `geo` only with their database. | `["c","ssl"]` |
 | `extension` | format name, then the URL of its page | only with `extended = true` | [extended tags](#extended) | `["extension","bigbrotr-1","https://bigbrotr.com/nip66/bigbrotr-1"]` |
@@ -426,8 +430,8 @@ Release: v0.5.
     ["g", "u0yj"], ["g", "u0y"], ["g", "u0"], ["g", "u"],
 
     ["c", "open", "ok"], ["c", "read", "ok"],
-    ["c", "write", "ok", "1796821400"], ["c", "stored", "ok", "1796821400"],
-    ["c", "retained", "ok", "1796824994"],
+    ["c", "write", "ok", "1796821400"], ["c", "stored", "ok", "1796821401"],
+    ["c", "retained", "ok", "1796821399"],
     ["c", "nip11", "ok", "1796824803"], ["c", "http", "ok", "1796817641"],
     ["c", "ssl", "ok", "1796817641"], ["c", "dns", "ok", "1796817641"],
     ["c", "net", "ok", "1796817641"], ["c", "geo", "ok", "1796817641"]
@@ -435,7 +439,7 @@ Release: v0.5.
 }
 ```
 
-An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted, stored, and still there 1 h after its write. With the `frequency` of the 10166, 3,600 s, the event expires 3 h after the `open`.
+An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted and stored, and that the one of the day before was still there. With the `frequency` of the 10166, 3,600 s, the event expires 3 h after the `open`.
 
 **2. The same relay with `extended = true`** (52 tags): example 1, plus these tags after the `c` tags:
 
@@ -445,7 +449,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
     ["dns-a", "203.0.113.45"], ["net-ip", "203.0.113.45"], ["net-prefix", "203.0.113.0/24"],
     ["net-asn-org", "Hetzner Online GmbH"], ["L", "IANA-asn"], ["l", "24940", "IANA-asn"],
     ["L", "ISO-3166-1"], ["l", "DE", "ISO-3166-1"],
-    ["http-server", "nginx/1.26.2"], ["write-age", "3594"]
+    ["http-server", "nginx/1.26.2"], ["write-age", "86390"]
 ```
 
 **3. Reachable; reads need AUTH; writes only after AUTH; certificate expired; NIP-11 returns 404:**
@@ -458,7 +462,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
   "tags": [
     ["d", "wss://private.example.org/"], ["n", "clearnet"],
     ["rtt-open", "412"], ["rtt-write", "455"],
-    ["R", "auth"],
+    ["R", "auth"], ["R", "!payment"], ["R", "!pow"],
 
     ["c", "open", "ok"], ["c", "read", "fail", "", "auth-required"],
     ["c", "write", "ok", "1796824990", "after-auth"], ["c", "stored", "ok", "1796824990"],
@@ -469,7 +473,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
 }
 ```
 
-Today this relay looks like "no NIP-11, no read or write data". Here the reader knows why: the relay answered the `REQ` with `CLOSED auth-required:`, so it is up and reads need AUTH; NIP-11 answered 404; the certificate is expired; writes succeed for any key that authenticates. No `rtt-read`: its check failed. No `R writes`: an `after-auth` write is not a claim either way. No `dns`, `net`, `geo` outcome: those checks did not run on this installation (no `c` tag means not run or not reported).
+Today this relay looks like "no NIP-11, no read or write data". Here the reader knows why: the relay answered the `REQ` with `CLOSED auth-required:`, so it is up and reads need AUTH; NIP-11 answered 404; the certificate is expired; writes succeed for any key that authenticates. No `rtt-read`: its check failed. No `R writes`: an `after-auth` write is not a claim either way. It was taken without a payment and without work, so `!payment` and `!pow` are measured. No `dns`, `net`, `geo` outcome: those checks did not run on this installation (no `c` tag means not run or not reported).
 
 **4. A Tor relay** (`dns`, `ssl`, `net`, `geo` are not applicable, so they have no `c` tag):
 

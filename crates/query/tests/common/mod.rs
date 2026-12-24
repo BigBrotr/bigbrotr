@@ -123,11 +123,28 @@ pub(crate) fn source() -> Source {
     }
 }
 
+/// The core as `reader_public` of the test database, for callers without a token.
+pub(crate) async fn anonymous(db: &TempDb) -> Query {
+    let discovered = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+    };
+    let user = db.reader_public().await;
+    // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
+    let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
+    run(db, &time).await;
+    let q = open_as(db, &user, discovered, KindPolicy::all(Level::Full)).await;
+    q.anonymous()
+}
+
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
-    let reader = db.reader().await;
+    open_as(db, &db.reader().await, collect, kinds).await
+}
+
+async fn open_as(db: &TempDb, user: &str, collect: Collect, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
-        db.store_as(&reader).await,
+        db.store_as(user).await,
         coordination,
         collect,
         kinds,

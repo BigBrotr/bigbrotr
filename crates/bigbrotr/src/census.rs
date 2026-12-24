@@ -13,10 +13,11 @@ use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::discover::Options;
 use bigbrotr_census::installation::Installation;
+use bigbrotr_census::nip66::{Limits, Publish};
+use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -32,8 +33,10 @@ use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
-use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
-use crate::key::KeyFile;
+use crate::host::{
+    Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts, tor_proxy,
+};
+use crate::key::{KeyFile, Keys};
 use crate::login::User;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
@@ -50,12 +53,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
-    // The keys of publication are loaded and not used: the census of this build publishes nothing (#751).
-    let (config, mut keys) = match config::start(&global.config, Service::Census, seeds, out) {
-        Ok((start, keys)) => (start.config, keys),
-        Err(code) => return code,
-    };
+    let (config, loaded, mut keys) =
+        match config::start(&global.config, Service::Census, seeds, out) {
+            Ok((start, keys)) => (start.config, start.loaded, keys),
+            Err(code) => return code,
+        };
     let probe = keys.take(KeyFile::Probe);
+    let monitor = monitor(&config, &mut keys);
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let places = places(&config);
@@ -66,6 +70,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         subscribe: [10_002, 30_166]
             .iter()
             .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
+    };
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Census, out) {
         Ok(ready) => ready,
@@ -80,7 +88,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat::connect(&pg, since, held.fields(), WRITE_WAIT).await?;
+        let heartbeat = Heartbeat::connect(&pg, since, loaded, held.fields(), WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {
@@ -109,15 +117,17 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let guard = config.identity.guard(engines);
-            let net =
-                net(guard, resolver, clock, &handles.net, coordination, gap).with_probe(probe);
+            let guard = config.guard(engines, tor);
+            let net = net(guard, resolver, clock, &handles.net, coordination, gap)
+                .in_role(config.collects())
+                .with_probe(probe)
+                .with_publication(monitor);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
             match held.seed(&list, env!("CARGO_PKG_VERSION"), now_ms()).await {
                 Ok(entered) => tracing::info!(entered, "the seed list is read"),
-                Err(e) => return ended_with(&e, out),
+                Err(e) => return Failure::exit(e.problem(), e.exit_code()).print(out),
             }
             tracing::info!(
                 round = held.first(),
@@ -155,10 +165,41 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     tracing::info!("census stopped: the last closed round is committed");
                     0
                 }
-                (Err(e), _) => ended_with(&e, out),
+                (Err(e), _) => Failure::exit(e.problem(), e.exit_code()).print(out),
             }
         })
     })
+}
+
+/// The NIP-66 publication of the file: `None` without `[census.publish] enabled = true`, also with a key in place. Its
+/// key is that of `key_file`, or else the identity key; `config::start` refuses a file whose key it cannot read.
+fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
+    let on = config.publish.enabled.then_some(&config.publish)?;
+    let file = match on.key_file {
+        Some(_) => KeyFile::Publish,
+        None => KeyFile::Identity,
+    };
+    keys.take(file)
+        .map(|signer| Monitor::new(signer, publish(config)))
+}
+
+/// What the file gives the events. The limits of each relay, the editions and the vantage come with the rounds.
+pub(crate) fn publish(config: &Config) -> Publish {
+    let (publish, identity, census) = (&config.publish, &config.identity, &config.census);
+    Publish {
+        relays: publish
+            .relays
+            .iter()
+            .map(|url| (url.clone(), Limits::default()))
+            .collect(),
+        extended: publish.extended,
+        geohash_precision: census.geohash_precision.into(),
+        write_probe: census.write_probe,
+        name: identity.name.clone(),
+        nip05: identity.nip05.clone(),
+        contact: identity.contact.clone(),
+        ..Publish::default()
+    }
 }
 
 /// The address databases of the file and the place that the rounds are measured from.
@@ -198,31 +239,6 @@ pub(crate) fn net<R: Resolve>(
     Net::new(guard, resolver, table, clock, coordination, gap)
 }
 
-/// The exit of a census run that ended by itself.
-fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
-    use bigbrotr_census::Error as E;
-    match e {
-        E::Store(e) => Failure::store(e).print(out),
-        E::LockLost => Failure::unavailable(
-            ProblemType::CensusLockLost,
-            "the census lost its lock".into(),
-            e.to_string(),
-            vec!["docker compose ps census".into()],
-        )
-        .print(out),
-        E::SchemaLost => Failure::unavailable(
-            ProblemType::SchemaLost,
-            "the census lost its schema lock and ended with no clean stop".into(),
-            e.to_string(),
-            vec!["docker compose ps census migrate".into()],
-        )
-        .print(out),
-        E::ChainEnded => {
-            Failure::internal("the census chain ended".into(), e.to_string()).print(out)
-        }
-    }
-}
-
 /// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
 pub(crate) fn pools(config: &config::Config) -> Pools {
     Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
@@ -253,10 +269,10 @@ pub(crate) async fn document(
 /// The check of `health census` and of `/readyz` of the role: `Err` is the line that says why the census is not
 /// ready. Each check connects anew.
 pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let store = Store::connect(ch, pg).await.map_err(|e| {
+    let store = Store::connect_once(ch, pg).await.map_err(|e| {
         format!(
             "census is not reachable: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )
     })?;

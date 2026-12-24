@@ -1,0 +1,20 @@
+$ bigbrotr relay list
+URL                            STATE     HEALTH  CLASS  OPEN P50                 SEEN 30D    ON NO OTHER 2026-11
+wss://relay.example.org/aaaa…  ● active  up      nip77  18446744073709551615 ms  18,204,118  3.1 % (of 1,294 covering)
+wss://nos.lol                  ● active  up      nip77  143 ms                   16,912,005  1.9 % (of 1,294 covering)
+wss://relay.primal.net         ● active  up      paged  188 ms                   14,880,417  4.4 % (of 1,294 covering)
+wss://relay.nostr.bg           ◐ active  up      paged  402 ms                    2,901,330  0.8 % (of 1,294 covering)
+  it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
+wss://relay.noswhere.com       ● active  up      live   347 ms                      611,020  0.2 % (of 1,294 covering)
+wss://relay.example.net        ○ active  down    —      —                                 0  —
+… 18,446,744,073,709,551,609 more
+18,446,744,073,709,551,615 matching
+collected 18,446,744,073,709,551,615 on 1,103 addresses and 58 CDN addresses
+known 21,604
+wait (rate limit) 9 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
+seen 30d: events of the last 30 days seen by this installation on the relay.
+on no other: events of 2026-11 seen on this relay and on no other collected
+relay, restricted kinds left out, as a share of its events that month; "of 1,294
+covering" is relays_covered, the collected relays that covered the month and
+could have held its events: https://bigbrotr.com/docs/0.1/coverage

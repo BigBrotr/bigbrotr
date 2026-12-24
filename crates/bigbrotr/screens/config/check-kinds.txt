@@ -1,0 +1,11 @@
+$ bigbrotr config check --kinds 1,4,20001
+0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+file        hash ad9bec97 · 2 keys set, every other one a default
+exposed
+  pages, api    with a token only
+kind   level  rule                          origin   class
+1      full   default = "full"              default  regular
+4      lean   encrypted = "lean"            default  regular
+20001  skip   ephemeral: skip unless named  default  ephemeral
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission

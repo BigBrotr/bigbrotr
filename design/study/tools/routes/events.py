@@ -45,7 +45,7 @@ ROWS = [
     ("c25bcd77" + hid("gm")[8:60] + "ea93", 1796724012, 1, "gm. backfill of 2023 done on my box", "full"),
     (ADDR_ID, 1796123460, 30023, "# Relay overlap, November 2026 · This month I counted, for each note of kind 1, how many of the collected relays served it.", "full"),
     (hid("n3"), 1796049310, 1, "Does anyone run a relay that keeps more than 90 days of reactions? Asking for the retention numbers.", "full"),
-    (hid("n4"), 1795977201, 1, "The census says 61 relays are flaky this week. Most of them answer, just slowly.", "full"),
+    (hid("n4"), 1795977201, 1, "The census says 61 relays failed a check this week. Most of them answer, just slowly.", "full"),
     (S.EID, S.CREATED_AT, 1, "Ran the relay overlap numbers again on last month. Most notes are on five relays or fewer, and the three largest relays hold about half of them.", "full"),
     (hid("n6"), 1795790420, 1, "Note to self: a relay that refuses history is not a relay without history.", "full"),
     (hid("n7"), 1795611009, 1, "Second try at the outbox numbers: 97 % of my notes are where I say I write. The rest are on a paid relay that refuses reads.", "full"),

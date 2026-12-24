@@ -102,13 +102,13 @@
 <tr><td>registry</td><td data-label="Definition">The list of known relays with state, health, aliases and discovery source, in PostgreSQL.</td><td data-label="Where">docs, CLI</td></tr>
 <tr><td>candidate</td><td data-label="Definition">A URL found and not yet validated, in the candidate queue: <code>waiting</code> or <code>expired</code>. A candidate is not a relay.</td><td data-label="Where">CLI, API</td></tr>
 <tr><td>state</td><td data-label="Definition">What BigBrotr does with a relay: <code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>.</td><td data-label="Where">all</td></tr>
-<tr><td>health</td><td data-label="Definition">What the last rounds say about an <code>active</code> relay, from this installation: <code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>.</td><td data-label="Where">all</td></tr>
+<tr><td>health</td><td data-label="Definition">What the last rounds say about an <code>active</code> relay, from this installation: <code>up</code>, <code>down</code>, <code>unknown</code>.</td><td data-label="Where">all</td></tr>
 <tr><td>relay class (<code>class</code>)</td><td data-label="Definition">How history is asked from a relay: <code>nip77</code>, <code>paged</code>, <code>live</code> (no history). Found by the probe.</td><td data-label="Where">CLI, API, SQL</td></tr>
 <tr><td>network</td><td data-label="Definition"><code>clearnet</code>, <code>tor</code>, <code>i2p</code>, <code>loki</code>; <code>import</code> for the placeholder relays of an import.</td><td data-label="Where">all</td></tr>
 <tr><td>check</td><td data-label="Definition">One measurement of a relay or host in a round, with a <code>status</code> and a <code>reason</code>.</td><td data-label="Where">all</td></tr>
 <tr><td>round</td><td data-label="Definition">One pass of the census checks over the relays due at that time.</td><td data-label="Where">CLI, API, SQL</td></tr>
 <tr><td>canary</td><td data-label="Definition">A few known relays and DNS checked each round, so a local network fault is <code>unknown</code>, not a relay fault.</td><td data-label="Where">config, CLI</td></tr>
-<tr><td>refused</td><td data-label="Definition">The class of "the relay refused this installation": HTTP 429 or 403, 503 with <code>Retry-After</code>, <code>CLOSED rate-limited:</code>. It pauses the host and never changes health.</td><td data-label="Where">all</td></tr>
+<tr><td>refused</td><td data-label="Definition">The class of "the relay refused this installation": HTTP 401, 402, 403, 429 or 451, 503 with <code>Retry-After</code>, <code>CLOSED rate-limited:</code>. It pauses the host and never changes health.</td><td data-label="Where">all</td></tr>
 <tr><td>limited</td><td data-label="Definition">A round in which a fresh connection failed while a socket of this installation to the relay delivered. Health does not change.</td><td data-label="Where">docs, CLI</td></tr>
 <tr><td>seed list</td><td data-label="Definition"><code>config/seeds.txt</code>, shipped with each release: relays that are alive and serve verified events, in coverage order. <code>init</code> reads its header for its estimates.</td><td data-label="Where">CLI, docs</td></tr>
 <tr><td>session</td><td data-label="Definition">A period of collection from one relay with a method, a filter, a window, an access and one of eleven statuses. The only proof of coverage.</td><td data-label="Where">all</td></tr>
@@ -188,8 +188,7 @@
 <table class="k2" data-list="relay_health">
 <thead><tr><th>health</th><th>Meaning, from this installation</th></tr></thead>
 <tbody>
-<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>up</code></span></td><td data-label="Meaning, from this installation">In its last round the relay answered this installation: NIP-01 on a fresh connection, or a message or a pong on a socket this installation holds.</td></tr>
-<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>flaky</code></span></td><td data-label="Meaning, from this installation">1 or 2 failed rounds since the last answered one.</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>up</code></span></td><td data-label="Meaning, from this installation">The relay answered this installation, and no 3 rounds in a row failed since: NIP-01 on a fresh connection, or a message or a pong on a socket this installation holds. With failed checks in the last 24 h the lens is half, and a line counts them.</td></tr>
 <tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>down</code></span></td><td data-label="Meaning, from this installation">3 failed rounds in a row. People read "unreachable from this installation": the relay may answer other clients.</td></tr>
 <tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>unknown</code></span></td><td data-label="Meaning, from this installation">No round with a result yet, or the last census check of the relay is older than 3 × its check interval (<code>pace.interval_s</code>).</td></tr>
 </tbody>
@@ -200,9 +199,8 @@
 <tr><td>candidate <code>waiting</code></td><td data-label="To"><code>active</code>, health <code>unknown</code></td><td data-label="When (start values)">validation passes; the alias test says separate</td><td data-label="Who">census</td></tr>
 <tr><td>candidate <code>waiting</code></td><td data-label="To"><code>alias</code></td><td data-label="When (start values)">the alias test says alias</td><td data-label="Who">census</td></tr>
 <tr><td>candidate <code>waiting</code></td><td data-label="To">candidate <code>expired</code></td><td data-label="When (start values)">5 failed attempts</td><td data-label="Who">census</td></tr>
-<tr><td><code>up</code>, <code>unknown</code></td><td data-label="To"><code>flaky</code></td><td data-label="When (start values)">1 failed round</td><td data-label="Who">census</td></tr>
-<tr><td><code>flaky</code></td><td data-label="To"><code>down</code></td><td data-label="When (start values)">3 failed rounds in a row</td><td data-label="Who">census</td></tr>
-<tr><td><code>flaky</code>, <code>down</code>, <code>unknown</code></td><td data-label="To"><code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
+<tr><td><code>up</code>, <code>unknown</code></td><td data-label="To"><code>down</code></td><td data-label="When (start values)">3 failed rounds in a row</td><td data-label="Who">census</td></tr>
+<tr><td><code>down</code>, <code>unknown</code></td><td data-label="To"><code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
 <tr><td><code>active</code>, <code>down</code></td><td data-label="To"><code>dormant</code> (<code>down-7d</code>)</td><td data-label="When (start values)">down for 7 days</td><td data-label="Who">census</td></tr>
 <tr><td><code>active</code></td><td data-label="To"><code>dormant</code> (<code>refused-30d</code>)</td><td data-label="When (start values)">every round refused or unknown for 30 days</td><td data-label="Who">census</td></tr>
 <tr><td><code>dormant</code></td><td data-label="To"><code>active</code>, <code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
@@ -345,12 +343,12 @@
 <tr><td><code>RepeatedBodies</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">over 1&nbsp;%</td></tr>
 <tr><td><code>DerivedLag</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">read indexes or statistics more than 24 h behind</td></tr>
 <tr><td><code>DiskLow</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">the 7-day growth reaches the history guard in less than 14 days, or free space below 2 × <code>disk_free_min</code></td></tr>
-<tr><td><code>ClockOffset</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">clock offset over 100 ms</td></tr>
+<tr><td><code>ClockOffset</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">clock offset over 60 s</td></tr>
 <tr><td><code>SeenOnNoOtherHigh</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">one relay gives more than 25&nbsp;% of the day's new bodies</td></tr>
 <tr><td><code>RefusedHigh</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">more than 5&nbsp;% of active hosts refused this installation more than once in 24 h</td></tr>
 <tr><td><code>BackupLate</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a backup target is set and the last good backup is older than 26 h</td></tr>
 <tr><td><code>BackupVerifyFailed</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a verify step found a piece that does not restore</td></tr>
-<tr><td><code>ListedRelayDown</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a relay of an explicit <code>[collect] relays</code> list is <code>flaky</code> or <code>down</code> for 5 min</td></tr>
+<tr><td><code>ListedRelayDown</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a relay of an explicit <code>[collect] relays</code> list gives no answer for 5 min</td></tr>
 <tr><td><code>RelayMapCycle</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">an alias chain longer than 8 steps, or a cycle</td></tr>
 </tbody>
 </table>
@@ -434,53 +432,41 @@ on your own machine.
 <b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
 <b>Start:</b>
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 <b>Configure:</b>
-  config       check | env
-  key          show | new | import
-  open         Print the login link of the web interface
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
 <b>Relays:</b>
-  relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 <b>Read</b> (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 <b>Care:</b>
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema       json | config | alerts | metrics | docs | openapi
+  schema        json | metrics | docs | config | alerts
 <b>Roles</b> (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 <b>Global options:</b>
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -493,7 +479,7 @@ on your own machine.
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The help text comes from the doc comments of the clap types, so it cannot drift from the code.</p>
 
 <h3>Flags</h3>
@@ -521,7 +507,7 @@ Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
 <tr><td><code>--cursor</code></td><td data-label="Means">continue a list</td><td data-label="Value form">the <code>next</code> of the last page</td><td data-label="Used by">all lists</td></tr>
 <tr><td><code>--scope</code></td><td data-label="Means">which relays a list holds</td><td data-label="Value form"><code>collected</code>, <code>known</code></td><td data-label="Used by">relay list</td></tr>
 <tr><td><code>--state</code></td><td data-label="Means">relay state filter</td><td data-label="Value form"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code></td><td data-label="Used by">relay list</td></tr>
-<tr><td><code>--health</code></td><td data-label="Means">relay health filter</td><td data-label="Value form"><code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code></td><td data-label="Used by">relay list</td></tr>
+<tr><td><code>--health</code></td><td data-label="Means">relay health filter</td><td data-label="Value form"><code>up</code>, <code>down</code>, <code>unknown</code></td><td data-label="Used by">relay list</td></tr>
 <tr><td><code>--socket</code></td><td data-label="Means">socket state filter</td><td data-label="Value form"><code>probe</code>, <code>connected</code>, <code>backoff</code>, <code>refused</code>, <code>revisit</code></td><td data-label="Used by">relay list</td></tr>
 <tr><td><code>--network</code></td><td data-label="Means">network filter</td><td data-label="Value form">values of <code>network</code></td><td data-label="Used by">relay list</td></tr>
 <tr><td><code>--nip</code></td><td data-label="Means">relays that support this NIP: tested where a test exists, else declared</td><td data-label="Value form">integer list</td><td data-label="Used by">relay list</td></tr>
@@ -760,7 +746,7 @@ Nothing was started.
 <tr><td>unknown on <code>2,085</code>: not asked <code>2,071</code>&nbsp;· refused <code>9</code>&nbsp;· not provable <code>5</code></td><td data-label="Not">0 relays, none, not asked for the whole of it</td></tr>
 <tr><td>sightings</td><td data-label="Not">copies, hits, seen events</td></tr>
 <tr><td>known event; "the event is already known"</td><td data-label="Not">duplicate, copy</td></tr>
-<tr><td>health <code>flaky</code>, <code>down</code> ("unreachable from this installation"); state <code>dormant</code></td><td data-label="Not">offline, degraded, dead, inactive</td></tr>
+<tr><td>health <code>down</code> ("unreachable from this installation"); state <code>dormant</code></td><td data-label="Not">offline, degraded, dead, inactive</td></tr>
 <tr><td>engine (ClickHouse, PostgreSQL)</td><td data-label="Not">database server; the error type <code>store-unavailable</code> keeps its name</td></tr>
 <tr><td>check (a census measurement)</td><td data-label="Not">probe (only the write probe and the probe key keep the word)</td></tr>
 <tr><td>run (of a maintain job); round (of the census)</td><td data-label="Not">round of maintain</td></tr>
@@ -1163,7 +1149,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # nip05 = ""
 
 [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
 # directories = []                   # external relay lists as a discovery source
 # geo_database = ""                  # your own MaxMind country file; empty: no geo check
@@ -1251,12 +1237,12 @@ memory = "11GB"                      # the whole installation; computed need for
 <tr><td><code>RepeatedBodies</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">&gt; 1%</td><td data-label="Fix"><code>bigbrotr status collect</code> (dedupe line); report it with <code>bigbrotr doctor --report</code></td></tr>
 <tr><td><code>DerivedLag</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">read indexes or statistics &gt; 24 h behind</td><td data-label="Fix"><code>bigbrotr status</code> (derived line); check that maintain runs: <code>docker compose ps maintain</code></td></tr>
 <tr><td><code>DiskLow</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">the 7-day growth reaches the history guard in less than 14 days, or free below 2 × <code>disk_free_min</code> for 10 min</td><td data-label="Fix"><code>bigbrotr status disk</code></td></tr>
-<tr><td><code>ClockOffset</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">absolute offset &gt; 100 ms</td><td data-label="Fix">check time synchronisation on the host (<code>timedatectl status</code>)</td></tr>
-<tr><td><code>SeenOnNoOtherHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">one relay gives more than 25% of the day's new bodies</td><td data-label="Fix"><code>bigbrotr status relay &lt;url&gt;</code> shows its kinds; <code>bigbrotr relay block &lt;url&gt;</code> if the person decides so</td></tr>
+<tr><td><code>ClockOffset</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">absolute offset &gt; 60 s</td><td data-label="Fix">check time synchronisation on the host (<code>timedatectl status</code>)</td></tr>
+<tr><td><code>SeenOnNoOtherHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">one relay gives more than 25% of the day's new bodies</td><td data-label="Fix"><code>bigbrotr relay show &lt;url&gt;</code> shows what it sends; <code>bigbrotr relay block &lt;url&gt;</code> if the person decides so</td></tr>
 <tr><td><code>RefusedHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">more than 5% of active hosts refused this installation more than once in the last 24 h</td><td data-label="Fix"><code>bigbrotr relay list --socket refused</code>; the operators page says what relays see</td></tr>
 <tr><td><code>BackupLate</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the <code>job</code> rows <code>backup</code> (data.md#postgresql): the <code>ended</code> of the newest one in state <code>done</code>, else the <code>started</code> of the row in state <code>queued</code> that maintain writes when it first sees the target</td><td data-label="Fix"><code>bigbrotr backup run</code> shows the error; <code>bigbrotr backup list</code></td></tr>
 <tr><td><code>RoleDown</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)">a role's status row is older than 3 ticks (30 s), or a role restarted more than 3 times in 10 min</td><td data-label="Fix"><code>docker compose ps</code>; <code>docker compose logs &lt;role&gt;</code></td></tr>
-<tr><td><code>ListedRelayDown</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">with an explicit <code>[collect] relays</code> list: a listed relay is <code>flaky</code> or <code>down</code> for 5 min</td><td data-label="Fix"><code>bigbrotr relay show &lt;url&gt;</code> gives the reason</td></tr>
+<tr><td><code>ListedRelayDown</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">with an explicit <code>[collect] relays</code> list: a listed relay does not answer for 5 min</td><td data-label="Fix"><code>bigbrotr relay show &lt;url&gt;</code> gives the reason</td></tr>
 <tr><td><code>BackupVerifyFailed</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">a <code>backup verify</code> step found a piece that does not restore, or counts that differ (deploy.md#backup-verify)</td><td data-label="Fix">the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for it: <code>bigbrotr backup run</code> does it now; <code>bigbrotr backup verify &lt;id&gt; --all</code> checks the other pieces; delete nothing</td></tr>
 <tr><td><code>RecordPartBroken</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)"><code>system.detached_parts</code> holds a broken or unexpected part of a record table (data.md#unclean-stop)</td><td data-label="Fix">delete nothing; <code>bigbrotr doctor --report</code> into an issue; if the rows matter, restore into a new data folder (deploy.md#restore)</td></tr>
 <tr><td><code>ScrubFailed</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)">maintain's daily scrub sample found a stored event whose id or signature does not verify (code.md#roles)</td><td data-label="Fix">delete nothing; <code>bigbrotr scrub</code> over every row, then open an issue with its <code>--json</code> output</td></tr>
@@ -1279,8 +1265,8 @@ memory = "11GB"                      # the whole installation; computed need for
 <tr><td>writer and chain</td><td data-label="Metrics"><code>bb_store_epoch_rows_total{table}</code>&nbsp;· <code>bb_store_epoch_bytes</code>&nbsp;· <code>bb_store_chain_seconds{step}</code>&nbsp;· <code>bb_store_cold_bytes</code></td><td data-label="Question">how heavy is an epoch? which chain step is slow?</td></tr>
 <tr><td>engine</td><td data-label="Metrics"><code>bb_store_parts_max{table}</code>&nbsp;· <code>bb_store_merge_pool_ratio</code>&nbsp;· <code>bb_store_inserts_delayed_total</code>&nbsp;· <code>bb_store_inserts_rejected_total</code></td><td data-label="Question">does ClickHouse keep up with parts?</td></tr>
 <tr><td>governor</td><td data-label="Metrics"><code>bb_store_governor_credit_ratio</code>&nbsp;· <code>bb_store_epoch_seconds</code>&nbsp;· <code>bb_store_wanted_rows</code>&nbsp;· <code>bb_store_marked_days</code></td><td data-label="Question">how much history comes in, and why not?</td></tr>
-<tr><td>machine</td><td data-label="Metrics"><code>bb_store_disk_free_ratio</code>&nbsp;· <code>bb_store_disk_free_min_bytes</code>&nbsp;· <code>bb_host_clock_offset_seconds</code>&nbsp;· cgroup CPU and memory</td><td data-label="Question">disk, clock, memory under the share?</td></tr>
-<tr><td>census</td><td data-label="Metrics"><code>bb_census_relays{state,health}</code> (count of relays per value, no relay label)&nbsp;· <code>bb_census_round_seconds</code>&nbsp;· <code>bb_census_canary_ok</code> (v0.3); <code>bb_census_discover_capped_total</code>&nbsp;· <code>bb_census_discover_host_capped_total</code> (v0.5)</td><td data-label="Question">how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop (census.md#sources)?</td></tr>
+<tr><td>machine</td><td data-label="Metrics"><code>bb_store_disk_free_ratio</code>&nbsp;· <code>bb_store_disk_free_min_bytes</code>&nbsp;· <code>bb_census_clock_offset_seconds</code>&nbsp;· cgroup CPU and memory</td><td data-label="Question">disk, clock, memory under the share?</td></tr>
+<tr><td>census</td><td data-label="Metrics"><code>bb_census_relays{state,health}</code> (count of relays per value, no relay label)&nbsp;· <code>bb_census_round_seconds</code>&nbsp;· <code>bb_census_canary_ok</code> (v0.3); <code>bb_census_discover_capped_total</code>&nbsp;· <code>bb_census_discover_host_capped_total</code> (v0.5)</td><td data-label="Question">how many collected relays are up or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop (census.md#sources)?</td></tr>
 <tr><td>alerts</td><td data-label="Metrics"><code>bb_jobs_alerts_firing{alert}</code>&nbsp;· <code>bb_jobs_notify_failed_total</code>&nbsp;· <code>bb_jobs_heartbeat_sent_total</code></td><td data-label="Question">what fires, and does the notification reach its target?</td></tr>
 </tbody>
 </table></div>

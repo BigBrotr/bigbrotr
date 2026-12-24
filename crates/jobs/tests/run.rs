@@ -41,6 +41,7 @@ fn job(db: &TempDb) -> Job<'_> {
         // One test opens a session, with the URL of its database.
         postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     }
 }
 
@@ -217,7 +218,7 @@ async fn statement_over_limit() {
     let job = Job {
         store: &store,
         postgres_url: &url,
-        disk_free_min: DiskFreeMin::Bytes(1),
+        ..job(&db)
     };
     let session = &Session::open(job).await.unwrap();
     let block = |of: u64| async move {

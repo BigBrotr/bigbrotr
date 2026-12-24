@@ -11,7 +11,18 @@ use bigbrotr_core::session::Status;
 fn class_table() {
     // The refused row.
     assert_eq!(Refusal::from_upgrade(429, false), Some(Refusal::Http(429)));
-    assert_eq!(Refusal::from_upgrade(403, false), Some(Refusal::Http(403)));
+    // A login, a payment, a block and a legal reason are a flat no; a rate and a 503 say "later".
+    for (status, no) in [
+        (401, true),
+        (402, true),
+        (403, true),
+        (451, true),
+        (429, false),
+    ] {
+        let refusal = Refusal::from_upgrade(status, false).unwrap();
+        assert_eq!((refusal, refusal.is_no()), (Refusal::Http(status), no));
+    }
+    assert!(!Refusal::Http(503).is_no() && !Refusal::ClosedRateLimited.is_no());
     assert_eq!(Refusal::from_upgrade(503, true), Some(Refusal::Http(503)));
     assert_eq!(
         Refusal::from_closed("rate-limited: slow down"),
@@ -32,7 +43,7 @@ fn class_table() {
     // The failure row: the upgrade statuses and the `CLOSED` answers.
     assert_eq!(Refusal::from_upgrade(503, false), None);
     assert_eq!(Refusal::from_upgrade(502, true), None);
-    for status in [300, 301, 302, 307, 308] {
+    for status in [300, 301, 302, 307, 308, 400, 404, 410] {
         assert_eq!(Refusal::from_upgrade(status, true), None, "{status}");
     }
     for closed in [

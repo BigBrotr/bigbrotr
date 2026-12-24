@@ -8,14 +8,14 @@
 //! rebuild ends. A restore does not continue: the table `restore_mark` names one that stopped.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::future::{Future, pending};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::shell_word;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
@@ -28,7 +28,7 @@ use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::{
-    Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
+    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
 };
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
@@ -74,15 +74,16 @@ impl Args {
             dry_run,
             facts,
         } = self;
-        let target = facts.target_from(from.as_deref())?;
+        let target = target(&facts, from.as_deref())?;
         if dry_run {
-            return plan(store, &target, &id)
+            return plan(store, &target, &id, from.as_deref())
                 .await
                 .map(|d| OpsReport::RestorePlan(Box::new(d)));
         }
         let users: Vec<&str> = facts.users.iter().map(String::as_str).collect();
         let r = Restore {
             id: &id,
+            from: from.as_deref(),
             confirm: confirm.as_deref(),
             secrets: &facts.secrets,
             users: &users,
@@ -94,6 +95,25 @@ impl Args {
             .await
             .map(|d| OpsReport::Restore(Box::new(d)))
     }
+}
+
+/// The target of a restore: the one of `--from`, else of `facts`.
+pub fn target(facts: &Facts, from: Option<&str>) -> Result<Target, Error> {
+    facts.target_from(from).map_err(own)
+}
+
+/// A refusal of a part that `backup` shares, as one of the restore: a person sees which command it stopped.
+fn own(e: Error) -> Error {
+    match e {
+        Error::BackupRefused { reason, fix } => Error::RestoreRefused { reason, fix },
+        e => e,
+    }
+}
+
+/// The whole command that restores the backup `id` of `from`, confirmed.
+fn command(id: &str, from: Option<&str>) -> String {
+    let from = from.map_or_else(String::new, |url| format!(" --from {}", shell_word(url)));
+    format!("bigbrotr restore {id}{from} --confirm={id}")
 }
 
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
@@ -118,6 +138,8 @@ const SEEDED: [&str; 7] = [
 pub struct Restore<'a> {
     /// The backup id, or a tag: the newest backup with it.
     pub id: &'a str,
+    /// `--from`, for the command that a refusal gives.
+    pub from: Option<&'a str>,
     /// `--confirm`: the id of the backup that `id` names, never its tag (docs/spec/cli.md#backup).
     pub confirm: Option<&'a str>,
     /// The folder of the secret files `ch_<user>` of the user step.
@@ -159,7 +181,7 @@ pub enum PlanFormat {
 }
 
 /// `bigbrotr.restore/1`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RestoreDoc {
     pub format: RestoreFormat,
     /// The sample check found no bad row.
@@ -193,7 +215,7 @@ pub struct RestoreDoc {
 }
 
 /// A publication that waits for the operator (docs/spec/deploy.md#restore).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicationOff {
     /// `NIP-66` or `NIP-85`.
     pub name: String,
@@ -201,13 +223,13 @@ pub struct PublicationOff {
     pub table: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RestoreFormat {
     #[serde(rename = "bigbrotr.restore/1")]
     V1,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TableRestored {
     pub table: String,
     pub partitions: u64,
@@ -221,13 +243,18 @@ pub fn stop() -> Stop {
 
 /// The plan of a restore of the backup `id`: each check up to the question, and nothing written, the named collection
 /// of the target neither.
-pub async fn plan(store: &Store, target: &Target, id: &str) -> Result<PlanDoc, Error> {
-    let (all, _) = manifests(target).await?;
+pub async fn plan(
+    store: &Store,
+    target: &Target,
+    id: &str,
+    from: Option<&str>,
+) -> Result<PlanDoc, Error> {
+    let (all, _) = manifests(target).await.map_err(own)?;
     let m = named(&all, id, target)?;
-    m.same_schema_files()?;
+    m.same_schema_files().map_err(own)?;
     // No lock is held here, so a mark can be of a restore that runs now.
     let runs = lock::held(store.postgres(), &Key::BACKUP).await?;
-    empty(store, m, runs).await?;
+    empty(store, m, runs, from).await?;
     PlanDoc::of(store, m).await
 }
 
@@ -245,22 +272,23 @@ pub async fn run_until(
     begin: Begin<'_>,
     stop: impl Future<Output = ()>,
 ) -> Result<RestoreDoc, Error> {
-    let (all, _) = manifests(target).await?;
+    let (all, _) = manifests(target).await.map_err(own)?;
     let m = named(&all, r.id, target)?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
-    m.same_schema_files()?;
+    m.same_schema_files().map_err(own)?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
     let work = async {
         // Under the lock (`Target::write_collection`).
-        target.write_collection(store.clickhouse()).await?;
+        let collection = target.write_collection(store.clickhouse()).await;
+        collection.map_err(own)?;
         restore(store, target, m, r, &lock, begin).await
     };
     let Some(result) = interrupt::until(stop, work).await else {
         // The session of the lock first: its open transaction would hold the reads of the check.
         drop(lock);
-        return Err(interrupted(store, m).await);
+        return Err(interrupted(store, m, r.from).await);
     };
     let doc = result?;
     ended(lock.pg(), &doc).await?;
@@ -352,16 +380,16 @@ pub(crate) fn running(id: &str) -> String {
 const WAIT: &str = "wait for its end";
 
 /// What a stop left, by the check of the next restore: engines with no row, or a part of the backup.
-async fn interrupted(store: &Store, m: &Manifest) -> Error {
-    let (done, fix) = match empty(store, m, false).await {
+async fn interrupted(store: &Store, m: &Manifest, from: Option<&str>) -> Error {
+    let (done, fix) = match empty(store, m, false, from).await {
         Ok(()) => (
             format!(
                 "the restore of {} stopped before its first row: the engines are still empty",
                 m.id
             ),
-            "run it again".to_owned(),
+            command(&m.id, from),
         ),
-        Err(Error::BackupRefused { reason, fix }) => (reason, fix),
+        Err(Error::RestoreRefused { reason, fix }) => (reason, fix),
         Err(e) => (
             format!(
                 "{}, and the check of the engines failed: {e}",
@@ -381,7 +409,7 @@ async fn restore(
     lock: &Lock,
     begin: Begin<'_>,
 ) -> Result<RestoreDoc, Error> {
-    empty(store, m, false).await?;
+    empty(store, m, false, r.from).await?;
     begin(&Plan::Restore(Box::new(PlanDoc::of(store, m).await?)));
     let (config, publication_off) = write_config(target, m, r.config_out).await?;
     let files = known(m);
@@ -397,7 +425,7 @@ async fn restore(
     set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
-            UserError::Secret { .. } => Error::BackupRefused {
+            UserError::Secret { .. } => Error::RestoreRefused {
                 reason: format!("{e}; the engines hold the schema of the backup and no data"),
                 fix: "write the secret file (one line, the password; owned by the user that runs bigbrotr, mode \
                       0600), then run restore again"
@@ -480,7 +508,7 @@ async fn write_config(
                 fix: "free space in its folder, then run restore again".to_owned(),
             }
         } else {
-            Error::BackupRefused {
+            Error::RestoreRefused {
                 reason,
                 fix: "make its folder writable by the user that runs bigbrotr, then run restore again"
                     .to_owned(),
@@ -512,40 +540,39 @@ fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
             m.id
         ),
     };
-    Err(Error::BackupRefused {
+    Err(Error::RestoreRefused {
         reason,
-        fix: format!("--confirm={}", m.id),
+        fix: command(&m.id, r.from),
     })
 }
 
-const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll back here: a new data folder \
-                            (BIGBROTR_DATA), then restore again";
+/// The roles stop first: one that runs would start on the new engines while the restore fills them.
+const ELSEWHERE: &str = "on a new host, or here after docker compose down and with a new data folder (BIGBROTR_DATA \
+                         in .env): bigbrotr config env, docker compose up -d clickhouse postgres, then";
 
 /// The refusal of engines that are not empty, for `what` they hold: rows of a restore that stopped, or with `runs` of
-/// the one that runs now, or a record.
-async fn not_empty(store: &Store, runs: bool, what: String) -> Error {
+/// the one that runs now, or a record. `again` is the command for engines that are empty.
+async fn not_empty(store: &Store, runs: bool, again: &str, what: String) -> Error {
     let (reason, fix) = match marked(store.postgres()).await {
         Err(e) => return e,
-        Ok(Some(id)) if runs => (running(&id), WAIT),
-        Ok(Some(id)) => (stopped(&id), AGAIN),
+        Ok(Some(id)) if runs => (running(&id), WAIT.to_owned()),
+        Ok(Some(id)) => (stopped(&id), format!("{AGAIN}: {again}")),
         Ok(None) => (
             format!(
                 "{what}. restore writes only into empty engines; it never merges into a running record"
             ),
-            NOT_EMPTY_FIX,
+            format!("{ELSEWHERE}: {again}"),
         ),
     };
-    Error::BackupRefused {
-        reason,
-        fix: fix.to_owned(),
-    }
+    Error::RestoreRefused { reason, fix }
 }
 
 /// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database and none of the PostgreSQL schema holds
 /// a row but those that `migrate`, a restore and a refused `backup run` write, and no ledger is past the backup's schema. Else exit
 /// 2, and nothing was changed (`not_empty`).
-async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
-    let refuse = |what: String| not_empty(store, runs, what);
+async fn empty(store: &Store, m: &Manifest, runs: bool, from: Option<&str>) -> Result<(), Error> {
+    let again = command(&m.id, from);
+    let refuse = |what: String| not_empty(store, runs, &again, what);
     let ch = store.clickhouse();
     let (database, table, rows): (String, String, u64) = ch
         .query(
@@ -613,7 +640,7 @@ async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
             .max()
             .unwrap_or(0);
         if backup > last {
-            return Err(Error::BackupRefused {
+            return Err(Error::RestoreRefused {
                 reason: format!(
                     "backup {} has the {engine} schema {backup:04}; this binary knows {last:04}",
                     m.id
@@ -664,6 +691,10 @@ BEGIN
   END LOOP;
 END $$";
 
+/// The host that made the backup can have published newer events of these addresses since: a publication that is turned
+/// on again signs them anew, and sends none of the backup.
+const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
+
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
 /// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables
 /// (`rebuild::queue_statistics`): a file that fails leaves no row of any.
@@ -675,10 +706,7 @@ async fn load_postgres(
 ) -> Result<Loaded, Error> {
     let mut files: Vec<PgFile<'_>> = Vec::new();
     for f in &m.postgres {
-        files.push((
-            f,
-            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
-        ));
+        files.push((f, target.get(&m.path_of(f)).await?));
     }
     pg.batch_execute("BEGIN")
         .await
@@ -694,6 +722,9 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
+        pg.batch_execute(NO_NIP66)
+            .await
+            .map_err(pg_error("remove the NIP-66 events of the backup"))?;
         let locators = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;
@@ -897,99 +928,5 @@ impl PlanDoc {
             postgres_tables: count(m.postgres.len()),
             engines: doctor::engines(store).await?,
         })
-    }
-}
-
-impl RestoreDoc {
-    /// The text of docs/spec/cli.md#backup, from this document alone: no password is in it.
-    pub fn render(&self, marks: Marks) -> String {
-        let mut s = String::new();
-        let _ = writeln!(
-            s,
-            "schema     backup ch {:04} · pg {:04}; migrate brings it to this binary at start {}",
-            self.schema_clickhouse, self.schema_postgres, marks.ok
-        );
-        let _ = writeln!(
-            s,
-            "postgres   {} tables loaded · {} rows",
-            self.postgres_tables,
-            thousands(self.postgres_rows)
-        );
-        for t in &self.tables {
-            let _ = writeln!(
-                s,
-                "{:<10} {} partitions, each from its piece and chain · {} rows",
-                t.table,
-                t.partitions,
-                thousands(t.rows)
-            );
-        }
-        s.push_str(&self.reconcile.text());
-        let _ = writeln!(
-            s,
-            "scrub      sample of {} events: bad id {} · bad signature {} {}",
-            thousands(self.scrub.checked),
-            thousands(self.scrub.bad_id),
-            thousands(self.scrub.bad_sig),
-            marks.of(self.scrub.ok)
-        );
-        let _ = writeln!(
-            s,
-            "orphans    {} events without a restored sighting removed (written after sightings was copied); collect \
-             fetches them again · {} insert days marked for the locators",
-            thousands(self.orphans_removed),
-            self.days_marked
-        );
-        match &self.config {
-            Some(path) => {
-                let _ = writeln!(
-                    s,
-                    "config     wrote {path} (the file of the backup); compare, then: mv {path} bigbrotr.toml"
-                );
-            }
-            None => s.push_str(
-                "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
-                 config env\n",
-            ),
-        }
-        if !self.publication_off.is_empty() {
-            let all = |of: fn(&PublicationOff) -> &str| {
-                let all: Vec<&str> = self.publication_off.iter().map(of).collect();
-                all.join(", ")
-            };
-            let _ = writeln!(
-                s,
-                "publish    off after the restore: {}; to publish again: enabled = true in {}",
-                all(|p| &p.name),
-                all(|p| &p.table)
-            );
-        }
-        s.push_str(
-            "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first and \
-             by_arrival last; until then a search that\n           misses and a walk by arrival answer \"index \
-             incomplete\", never\n           \"not found\"\n           to rebuild one now: bigbrotr rebuild <locator>\n",
-        );
-        if !self.statistics_queued.is_empty() {
-            s.push_str("           statistics: maintain rebuilds them after start\n");
-        }
-        if !self.statistics_unknown.is_empty() {
-            let names: Vec<String> = self
-                .statistics_unknown
-                .iter()
-                .map(|name| name.escape_debug().to_string())
-                .collect();
-            let _ = writeln!(
-                s,
-                "           not rebuilt: the schema has no table {}",
-                names.join(", ")
-            );
-        }
-        let _ = writeln!(
-            s,
-            "{} restored {} · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor",
-            marks.of(self.ok),
-            self.id
-        );
-        s
     }
 }

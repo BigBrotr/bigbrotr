@@ -19,7 +19,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # encrypted = "lean"                 # ciphertext has no use for analysis; sender, recipient tag, time and size stay
 
 # [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 
 # [census.publish]
 # enabled = false                    # publish NIP-66 with the identity key, to the relays of this table
@@ -30,12 +30,18 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the ranking; first: bigbrotr key new nip85
 
+# [search]
+# enabled = true                     # the text index of the search: about 86 B an event with the kinds below, and memory
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list: [1, "30000-30009"]
+
 [resources]
 # Required: the memory of the whole stack, engines included, with a unit ("GB" = 10^9 B, "GiB" = 2^30 B).
 # At least "6GB". Every memory limit comes from it: config check prints the split.
 memory = "6GB"
+# cores = "auto"                     # what ClickHouse and collect may use together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 x the largest record partition): a merge needs one partition free
 # bandwidth = "5MB/s"                # the ceiling of history and audit downloads; live has none
 # transfer_per_month = "0"           # no limit; config check prints the expected live traffic of a month
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 # connections = "auto"               # a live socket per relay, then the history pool, as the collect share holds

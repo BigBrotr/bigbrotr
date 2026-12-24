@@ -32,7 +32,7 @@ use tracing::Instrument;
 pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
 pub use census::{
     CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family,
-    HostCopy, IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
+    HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
@@ -1947,7 +1947,7 @@ async fn registry_rows(
         let rows = pg
             .query(
                 "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
-                 (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
+                 floor(extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
                  FROM relay r WHERE r.id = ANY($1) ORDER BY r.id",
                 &[&ids(&missing)],
             )

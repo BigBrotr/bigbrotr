@@ -3,7 +3,6 @@
 //! (docs/spec/deploy.md#secrets).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -16,12 +15,20 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 mod common;
+#[path = "cli/errors.rs"]
+mod errors;
+
+use common::closed_port;
 
 /// Environment variables of one run.
 type Env<'a> = &'a [(&'a str, &'a str)];
 
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+
+/// The file of `migrate`, which sets the reader limits of the engine from its `memory`: one with which the limits of a
+/// query are those of the schema file, because every test shares the engine.
+const MIGRATE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/migrate.toml");
 
 /// The binary with `args` and the variables `env` only: none of the engines, the configuration or the secret files
 /// comes from the environment of the test process.
@@ -39,6 +46,9 @@ fn only(cmd: &mut Command, env: &[(&str, &str)]) {
         .env_remove("BIGBROTR_CONFIG")
         .env_remove("BIGBROTR_SECRETS_DIR")
         .env("BIGBROTR_SEEDS", common::seeds(3_000_000));
+    if cmd.get_args().any(|arg| arg == "migrate") {
+        cmd.env("BIGBROTR_CONFIG", MIGRATE_CONFIG);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -110,12 +120,6 @@ fn urls(db: &TempDb) -> (String, String) {
         format!("{}/{}", ch.trim_end_matches('/'), db.name()),
         format!("{pg_base}/{}", db.name()),
     )
-}
-
-/// A port of 127.0.0.1 where nothing listens: bound, then closed.
-fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 /// The migrations of this checkout, read from the folders: (engine, version, name).
@@ -229,7 +233,7 @@ async fn migrate_dry_run_applies_nothing() {
     )
     .unwrap();
     let gone = format!("{}/no-such-file.toml", secrets.dir());
-    let old_key = "unknown key `old_key` in [collect]; remove it (every key: docs/spec/config.md)";
+    let old_key = "unknown key `old_key` in [collect]; remove it";
     for (file, config) in [
         (
             &file,
@@ -834,16 +838,20 @@ async fn exit_codes() {
         assert_eq!(doc["type"], "/docs/problems#usage", "{args:?}");
     }
     let db = TempDb::new().await;
+    let clickhouse = common::role::clickhouse_admin_url(&db);
     let out = bigbrotr(
         &[
             "-c",
             &example,
-            "status",
             "relay",
+            "show",
             "wss://no.such.example.org",
             "--json",
         ],
-        &[("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str())],
+        &[
+            ("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str()),
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse.as_str()),
+        ],
     );
     assert_eq!(out.status.code(), Some(4));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -955,7 +963,7 @@ fn v03_tree() {
             "--state",
             "active,dormant,alias,blocked",
             "--health",
-            "down,flaky",
+            "down,up",
             "--socket",
             "probe,connected,backoff,refused,revisit",
             "--network",
@@ -1142,16 +1150,16 @@ fn refuses_field(args: &[&str], field: &str) -> String {
     refused(args, "invalid-filter", Some(field))
 }
 
-/// The names under "Commands:" of a `--help`.
+/// The commands that a `--help` lists: each stands two columns in, and no option does.
 fn listed(args: &[&str]) -> Vec<String> {
     let out = bigbrotr(args, &[]);
     assert_eq!(out.status.code(), Some(0), "{args:?}");
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
-        .skip_while(|l| *l != "Commands:")
-        .skip(1)
-        .take_while(|l| !l.is_empty())
+        .take_while(|l| *l != "Global options:")
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
         .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
         .collect()
 }
@@ -1161,8 +1169,8 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
-/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help lists the commands,
-/// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help
+/// lists the commands that this build has, those of `JobsCmd` among them, and none that answers `unbuilt`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
 /// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
 /// question, `period` of each) and #time-values (the forms), and the nprofile of the
 /// test vectors of NIP-19.
@@ -1342,14 +1350,24 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["author", "coverage", "query", "stats"]
+    for name in ["query"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
+        .filter(|name| *name != "refetch")
     {
         assert!(help.iter().any(|h| h == name), "no {name} in {help:?}");
     }
+    // The way forward of a raised level: it parses, and the first help does not have it.
+    assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
+    let refetch = bigbrotr(&["refetch", "--help"], &[]);
+    assert_eq!(refetch.status.code(), Some(0));
+    for name in ["author", "coverage", "stats"] {
+        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
+    }
     let relay = listed(&["relay", "--help"]);
-    assert!(relay.iter().any(|h| h == "alias"), "{relay:?}");
+    for name in ["check", "alias"] {
+        assert!(relay.iter().any(|h| h == name), "no {name} in {relay:?}");
+    }
 }
 
 /// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
@@ -1525,21 +1543,17 @@ fn problem_on_stdout() {
     }
 }
 
-/// Property: with `TERM=dumb`, a locale that is not UTF-8, or `--progress plain`, stdout and stderr hold ASCII only,
-/// and a UTF-8 terminal still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is
-/// not UTF-8, with `TERM=dumb` or with `--progress plain`) and the bytes of each run.
+/// Property: with `TERM=dumb` or a locale that is not UTF-8, stdout and stderr hold ASCII only, and a UTF-8 terminal
+/// still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is not UTF-8 and with
+/// `TERM=dumb`) and the bytes of each run.
 #[test]
 fn plain_terminal_is_ascii() {
     let config = example();
     let runs: [&[&str]; 2] = [&["config", "check", &config], &["event", "abc"]];
     let utf8 = [("LC_ALL", "C.UTF-8"), ("TERM", "xterm")];
-    let plain: [(&[&str], Env); 3] = [
-        (&[], &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")]),
-        (
-            &[],
-            &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
-        ),
-        (&["--progress", "plain"], &utf8),
+    let plain: [Env; 2] = [
+        &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")],
+        &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
     ];
     for args in runs {
         let out = bigbrotr(args, &utf8);
@@ -1548,17 +1562,44 @@ fn plain_terminal_is_ascii() {
             !all.is_ascii(),
             "{args:?}: the UTF-8 run has no symbol to test"
         );
-        for (flags, env) in plain {
-            let out = bigbrotr(&[args, flags].concat(), env);
+        for env in plain {
+            let out = bigbrotr(args, env);
             for (name, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
                 assert!(
                     bytes.is_ascii(),
-                    "{args:?} {flags:?} {env:?} {name}: {}",
+                    "{args:?} {env:?} {name}: {}",
                     String::from_utf8_lossy(bytes)
                 );
             }
         }
     }
+}
+
+/// Property: `--progress` is no flag, and the bar of a command on a terminal whose encoding is not UTF-8 has `#` for its
+/// full part and ASCII only. Source of truth: docs/spec/cli.md#command-tree (the global options) and #first-screen (the
+/// marks), on a database with one event.
+#[tokio::test]
+async fn no_progress_flag() {
+    let out = bigbrotr(&["status", "--progress", "plain"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+
+    let db = TempDb::new().await;
+    one_of(&db, 1).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("LC_ALL", ""),
+        ("LC_CTYPE", ""),
+        ("LANG", "C"),
+        ("TERM", "xterm"),
+    ];
+    let (_, text) = common::terminal::run(&["scrub"], "", |script| only(script, &env));
+    assert!(
+        text.contains("events      ################  1 events in "),
+        "{text}"
+    );
+    assert!(text.is_ascii(), "{text}");
 }
 
 /// Property: an engine that refuses the login is named as such, with the URL variable and the secret file to fix, never
@@ -1649,7 +1690,8 @@ async fn missing_grant_names_the_grant_and_migrate() {
 /// with no sighting is an invariant of `doctor/1` above 0, and its id is not the hash of its fields, a wrong row of
 /// `scrub/1`; each prints its document with `--json` and words, never a symbol, into a pipe. Source of truth:
 /// docs/spec/cli.md#exit-codes (3: "doctor with an invariant above 0", "scrub with wrong rows") and #output (a pipe:
-/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to.
+/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to. Its insert day is tomorrow,
+/// which is open for `doctor` also when the day ends in the test.
 #[tokio::test]
 async fn doctor_and_scrub_exit_0_then_3() {
     let db = TempDb::new().await;
@@ -1685,7 +1727,7 @@ async fn doctor_and_scrub_exit_0_then_3() {
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
@@ -1731,7 +1773,7 @@ async fn reconcile_and_the_engines_that_answer() {
         .lines()
         .map(|l| l.split_whitespace().next().unwrap())
         .collect();
-    assert_eq!(labels, ["cursors", "relays", "sequences"], "{text}");
+    assert_eq!(labels, ["ok", "cursors", "relays", "numbers"], "{text}");
     let (code, doc) = run(&["reconcile", "--json"], &ch);
     let doc: Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(
@@ -1744,12 +1786,13 @@ async fn reconcile_and_the_engines_that_answer() {
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
     assert_eq!(doc["title"], "ClickHouse does not answer", "{doc}");
 
-    // `doctor` reads the journal only beside a body with no sighting.
+    // `doctor` reads the journal only beside a body with no sighting, of an open day: tomorrow is one also when the day
+    // ends in the test.
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
@@ -1800,8 +1843,9 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
         .collect();
     assert_eq!(details.len(), 2, "{doctor}");
     let detail = format!("{}; nothing was changed", details.join("; "));
-    let text =
-        format!("error: the schema is older than this binary\n{detail}\n  bigbrotr migrate\n");
+    let text = format!(
+        "error: the schema is older than this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
+    );
     for command in [&["scrub"][..], &["scrub", "--sample", "1"], &["reconcile"]] {
         let out = bigbrotr(&[command, &["--json"][..]].concat(), &env);
         assert_eq!(out.status.code(), Some(3), "{command:?}");
@@ -1836,15 +1880,15 @@ fn v02_commands_print_their_flags() {
     for (args, words) in [
         (
             &["status", "--help"][..],
-            &["--watch", "collect", "history", "relay", "census", "disk"][..],
+            &["--watch", "collect", "history", "relays", "census", "disk"][..],
         ),
-        (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
+        (&["relay", "show", "--help"][..], &["<RELAY>"][..]),
         (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
         (
             &["relay", "sync", "--help"][..],
             &["<RELAY>", "--month", "--since", "--until", "--dry-run"][..],
         ),
-        (&["relay", "--help"][..], &["check", "sync"][..]),
+        (&["relay", "--help"][..], &["check", "normalize"][..]),
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -1890,8 +1934,8 @@ fn v02_commands_print_their_flags() {
 }
 
 /// Property: `status` and each of its parts parse, with `--watch` before and after the part: the run goes on to its
-/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, `relay`
-/// needs its relay, and each earlier form is a usage error that names no new meaning: a flag for a part, and a
+/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, and
+/// each earlier form is a usage error that names no new meaning: a flag for a part, and a
 /// `status` below `census`. Source of truth: the parts of docs/spec/cli.md#status and docs/spec/cli.md#rules ("no name
 /// has a second, hidden one").
 #[test]
@@ -1907,8 +1951,6 @@ fn status_parts_parse() {
         "status collect",
         "status history",
         "status disk",
-        "status relay wss://relay.example.com",
-        "status relay 17",
         "status census",
         "status --watch disk",
         "status disk --watch",
@@ -1987,7 +2029,7 @@ fn relay_check_refuses_before_any_dial() {
 }
 
 /// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each
-/// value equal to the one of their `--json` document, and `-q` prints only the count of `doctor` and the result of
+/// value equal to the one of their `--json` document, and `-q` prints only the answer of `doctor` and the result of
 /// `scrub`. Source of truth: the "Pipe or file" and `-q` rows of docs/spec/cli.md#output, and the `--json` document
 /// of the same database.
 #[tokio::test]
@@ -2010,12 +2052,15 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
-    let summary = format!(
-        "ok\t{}\t{}\t{}",
-        doc["summary"]["ok"], doc["summary"]["warn"], doc["summary"]["fail"]
+    let answer = format!(
+        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        doc["summary"]["ok"]
     );
-    for line in text.lines() {
-        let cells: Vec<&str> = line.split('\t').collect();
+    let rows = text
+        .strip_prefix(&answer)
+        .unwrap_or_else(|| panic!("{text}"));
+    for line in rows.lines() {
+        let cells: Vec<&str> = line.split('\t').filter(|cell| *cell != "ok").collect();
         assert!(cells.len() >= 3, "{line}");
         // The free disk moves between the two runs.
         if let [section, key, value, ..] = cells[..]
@@ -2026,12 +2071,11 @@ async fn doctor_and_scrub_in_a_pipe() {
         }
     }
     assert!(
-        text.contains("invariants\tsightings_without_event\t0\tok\n"),
+        text.contains("\nok\tinvariants\tsightings_without_event\t0\n"),
         "{text}"
     );
-    assert_eq!(text.lines().last(), Some(summary.as_str()), "{text}");
     assert!(!text.contains('✓'), "{text}");
-    assert_eq!(run(&["doctor", "-q"]), format!("{summary}\n"));
+    assert_eq!(run(&["doctor", "-q"]), answer);
 
     let scrub: Value = serde_json::from_str(&run(&["scrub", "--json"])).unwrap();
     let line = format!(
@@ -2229,6 +2273,57 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
+/// Property: on a terminal `prune --before 2025-01` prints its plan once, with the `check` line of `since`, and no word
+/// of a dry run, then asks for the month. Another month and the end of input exit 2, change nothing, and give the whole
+/// command that goes on; no text calls the answer a `--confirm`. The month drops what the plan names, and the end
+/// prints only the result. Source of truth: the example of docs/spec/cli.md#prune, the rows by SQL.
+#[tokio::test]
+async fn prune_dialog_of_the_months() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let file = since_file("prune-dialog", "2025-01-01");
+    let args = ["-c", file.as_str(), "prune", "--before", "2025-01"];
+    let whole = "bigbrotr prune --before 2025-01 --confirm=2025-01";
+    for (answer, code, says) in [
+        (
+            "2024-12\n",
+            2,
+            "the confirmation of prune does not name the object",
+        ),
+        (
+            "",
+            2,
+            "the input ended before an answer; nothing was changed",
+        ),
+        ("2025-01\n", 0, "dropped 1 month"),
+    ] {
+        let (got, text) = common::terminal::run(&args, answer, |script| only(script, &env));
+        assert_eq!(got, Some(code), "{text}");
+        assert!(text.contains(says), "{text}");
+        assert_eq!(
+            text.matches("plan     drop 1 month, 2024-12").count(),
+            1,
+            "{text}"
+        );
+        let check = "check    bigbrotr.toml: since = \"2025-01-01\" ";
+        assert_eq!(text.matches(check).count(), 1, "{text}");
+        assert!(text.contains("Type the month to confirm: "), "{text}");
+        assert!(
+            !text.contains("dry run") && !text.contains("--confirm=2024-12"),
+            "{text}"
+        );
+        assert_eq!(text.contains(whole), code == 2, "{text}");
+        let (rows, log) = pruned(&db).await;
+        let (want, runs) = if code == 0 { ((0, 1), 1) } else { ((1, 1), 0) };
+        assert_eq!((rows, log.len()), (want, runs), "{text}");
+    }
+}
+
 /// One event of `kind` at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
 async fn one_of(db: &TempDb, kind: u16) {
     let id = format!("{kind:064x}");
@@ -2303,9 +2398,10 @@ async fn prune_reads_the_file() {
     );
     let no_rule = collect_file("prune-kind-none", "since = \"none\"\n", "");
     let check = "check    bigbrotr.toml stores kind 4 as lean";
+    let in_a_pipe = "\ncheck\tbigbrotr.toml stores kind 4 as lean ok\n";
     for (file, kind, code, text) in [
-        (&lean, "4", 0, check),
-        (&no_rule, "4", 0, check),
+        (&lean, "4", 0, in_a_pipe),
+        (&no_rule, "4", 0, in_a_pipe),
         (&full, "4", 2, "\"4\" = \"lean\""),
         (&no_rule, "1", 2, "\"1\" = \"lean\""),
     ] {
@@ -2537,6 +2633,39 @@ async fn long_commands_say_stop() {
         said.contains("it writes nothing, so nothing was changed"),
         "{said}"
     );
+}
+
+/// Property: `export` reads the npub of its folder from the key file: one that breaks a file rule ends it with exit 2
+/// before an engine is asked, the text names the file and no byte of it, and with no key file the engine is the next
+/// thing that is missing. Source of truth: docs/spec/data.md#export, "From where the source observed".
+#[test]
+fn export_reads_the_key_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("export_reads_the_key_file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let secrets = Secrets(dir);
+    let secret = "5f".repeat(32);
+    let key = |mode: u32| secrets.file("identity_key", format!("{secret}\n").as_bytes(), mode);
+    let run = || {
+        let env = [("BIGBROTR_SECRETS_DIR", secrets.dir())];
+        let args = ["-c", &example(), "export", "--out", "never", "--json"];
+        let out = command(&args, &env).output().unwrap();
+        let text = String::from_utf8([out.stdout.clone(), out.stderr].concat()).unwrap();
+        assert!(!text.contains(&secret), "{text}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), doc)
+    };
+    let (_, none) = run();
+    assert_ne!(none["type"], "/docs/problems#export-refused", "{none}");
+    key(0o644);
+    let (code, doc) = run();
+    assert_eq!(code, Some(2), "{doc}");
+    assert_eq!(doc["type"], "/docs/problems#export-refused", "{doc}");
+    assert!(
+        doc["detail"].as_str().unwrap().contains("identity_key"),
+        "{doc}"
+    );
+    key(0o600);
+    assert_eq!(run().1, none);
 }
 
 /// Property: `refetch` takes the levels of the kinds from the file of `-c`: a dry run prints the plan of each kind, as
@@ -2801,7 +2930,8 @@ async fn maintain_with_no_collect() {
 
 /// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with
 /// a file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
-/// `running`, `at` and `since` are of this start and `fields` are those of the last run; the next start that fails
+/// `running`, `at` and `since` are of this start and `fields` are those of the last run but what it answered and
+/// evaluated, so no reader takes this start for a role that is ready; the next start that fails
 /// leaves the row as it is, so it grows old. A role that never ran gets no row; a PostgreSQL that does not answer, or
 /// has no URL, changes no answer. Source of truth: docs/spec/data.md#postgresql (`role_status`), the rows written and
 /// read here with SQL.
@@ -2851,8 +2981,10 @@ async fn a_start_that_fails_grows_old() {
             db.postgres()
                 .execute(
                     "INSERT INTO role_status (role, at, state, since, fields) VALUES \
-                     ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', '{\"last\": 7}') \
-                     ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since",
+                     ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', \
+                      '{\"last\": 7, \"answered_ms\": 1, \"evaluated_ms\": 1}') \
+                     ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since, \
+                       fields = excluded.fields",
                     &[&role],
                 )
                 .await

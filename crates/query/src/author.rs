@@ -3,6 +3,7 @@
 //! last that is whole in all of them. The outbox check is one statement (`sql/outbox.sql`), so a day that closes beside
 //! it changes no part of it alone.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
@@ -13,7 +14,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
 use bigbrotr_store::locator::Look;
-use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::lookup::{LookupError, RelayPlace};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
@@ -29,13 +30,12 @@ const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 6] = [
     "author_kind",
     "author_relay",
     "current",
     "deletion",
     "relay_declared",
-    "relay_list",
     "write_relay_span",
 ];
 
@@ -94,7 +94,7 @@ impl Query {
             Ok(months) => doc.months = Some(months),
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
-        Ok(doc)
+        Ok(self.give(doc))
     }
 
     /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
@@ -294,16 +294,16 @@ impl<'a> Author<'a> {
                FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
                GROUP BY kind HAVING events > 0), \
              newest AS ( \
-               SELECT kind, argMax(level, (ver, id)) AS level FROM bigbrotr.events \
+               SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
                WHERE pubkey = {key} AND (kind, created_at) IN (SELECT kind, last FROM counts) GROUP BY kind) \
-             SELECT c.kind, c.events, if(n.kind = c.kind, toString(n.level), '') AS stored, c.first, c.last \
-             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind \
-             SETTINGS join_use_nulls = 1"
+             SELECT c.kind, c.events, n.level, c.first, c.last \
+             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind"
         );
-        let rows: Vec<(u16, u64, Option<String>, u64, u64)> =
+        // no body of the kind: the empty text, as the join fills a column with no row
+        let rows: Vec<(u16, u64, String, u64, u64)> =
             self.q.read(&sql, "kinds of the author", self.rest).await?;
-        let rows = rows.into_iter().map(|(kind, events, stored, first, last)| {
-            let level = stored.filter(|level| !level.is_empty());
+        let rows = rows.into_iter().map(|(kind, events, level, first, last)| {
+            let level = Some(level).filter(|level| !level.is_empty());
             let level = level.map(|level| level_of(&level)).transpose()?;
             Ok((
                 KindEvents {
@@ -361,31 +361,35 @@ impl<'a> Author<'a> {
         rows.into_iter().map(declared_relay).collect()
     }
 
-    /// The relays where the events are, the most first.
+    /// The relays where the events are, the most first, then by place (`RelayPlace`).
     async fn found_on(&self, day: u16) -> Result<Vec<FoundOn>, LookupError> {
         let sql = format!(
             "WITH listed AS ( \
                SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays FINAL \
                WHERE url IN (SELECT url FROM bigbrotr.relay_list WHERE pubkey = {})) \
-             SELECT r.url, a.events, a.relay IN (SELECT * FROM listed), \
+             SELECT a.relay, r.url, a.events, a.relay IN (SELECT * FROM listed), \
                     if(d.events > 0, d.declared / d.events, NULL), a.first \
              FROM (SELECT relay, sum(n) AS events, min(ins) AS first FROM bigbrotr.author_relay FINAL \
                    WHERE pk8 = {} AND ins <= {day} GROUP BY relay HAVING events > 0) AS a \
              INNER JOIN (SELECT id, url FROM bigbrotr.relays FINAL) AS r ON r.id = a.relay \
-             LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay ORDER BY a.events DESC, r.url",
+             LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay",
             self.key, self.pk8
         );
-        let rows: Vec<(String, u64, bool, Option<f64>, u16)> =
+        let mut rows: Vec<(u32, String, u64, bool, Option<f64>, u16)> =
             self.q.read(&sql, "relays of the author", self.rest).await?;
-        let rows = rows
-            .into_iter()
-            .map(|(relay, events, declared, declared_share, first)| FoundOn {
-                relay,
-                events,
-                declared,
-                declared_share,
-                first_insert_day: date(first.into()),
-            });
+        rows.sort_by_cached_key(|(id, url, events, ..)| {
+            (Reverse(*events), RelayPlace::of(url, *id))
+        });
+        let rows =
+            rows.into_iter().map(
+                |(_, relay, events, declared, declared_share, first)| FoundOn {
+                    relay,
+                    events,
+                    declared,
+                    declared_share,
+                    first_insert_day: date(first.into()),
+                },
+            );
         Ok(rows.collect())
     }
 

@@ -383,6 +383,8 @@ struct Hourly {
     /// Its connections that are not live.
     rest: usize,
     others: usize,
+    /// What `others` is from the start of an hour until the role reads it (`Table::others_at_first`).
+    first: usize,
 }
 
 impl Default for Hourly {
@@ -392,17 +394,20 @@ impl Default for Hourly {
             live: 0,
             rest: 0,
             others: 0,
+            first: 0,
         }
     }
 }
 
 impl Hourly {
-    /// A later hour than the one counted starts at 0. An earlier one, after a step back of the wall clock, counts in
+    /// A later hour than the one counted starts with none of this process. An earlier one, after a step back of the wall clock, counts in
     /// the later one, as the count statement of `relay_status` does: a step back resets no count.
     fn at(&mut self, hour_ms: i64) {
         if hour_ms > self.start_ms {
             *self = Self {
                 start_ms: hour_ms,
+                others: self.first,
+                first: self.first,
                 ..Self::default()
             };
         }
@@ -555,6 +560,8 @@ struct State {
     host_sockets: HashMap<String, usize>,
     relays: HashMap<String, Hourly>,
     hosts: HashMap<String, Host>,
+    /// At a relay and at a host (`Table::others_at_first`).
+    others_at_first: (usize, usize),
     /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
     /// pause replaced stays until it is due.
     ends: BinaryHeap<Reverse<(i64, String)>>,
@@ -782,7 +789,7 @@ impl Table {
     /// The role read from `relay_status` that the other roles and the CLI opened `relay_conns` new connections to
     /// `relay` and `host_conns` to its host, all its relays together, in the UTC clock hour that starts at `hour_ms`
     /// (docs/spec/collect.md#limits). Each dial of that hour counts them beside the connections of this process: a
-    /// relay or host gets what the shared budget has left, then waits for the next hour, where they count 0. A later
+    /// relay or host gets what the shared budget has left, then waits for the next hour (`others_at_first`). A later
     /// reading of the hour replaces them, and a lower one wakes the dials that wait for room. A reading of another
     /// hour than the hour of the table's clock changes nothing: a past hour counts no more, and a later one was read
     /// at a clock ahead of the table's, which would hold the relay to the end of that hour.
@@ -790,6 +797,7 @@ impl Table {
         let now = hour_of(self.inner.clock.unix_ms());
         let mut guard = self.inner.state();
         let state = &mut *guard;
+        let first = state.others_at_first;
         let host = &mut state
             .hosts
             .entry(relay.host().to_owned())
@@ -797,7 +805,11 @@ impl Table {
             .connections;
         let of_relay = state.relays.entry(relay.as_str().to_owned()).or_default();
         let mut lower = false;
-        for (hour, told) in [(of_relay, relay_conns), (host, host_conns)] {
+        for (hour, told, first) in [
+            (of_relay, relay_conns, first.0),
+            (host, host_conns, first.1),
+        ] {
+            hour.first = first;
             hour.at(now);
             if hour.start_ms == hour_ms {
                 lower |= told < hour.others;
@@ -808,6 +820,13 @@ impl Table {
         if lower {
             self.inner.room.notify_waiters();
         }
+    }
+
+    /// From now on the others count `relay_conns` at each relay that `others` names and `host_conns` at its host from the
+    /// start of an hour until a reading of that hour comes: every dial that waited for the hour comes at its start. A
+    /// table with no such call counts none.
+    pub fn others_at_first(&self, relay_conns: usize, host_conns: usize) {
+        self.inner.state().others_at_first = (relay_conns, host_conns);
     }
 
     /// From now on each new connection that the table lets through (`admit`) goes to the returned receiver once,

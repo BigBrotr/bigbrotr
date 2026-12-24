@@ -334,7 +334,13 @@ pub(crate) async fn validated(
     match v {
         // Saturating, as the ladder counts: a row at the top of the range still takes its next attempt.
         Validation::Failed(attempt) if attempt.attempts != count.saturating_add(1) => Ok(false),
-        Validation::Failed(attempt) => candidate::attempt(c, url, attempt).await,
+        Validation::Failed(attempt) => {
+            if attempt.status == Status::Expired {
+                let reason = attempt.last_reason.as_deref().unwrap_or_default();
+                candidate::count_expired(c, url.network(), reason, now).await?;
+            }
+            candidate::attempt(c, url, attempt).await
+        }
         Validation::Refused(until) => rows::refused(c, url, *until).await,
         Validation::Passed => {
             entered(c, url, now, None).await?;

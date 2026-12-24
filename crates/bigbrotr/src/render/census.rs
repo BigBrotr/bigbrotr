@@ -16,7 +16,6 @@ use crate::cli::Style;
 /// The text of `status census`; `-q`: the line of the loop alone.
 pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    head(&mut s, doc, style);
     let n = |v: u64| count(style, v);
     let of = |state: RelayState, health: Option<Health>| -> u64 {
         doc.relays
@@ -25,6 +24,15 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             .map(|r| r.relays)
             .sum()
     };
+    let active = of(RelayState::Active, None) + doc.active.refusing;
+    answer(
+        &mut s,
+        doc,
+        style,
+        of(RelayState::Active, Some(Health::Up)),
+        active,
+    );
+    head(&mut s, doc, style);
     let r = &doc.registry;
     s.row(
         "registry",
@@ -46,18 +54,17 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             vec![format!(
                 "{} {}",
                 // A relay that refuses this installation is not in the counts by health.
-                relays(style, of(RelayState::Active, None) + a.refusing),
+                relays(style, active),
                 on_addresses(style, a.addresses, a.addresses_cdn)
             )],
             vec![
                 format!("up {}", health(Health::Up)),
-                format!("flaky {}", health(Health::Flaky)),
                 format!("down {}", health(Health::Down)),
                 format!("unknown {}", health(Health::Unknown)),
                 format!("refuse {}", n(a.refusing)),
             ],
             vec![
-                format!("paused (rate limit) now {}", n(a.paused)),
+                format!("wait (rate limit) now {}", n(a.paused)),
                 format!(
                     "limited rounds in 24 h: {} on {}",
                     n(a.limited_rounds_24h),
@@ -116,6 +123,9 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             format!("rounds unknown {}", n(c.rounds_unknown)),
         ]],
     );
+    if !style.detail {
+        return s.end();
+    }
     // The URLs of relays: text from strangers (docs/spec/security.md#output).
     let now = c.canary_now.iter().map(|url| inert_line(url));
     let pool = format!(
@@ -129,6 +139,31 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     );
     s.row("canary", &[vec![pool], now.collect()]);
     s.end()
+}
+
+/// Whether the census runs, and how many of the relays that it checks are up.
+fn answer(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) {
+    if !doc.ok {
+        s.answer(
+            "Census does not run: no relay is checked.",
+            &start("census"),
+        );
+        return;
+    }
+    let text = match (doc.last_check_ms, &doc.round) {
+        (Some(_), Some(round)) if round.status == RoundStatus::Unknown => {
+            "The last round judged no relay: this host had no working network. Look at its network."
+                .to_owned()
+        }
+        (Some(at), _) => format!(
+            "{} of {} up; the last check was {} ago. Nothing to do.",
+            count(style, up),
+            counted(style, active, "active relay is", "active relays are"),
+            age_between(at, doc.as_of_ms)
+        ),
+        (None, _) => "Census runs, and has not checked a relay yet. Nothing to do.".to_owned(),
+    };
+    s.answer::<&str>(&text, &[]);
 }
 
 /// The loop: whether it runs, its last check, its round and its pace.
@@ -176,9 +211,6 @@ fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
         word,
         &[loop_facts, pace, unknown.into_iter().collect()],
     );
-    if !doc.ok {
-        s.fix(LABEL, &start("census"));
-    }
 }
 
 #[cfg(test)]
@@ -196,6 +228,7 @@ pub(super) mod tests {
             tty: true,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         }
     }
@@ -232,8 +265,7 @@ pub(super) mod tests {
             },
             relays: vec![
                 pair(RelayState::Active, Health::Down, 345),
-                pair(RelayState::Active, Health::Flaky, 96),
-                pair(RelayState::Active, Health::Up, 1_733),
+                pair(RelayState::Active, Health::Up, 1_829),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),
@@ -255,7 +287,6 @@ pub(super) mod tests {
                 NetworkRelays {
                     network: Network::Clearnet,
                     up: 1_712,
-                    flaky: 90,
                     down: 331,
                     unknown: 0,
                     refusing: 9,
@@ -265,7 +296,6 @@ pub(super) mod tests {
                 NetworkRelays {
                     network: Network::Tor,
                     up: 21,
-                    flaky: 6,
                     down: 14,
                     unknown: 0,
                     refusing: 0,
@@ -288,6 +318,7 @@ pub(super) mod tests {
                     "wss://relay.primal.net".into(),
                 ],
             },
+            no_relay_30d: Vec::new(),
             last_24h: Last24h {
                 discovered: 525,
                 validated: 61,
@@ -326,12 +357,9 @@ pub(super) mod tests {
         let text = status(&doc, &tty());
         assert!(
             text.starts_with(
-                "census    ○ not running last check 1 min ago\n                      round 1748 · "
+                "Census does not run: no relay is checked.\nfix: docker compose up -d census\n\
+                 census    ○ not running last check 1 min ago\n                      round 1748 · "
             ),
-            "{text}"
-        );
-        assert!(
-            text.contains("\n          fix: docker compose up -d census\nregistry  "),
             "{text}"
         );
         assert!(text.contains("\nvantage   — · geohash u0"), "{text}");
@@ -341,7 +369,8 @@ pub(super) mod tests {
         let text = status(&doc, &tty());
         assert!(
             text.starts_with(
-                "census    ● running   no check yet\n                      no round has ended yet · "
+                "Census runs, and has not checked a relay yet. Nothing to do.\n\
+                 census    ● running   no check yet\n                      no round has ended yet · "
             ),
             "{text}"
         );
@@ -351,6 +380,7 @@ pub(super) mod tests {
             tty: false,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         let text = status(&doc, &pipe);
@@ -368,7 +398,13 @@ pub(super) mod tests {
         assert_eq!(status(&doc, &quiet).lines().count(), 1);
 
         doc.checks.canary_now = vec!["wss://evil.example\u{1b}[2J\u{202e}".into()];
-        let text = status(&doc, &tty());
+        let text = status(
+            &doc,
+            &Style {
+                detail: true,
+                ..tty()
+            },
+        );
         assert!(
             !text.contains('\u{1b}') && !text.contains('\u{202e}'),
             "{text:?}"

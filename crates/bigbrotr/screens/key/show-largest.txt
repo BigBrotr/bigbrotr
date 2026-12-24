@@ -1,0 +1,24 @@
+$ bigbrotr key show
+identity  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+          /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+          fffffffffffffffffffffffffffffffffffffffffffffffffff/identity_key, mode
+          0600
+          written 2027-05-18 09:11 UTC
+          used by collect (AUTH), census (NIP-66)
+          keep a copy off this host: it is never in a backup
+key_file  none
+          the file that [census.publish] key_file names is not there
+probe     npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+          /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+          fffffffffffffffffffffffffffffffffffffffffffffffffff/probe_key, mode
+          0600
+          written 2027-05-18 09:11 UTC
+          used by census (write probe)
+nip85     npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+          service key of the current view (algorithm 1, seeds 1093…6d96)
+          /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+          fffffffffffffffffffffffffffffffffffffffffffffffffff/nip85_key, mode
+          0600
+          it never signs
+          written 2027-05-18 09:11 UTC
+          used by maintain (NIP-85)

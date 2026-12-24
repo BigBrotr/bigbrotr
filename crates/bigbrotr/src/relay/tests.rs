@@ -25,6 +25,35 @@ const HOUR: i64 = 1_796_853_600_000;
 /// never comes reaches it.
 const DEADLINE: Duration = Duration::from_secs(180);
 
+// Property: with a list in `[collect] relays`, `relay add` ends with the lines to add to that list and the one way to
+// apply them, and a relay that is on the list needs none. Source of truth: the example of docs/spec/cli.md#relay.
+#[test]
+fn add_names_the_one_way() {
+    let doc = |add: &[&str]| add::AddDoc {
+        format: add::AddFormat::V1,
+        ok: true,
+        items: Vec::new(),
+        counts: add::Counts::default(),
+        listed: Some(add::Listed {
+            file: "bigbrotr.toml".into(),
+            relays: 100,
+            add: add.iter().map(|u| (*u).to_owned()).collect(),
+        }),
+    };
+    let spec = include_str!("../../../../docs/spec/cli.md");
+    let (_, example) = spec
+        .split_once("a list of 100 URLs. To collect the new relay,\n")
+        .unwrap();
+    let (example, _) = example.split_once("$ echo $?").unwrap();
+    let one = add::text(&doc(&["wss://relay.example.org"]), &TTY);
+    assert!(one.ends_with(example), "{one}");
+    assert!(example.ends_with("then: bigbrotr config env && docker compose up -d\n"));
+    let two = add::text(&doc(&["wss://a.example", "wss://b.example"]), &TTY);
+    let end = "    \"wss://a.example\",\n    \"wss://b.example\",\n  then: bigbrotr config env && docker compose up -d\n";
+    assert!(two.ends_with(end), "{two}");
+    assert!(!add::text(&doc(&[]), &TTY).contains("collect"));
+}
+
 /// The census gap of `[resources] new_connections_per_second = key`, from a file read as `config check` reads it.
 fn census_gap(key: usize) -> Duration {
     let example = std::fs::read_to_string(concat!(
@@ -301,12 +330,14 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 
@@ -335,7 +366,7 @@ async fn text_renders_from_document() {
         &db,
         &[
             R::active(1, "wss://a.example", 1, "up"),
-            R::active(2, "wss://b.example", 2, "flaky"),
+            R::active(2, "wss://b.example", 2, "up"),
         ],
         now,
     )
@@ -433,6 +464,11 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    let of_file = super::OfFile {
+        collect: listed,
+        cold_per_relay: 1,
+        postgres_url: db.postgres_url(),
+    };
     for (sessions, checks) in [(false, false), (true, false), (false, true)] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
@@ -443,7 +479,8 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let shown = super::shown(&store, &url, &show, &listed, now, None)
+        let file = (!sessions && !checks).then_some(&of_file);
+        let shown = super::shown(&store, &url, &show, file, now, None)
             .await
             .unwrap();
         for style in [PIPE, TTY] {
@@ -462,6 +499,51 @@ async fn text_renders_from_document() {
             assert!(!a.is_empty());
             assert_eq!(a, b, "{shown:?}");
         }
+    }
+}
+
+// Property: with a file that runs no collect, `relay show` says that the relay is not collected, also over the row that a
+// collect of an earlier file left; with one that reads the relay it has that row. Source of truth: docs/spec/cli.md#status
+// ("Where every kind of the file is `skip`"), and the row written here.
+#[tokio::test]
+async fn show_where_no_collect_runs() {
+    use bigbrotr_store::ops::page::Page;
+    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
+    relay_status::upsert_changed(db.postgres(), std::time::SystemTime::now(), &[Tick::new(1)])
+        .await
+        .unwrap();
+    let store = db.store_as(&db.reader().await).await;
+    let args = crate::cli::RelayShowArgs {
+        relay: url.as_str().to_owned(),
+        sessions: false,
+        checks: false,
+        check_type: None,
+        since: None,
+        until: None,
+        page: Page::default(),
+    };
+    for runs in [true, false] {
+        let mut collect = super::collect(&crate::config::Config::default());
+        collect.runs = runs;
+        let file = super::OfFile {
+            collect,
+            cold_per_relay: 1,
+            postgres_url: db.postgres_url(),
+        };
+        let shown = super::shown(&store, &url, &args, Some(&file), now, None);
+        let super::Shown::Relay(doc) = shown.await.unwrap() else {
+            panic!("not the relay")
+        };
+        assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
+        // No collect of this database gave a tick.
+        assert_eq!(doc.collect, None);
+        let text = crate::render::relay::relay(&doc, &crate::render::screens::TTY);
+        assert_eq!(text.contains("not collected"), !runs, "{text}");
     }
 }
 
@@ -494,14 +576,8 @@ async fn later_page_keeps_the_range() {
             ..Page::default()
         },
     };
-    let discovered = super::collect(&crate::config::Config::default());
     let page = async |now: i64, cursor: Option<&str>| match super::shown(
-        &store,
-        &url,
-        &args,
-        &discovered,
-        now,
-        cursor,
+        &store, &url, &args, None, now, cursor,
     )
     .await
     {
@@ -588,6 +664,36 @@ async fn add_cap_reached() {
     assert_eq!(
         (status.as_str(), attempts, next),
         ("waiting", 0, HOUR + 60_000 + hold)
+    );
+}
+
+// Property: `relay add` of a `.onion` URL with Tor off queues it with no attempt, due at the hold of `relay add`, and
+// says which key turns Tor on. Source of truth: docs/spec/census.md#networks ("Tor off by default"); the row read here.
+#[tokio::test]
+async fn add_of_an_onion_waits() {
+    let db = record::database().await;
+    let urls = vec![format!("ws://{}d.onion", "a".repeat(55))];
+    let hosts = (Fixed::default(), &[][..]);
+    let added = run(&db, hosts, &urls, census_gap(1), HOUR, true).await;
+    let item = &added.items[0];
+    assert_eq!(item.result, AddResult::Waiting, "{item:?}");
+    let reason = item.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("[collect] networks does not hold \"tor\""),
+        "{reason}"
+    );
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT status, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint, network FROM candidate",
+            &[],
+        )
+        .await
+        .unwrap();
+    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
+    assert_eq!(
+        (row.get(0), row.get(1), row.get(2), row.get(3)),
+        ("waiting", 0_i16, HOUR + hold, "tor")
     );
 }
 

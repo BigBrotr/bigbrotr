@@ -181,6 +181,19 @@ fn without_text(mut config: Value) -> Value {
         });
         config["values"] = settings.collect();
     }
+    if let Some(Value::Array(changes)) = config.get_mut("changes") {
+        for change in changes {
+            // What a list gains and loses comes with its items.
+            let of_a_list = change["old"].is_array() || change["new"].is_array();
+            for value in ["old", "new"] {
+                change[value] = shown(change[value].take());
+            }
+            if of_a_list {
+                let no_items = |text: &str| text.split(": ").next().unwrap_or(text).to_owned();
+                change["effects"] = each_text(change["effects"].take(), &no_items);
+            }
+        }
+    }
     config
 }
 
@@ -201,8 +214,9 @@ fn shown(value: Value) -> Value {
 /// `message` with `TEXT` in each pair of quotes that holds no word of the program and no relay URL: a finding quotes
 /// the value that it refuses. A value with no closing quote goes to its end.
 fn no_quoted(message: &str) -> String {
-    // A value with a user or a password comes without its start, so without its first quote.
-    let message = message.replace(" …@", " \"…@");
+    // A value with a user or a password comes without its start, so without its first quote. The quote that a shell takes
+    // inside a word of single quotes ends no value.
+    let message = message.replace(" …@", " \"…@").replace(r"'\''", "’");
     let mut out = String::with_capacity(message.len());
     let mut rest = message.as_str();
     while let Some(at) = rest.find(['"', '\'']) {
@@ -231,12 +245,13 @@ fn no_quoted(message: &str) -> String {
 }
 
 /// A text that `bigbrotr.toml` takes and that says nothing about who wrote it: a fixed word, a kind or a range of
-/// kinds, a day, or a number with its unit.
+/// kinds, a day, an hour in UTC, or a number with its unit.
 fn is_word(text: &str) -> bool {
     const WORDS: &[&str] = &[
         "",
         "discovered",
         "all",
+        "text",
         "none",
         "auto",
         "off",
@@ -264,6 +279,8 @@ fn is_word(text: &str) -> bool {
                 _ => b.is_ascii_digit(),
             })
     };
+    // The offset of a `quiet_hour` says where its operator lives, so one with an offset is no word.
+    let hour = || crate::config::QuietHour::parse(text).is_some() && text.len() == 5;
     let unit = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
     let digits = text.len() - unit.len();
     WORDS.contains(&text)
@@ -272,6 +289,7 @@ fn is_word(text: &str) -> bool {
             .split_once('-')
             .is_some_and(|(a, b)| kind(a) && kind(b))
         || day()
+        || hour()
         || ((1..=6).contains(&digits) && UNITS.contains(&unit.trim_start()))
 }
 
@@ -662,6 +680,7 @@ mod tests {
             { "key": "identity.name", "value": "The MARK archive" },
             { "key": "collect.relays", "value": ["wss://a.example.com/MARK"] },
             { "key": "collect.keep", "value": "18 months" },
+            { "key": "search.kinds", "value": "text" },
             { "key": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
         ] });
         let names = names(&settings, Path::new("./MARK.toml"), &config);
@@ -688,6 +707,7 @@ mod tests {
             "clickhouse",
             "pass",
             "18 months",
+            "text",
             "/usr/bin/other",
         ] {
             assert!(!names.iter().any(|n| n == other), "{other}");
@@ -761,7 +781,8 @@ mod tests {
     // Property: of the values of the file only a number, a truth value, a word of the program, a kind, a size and a day
     // stay; a list with any other text is its length, and any other text goes, also for a key that this build does not
     // know, in a finding (in either quotes, with an escaped quote, with no closing one, with a user before its host)
-    // and in the contact of the User-Agent. Source of truth: docs/spec/cli.md#doctor, the values written here.
+    // and in the contact of the User-Agent. A change of the file keeps its words the same way, and what a list gains
+    // is a number. Source of truth: docs/spec/cli.md#doctor, the values written here.
     #[test]
     fn no_text_of_the_operator() {
         let config = json!({
@@ -769,13 +790,25 @@ mod tests {
                 { "key": "collect.relays", "value": ["wss://a.example.com/MARK", "wss://b.example.com"] },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
                 { "key": "resources.connections", "value": { "live": 3, "by": "MARK" } },
+                { "key": "resources.quiet_hour", "value": "03:00" },
+                { "key": "resources.quiet_hour", "value": "03:00+09:00" },
                 { "key": "later.token", "value": "MARK" },
                 { "key": "later.pin", "value": "123456" },
                 { "key": "later.on", "value": true },
+            ],
+            "changes": [
+                { "key": "identity.name", "old": "MARK", "new": "all", "effects": [] },
+                { "key": "collect.default", "old": "full", "new": "meta", "effects": [
+                    { "text": "2 events stay: 9 bytes", "run": "bigbrotr prune --kinds 1" },
+                ] },
+                { "key": "census.directories", "old": ["MARK"], "new": ["a", "MARK"], "effects": [
+                    { "text": "added 1 item: MARK", "run": null },
+                ] },
             ],
             "relays_see": "bigbrotr/1 (+https://example.org/operators; mailto:MARK@example.org)",
             "errors": [
@@ -784,6 +817,7 @@ mod tests {
                 { "message": "token = [\"a\\\"MARK\", \"MARK\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"b.example.com\" \"wss://c MARK\"" },
                 { "message": "nip05 = …@MARK\": write \"MARK" },
+                { "message": r"of uid 0: sudo chown -R 1:1 '/srv/MARK'\''s/data'" },
             ],
         });
         let expected = json!({
@@ -791,13 +825,25 @@ mod tests {
                 { "key": "collect.relays", "value": 2 },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
                 { "key": "resources.connections", "value": { "live": 3, "by": "(text)" } },
+                { "key": "resources.quiet_hour", "value": "03:00" },
+                { "key": "resources.quiet_hour", "value": "(text)" },
                 { "key": "later.token", "value": "(text)" },
                 { "key": "later.pin", "value": "(text)" },
                 { "key": "later.on", "value": true },
+            ],
+            "changes": [
+                { "key": "identity.name", "old": "(text)", "new": "all", "effects": [] },
+                { "key": "collect.default", "old": "full", "new": "meta", "effects": [
+                    { "text": "2 events stay: 9 bytes", "run": "bigbrotr prune --kinds 1" },
+                ] },
+                { "key": "census.directories", "old": 1, "new": 2, "effects": [
+                    { "text": "added 1 item", "run": null },
+                ] },
             ],
             "relays_see": "bigbrotr/1 (+https://example.org/operators; (text))",
             "errors": [
@@ -806,6 +852,7 @@ mod tests {
                 { "message": "token = [\"(text)\", \"(text)\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"(text)\" \"(text)\"" },
                 { "message": "nip05 = \"(text)\": write \"(text)" },
+                { "message": "of uid 0: sudo chown -R 1:1 '(text)'" },
             ],
         });
         assert_eq!(without_text(config), expected);

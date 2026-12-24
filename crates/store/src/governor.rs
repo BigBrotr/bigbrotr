@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::unix_ms;
 use serde::Serialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
@@ -42,7 +42,7 @@ const CHAIN_CALM: f64 = 0.25;
 /// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
-const ROW_FRESH: Duration = Duration::from_secs(30);
+pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
 const CHAIN_WINDOW: usize = 30;
 /// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
@@ -529,6 +529,48 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     })
 }
 
+/// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
+/// some, does not wait for it (docs/spec/flow.md#disk).
+pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
+    let volume = disk::volume(store).await?;
+    let partitions = disk::partitions(store).await?;
+    let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
+    // With a guard as the last state, so that it ends where it ends for the governor.
+    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
+}
+
+/// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,
+/// so a job that waits for a turn goes between two of them. The first that asks goes first.
+#[derive(Debug, Default)]
+pub struct Turns(Mutex<()>);
+
+/// A turn, until its drop.
+pub type Turn<'t> = MutexGuard<'t, ()>;
+
+impl Turns {
+    pub async fn take(&self) -> Turn<'_> {
+        self.0.lock().await
+    }
+}
+
+/// The turn of one step of a bulk job that has the go-ahead; `None` with no `turns`, for a job that shares the engine
+/// with no other one of its process. The error is what the governor said: ask again later. The turn comes first, so the
+/// go-ahead is as new as the step, and a wait for the go-ahead holds no turn.
+pub async fn may_start<'t>(
+    store: &Store,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&'t Turns>,
+) -> Result<Option<Turn<'t>>, Bulk> {
+    let turn = match turns {
+        Some(turns) => Some(turns.take().await),
+        None => None,
+    };
+    match go_ahead(store, disk_free_min).await {
+        Bulk::MayStart => Ok(turn),
+        bulk => Err(bulk),
+    }
+}
+
 /// One tick at `at` of a governor that no writer and no collect feed: that of a job, and that of maintain where the
 /// file runs no collect, so that `status` and the disk rules have a row to read (docs/spec/flow.md#governor).
 pub async fn tick_alone(
@@ -544,14 +586,18 @@ pub async fn tick_alone(
 /// `pause` for an absent row and for a row more than 30 s older or ahead of `now`. The clock is a parameter so that a
 /// test decides the 30 s edge on a time it holds, not on how long its host takes.
 pub fn go_ahead_at(row: Option<&row::Governor>, now: SystemTime) -> Bulk {
-    let age = |at: SystemTime| {
-        now.duration_since(at)
-            .unwrap_or_else(|ahead| ahead.duration())
-    };
     match row {
-        Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
+        Some(r) if fresh(r, now) => r.bulk,
         _ => Bulk::Pause,
     }
+}
+
+/// `row` is at most 30 s older or ahead of `now`: it is of a governor that ticks.
+pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
+    let age = now
+        .duration_since(row.at)
+        .unwrap_or_else(|ahead| ahead.duration());
+    age <= ROW_FRESH
 }
 
 /// What the configuration sets for the governor (docs/spec/config.md#resources).

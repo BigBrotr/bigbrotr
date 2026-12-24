@@ -79,7 +79,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     let relays = [
         R::active(1, "wss://example.com/-/checks", 1, "up"),
         R::active(2, "wss://example.com/%2D", 1, "up").alias_of(1),
-        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "flaky"),
+        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "down"),
         R::active(4, "wss://b.example.com", 3, "up"),
         R::active(5, "wss://left.example.com", 4, "up"),
         R::active(6, "wss://idle.example.com", 5, "up").state("dormant"),
@@ -168,7 +168,7 @@ async fn relay_doors_equal_lookup() {
     };
     let mut filters = vec![
         of(|f| f.state = vec![RelayState::Alias, RelayState::Dormant]),
-        of(|f| f.health = vec![Health::Flaky]),
+        of(|f| f.health = vec![Health::Down]),
         of(|f| f.network = vec![Network::Tor]),
         of(|f| f.q = Some("B.EXAMPLE".to_owned())),
     ];
@@ -673,8 +673,9 @@ async fn doors_have_the_budget() {
 // Property: a read that a limit of its ClickHouse user stops, by rows, by time or by the memory of one query, is
 // `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
 // door with a budget, a lookup or a page of events, gives its budget. Over the memory of all the queries of the user
-// together the read is no broader than before: 503, exit 1, with the type `store-unavailable` until #2435. Source of
-// truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set here.
+// together the read is no broader than before: `503 store-refused`, exit 1, and the document has no text of the engine.
+// Source of truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set
+// here.
 #[tokio::test]
 async fn read_over_a_limit_of_its_user() {
     let db = database().await;
@@ -737,12 +738,13 @@ async fn read_over_a_limit_of_its_user() {
 
     limit("max_memory_usage = 0, max_memory_usage_for_user = 100000").await;
     let e = q.event_scan(&id, T0).await.unwrap_err();
-    let (status, kind, _, exit) = refusal(&e);
+    let (status, kind, detail, exit) = refusal(&e);
     assert_eq!(
         (status, kind.as_str(), exit),
-        (503, "store-unavailable", 1),
+        (503, "store-refused", 1),
         "{e}"
     );
+    assert!(!detail.contains("DB::Exception"), "{detail}");
 }
 
 /// `n` rows of `checks` of the type `kind` and the writer `method`, of relay `relay` on host `relay`, one a second back

@@ -10,7 +10,7 @@ use tokio_postgres::{Client, GenericClient};
 use super::bulk::{self, Ids};
 use super::{Hooks, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Bulk};
+use crate::governor::{self, Turns};
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::{self, Locator};
@@ -179,12 +179,35 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
+/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two.
+pub async fn run_in_turns(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: &Turns,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+) -> Result<Rebuild, Error> {
+    let hooks = Hooks::default();
+    steps(store, tbl, disk_free_min, Some(turns), progress, hooks).await
+}
+
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
 /// with its session, `state` stays `rebuilding` and the `job` row `running`, and the next run starts again from step 1.
 pub async fn run_with(
     store: &Store,
     tbl: Locator,
     disk_free_min: DiskFreeMin,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+    hooks: Hooks<'_, Step>,
+) -> Result<Rebuild, Error> {
+    steps(store, tbl, disk_free_min, None, progress, hooks).await
+}
+
+async fn steps(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&Turns>,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -231,10 +254,15 @@ pub async fn run_with(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
-            hooks.reached(|s| *s == Step::Waiting).await;
-            tokio::time::sleep(GO_AHEAD_POLL).await;
-        }
+        let _turn = loop {
+            match governor::may_start(store, disk_free_min, turns).await {
+                Ok(turn) => break turn,
+                Err(_) => {
+                    hooks.reached(|s| *s == Step::Waiting).await;
+                    tokio::time::sleep(GO_AHEAD_POLL).await;
+                }
+            }
+        };
         if hooks.halted(|s| *s == Step::Month(i)).await {
             return Ok(Rebuild::Done(doc));
         }
@@ -493,19 +521,44 @@ impl Lock {
         tx.commit().await.map_err(at())
     }
 
-    /// Frees the lock before the session ends, so the next run of this process takes it at once.
+    /// Frees the lock before the session ends, so the next run of this process takes it at once. An error when this
+    /// session did not hold it: then another rebuild can have run beside this one.
     async fn release(self, name: &str) -> Result<(), Error> {
         self.0
-            .query_one("SELECT pg_advisory_unlock(hashtext($1))", &[&name])
+            .batch_execute(&format!(
+                "DO $$ BEGIN IF NOT pg_advisory_unlock(hashtext('{name}')) THEN \
+                 RAISE EXCEPTION 'this session did not hold {name}'; END IF; END $$"
+            ))
             .await
-            .map_err(pg_error(format!("free the job lock {name}")))?;
-        Ok(())
+            .map_err(pg_error(format!("free the job lock {name}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Lock, shown};
+    use crate::testkit::TempDb;
+
+    // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error
+    // at its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
+    #[tokio::test]
+    async fn a_release_of_a_lost_lock_is_an_error() {
+        const NAME: &str = "rebuild:by_time";
+        let db = TempDb::new().await;
+        let lock = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        assert!(Lock::take(db.store(), NAME).await.unwrap().is_none());
+        lock.release(NAME).await.unwrap();
+        let lost = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        lost.0
+            .execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+        let error = lost.release(NAME).await.unwrap_err();
+        assert!(error.to_string().contains(NAME), "{error}");
+        Lock::take(db.store(), NAME).await.unwrap().unwrap();
+    }
 
     // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
     // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).

@@ -5,7 +5,7 @@
 mod github;
 mod release;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
@@ -25,9 +25,10 @@ use serde::Serialize;
 use self::github::GitHub;
 pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
-use crate::cli::{Action, Class, Confirm, Failure, Global, Out, UpgradeArgs};
+use crate::cli::{Action, COPY_FOLDER, Class, Confirm, Failure, Out, UpgradeArgs, out_of_sight};
+use crate::deploy::owner::Owner;
 use crate::login::User;
-use crate::{config, deploy, render};
+use crate::{deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
 const SUMS: &str = "SHA256SUMS";
@@ -42,6 +43,7 @@ pub(crate) const STEPS: [&str; 4] = [
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct UpgradeDoc {
     format: UpgradeFormat,
     ok: bool,
@@ -71,12 +73,14 @@ pub(crate) struct UpgradeDoc {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) enum UpgradeFormat {
     #[serde(rename = "bigbrotr.upgrade/1")]
     V1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct Image {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -87,6 +91,7 @@ pub(crate) struct Image {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct PreBackup {
     pub(crate) tag: String,
     /// The target, with no credentials and no query.
@@ -104,6 +109,7 @@ struct Here<'a> {
     folder: &'a Path,
     /// The command runs in the `cli` service, which sees `folder` alone.
     in_service: bool,
+    owner: Owner,
 }
 
 /// What it moves to.
@@ -122,17 +128,18 @@ struct Planned {
     new: Vec<u8>,
 }
 
-pub(crate) fn command(args: &UpgradeArgs, global: &Global, out: &Out) -> u8 {
-    run(args, global, out).unwrap_or_else(|code| code)
+pub(crate) fn command(args: &UpgradeArgs, out: &Out) -> u8 {
+    run(args, out).unwrap_or_else(|code| code)
 }
 
 /// `Err` is the exit code after the problem is printed.
-fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
+fn run(args: &UpgradeArgs, out: &Out) -> Result<u8, u8> {
     let failed = |failure: Failure| failure.print(out);
     let here = Here {
         version: env!("CARGO_PKG_VERSION"),
         folder: Path::new("."),
         in_service: in_cli_service(),
+        owner: Owner::default(),
     };
     let github = GitHub::new().map_err(failed)?;
     let runtime = crate::runtime(out)?;
@@ -143,6 +150,10 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
             let doc = runtime.block_on(next(&here, &github)).map_err(failed)?;
             return Ok(out.document(&doc, |style| render::upgrade::next(&doc, style)));
         }
+    };
+    let here = Here {
+        owner: deploy::env::owner_here().map_err(|why| failed(why.into()))?,
+        ..here
     };
     let Planned {
         mut doc,
@@ -182,7 +193,7 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
     out.step(|style| render::upgrade::checked(&doc, style));
     confirmed(args, &doc, release, &command, out).map_err(failed)?;
     if let Some(before) = &mut doc.backup {
-        let taken = backup(tag, global, out).inspect_err(|_| {
+        let taken = backup(tag, out).inspect_err(|_| {
             out.line("The upgrade stopped before compose.yaml: that file was not changed.");
         })?;
         before.id = Some(taken.id);
@@ -240,13 +251,12 @@ fn confirmed(
 }
 
 /// The backup with `tag`, as `bigbrotr backup run --tag` takes it.
-fn backup(tag: String, global: &Global, out: &Out) -> Result<RunDoc, u8> {
+fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
     let run = BackupCmd::Run {
         tag: Some(tag),
         facts: Facts::default(),
     };
     let run = StoreCmd::Ops(OpsCmd::Backup(run));
-    let run = crate::with_file(run, global, config::seeds::Seeds::load);
     crate::with_store(User::Admin, out, async |store| {
         match run.run(&store).await {
             Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),
@@ -307,7 +317,7 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
     if let To::Release(version) = to {
         takes(&own, *version)?;
     }
-    let old = fs::read(here.folder.join(COMPOSE)).map_err(|e| {
+    let old = here.owner.bytes(&here.folder.join(COMPOSE)).map_err(|e| {
         Failure::config(
             format!("{COMPOSE} of this folder cannot be read"),
             format!("{e}; upgrade runs in the install folder; nothing was changed"),
@@ -419,11 +429,8 @@ fn candidate(here: &Here<'_>, folder: &Path, name: &str) -> Result<Vec<u8>, Fail
             &format!("{e}; the folder of --from holds {COMPOSE} and {SUMS}"),
             Vec::new(),
         );
-        // docs/spec/cli.md#rules: a folder that is on the host can be out of the sight of the service.
-        if here.in_service && !folder.exists() {
-            failure.problem.detail.push_str(
-                "\nthis command runs in a container that sees only the install folder: copy the folder into it",
-            );
+        if let Some(why) = out_of_sight(here.in_service, folder, COPY_FOLDER) {
+            failure.problem.detail.push_str(&format!("\n{why}"));
         }
         failure
     })
@@ -504,7 +511,7 @@ fn place(here: &Here<'_>, old: &[u8], new: &[u8], command: &str) -> Result<(), F
     }
     let kept = here.keeps(old)?;
     let mode = fs::metadata(&path).map_err(not_written)?.mode() & 0o777;
-    deploy::env::replace(&kept, old, mode)
-        .and_then(|()| deploy::env::replace(&path, new, mode))
+    deploy::env::replace(&kept, old, mode, here.owner)
+        .and_then(|()| deploy::env::replace(&path, new, mode, here.owner))
         .map_err(not_written)
 }

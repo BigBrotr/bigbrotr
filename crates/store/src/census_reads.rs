@@ -24,7 +24,8 @@ use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
-use crate::writer::{CheckKind, CheckRow, ProbeSlot};
+use crate::reading::Reading;
+use crate::writer::{CheckKind, CheckRow};
 use crate::{Error, Store, ch_error, pg_error};
 
 type BoxError = Box<dyn std::error::Error + Sync + Send>;
@@ -115,6 +116,7 @@ pub struct Round {
     pub v6: bool,
     pub vantage: String,
     pub vantage_asn: Option<u32>,
+    pub clock_offset_s: Option<i64>,
 }
 
 /// The census `read` rows of one relay with one result, in a range: the counts that choose the canary pool.
@@ -165,7 +167,6 @@ pub struct ProbeRow {
     /// `write`: the answer came after the `AUTH` of the probe.
     pub authed: bool,
     pub event: Option<[u8; 32]>,
-    pub slot: Option<ProbeSlot>,
 }
 
 /// The newest rows of each check type that `Store::probe_rows` reads of a relay: the writes of two days.
@@ -274,16 +275,19 @@ impl Store {
             .collect()
     }
 
-    /// The `waiting` candidates whose next attempt is due at `now`, the oldest first, at most `limit`
+    /// The `waiting` candidates of `networks` and of no host of `without` whose next attempt is due at `now`, the oldest
+    /// first, at most `limit`
     /// (`pg::rows::candidate::due`).
     pub async fn due_candidates(
         &self,
         now: SystemTime,
+        networks: &[Network],
+        without: &[String],
         limit: u32,
     ) -> Result<Vec<Candidate>, Error> {
         let limit = i64::from(limit);
         self.postgres_run(Again::Always, |pg| async move {
-            candidate::due(pg, now, limit).await
+            candidate::due(pg, now, networks, without, limit).await
         })
         .await
     }
@@ -405,12 +409,12 @@ impl Store {
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
-        Store::rounds_by(self.clickhouse(), from, to).await
+        Store::rounds_by(&self.reading(), from, to).await
     }
 
     /// `rounds` by the client of a lookup, which carries the limits of its request.
     pub(crate) async fn rounds_by(
-        ch: &clickhouse::Client,
+        ch: &Reading,
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<Round>, Error> {
@@ -426,6 +430,7 @@ impl Store {
             families_word: String,
             vantage: String,
             vantage_asn: Option<u32>,
+            clock_offset_s: Option<i64>,
         }
         let at = "read the rounds of a range";
         let rows: Vec<R> = ch
@@ -433,7 +438,7 @@ impl Store {
                 "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
                    toString(status) AS status_word, subjects, toString(families) AS families_word, vantage, \
-                   vantage_asn \
+                   vantage_asn, clock_offset_s \
                  FROM rounds \
                  WHERE started < fromUnixTimestamp64Milli(?) AND finished > fromUnixTimestamp64Milli(?) \
                  ORDER BY round",
@@ -457,6 +462,7 @@ impl Store {
                 v6: r.families_word.contains("v6"),
                 vantage: r.vantage,
                 vantage_asn: r.vantage_asn,
+                clock_offset_s: r.clock_offset_s,
             })
             .collect())
     }
@@ -572,30 +578,15 @@ impl Store {
         }
         Ok(out)
     }
-
-    /// The relays whose newest census check since `from` made its `nip11` check too (docs/spec/census.md#cadence): a
-    /// check that a pause skipped is none.
-    pub async fn nip11_checked(&self, from: SystemTime) -> Result<Vec<RelayId>, Error> {
-        let relays: Vec<u32> = self
-            .clickhouse()
-            .query(
-                "SELECT relay FROM checks \
-                 WHERE type IN ('open', 'nip11') AND method < ? AND status != 'skip' \
-                   AND at >= fromUnixTimestamp64Milli(?) \
-                 GROUP BY relay HAVING maxIf(at, type = 'nip11') >= maxIf(at, type = 'open') ORDER BY relay",
-            )
-            .bind(COLLECT_METHOD)
-            .bind(unix_ms(from))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the last nip11 checks"))?;
-        Ok(relays.into_iter().map(RelayId).collect())
-    }
 }
 
-/// A check that a cadence of 6 h asks for (docs/spec/census.md#cadence): of a relay, of a host, or of a port of a host.
+/// A check that an interval asks for (docs/spec/census.md#cadence): of a relay, of a host, or of a port of a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Periodic {
+    /// `open` + `read` of the relay.
+    Open(u32),
+    /// `nip11` of the relay.
+    Nip11(u32),
     /// `http` of the relay.
     Http(u32),
     /// `dns` of the host.
@@ -605,10 +596,15 @@ pub enum Periodic {
 }
 
 impl Periodic {
-    /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing.
+    /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing. An
+    /// `open` or a `nip11` that the pause of the host skipped was not made.
     pub fn of(row: &CheckRow) -> Option<Periodic> {
+        let paused = row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
         match row.kind {
             _ if row.status == CheckStatus::Unknown => None,
+            CheckKind::Open | CheckKind::Nip11 if paused => None,
+            CheckKind::Open => Some(Periodic::Open(row.relay)),
+            CheckKind::Nip11 => Some(Periodic::Nip11(row.relay)),
             CheckKind::Http => Some(Periodic::Http(row.relay)),
             CheckKind::Dns => Some(Periodic::Dns(row.host)),
             CheckKind::Ssl => Some(Periodic::Ssl(row.host, row.port)),
@@ -618,8 +614,7 @@ impl Periodic {
 }
 
 impl Store {
-    /// The time in ms of the last `http`, `dns` and `ssl` check of each subject since `from`, those that
-    /// `Periodic::of` takes.
+    /// The time in ms of the last census check of each `Periodic` since `from`, those that `Periodic::of` takes.
     pub async fn periodic_checks(&self, from: SystemTime) -> Result<Vec<(Periodic, i64)>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
@@ -633,7 +628,8 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT toString(type) AS kind, host, relay, port, toUnixTimestamp64Milli(max(at)) AS last FROM checks \
-                 WHERE type IN ('http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
+                 WHERE type IN ('open', 'nip11', 'http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
+                   AND NOT (type IN ('open', 'nip11') AND status = 'skip' AND reason = 'monitor') \
                    AND at >= fromUnixTimestamp64Milli(?) \
                  GROUP BY type, host, relay, port ORDER BY type, host, relay, port",
             )
@@ -641,11 +637,13 @@ impl Store {
             .bind(unix_ms(from))
             .fetch_all()
             .await
-            .map_err(ch_error("read the last http, dns and ssl checks"))?;
+            .map_err(ch_error("read the last check of each interval"))?;
         Ok(rows
             .into_iter()
             .map(|r| {
                 let of = match r.kind.as_str() {
+                    "open" => Periodic::Open(r.relay),
+                    "nip11" => Periodic::Nip11(r.relay),
                     "http" => Periodic::Http(r.relay),
                     "dns" => Periodic::Dns(r.host),
                     _ => Periodic::Ssl(r.host, r.port),
@@ -722,7 +720,6 @@ impl Store {
             reason_word: String,
             authed: bool,
             probe_event: Option<[u8; 32]>,
-            slot_word: String,
         }
         let at = "read the rows of the write probe";
         let rows: Vec<R> = self
@@ -731,7 +728,7 @@ impl Store {
                 "SELECT * FROM ( \
                    SELECT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
                      toString(status) AS status_word, toString(reason) AS reason_word, auth_challenge = 1 AS authed, \
-                     probe_event, toString(probe_slot) AS slot_word \
+                     probe_event \
                    FROM checks \
                    WHERE type IN ('write', 'retained') AND at >= fromUnixTimestamp64Milli(?) \
                    ORDER BY relay, is_write, at_ms DESC LIMIT ? BY relay, is_write) \
@@ -755,11 +752,6 @@ impl Store {
                     reason: reason(&r.reason_word, at)?,
                     authed: r.authed,
                     event: r.probe_event,
-                    slot: match r.slot_word.as_str() {
-                        "h" => Some(ProbeSlot::H),
-                        "d" => Some(ProbeSlot::D),
-                        _ => None,
-                    },
                 })
             })
             .collect()

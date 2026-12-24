@@ -142,6 +142,21 @@ pub(crate) fn disk_size(bytes: u64) -> String {
     }
 }
 
+/// The disk of the text index: `disk` now or for history, and the growth in a month, which nothing gives for an archive.
+pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String {
+    let about = if at_most { "at most" } else { "about" };
+    match month.map(disk_size) {
+        Some(month) if disk > 0 => {
+            format!(
+                "text index {about} {} once, then {about} {month} a month",
+                disk_size(disk)
+            )
+        }
+        Some(month) => format!("text index {about} {month} a month"),
+        None => format!("text index {about} {}", disk_size(disk)),
+    }
+}
+
 /// `in about 5 years`: whole months below two years, whole years from there on, a century at most.
 pub(crate) fn runway(months: u64) -> String {
     match months {
@@ -278,11 +293,6 @@ pub(crate) fn minute(ms: i64) -> String {
 /// `2026-12-09 04:20:00`.
 pub(crate) fn second(ms: i64) -> String {
     format!("{} {}", day(ms), clock(ms))
-}
-
-/// `2027-05-14 08:58:22 UTC`: an instant of this installation.
-pub(crate) fn instant_s(ms: i64) -> String {
-    format!("{} UTC", second(ms))
 }
 
 /// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
@@ -590,6 +600,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         for (n, want) in [
@@ -656,6 +667,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         let long = "x".repeat(201);

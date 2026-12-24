@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::relay_state::Outcome;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
@@ -241,20 +241,20 @@ async fn relay_state_apply_is_atomic() {
             .unwrap(),
         Judgement::Written
     );
-    let flaky = Change {
+    let failed_one = Change {
         round_outcome: Some(Outcome::Failed),
         round: Some(8),
-        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Flaky)
+        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Down)
     };
     assert_eq!(
-        relay_state::apply(pg, &judged(flaky, RelayState::Active, Health::Up))
+        relay_state::apply(pg, &judged(failed_one, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
     );
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("flaky"), None, t(DAY_START + 60))
+        (s("active"), s("down"), None, t(DAY_START + 60))
     );
     let logged = log_rows(pg, r).await;
     assert_eq!(logged.len(), 3);
@@ -264,7 +264,7 @@ async fn relay_state_apply_is_atomic() {
             t(DAY_START + 120),
             Some(s("active")),
             s("active"),
-            Some(s("flaky")),
+            Some(s("down")),
             Some(s("failed")),
             None,
             s("round"),
@@ -277,7 +277,7 @@ async fn relay_state_apply_is_atomic() {
     let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
     let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Down)).await),
         Some(s("23505"))
     );
     let nul = Change {
@@ -285,7 +285,7 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 180), RelayState::Dormant, Health::Unknown)
     };
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Down)).await),
         Some(s("22021"))
     );
     let unknown = change(r + 1000, t(DAY_START + 180), RelayState::Active, Health::Up);
@@ -313,7 +313,7 @@ async fn relay_state_apply_is_atomic() {
         let gone = judged(
             change(r, held, RelayState::Dormant, Health::Unknown),
             RelayState::Active,
-            Health::Flaky,
+            Health::Down,
         );
         let mut call = pin!(relay_state::apply(&killed, &gone));
         until_blocked(pg, &mut call).await;
@@ -337,25 +337,25 @@ async fn relay_state_apply_is_atomic() {
     // before it, waits on it and then is Stale; judged again from the row the first wrote, it logs that state.
     let other = second(&db).await;
     pg.batch_execute("BEGIN").await.unwrap();
-    let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
+    let up = change(r, t(DAY_START + 300), RelayState::Active, Health::Up);
     assert_eq!(
-        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Flaky))
+        relay_state::apply(pg, &judged(up, RelayState::Active, Health::Down))
             .await
             .unwrap(),
         Judgement::Written
     );
     let dormant = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
-    let late = judged(dormant.clone(), RelayState::Active, Health::Flaky);
+    let late = judged(dormant.clone(), RelayState::Active, Health::Down);
     let mut call = pin!(relay_state::apply(&other, &late));
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
     assert_eq!(call.await.unwrap(), Judgement::Stale);
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("down"), None, t(DAY_START + 60))
+        (s("active"), s("up"), None, t(DAY_START + 60))
     );
     assert_eq!(
-        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Down))
+        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
@@ -367,7 +367,7 @@ async fn relay_state_apply_is_atomic() {
             .map(|l| (l.1.clone(), l.2.clone(), l.3.clone()))
             .collect::<Vec<_>>(),
         [
-            (Some(s("active")), s("active"), Some(s("down"))),
+            (Some(s("active")), s("active"), Some(s("up"))),
             (Some(s("active")), s("dormant"), Some(s("unknown")))
         ]
     );
@@ -643,6 +643,53 @@ fn attempt_cols(r: &CandRow) -> (i16, Option<SystemTime>, Option<String>, String
     (r.6, r.7, r.8.clone(), r.9.clone())
 }
 
+/// The URLs of the candidates of `networks` that are due at `at`, in the order of the read.
+async fn due_urls(
+    pg: &tokio_postgres::Client,
+    at: u64,
+    networks: &[Network],
+    limit: i64,
+) -> Vec<String> {
+    let rows = candidate::due(pg, t(at), networks, &[], limit)
+        .await
+        .unwrap();
+    rows.iter().map(|c| c.url.as_str().to_owned()).collect()
+}
+
+// Property: `due` gives the candidates of the networks it is asked for and of no other, so no network keeps another out
+// of a pass: with 1,000 onion candidates, all older than the one clearnet candidate, a read of 1,000 on clearnet gives
+// that one and a read on Tor the 1,000, where a read of both at once has no place for clearnet. Source of truth:
+// docs/spec/census.md#validation ("Who validates"), the rows written here.
+#[tokio::test]
+async fn candidate_networks_apart() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    const A: &str = "wss://a.example.com";
+    let a = Candidate {
+        next_attempt_at: Some(t(DAY_START + 600)),
+        ..cand(A, DAY_START)
+    };
+    assert!(candidate::upsert(pg, &a).await.unwrap());
+    // A base32 name has the digits 2 to 7: the digits of n are written with letters.
+    pg.execute(
+        "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
+           next_attempt_at, status) \
+         SELECT 'ws://' || lpad(translate(n::text, '0123456789', 'cdefghijkl'), 56, 'b') || '.onion', 'tor', day, \
+           'event', day, 0, day + n * interval '1 ms', 'waiting' \
+         FROM generate_series(1, 1000) AS n, (SELECT $1::timestamptz AS day) AS d",
+        &[&t(DAY_START)],
+    )
+    .await
+    .unwrap();
+    let due = |networks: &'static [Network]| due_urls(pg, DAY_START + 600, networks, 1_000);
+    assert_eq!(due(&[Network::Clearnet]).await, [A]);
+    let tor = due(&[Network::Tor]).await;
+    assert_eq!(tor.len(), 1_000);
+    assert!(tor.iter().all(|url| url.ends_with(".onion")));
+    assert_eq!(due(&[Network::Clearnet, Network::Tor]).await, tor);
+    assert_eq!(due(&[]).await, Vec::<String>::new());
+}
+
 // Property: a candidate URL has one row. Its first write sets the discovery columns for good. A later mention moves
 // only last_mentioned_at, to the later of the two: it never changes the attempt columns or the status, also of an
 // expired row. `attempt` writes only the attempt columns and the status, and writes nothing for an unknown URL. `due`
@@ -723,20 +770,31 @@ async fn candidate_rows() {
     };
     candidate::upsert(pg, &b).await.unwrap();
     candidate::upsert(pg, &c).await.unwrap();
-    let due = |at: u64, limit: i64| async move {
-        candidate::due(pg, t(at), limit)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|c| c.url.as_str().to_owned())
-            .collect::<Vec<_>>()
-    };
+    let both = [Network::Clearnet, Network::Tor];
+    let due = |at: u64, limit: i64| due_urls(pg, at, &both, limit);
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
-    let read = candidate::due(pg, t(DAY_START + 600), 10).await.unwrap();
+    // A host is that of the URL rules, whatever port or path follows it.
+    for url in ["ws://[2606:4700::1111]:81/a", "ws://1.1.1.1:81"] {
+        let d = Candidate {
+            next_attempt_at: Some(t(DAY_START + 100)),
+            ..cand(url, DAY_START)
+        };
+        candidate::upsert(pg, &d).await.unwrap();
+        let host = [d.url.host().to_owned()];
+        assert_eq!(due(DAY_START + 100, 10).await, [url]);
+        let rest = candidate::due(pg, t(DAY_START + 100), &[Network::Clearnet], &host, 10);
+        assert_eq!(rest.await.unwrap(), []);
+        let sql = "DELETE FROM candidate WHERE url = $1";
+        pg.execute(sql, &[&url]).await.unwrap();
+    }
+    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10)
+        .await
+        .unwrap();
+    assert_eq!(read.len(), 1);
     assert_eq!(
-        read[1],
+        read[0],
         Candidate {
             last_mentioned_at: t(DAY_START + 200),
             attempts: 1,
@@ -863,7 +921,7 @@ async fn candidate_rows() {
     .await
     .unwrap();
     assert!(matches!(
-        candidate::due(pg, t(DAY_START + 600), 10).await,
+        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10).await,
         Err(Error::Postgres { .. })
     ));
 }
@@ -1153,6 +1211,31 @@ async fn checkpoint_rows() {
     backup_proof::put(pg, &ok).await.unwrap();
     assert_eq!(marks().await, None);
     assert_eq!(dump(pg, "backup_proof").await.len(), 2);
+
+    // The newest backup with a passed proof stays through a proof of an older backup and through a failed one of another
+    // piece; a failed proof of the piece that passed, on whatever backup, leaves none.
+    for (backup, piece, result, want) in [
+        ("b1", "p1", backup_proof::Outcome::Fail, None),
+        ("b2", "p2", backup_proof::Outcome::Ok, Some("b2")),
+        ("b1", "p1", backup_proof::Outcome::Ok, Some("b2")),
+        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
+        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
+        ("b2", "p2", backup_proof::Outcome::Fail, None),
+        ("b4", "p4", backup_proof::Outcome::Ok, Some("b4")),
+        ("b5", "p4", backup_proof::Outcome::Fail, None),
+    ] {
+        let next = Proof {
+            partition: s("202501"),
+            backup: s(backup),
+            piece: s(piece),
+            result,
+            ..proof.clone()
+        };
+        backup_proof::put(pg, &next).await.unwrap();
+        let read = "SELECT ok_backup FROM backup_proof WHERE partition = '202501'";
+        let row = pg.query_one(read, &[]).await.unwrap();
+        assert_eq!(row.get::<_, Option<&str>>(0), want, "{backup} {piece}");
+    }
 
     // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
     let before = dump(pg, "backup_proof").await;

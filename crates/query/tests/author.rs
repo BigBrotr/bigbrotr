@@ -27,13 +27,12 @@ use fixture::{Rec, Ss, instant};
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 6] = [
     "author_kind",
     "author_relay",
     "current",
     "deletion",
     "relay_declared",
-    "relay_list",
     "write_relay_span",
 ];
 
@@ -114,32 +113,27 @@ async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
 }
 
 /// What the job of the day `day` writes of the relay lists: one version for each of `versions`, `(created_at, id, the
-/// addresses for writes)`, and the current list of the key.
+/// addresses for writes)`, the newest one with the addresses `reads` too.
 async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads: &[u32]) {
     let key = hex::encode(key);
     let mut rows = Vec::new();
     for (i, (from, n, writes)) in versions.iter().enumerate() {
         let to = versions.get(i + 1).map_or(u64::MAX, |next| next.0);
-        let urls = writes.iter().map(|id| format!("wss://r{id}.example"));
-        for url in urls.chain([String::new()]) {
+        let reads = if to == u64::MAX { reads } else { &[] };
+        let of = |ids: &[u32], marker: &'static str| -> Vec<_> {
+            let url = |id| (format!("wss://r{id}.example"), marker);
+            ids.iter().map(url).collect()
+        };
+        let itself = vec![(String::new(), "")];
+        for (url, marker) in [of(writes, "write"), of(reads, "read"), itself].concat() {
             rows.push(format!(
-                "(unhex('{key}'), '{url}', {from}, {to}, unhex(repeat('{n:02x}', 32)), 1)"
+                "(unhex('{key}'), '{url}', '{marker}', {from}, unhex(repeat('{n:02x}', 32)), {to}, 1)"
             ));
         }
     }
     run(
         db,
         &format!("INSERT INTO write_relay_span VALUES {}", rows.join(", ")),
-    )
-    .await;
-    let writes = versions.last().unwrap().2.iter().map(|id| (id, "write"));
-    let rows: Vec<String> = writes
-        .chain(reads.iter().map(|id| (id, "read")))
-        .map(|(id, marker)| format!("(unhex('{key}'), 'wss://r{id}.example', '{marker}')"))
-        .collect();
-    run(
-        db,
-        &format!("INSERT INTO relay_list VALUES {}", rows.join(", ")),
     )
     .await;
 }

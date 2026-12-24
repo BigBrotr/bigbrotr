@@ -42,12 +42,16 @@ fn write(dir: &Path, name: &str, text: &str, mode: u32) -> PathBuf {
 /// `bigbrotr <args>` in the install folder `dir`, as the `cli` service runs it: `BIGBROTR_SECRETS_DIR` is its
 /// `secrets/`; standard input is no terminal.
 fn bigbrotr(dir: &Path, args: &[&str]) -> Output {
+    with_input(dir, args, Stdio::null())
+}
+
+fn with_input(dir: &Path, args: &[&str], input: Stdio) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
         .current_dir(dir)
         .env("BIGBROTR_SECRETS_DIR", "secrets")
         .env_remove("BIGBROTR_CONFIG")
-        .stdin(Stdio::null())
+        .stdin(input)
         .output()
         .unwrap()
 }
@@ -137,6 +141,39 @@ fn key_file_format() {
             "{name}"
         );
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property: `key import identity -` reads the key from standard input under the rules of a key file: it is written with
+// mode 0600 and the old file stays; a text of no key, one over 4 KiB and an empty input exit 2, name standard input and
+// change nothing. Source of truth: docs/spec/cli.md#rules (`-` is standard input), docs/spec/security.md#secrets, BIP-340
+// test vector 0.
+#[test]
+fn import_from_stdin() {
+    let dir = install("stdin");
+    let key = write(&dir, "secrets/identity_key", NSEC, 0o600);
+    let import = |text: &str| {
+        let from = write(&dir, "typed", text, 0o644);
+        let input = std::fs::File::open(from).unwrap();
+        with_input(
+            &dir,
+            &["key", "import", "identity", "-", "--json"],
+            input.into(),
+        )
+    };
+    for bad in ["", "npub1\n", &"0".repeat(5000)] {
+        let out = import(bad);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("standard input"), "{}", text(&out));
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), NSEC);
+    }
+    let out = import(&format!("{THREE}\n"));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["source_mode"], Value::Null);
+    assert!(doc["old_file"].is_string(), "{doc}");
+    assert_eq!(shown_key(&dir), THREE_PUB);
+    assert_eq!(std::fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -575,6 +612,34 @@ fn probe_key_stops_the_census() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(text(&out).contains("are one key"), "{}", text(&out));
     assert!(!text(&out).contains(started), "{}", text(&out));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property (`own_events::enable_rule`): with `[census.publish] enabled = true` a missing key file stops the census with
+// exit 2, the `identity_key` with the command that makes it and the one of `key_file` with its path; with the
+// publication off the census asks for neither. Source of truth: docs/spec/nip66.md#enable, docs/spec/security.md#secrets ("File rules").
+#[test]
+fn publish_key_stops_the_census() {
+    let dir = install("publish-rules");
+    let relays = "relays = [\"wss://out.example.com\"]\n";
+    let own = dir.join("secrets/monitor_key");
+    let key_file = format!("key_file = {:?}\n", own.to_str().unwrap());
+    for (line, names) in [
+        ("", "bigbrotr key new identity"),
+        (key_file.as_str(), "monitor_key"),
+    ] {
+        for enabled in [true, false] {
+            let table = format!("[census.publish]\nenabled = {enabled}\n{relays}{line}");
+            config(&dir, "off", &table);
+            let out = role(&dir, "census");
+            let refused = text(&out).contains("configuration invalid");
+            assert_eq!(refused, enabled, "{names}: {}", text(&out));
+            if enabled {
+                assert_eq!(out.status.code(), Some(2), "{names}: {}", text(&out));
+                assert!(text(&out).contains(names), "{names}: {}", text(&out));
+            }
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

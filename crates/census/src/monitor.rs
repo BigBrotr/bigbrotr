@@ -279,9 +279,10 @@ fn dns_row(records: &Records, mut r: CheckRow) -> CheckRow {
     }
     if *no_name || !failed.is_empty() {
         r.status = CheckStatus::Fail;
-        r.reason = Some(match late {
-            true => CheckReason::Timeout,
-            false => CheckReason::Dns,
+        r.reason = Some(match (no_name, late) {
+            (true, _) => CheckReason::NoName,
+            (false, true) => CheckReason::Timeout,
+            (false, false) => CheckReason::Dns,
         });
         r.reason_text = match no_name {
             true => "NXDOMAIN".to_owned(),
@@ -473,7 +474,7 @@ fn refused_answer(answer: &Answer<'_>, unix_ms: i64) -> Option<(Refusal, Option<
     refused::classify(answer).map(|r| (r, refused::own_wait_s(answer, unix_ms)))
 }
 
-/// The read of the answer to `["REQ", SUB, {"limit":1}]`, one text frame at a time. A frame of another subscription
+/// The read of the answer to the `REQ` of a check, one text frame at a time. A frame of another subscription
 /// is read past; an `AUTH` challenge is noted and not answered (the census reads as an anonymous client).
 #[derive(Debug)]
 pub struct Reader {
@@ -1016,7 +1017,7 @@ mod tests {
         assert_eq!(said(&r), failed(CheckReason::Timeout, "A"));
         assert_eq!((r.ip, r.family), (None, None));
         let r = row(Records::of_addresses(Err(bigbrotr_net::dial::Dns::NoName)));
-        assert_eq!(said(&r), failed(CheckReason::Dns, "NXDOMAIN"));
+        assert_eq!(said(&r), failed(CheckReason::NoName, "NXDOMAIN"));
     }
 
     // Property: the `read` row of each way a read ends says "answered" exactly for the answers of the outcome table:

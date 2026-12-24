@@ -1,0 +1,4 @@
+$ bigbrotr relay alias wss://relay.example.com/inbox --none
+✓ wss://relay.example.com/inbox is a relay of its own again
+relay     4118 · active
+counts    the counts say it already · relay map version 12

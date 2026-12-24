@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bigbrotr_store::governor::WANTED_MAX;
 
+use super::estimate::index_need;
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
@@ -73,6 +74,132 @@ fn gap(per_second: usize, quarters: u64) -> Duration {
 pub(crate) enum Connections {
     Auto,
     Fixed(u64),
+}
+
+/// `cores` as written (docs/spec/config.md#cores).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cores {
+    /// Every core of the machine but one, at least one.
+    Auto,
+    Fixed(u64),
+}
+
+/// What ClickHouse and collect may use of the processor, in hundredths of a core: together the cores of the
+/// installation. PostgreSQL and the other roles have no limit: they use a few hundredths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cpus {
+    pub(crate) clickhouse: u64,
+    pub(crate) collect: u64,
+}
+
+/// The part of collect, in hundredths of the cores (measured on staging, 4.7 h of live and history on 4 cores:
+/// ClickHouse 1.96 cores, collect 0.58, PostgreSQL 0.07).
+const COLLECT_CPU: u64 = 25;
+
+impl Cores {
+    /// The cores of the installation on a machine of `machine` cores.
+    pub(crate) fn of(self, machine: u64) -> u64 {
+        match self {
+            Cores::Auto => machine.saturating_sub(1).max(1),
+            Cores::Fixed(n) => n,
+        }
+    }
+}
+
+impl Cpus {
+    pub(crate) fn of(cores: u64) -> Cpus {
+        Cpus {
+            clickhouse: cores * (100 - COLLECT_CPU),
+            collect: cores * COLLECT_CPU,
+        }
+    }
+
+    /// The cores that ClickHouse counts under its limit: it rounds up.
+    pub(crate) fn of_clickhouse(self) -> u64 {
+        self.clickhouse.div_ceil(100)
+    }
+}
+
+/// `quiet_hour` (docs/spec/config.md#quiet-hour): a time of the day at an offset from UTC. No time zone: a rule of
+/// summer time would need the zone files, and moves the hour by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuietHour {
+    /// Minutes after midnight, below 1,440.
+    minute: i64,
+    /// Minutes east of UTC, at most 14 h either way.
+    offset: i64,
+}
+
+impl Default for QuietHour {
+    fn default() -> QuietHour {
+        QuietHour {
+            minute: 180,
+            offset: 0,
+        }
+    }
+}
+
+impl QuietHour {
+    /// `HH:MM`, which is UTC, or `HH:MM+HH:MM`.
+    pub(crate) fn parse(text: &str) -> Option<QuietHour> {
+        let (time, offset) = match text.find(['+', '-']) {
+            Some(at) => (&text[..at], offset(&text[at..])?),
+            None => (text, 0),
+        };
+        let minute = clock(time)?;
+        (minute < 24 * 60).then_some(QuietHour { minute, offset })
+    }
+
+    /// The default hour at the offset `text`, as `date +%z` or an RFC 3339 time writes it.
+    pub(crate) fn at_offset(text: &str) -> Option<QuietHour> {
+        let offset = offset(text)?;
+        Some(QuietHour {
+            offset,
+            ..QuietHour::default()
+        })
+    }
+
+    /// The hour in ms after midnight UTC.
+    pub(crate) fn utc_ms(self) -> i64 {
+        (self.minute - self.offset).rem_euclid(24 * 60) * 60_000
+    }
+}
+
+impl std::fmt::Display for QuietHour {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.minute / 60, self.minute % 60)?;
+        if self.offset == 0 {
+            return Ok(());
+        }
+        let (sign, far) = (if self.offset < 0 { '-' } else { '+' }, self.offset.abs());
+        write!(f, "{sign}{:02}:{:02}", far / 60, far % 60)
+    }
+}
+
+/// `+09:00` or `+0900`, in minutes.
+fn offset(text: &str) -> Option<i64> {
+    let sign = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let far = &text[1..];
+    let minutes = match far.len() {
+        4 if far.is_ascii() => clock(&format!("{}:{}", &far[..2], &far[2..])),
+        _ => clock(far),
+    }?;
+    (minutes <= 14 * 60).then_some(sign * minutes)
+}
+
+/// `HH:MM`, two digits each, in minutes.
+fn clock(text: &str) -> Option<i64> {
+    let (hour, minute) = text.split_once(':')?;
+    let two = |text: &str| -> Option<i64> {
+        let digits = text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| text.parse().ok())?
+    };
+    let (hour, minute) = (two(hour)?, two(minute)?);
+    (minute < 60).then_some(hour * 60 + minute)
 }
 
 /// `disk_free_min` as written: `"auto"`, a size, or a percent of the volume (docs/spec/config.md#resources).
@@ -416,17 +543,20 @@ pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
     relays.saturating_add(relays.min(history_wanted(bandwidth)))
 }
 
-/// The most lines of the seed list whose computed need fits in `memory`, with that need.
+/// The most lines of the seed list whose computed need fits in `memory`, with that need; the text index counts with
+/// `text_per_event` bytes of text, and with 0 it does not.
 pub(crate) fn best_list(
     seeds: &Seeds,
     bandwidth: Option<u64>,
     memory: u64,
     helpers: Helpers,
+    text_per_event: u64,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let load = Load::first_lines(seeds, n);
         let sockets = sockets_of_need(load.relays, bandwidth);
-        let need = need(sockets, load.events_per_day, helpers);
+        let of_relays = need(sockets, load.events_per_day, helpers);
+        let need = of_relays.max(index_need(load.events_per_day, text_per_event));
         (need <= memory).then_some((n, need))
     })
 }

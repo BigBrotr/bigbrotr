@@ -6,6 +6,9 @@
   "state": "active",
   "state_reason": "validated",
   "health": "up",
+  "down_since_ms": null,
+  "failing": null,
+  "seen_up_by": null,
   "collected": true,
   "class": "nip77",
   "aliases": [
@@ -33,15 +36,16 @@
     "answer": null
   },
   "pace": {
-    "interval_s": 1800,
-    "base_interval_s": 1800,
+    "interval_s": 7200,
+    "base_interval_s": 7200,
     "stretched": false,
     "host": "relay.example.com",
     "host_active_relays": 2,
-    "host_ceiling_per_h": 60
+    "host_ceiling_per_h": 10
   },
   "live": {
     "socket": "connected",
+    "revisit_reason": null,
     "sockets": {
       "live": 1,
       "history": 1
@@ -179,8 +183,8 @@
   ],
   "open_success": {
     "last": "7d",
-    "attempted": 336,
-    "ok": 331,
+    "attempted": 84,
+    "ok": 79,
     "limited": 2,
     "refused": 0,
     "unknown": 3

@@ -365,6 +365,8 @@ dependencies = [
  "clickhouse",
  "futures-util",
  "hex",
+ "icu_normalizer",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
@@ -406,6 +408,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "zstd",
 ]
 
 [[package]]

@@ -1,0 +1,15 @@
+$ bigbrotr status census
+Census does not run: no relay is checked.
+fix: docker compose up -d census
+census    ○ not running last check 1 min ago
+                      round 1748 · a round is 5 min · open + read every 30 min
+registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
+active    2,183 relays on 1,186 addresses and 64 CDN addresses
+          up 1,829 · down 345 · unknown 0 · refuse 9
+          wait (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
+dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
+          checked once a day · down 16,880 · refuse 24
+blocked   3 relays
+vantage   v4 and v6 · geohash u0 · AS 24940
+          every latency and "unreachable" is from here
+checks    265,180 rows · rounds unknown 0

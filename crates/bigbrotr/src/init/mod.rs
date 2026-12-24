@@ -5,13 +5,14 @@ pub(crate) mod answers;
 mod files;
 mod session;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Component, Path};
 
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
 use bigbrotr_store::ops::backup::target::Address;
 use schemars::JsonSchema;
@@ -19,14 +20,16 @@ use serde::Serialize;
 
 use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
-use crate::config::kinds::level_name;
+use crate::config::kinds::{SearchKinds, level_name};
 use crate::config::seeds::Seeds;
-use crate::config::{Helpers, SMALLEST_MEMORY, best_list};
+use crate::config::{Helpers, QuietHour, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
+use crate::deploy::env::Toml;
+use crate::deploy::owner::{self, Owner};
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
-use answers::{Answers, Draft, Which, kind_list, shown};
+use answers::{Answers, Draft, Which, kind_list};
 use session::{Given, Session};
 
 /// The `compose.yaml` of the release in its image (docs/spec/deploy.md#compose).
@@ -38,7 +41,7 @@ const WINDOWS: [u32; 5] = [365, 180, 90, 30, 7];
 pub(crate) struct Host<'a> {
     pub(crate) version: &'a str,
     pub(crate) today: Date,
-    pub(crate) cores: usize,
+    pub(crate) cores: u64,
     pub(crate) memory: Memory,
     /// The data folder, as `.env` names it.
     pub(crate) data: String,
@@ -48,14 +51,15 @@ pub(crate) struct Host<'a> {
     pub(crate) gid: u32,
     /// The name of the install folder.
     pub(crate) instance: String,
+    /// The quiet hour at the offset of the host from UTC, which the command of the installation gives as `TZ`.
+    pub(crate) quiet_hour: QuietHour,
     pub(crate) seeds: &'a Seeds,
 }
 
 impl Host<'_> {
-    /// The version that a URL of the documentation has: `0.3` of `0.3.1`.
-    fn release(&self) -> &str {
-        let release = self.version.rsplit_once('.');
-        release.map_or(self.version, |(release, _)| release)
+    /// The address of `page` in the documentation of the release that `init` installs.
+    fn docs(&self, page: &str) -> String {
+        crate::site::docs(self.version, page)
     }
 }
 
@@ -129,6 +133,8 @@ struct AnswersDoc {
     /// The level of the encrypted kinds.
     encrypted: String,
     provenance: bool,
+    /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
+    search: String,
     /// As `since` of `bigbrotr.toml`.
     since: String,
     memory_bytes: u64,
@@ -174,6 +180,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         )),
     }
     .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
         today: crate::date::today(),
@@ -186,8 +193,12 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         })?,
         disk: machine::disk(Path::new(&data)),
         data,
-        uid: rustix::process::geteuid().as_raw(),
-        gid: rustix::process::getegid().as_raw(),
+        uid,
+        gid,
+        quiet_hour: std::env::var("TZ")
+            .ok()
+            .and_then(|zone| QuietHour::at_offset(&zone))
+            .unwrap_or_default(),
         instance: machine::folder_name().unwrap_or_else(|| "bigbrotr".into()),
         seeds: &seeds,
     };
@@ -226,13 +237,16 @@ fn run(
     let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
-    if let Some(error) = checked.errors.first() {
-        return Err(Failure::internal(
+    let toml = Toml::of(&checked).ok_or_else(|| {
+        let error = checked.errors.first();
+        Failure::internal(
             "init made a file with an error".into(),
-            format!("line {}: {}", error.line.unwrap_or(0), error.rule),
-        ));
-    }
-    let installed = files::write(&files, compose, &draft)?;
+            error.map_or(String::new(), |e| {
+                format!("line {}: {}", e.line.unwrap_or(0), e.rule)
+            }),
+        )
+    })?;
+    let installed = files::write(&files, compose, &toml, Owner::of(host.uid, host.gid))?;
     Ok(document(args, host, &answers, &draft, backup, installed))
 }
 
@@ -273,7 +287,7 @@ fn document(
         format: InitFormat::V1,
         ok: true,
         machine: MachineDoc {
-            cores: u64::try_from(host.cores).unwrap_or(u64::MAX),
+            cores: host.cores,
             memory_bytes: host.memory.total,
             memory_available_bytes: host.memory.available,
         },
@@ -288,12 +302,17 @@ fn document(
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
                 Which::Seeds(n) => format!("seeds:{n}"),
-                Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+                Which::Own(own) => own
+                    .iter()
+                    .map(RelayUrl::shown)
+                    .collect::<Vec<_>>()
+                    .join(" "),
             },
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
             provenance: answers.provenance,
+            search: answers.search_name(),
             since: answers.since.to_string(),
             memory_bytes: derived.memory,
         },
@@ -316,6 +335,12 @@ fn document(
         next: deployed
             .make
             .into_iter()
+            // `./bigbrotr` runs as the user of the services, and writes a new `.env` here. The folder was there before.
+            .chain(
+                Owner::of(host.uid, host.gid)
+                    .is_another()
+                    .then(|| format!("chown {}:{} .", host.uid, host.gid)),
+            )
             .chain([
                 "docker compose up -d".to_owned(),
                 "./bigbrotr status".to_owned(),
@@ -338,6 +363,11 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         keys.push("encrypted".into());
     }
     keys.extend(answers.rules().into_iter().map(|(left, _)| left.key()));
+    match &answers.search {
+        None => keys.push("search.enabled".into()),
+        Some(SearchKinds::Text) => {}
+        Some(_) => keys.push("search.kinds".into()),
+    }
     keys.push("memory".into());
     keys
 }
@@ -348,24 +378,38 @@ struct Misfit {
     what: String,
     /// What happens with it.
     then: &'static str,
-    /// The narrower answer that fits: its flag, its value, and its numbers.
-    narrower: Option<(&'static str, String, String)>,
+    /// The narrower answers that fit.
+    narrower: Vec<Narrower>,
+}
+
+struct Narrower {
+    /// The flag of the question and its value; `None`: `--search off` alone is enough.
+    answer: Option<(&'static str, String)>,
+    /// No question asks for it, so it is a flag at a question too.
+    search_off: bool,
+    numbers: String,
 }
 
 impl Misfit {
-    /// With `flag` the narrower answer as a flag of the command line, else as it is typed at the question.
+    /// With `flag` each narrower answer as a flag of the command line, else as it is typed at the question.
     fn sentence(&self, flag: bool) -> String {
         let mut text = format!("{}.", self.what);
         if !self.then.is_empty() {
             let _ = write!(text, " {}", self.then);
         }
-        if let Some((name, value, numbers)) = &self.narrower {
-            let name = if flag {
-                format!("{name} ")
-            } else {
-                String::new()
-            };
-            let _ = write!(text, " Narrower: {name}{value} {numbers}.");
+        let narrower = self.narrower.iter().map(|n| {
+            let answer = n.answer.as_ref().map(|(name, value)| match flag {
+                true => format!("{name} {value}"),
+                false => value.clone(),
+            });
+            let search = n.search_off.then(|| "--search off".to_owned());
+            let words: Vec<String> = answer.into_iter().chain(search).collect();
+            let words = words.join(if flag { " " } else { " with " });
+            format!("{words} {}", n.numbers)
+        });
+        let narrower: Vec<String> = narrower.collect();
+        if !narrower.is_empty() {
+            let _ = write!(text, " Narrower: {}.", narrower.join(", or "));
         }
         text
     }
@@ -382,7 +426,8 @@ fn misfits(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Vec<Misfit> {
     .collect()
 }
 
-/// `memory` against the available memory, with the longest list of the seed list that fits.
+/// `memory` against the available memory. What fits: `--search off` where the text index alone asks for too much, else
+/// the longest list of the seed list, and the longer one that `--search off` leaves room for.
 fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> {
     let available = host.memory.available;
     if memory <= available {
@@ -390,29 +435,56 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     }
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
-    let narrower = best_list(
-        host.seeds,
-        draft.config.bandwidth,
-        whole,
-        Helpers::default(),
-    )
-    .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
-    .map(|(n, need)| {
-        let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
-        ("--relays", format!("seeds:{n}"), numbers)
-    });
+    let numbers = |need: u64| format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
+    let derived = &draft.derived;
+    let list = |text_per_event: u64| {
+        let bandwidth = draft.config.bandwidth;
+        best_list(
+            host.seeds,
+            bandwidth,
+            whole,
+            Helpers::default(),
+            text_per_event,
+        )
+        .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < derived.load.relays))
+    };
+    let of_list = |(n, need): (usize, u64), search_off: bool| Narrower {
+        answer: Some(("--relays", format!("seeds:{n}"))),
+        search_off,
+        numbers: numbers(need),
+    };
+    let of_index = whole_need(derived.memory_need()) > whole && whole_need(derived.need) <= whole;
+    let with_index = list(derived.text_per_event());
+    let mut narrower = Vec::new();
+    if of_index {
+        narrower.push(Narrower {
+            answer: None,
+            search_off: true,
+            numbers: numbers(derived.need),
+        });
+    }
+    narrower.extend(with_index.map(|l| of_list(l, false)));
+    if !of_index {
+        let longer = list(0).filter(|(n, _)| with_index.is_none_or(|(with, _)| *n > with));
+        narrower.extend(longer.map(|l| of_list(l, true)));
+    }
     Some(Misfit {
         what: format!(
             "{} GB of memory does not fit in {} GB available",
             gb_short(memory),
             gb1(available)
         ),
-        then: "With less memory live comes first: the relays beyond the live sockets get one revisit a day.",
+        then: if of_index {
+            "With less memory the text index can stop by itself; collection goes on."
+        } else {
+            "With less memory live comes first: the relays beyond the live sockets get one revisit a day."
+        },
         narrower,
     })
 }
 
-/// The history of the answers against the free space, with the longest window that fits.
+/// The history of the answers against the free space. What fits: `--search off` where the text index alone takes too
+/// much, the longest window, and the longer one that `--search off` leaves room for.
 fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misfit> {
     let free = host.disk.as_ref()?.free;
     let disk = draft.disk().ok()?;
@@ -420,29 +492,51 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
         return None;
     }
     let size = crate::render::form::disk_size;
-    let narrower = WINDOWS.into_iter().find_map(|days| {
-        let shorter = Answers {
-            since: crate::config::Since::Back(days, crate::config::Unit::Days),
+    // What history takes with these two answers, where that fits.
+    let once = |since: crate::config::Since, search: bool| {
+        let other = Answers {
+            since,
+            search: answers.search.clone().filter(|_| search),
             ..answers.clone()
         };
-        let shorter = shorter.draft(host.seeds, host.today).ok()?;
-        let of = shorter.disk().ok()?;
-        (of.history < disk.history && of.months(free).is_some()).then(|| {
-            (
-                "--since",
-                format!("{days}d"),
-                format!("(about {})", size(of.history)),
-            )
+        let other = other.draft(host.seeds, host.today).ok()?;
+        let of = other.disk().ok()?;
+        (of.once() < disk.once() && of.months(free).is_some()).then(|| of.once())
+    };
+    let window = |search: bool| {
+        WINDOWS.into_iter().find_map(|days| {
+            let since = crate::config::Since::Back(days, crate::config::Unit::Days);
+            Some((days, once(since, search)?))
         })
-    });
+    };
+    let of = |days: Option<u32>, bytes: u64, search_off: bool| Narrower {
+        answer: days.map(|days| ("--since", format!("{days}d"))),
+        search_off,
+        numbers: format!("(about {})", size(bytes)),
+    };
+    let searches = answers.search.is_some();
+    let without_index = once(answers.since, false).filter(|_| searches);
+    let shorter = window(searches);
+    let mut narrower = Vec::new();
+    narrower.extend(without_index.map(|bytes| of(None, bytes, true)));
+    narrower.extend(shorter.map(|(days, bytes)| of(Some(days), bytes, false)));
+    if searches && without_index.is_none() {
+        let longer = window(false).filter(|(days, _)| shorter.is_none_or(|(with, _)| *days > with));
+        narrower.extend(longer.map(|(days, bytes)| of(Some(days), bytes, true)));
+    }
     Some(Misfit {
         what: format!(
-            "about {} of history does not fit: {} free, and history stops at {} free",
-            size(disk.history),
+            "about {} of history{} does not fit: {} free, and history stops at {} free",
+            size(disk.once()),
+            if disk.index_history > 0 {
+                " with its text index"
+            } else {
+                ""
+            },
             size(free),
             size(disk.guard)
         ),
-        then: if narrower.is_none() {
+        then: if narrower.is_empty() {
             "No shorter history fits: this disk is too small for these relays."
         } else {
             ""
@@ -508,13 +602,13 @@ fn too_small(host: &Host<'_>) -> Failure {
         format!(
             "{} GB of memory available, and the smallest supported memory is {}GB.\n\
              The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
-             (https://bigbrotr.com/docs/{}/requirements). Nothing was written.\n\
-             To prepare the files here for another host:",
+             ({}). Nothing was written.",
             gb1(host.memory.available),
             gb_short(SMALLEST_MEMORY),
-            host.release(),
+            host.docs("requirements"),
         ),
-        vec!["bigbrotr init --force".into()],
+        // The host has no `bigbrotr` yet: the command is the `docker run` that the person has just typed.
+        vec!["to make the files here for another host, run it again with --force".into()],
     )
 }
 
@@ -531,9 +625,9 @@ fn secrets(out: &Out) -> Result<u8, Failure> {
     let mut notes = Vec::new();
     if has("pg_bigbrotr") {
         notes.push(
-            "a database that is there keeps its old password until PostgreSQL has the new one: \
-             docs/spec/deploy.md#secrets"
-                .to_owned(),
+            "a database that is there keeps its old password until PostgreSQL has the new one: "
+                .to_owned()
+                + &crate::site::here("setup#passwords"),
         );
     }
     if has(files::IDENTITY) {
@@ -563,7 +657,7 @@ fn secrets(out: &Out) -> Result<u8, Failure> {
     Ok(out.document(&doc, |style: &Style| text::secrets(&doc, style)))
 }
 
-fn cores_text(cores: usize) -> String {
+fn cores_text(cores: u64) -> String {
     format!("{cores} core{}", if cores == 1 { "" } else { "s" })
 }
 

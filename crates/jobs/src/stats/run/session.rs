@@ -73,19 +73,6 @@ impl Session {
             .map_err(pg_failed("prove the job lock"))
     }
 
-    /// Queues the job `name` for maintain, unless it waits already.
-    pub async fn queue(&self, name: &str) -> Result<(), Error> {
-        self.pg
-            .execute(
-                "INSERT INTO job (name, state) SELECT $1, 'queued' \
-                 WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'queued')",
-                &[&name],
-            )
-            .await
-            .map(|_| ())
-            .map_err(pg_failed(format!("queue the job {name}")))
-    }
-
     /// Writes the checkpoint of `table` with the change `set`, and every column that it leaves alone as it was.
     pub async fn change(
         &self,

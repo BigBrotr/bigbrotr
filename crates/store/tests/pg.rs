@@ -2549,7 +2549,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 /// connection, the requests and refusals of a role, and those of the tick of collect.
 const COUNT_CONNECTION: &[u8] = b"attempts, hour_start, conns_hour";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
-const COUNT_TICK: &[u8] = b"seen_on_no_other, day, requests_day";
+const COUNT_TICK: &[u8] = b"revisit_reason, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {

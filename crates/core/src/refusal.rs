@@ -11,7 +11,7 @@ use crate::session::Status;
 /// "The relay refused us". Every other close is a failure or a violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refusal {
-    /// HTTP 429 or 403 on the WebSocket upgrade, or 503 with a `Retry-After` header.
+    /// HTTP 429 or one of `NO` on the WebSocket upgrade, or 503 with a `Retry-After` header.
     Http(u16),
     /// `CLOSED` with the prefix `rate-limited:`.
     ClosedRateLimited,
@@ -34,12 +34,17 @@ const RATE_WORDS: [(&str, RateWord); 3] = [
     ("slow", RateWord::Slow),
 ];
 
+/// The HTTP statuses by which a server that is alive says no to this installation, whatever its rate: a login, a
+/// payment, a block, a legal reason.
+const NO: [u16; 4] = [401, 402, 403, 451];
+
 impl Refusal {
-    /// The class of the HTTP status of a failed upgrade: 429 and 403 always, 503 only with `Retry-After`. Every other
+    /// The class of the HTTP status of a failed upgrade: 429 and `NO` always, 503 only with `Retry-After`. Every other
     /// status (`3xx`, 502, 503 without `Retry-After`) is a failure: `None`.
     pub fn from_upgrade(status: u16, has_retry_after: bool) -> Option<Refusal> {
         match status {
-            429 | 403 => Some(Refusal::Http(status)),
+            429 => Some(Refusal::Http(status)),
+            _ if NO.contains(&status) => Some(Refusal::Http(status)),
             503 if has_retry_after => Some(Refusal::Http(status)),
             _ => None,
         }
@@ -65,12 +70,20 @@ impl Refusal {
         found.map(|&(_, word)| Refusal::Notice(word))
     }
 
+    /// A flat no: a run of 7 days of nothing else puts the relay under the 403 rule (docs/spec/census.md#refusals).
+    pub fn is_no(self) -> bool {
+        matches!(self, Refusal::Http(status) if NO.contains(&status))
+    }
+
     /// The name of the answer in the refusal counters and in the reason of a refused outcome
     /// (docs/spec/data.md#postgresql, `refusals_day`).
     pub fn key(self) -> &'static str {
         match self {
             Refusal::Http(429) => "429",
+            Refusal::Http(401) => "401",
+            Refusal::Http(402) => "402",
             Refusal::Http(403) => "403",
+            Refusal::Http(451) => "451",
             // The class holds one more status (`from_upgrade`).
             Refusal::Http(_) => "503",
             Refusal::ClosedRateLimited => "rate-limited",

@@ -692,13 +692,21 @@ fn check_list(
     if bytes[4][..2] != ["total", "1"] || total_bytes <= 0.0 {
         return fail("the bytes line of total".to_owned());
     }
-    let text_line: Vec<f64> = value("text")
-        .split(' ')
-        .filter_map(|v| v.parse().ok())
-        .collect();
-    // The content of every event is the same 17 bytes: as many or more before compression, fewer after.
-    if text_line.len() != 2 || text_line[0] < 17.0 || text_line[1] >= 17.0 || text_line[1] <= 0.0 {
-        return fail("the text line".to_owned());
+    let text = ["text", "text_all"].map(|key| -> Vec<f64> {
+        let values = value(key).split(' ').filter_map(|v| v.parse().ok());
+        values.collect()
+    });
+    // The content of every event is the same 17 bytes: as many or more before compression, fewer after. The readable
+    // kinds are a part of the kinds.
+    let [[of_text, packed], [of_all, all_packed]] = [&text[0][..], &text[1][..]] else {
+        return fail("the text lines".to_owned());
+    };
+    let is_packed = |of: &f64| *of > 0.0 && *of < 17.0;
+    if *of_all < 17.0
+        || !(1.0..*of_all).contains(of_text)
+        || ![packed, all_packed].into_iter().all(is_packed)
+    {
+        return fail(format!("the text lines: {text:?}"));
     }
 
     // Per line: the share of the window's events that lines 1 to N served, and the mean of those N relays per

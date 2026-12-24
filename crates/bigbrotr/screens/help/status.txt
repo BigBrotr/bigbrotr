@@ -1,0 +1,28 @@
+$ bigbrotr status --help
+Now: what each role does, and whether something is wrong
+
+Usage: bigbrotr status [OPTIONS] [PART]
+
+Parts:
+  collect  Whether collect keeps up, and what limits it
+  history  How far history is, and why it is slow
+  relays   The relays that are not read live now, each with its reason
+  census   How many relays are up, and what the census does
+  disk     The free space, what stops when it is low, and how to get more
+  backup   The last good backup, and what went wrong with a failed one
+
+Options:
+      --watch          Redraw every 2 s
+
+Global options:
+  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
+      --json           Print one JSON document on stdout
+  -q, --quiet          Print only the result; on stderr only errors
+  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+      --color <WHEN>   auto, always or never; NO_COLOR is respected
+  -h, --help           Print help
+
+Examples:
+  bigbrotr status           the first screen
+  bigbrotr status --watch   the same, drawn again every 2 s
+  bigbrotr status disk      one part of it

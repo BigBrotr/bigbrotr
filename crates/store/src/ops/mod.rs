@@ -16,6 +16,7 @@ pub mod repair;
 pub mod restore;
 pub mod scrub;
 pub mod stop;
+pub mod text_index;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
-use crate::{Error, Store, interrupt, pg_error};
+use crate::{Error, Store, applied, interrupt, pg_error};
 
 pub use crate::pg::rows::marked_day::LOCATORS;
 
@@ -45,13 +46,19 @@ pub const REBUILT: [Locator; 5] = [
     Locator::ByArrival,
 ];
 
+/// The one way to apply a change of `bigbrotr.toml`, of `.env` or of the secret files (docs/spec/config.md#reload).
+pub const APPLY: &str = "bigbrotr config env && docker compose up -d";
+
+/// `APPLY` as the steps of a document.
+pub fn apply_steps() -> Vec<String> {
+    APPLY.split(" && ").map(str::to_owned).collect()
+}
+
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
 /// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
-/// its `memory`. One value, so `backup run` copies the file whose `disk_free_min` it runs with: the `BIGBROTR_CONFIG`
-/// of the process names another file when `-c` is given.
+/// its `memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
-    pub path: PathBuf,
     pub disk_free_min: DiskFreeMin,
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
@@ -66,20 +73,26 @@ pub struct Checked {
 /// differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
-    /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
+    /// `None`: the app did not read the file, or it did not pass the check. `backup verify` then refuses; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
+    /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
+    pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
     /// reads it from the file and `.env`: a warning of `doctor`.
     pub public_without_proxy: bool,
     /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
     /// `None`: the app did not read them.
     pub setup: Option<Vec<SetupGap>>,
+    /// The bind folders that another uid owns, as findings of `doctor`: the app reads the install folder.
+    pub folders: Vec<doctor::WrongFolder>,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
     pub credentials: PathBuf,
+    /// The folder with the copies of the files of the installation, which a backup holds: that of the container of
+    /// maintain where it exists, else the one of the install folder (docs/spec/deploy.md#install-files).
+    pub copies: PathBuf,
     /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
     /// (docs/spec/deploy.md#secrets).
     pub secrets: PathBuf,
@@ -96,10 +109,15 @@ impl Default for Facts {
     fn default() -> Facts {
         Facts {
             config: None,
+            file: None,
             public_without_proxy: false,
             setup: None,
+            folders: Vec::new(),
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
+            copies: Some(PathBuf::from(backup::COPIES_MOUNTED))
+                .filter(|folder| folder.is_dir())
+                .unwrap_or_else(|| PathBuf::from(backup::COPIES)),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
             users: migrations::users::USERS.map(str::to_owned).to_vec(),
@@ -145,8 +163,7 @@ impl Facts {
             None if url.starts_with("file://") => Err(refused(
                 "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at \
                  /backups from BIGBROTR_BACKUP_URL",
-                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env \
-                 (docs/spec/deploy.md#backup)",
+                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env",
             )),
             // A refusal names the flag that gave the URL.
             None => {
@@ -180,10 +197,10 @@ impl Facts {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum OpsCmd {
-    /// run | verify | list
+    /// The backups of this installation
     #[command(subcommand)]
     Backup(backup::BackupCmd),
-    /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
+    /// The record: a full check that it is whole and backed up
     Doctor {
         /// Read every insert day of the record again, in place of the stored checks of the closed days
         #[arg(long)]
@@ -201,16 +218,16 @@ pub enum OpsCmd {
     },
     /// Rebuild cursors and identities from the record
     Reconcile,
-    /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
+    /// Compute ids and verify signatures of stored events again
     Scrub {
         /// Check N random events instead of every one
         // A sample of 0 checks nothing and would print ok: usage, exit 2.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
-    /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
+    /// Delete data by month, import, provenance, kinds, author, id
     Prune(prune::Args),
-    /// Restore a backup into empty engines (<id>)
+    /// Restore a backup into empty engines
     // Boxed: its options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
     Restore(Box<restore::Args>),
 }
@@ -460,27 +477,6 @@ impl<'a, P> Hooks<'a, P> {
         {
             then.await;
         }
-    }
-}
-
-/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
-/// pipe. The binary knows the terminal and the color, so it gives them.
-#[derive(Clone, Copy, Debug)]
-pub struct Marks<'a> {
-    pub ok: &'a str,
-    pub error: &'a str,
-}
-
-impl Marks<'static> {
-    pub const PIPE: Self = Marks {
-        ok: "ok",
-        error: "error:",
-    };
-}
-
-impl Marks<'_> {
-    fn of(&self, good: bool) -> &str {
-        if good { self.ok } else { self.error }
     }
 }
 

@@ -1,8 +1,9 @@
 -- The closed sessions whose window overlaps the filter and which ended up to a cut (docs/spec/data.md#export).
 -- `seconds` is the window, its end excluded: the arrival of a live session, the `created_at` window of another one.
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls,
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls,
   if(s.method = 'live',
      (toUInt64(toUnixTimestamp(s.started)), toUInt64(intDiv(toUnixTimestamp64Milli(s.ended) + 999, 1000))),
      {{asked}}) AS seconds

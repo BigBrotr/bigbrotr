@@ -1,0 +1,2 @@
+$ bigbrotr scrub --sample 100000
+✓ 100,000 events checked: every id and signature is right

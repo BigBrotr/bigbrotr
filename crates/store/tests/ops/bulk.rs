@@ -13,12 +13,13 @@ use bigbrotr_store::Store;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
-use bigbrotr_store::ops::doctor::check_day;
 use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
-use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
+use super::backup::{
+    DEC, clean, entry, files, id_of, insert, manifest, plan, random_rows, restored, start, target,
+};
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::with_go_ahead;
@@ -50,7 +51,6 @@ impl Slow {
                 db.clickhouse_password()
             ),
             format!("GRANT ALL ON {d}.* TO {name}"),
-            format!("GRANT ALL ON {d}_piece.* TO {name}"),
             format!("GRANT ALL ON {d}_verify.* TO {name}"),
             format!(
                 "GRANT SELECT ON system.parts, SELECT ON system.tables, SELECT ON system.disks, \
@@ -109,6 +109,7 @@ fn v() -> Verify {
         disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     }
 }
@@ -249,6 +250,55 @@ async fn cancel_stops_a_throttled_backup() {
     clean(&target).await;
 }
 
+// Property (race): the rows of a piece are known also when its `BACKUP` takes longer than a replaced part stays in
+// `system.parts`, while rows come into the partition all the time: parts come between the first read and the `BACKUP`,
+// are merged while it runs, and are gone at its end. The partition is copied once, and the piece restores to its
+// `rows`. Sources of truth: `system.backups` and ClickHouse's RESTORE of the piece. A replaced part stays 5 s here, and
+// the `BACKUP` of 4.8 MB takes 24 s by `max_backup_bandwidth`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_backup_beside_inserts_is_one_copy() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let slow = Slow::new(&db).await;
+    let sql = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    sql(format!(
+        "ALTER SETTINGS PROFILE {} SETTINGS max_backup_bandwidth = 200000",
+        slow.name
+    ))
+    .await;
+    sql(
+        "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 5, cleanup_delay_period = 1, \
+         max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
+            .to_owned(),
+    )
+    .await;
+    random_rows(&db, 150_000, 0).await;
+    let store = slow.store(&db).await;
+    let writer = async {
+        let mut second = 1_000_000;
+        loop {
+            insert(&db, DEC, 1, second).await;
+            second += 1;
+        }
+    };
+    let done = tokio::select! {
+        done = run(&store, &target, plan(start())) => done.unwrap(),
+        () = writer => unreachable!("the writer goes on"),
+    };
+    let m = manifest(&target, &done.id).await;
+    let e = entry(&m, "events", "202412");
+    let copies: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.backups WHERE position(name, ?) > 0")
+        .bind(format!("{}/{}", db.name(), e.piece))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, 1);
+    assert_eq!(restored(&db, &e.piece, "r_long").await, e.rows);
+    clean(&target).await;
+}
+
 /// A statement of `client` with the query id `id` that runs until it is killed: 600 blocks of one row, each 0.1 s of
 /// engine time, so the query of a failed test ends by itself.
 fn hold(client: &clickhouse::Client, id: &str) -> tokio::task::JoinHandle<()> {
@@ -333,37 +383,6 @@ async fn cancel_needs_the_processes_grant() {
     assert!(refused.contains("ACCESS_DENIED"), "{refused}");
 }
 
-// Property (race): a cancel that lands on the `RESTORE` with which a backup reads the rows of an increment is no damage
-// of its chain: the run stops with the cancel (code 394) and sends no `BACKUP` of a new base after it, so it never
-// copies a partition again past the cancel (crates/store/src/ops/backup/mod.rs, `PieceReader::rows`). Source of truth:
-// `system.backups` as the admin user (the increment is the one `BACKUP` of the second run), the job rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_piece_read_starts_no_base() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 2_000, 0).await;
-    let t0 = start();
-    run(db.store(), &target, plan(t0)).await.unwrap();
-    insert(&db, DEC, 200, 10_000).await;
-    let slow = Slow::new(&db).await;
-    let store = slow.store(&db).await;
-    let work = Box::pin(run(&store, &target, plan(t0 + 60)));
-    let (ended, found, left) = Box::pin(cancel_during(&db, &store, "restore", work)).await;
-    assert_eq!((found, left), (1, Vec::new()));
-    let error = text(ended);
-    assert!(error.contains("QUERY_WAS_CANCELLED"), "{error}");
-    let second = id_of(&db, t0 + 60).await;
-    let sent: Vec<(String, String)> = backups(&db, &target)
-        .await
-        .into_iter()
-        .filter(|(name, _)| name.contains(&second))
-        .collect();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].1, "BACKUP_CREATED", "{sent:?}");
-    assert_eq!(backup_jobs(&db).await, ["done", "failed"]);
-    clean(&target).await;
-}
-
 // Property (race): a cancel that lands on the `RESTORE` of a verify step proves nothing about the piece: the step
 // stops with the cancel (code 394), writes no proof row and marks no chain, and the next verify proves the partition.
 // A failed proof would raise `BackupVerifyFailed` and make the next backup a new base (docs/spec/deploy.md#backup-verify).
@@ -410,10 +429,9 @@ async fn cancelled_verify_step_proves_nothing() {
 
 /// The kind of a bulk statement by its text, as the code of each command writes it; `None` for any other statement.
 fn kind_of(query: &str) -> Option<&'static str> {
-    if query.starts_with("BACKUP TABLE") {
+    if query.starts_with("BACKUP TABLE") || query.starts_with("SELECT _part, countIf(_row_exists)")
+    {
         Some("backup")
-    } else if query.starts_with("RESTORE TABLE") && query.contains("_piece`") {
-        Some("restore")
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
     } else if query.starts_with("INSERT INTO") && query.contains("FROM events") {
@@ -424,21 +442,17 @@ fn kind_of(query: &str) -> Option<&'static str> {
         })
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
-    } else if query.starts_with("SELECT bitShiftRight(reinterpretAsUInt64(id)")
-        || query.starts_with("SELECT count() FROM (SELECT")
-    {
-        Some("check")
     } else {
         None
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day, a scrub sample and
-// the check of a day (the count of the rows of its parts included) carries a bulk id `bulk:<database>:<kind>.<16 hex
-// digits>` of the record database, so `bulk::cancel` finds it; no such statement runs without one. Each one that reads
-// rows runs in the workload `jobs`, and a `BACKUP` and a `RESTORE` keep the settings of `admin`
-// (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log` as the admin user, each statement of the test
-// database and its scratch databases, sorted by its text into the kinds of the commands that send it.
+// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day and a scrub sample
+// carries a bulk id `bulk:<database>:<kind>.<16 hex digits>` of the record database, so `bulk::cancel` finds it; no such
+// statement runs without one. Each one that reads rows runs in the workload `jobs`, and a `BACKUP` and a `RESTORE` keep
+// the settings of `admin` (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log` as the admin user, each
+// statement of the test database and its scratch databases, sorted by its text into the kinds of the commands that send
+// it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_bulk_statement_has_an_id() {
     let db = TempDb::new().await;
@@ -477,11 +491,13 @@ async fn every_bulk_statement_has_an_id() {
         .await
         .unwrap();
     assert_eq!(doc.checked, 5);
-    let checks = check_day(db.store(), ins, SystemTime::now(), 2_000_000_000)
+    // A part under a lightweight `DELETE`: the backup reads its mask.
+    db.clickhouse()
+        .query("DELETE FROM sightings WHERE created_at = (SELECT min(created_at) FROM sightings)")
+        .execute()
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(checks.map(|c| c.value), [0, 0]);
+    run(db.store(), &target, plan(start() + 60)).await.unwrap();
     clean(&target).await;
 
     let logged: Vec<(String, String, String)> = db
@@ -492,6 +508,10 @@ async fn every_bulk_statement_has_an_id() {
         )
         .await;
     let start = prefix(&db);
+    let mask = logged
+        .iter()
+        .filter(|(_, q, _)| q.starts_with("SELECT _part, "));
+    assert_eq!(mask.count(), 1);
     let mut kinds = std::collections::BTreeSet::new();
     for (id, query, workload) in &logged {
         let Some(kind) = kind_of(query) else {
@@ -512,9 +532,7 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        [
-            "backup", "check", "rebuild", "repair", "restore", "scrub", "verify"
-        ]
+        ["backup", "rebuild", "repair", "scrub", "verify"]
     );
 }
 

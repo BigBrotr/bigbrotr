@@ -104,7 +104,7 @@ def _health():
                 cell["spans"].append((2, 6))
                 cell["reason"] = "local_network"
             if d.day == 27 and d.month == 5 and c in ("open", "read"):
-                f = 2                                      # 14:10 and 14:15: 2 failed rounds; flaky from 14:10, active again at 14:20
+                f = 2                                      # 14:10 and 14:15: 2 failed rounds, no third one: the relay stays up
                 cell["ok"] -= f
                 if c == "open":
                     cell["fail"] = f
@@ -318,7 +318,7 @@ SPARKS = [
     # by sightings_24h; no session sorts last.
     ("relay.damus.io", "active", "neg", [None, None, None, 1.69, 1.82, 1.77, 1.73, 1.80, 1.76, 1.84, 1.79, 1.81, 1.86, 1.88], 1_881_204),
     ("nos.lol", "active", "neg", [None, None, None, 1.48, 1.50, 1.47, 1.52, 1.49, 1.55, 1.51, 1.58, 1.56, 1.60, 1.61], 1_612_330),
-    ("offchain.pub", "flaky", "neg", [None, None, None, 0.0, 0.0, 0.60, 0.57, 0.63, 0.59, 0.21, 0.55, 0.62, 0.60, 0.58], 580_442),
+    ("offchain.pub", "active", "neg", [None, None, None, 0.0, 0.0, 0.60, 0.57, 0.63, 0.59, 0.21, 0.55, 0.62, 0.60, 0.58], 580_442),
     ("nostr.wine", "active", "req", [None, None, None, 0.34, 0.36, 0.32, 0.35, 0.31, 0.33, 0.37, 0.36, 0.34, 0.38, 0.39], 391_006),
     ("relay.nostr.bg", "down", "neg", [None, None, None, 0.49, 0.51, 0.47, 0.44, 0.40, 0.36, 0.31, 0.29, 0.27, 0.09, None], None),
 ]
@@ -340,7 +340,7 @@ SPARK_CELLS = {
     "spark-nostr-bg": [None, None, None, 463000, 480000, 443000, 416000, 376000, 339000, 292000, 271000, 250000, 83000, None],
     "spark-purplepages": [None, None, None, 33000, 34000, 32000, 33000, 33000, 32000, 34000, 33000, 33000, 33000, 33000],
 }
-# Coverage is counted over the 2,104 collected relays (active, flaky, down: the relays the census checks).
+# Coverage is counted over the 2,104 collected relays (up and down: the relays the census checks).
 # The sample event 5c8e04b7… is two minutes old: served 6, announced 1, absent 12, unknown 2,085.
 # absent needs a history or audit session that ended ok over created_at; a live session proves arrival, not absence.
 COLLECTED = 2104

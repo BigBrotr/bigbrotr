@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
     self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
 };
@@ -90,6 +91,20 @@ impl fmt::Display for TooBroad {
     }
 }
 
+/// Why no search can answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoSearch {
+    /// Search is off on this installation.
+    Off,
+    /// The query has no word.
+    NoToken,
+    /// The index holds none of the kinds of the filter; these it holds.
+    Kinds(KindRuns),
+}
+
+/// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
+const RETRY_BUILDING_S: u32 = 60;
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, one entry per refused field.
@@ -102,8 +117,10 @@ pub enum ReadError {
         available: Option<AvailableDays>,
         instead: Instead,
     },
-    /// `422 search-unavailable`: search is off on this installation.
-    SearchUnavailable,
+    /// `422 search-unavailable`.
+    SearchUnavailable(NoSearch),
+    /// `503 search-building`: maintain has built `progress` % of the text index.
+    SearchBuilding { progress: u8 },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
@@ -131,7 +148,8 @@ pub enum ReadError {
     NoRelay { url: RelayUrl },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
-    /// `503 store-unavailable`: an engine did not answer, or answered with an error.
+    /// An engine did not answer (`503 store-unavailable`), refused the read (`503 store-refused`) or lacks a grant
+    /// (`403 store-privilege`).
     Store(bigbrotr_store::Error),
 }
 
@@ -170,12 +188,45 @@ impl ReadError {
                 };
                 ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
             }
-            ReadError::SearchUnavailable => ProblemDoc::new(
-                ProblemType::SearchUnavailable,
-                "Search is off on this installation".to_owned(),
-                "the text index comes with v0.9".to_owned(),
-                vec!["leave out search".to_owned()],
-            ),
+            ReadError::SearchUnavailable(why) => {
+                let (title, detail, fix) = match why {
+                    NoSearch::Off => (
+                        "Search is off on this installation",
+                        "search is off on this installation".to_owned(),
+                        "leave out search",
+                    ),
+                    NoSearch::NoToken => (
+                        "The search has no word",
+                        "the query gives no token: a token is a word of letters and digits, one Chinese or Japanese \
+                         character, or one emoji"
+                            .to_owned(),
+                        "add a word to search",
+                    ),
+                    NoSearch::Kinds(kinds) => (
+                        "Search does not read these kinds",
+                        format!("the index of the search holds none of the kinds of the filter; it holds {kinds}"),
+                        "ask for a kind that the index holds, or leave out search",
+                    ),
+                };
+                ProblemDoc::new(
+                    ProblemType::SearchUnavailable,
+                    title.to_owned(),
+                    detail,
+                    vec![fix.to_owned()],
+                )
+            }
+            ReadError::SearchBuilding { progress } => ProblemDoc {
+                progress: Some(*progress),
+                retry_after_s: Some(RETRY_BUILDING_S),
+                ..ProblemDoc::new(
+                    ProblemType::SearchBuilding,
+                    "The text index is not built yet".to_owned(),
+                    format!(
+                        "{progress} % of the text index is built, and a search needs all of it"
+                    ),
+                    vec!["ask again when bigbrotr status shows no text index build".to_owned()],
+                )
+            },
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 ProblemType::CursorFilterMismatch,
                 "The cursor belongs to another filter".to_owned(),
@@ -261,7 +312,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),
@@ -269,7 +320,28 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
-            // The engine's text can hold bytes of the filter or of the record: the document names the step only.
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
+                ProblemType::Busy,
+                "Too many requests at once".to_owned(),
+                "ClickHouse runs as many queries of this user as it may at once".to_owned(),
+                vec!["ask again in some seconds".to_owned()],
+            ),
+            // The engine's text can hold bytes of the filter or of the record, and the address of an engine is no
+            // answer for a reader of the API: the document has the type of the error and words of its own.
+            ReadError::Store(e) if e.problem().is(ProblemType::StoreRefused) => ProblemDoc::new(
+                ProblemType::StoreRefused,
+                "The store refused the read".to_owned(),
+                "ClickHouse or PostgreSQL answered the read with an error: over a limit that all reads share, a full \
+                 disk or a missing table"
+                    .to_owned(),
+                vec!["ask again later: other reads share the limits".to_owned()],
+            ),
+            ReadError::Store(e) if e.problem().is(ProblemType::StorePrivilege) => ProblemDoc::new(
+                ProblemType::StorePrivilege,
+                "The store does not allow the read".to_owned(),
+                "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
+                vec!["bigbrotr migrate".to_owned()],
+            ),
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,
                 "The store did not answer".to_owned(),
@@ -285,11 +357,12 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { .. }
             | ReadError::CutNotKept { .. }
-            | ReadError::SearchUnavailable
+            | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }
+            | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
@@ -355,6 +428,16 @@ pub(crate) fn date(days: i32) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The first day of the month of `day`, both in days since 1970-01-01.
+pub(crate) fn first_of_month(day: u64) -> u64 {
+    let of_month: u64 = date(i32::try_from(day).unwrap_or(i32::MAX))
+        .rsplit('-')
+        .next()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(1);
+    day + 1 - of_month
 }
 
 #[cfg(test)]
@@ -476,7 +559,7 @@ mod tests {
         assert_eq!(last_state.get("methods"), None);
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("statistics.md#replication");
+        let methods = Instead::Methods("/docs/methods#replication");
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (
@@ -490,7 +573,7 @@ mod tests {
         ] {
             let got = problem("2026-01-01", Some(available.clone()), methods);
             assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
-            assert_eq!(got["methods"], "statistics.md#replication");
+            assert_eq!(got["methods"], "/docs/methods#replication");
             assert_eq!(got.get("recipe"), None);
             assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
             assert_eq!(

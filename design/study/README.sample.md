@@ -12,7 +12,7 @@ BigBrotr discovers, checks and archives the Nostr network on your own machine, a
 - **An archive you can check.** Events from the relays you choose. Each id is computed again and each signature verified when the event arrives.
 - **Provenance.** For each event: the relays that had it, the first time on each, and how (`live`, `req`, `neg`).
 - **Not seen is not unknown.** BigBrotr says that a relay did not have an event only where a session covered the time. Everywhere else it says `unknown`.
-- **A census of relays.** Discovery, checks, and a state for each relay: active, flaky, down or dormant.
+- **A census of relays.** Discovery, checks, and a state for each relay: active or dormant, up or down.
 - **One query core, five ways in.** The command line, web pages, an HTTP API, SQL views, and export to Parquet or JSONL.
 
 ## Quick start

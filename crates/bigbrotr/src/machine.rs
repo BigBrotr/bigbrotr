@@ -9,7 +9,7 @@ use crate::deploy::env::{free, mount_of, nearest, seen};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     pub(crate) total: u64,
-    /// `MemAvailable`, or the limit of the cgroup of this process when that is smaller.
+    /// `MemAvailable`. The limit of the cgroup of this process is that of its container, not of the machine.
     pub(crate) available: u64,
 }
 
@@ -24,8 +24,8 @@ pub(crate) struct Disk {
     pub(crate) free: u64,
 }
 
-pub(crate) fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from)
+pub(crate) fn cores() -> u64 {
+    std::thread::available_parallelism().map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX))
 }
 
 /// The memory of the machine whose `proc/meminfo` is under `root`; `None` when it cannot be read.
@@ -36,11 +36,9 @@ pub(crate) fn memory(root: &Path) -> Option<Memory> {
         let kb: u64 = line.split_whitespace().next()?.parse().ok()?;
         kb.checked_mul(1024)
     };
-    let available = line("MemAvailable:")?;
-    let limit = cgroup(root, "memory.max").unwrap_or(u64::MAX);
     Some(Memory {
         total: line("MemTotal:")?,
-        available: available.min(limit),
+        available: line("MemAvailable:")?,
     })
 }
 
@@ -182,39 +180,27 @@ mod tests {
     const MEMINFO: &str =
         "MemTotal:       62500000 kB\nMemFree:         1000000 kB\nMemAvailable:   56835938 kB\n";
 
-    // Property: the available memory is `MemAvailable`, and the limit of the cgroup when that is smaller; `max` and a
-    // cgroup without the file are no limit; a meminfo without its lines gives no answer. Source of truth: the formats of
-    // proc_meminfo(5) and of the cgroup v2 documentation of Linux, written by hand: 62,500,000 kB = 64.0 GB.
+    // Property: the memory of the machine is what meminfo says, whatever limit the cgroup of this process has, which is
+    // that of its container; a meminfo without its lines gives no answer. The limit is the number in the folder of the
+    // process: `max` and a cgroup without the file are none, and a cgroup v1 names no folder. Source of truth: the
+    // formats of proc_meminfo(5) and of the cgroup v2 documentation of Linux, written by hand: 62,500,000 kB = 64.0 GB.
     #[test]
-    fn memory_is_the_smaller_of_two() {
-        let of = |more: &[(&str, &str)]| {
-            memory(&root(&[&[("proc/meminfo", MEMINFO)], more].concat())).unwrap()
+    fn memory_of_the_machine_and_of_the_cgroup() {
+        let of = |files: &[(&str, &str)]| {
+            let root = root(&[&[("proc/meminfo", MEMINFO)], files].concat());
+            let all = memory(&root).unwrap();
+            assert_eq!((all.total, all.available), (64_000_000_000, 58_200_000_512));
+            cgroup(&root, "memory.max")
         };
-        let free = 58_200_000_512;
-        let all = of(&[]);
-        assert_eq!((all.total, all.available), (64_000_000_000, free));
-        let limit = |path: &'static str, max: &'static str| of(&[(path, max)]).available;
-        assert_eq!(limit("sys/fs/cgroup/memory.max", "max\n"), free);
-        assert_eq!(
-            limit("sys/fs/cgroup/memory.max", "3400000000\n"),
-            3_400_000_000
-        );
-        assert_eq!(limit("sys/fs/cgroup/memory.max", "90000000000\n"), free);
-        let inside = of(&[
-            ("proc/self/cgroup", "0::/system.slice/docker-1.scope\n"),
-            (
-                "sys/fs/cgroup/system.slice/docker-1.scope/memory.max",
-                "7\n",
-            ),
-            ("sys/fs/cgroup/memory.max", "9\n"),
-        ]);
-        assert_eq!(inside.available, 7);
-        // cgroup v1: no `0::` line.
-        let old = of(&[
-            ("proc/self/cgroup", "12:memory:/docker/1\n"),
-            ("sys/fs/cgroup/memory.max", "9\n"),
-        ]);
-        assert_eq!(old.available, 9);
+        let limit = "sys/fs/cgroup/memory.max";
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[(limit, "max\n")]), None);
+        assert_eq!(of(&[(limit, "3400000000\n")]), Some(3_400_000_000));
+        let own = "sys/fs/cgroup/system.slice/docker-1.scope/memory.max";
+        let of_docker = ("proc/self/cgroup", "0::/system.slice/docker-1.scope\n");
+        assert_eq!(of(&[of_docker, (own, "7\n"), (limit, "9\n")]), Some(7));
+        let v1 = ("proc/self/cgroup", "12:memory:/docker/1\n");
+        assert_eq!(of(&[v1, (limit, "9\n")]), Some(9));
         assert_eq!(memory(&root(&[("proc/meminfo", "MemTotal: x kB\n")])), None);
         assert_eq!(memory(&root(&[])), None);
     }

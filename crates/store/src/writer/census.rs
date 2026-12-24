@@ -87,13 +87,6 @@ pub enum Verify {
     Error,
 }
 
-/// The slot of a write probe event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProbeSlot {
-    H,
-    D,
-}
-
 /// One `checks` row, of the census or of collect (docs/spec/census.md#check-result). `None` is the empty value of
 /// its column: NULL, or `''` for an enum. A test of the writer reads every field back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +139,6 @@ pub struct CheckRow {
     pub tls_version: Option<String>,
     pub ip_edition: Option<String>,
     pub probe_event: Option<[u8; 32]>,
-    pub probe_slot: Option<ProbeSlot>,
     pub probe_age_s: Option<u32>,
     /// The codes of the conformance rules, sorted, and the version of those rules (docs/spec/census.md#nip11-rules).
     pub conformance: Vec<String>,
@@ -265,7 +257,6 @@ impl CheckRow {
             tls_version: None,
             ip_edition: None,
             probe_event: None,
-            probe_slot: None,
             probe_age_s: None,
             conformance: Vec::new(),
             rule_version: 0,
@@ -337,6 +328,8 @@ pub struct RoundRow {
     /// The 2-character geohash of the vantage; empty when unknown or turned off.
     pub vantage: String,
     pub vantage_asn: Option<u32>,
+    /// How far the clock of the host was ahead at the end of the round, in seconds (docs/spec/census.md#clock).
+    pub clock_offset_s: Option<i64>,
 }
 
 /// One row of the ClickHouse copy of `relay_state_log` (docs/spec/data.md#relays). `None` is `''`.
@@ -886,6 +879,7 @@ struct RoundRecord {
     families: i8,
     vantage: String,
     vantage_asn: Option<u32>,
+    clock_offset_s: Option<i64>,
 }
 
 impl RoundRecord {
@@ -906,6 +900,7 @@ impl RoundRecord {
             },
             vantage: r.vantage,
             vantage_asn: r.vantage_asn,
+            clock_offset_s: r.clock_offset_s,
         }
     }
 }
@@ -1028,7 +1023,6 @@ pub(super) struct CheckRecord {
     tls_version: Option<String>,
     ip_edition: Option<String>,
     probe_event: Option<[u8; 32]>,
-    probe_slot: i8,
     probe_age_s: Option<u32>,
     conformance: Vec<String>,
     rule_version: u8,
@@ -1095,11 +1089,6 @@ impl From<CheckRow> for CheckRecord {
             tls_version: c.tls_version,
             ip_edition: c.ip_edition,
             probe_event: c.probe_event,
-            probe_slot: match c.probe_slot {
-                None => 0,
-                Some(ProbeSlot::H) => 1,
-                Some(ProbeSlot::D) => 2,
-            },
             probe_age_s: c.probe_age_s,
             conformance: c.conformance,
             rule_version: c.rule_version,
@@ -1160,9 +1149,8 @@ fn health_value(h: Option<Health>) -> i8 {
     match h {
         None => 0,
         Some(Health::Up) => 1,
-        Some(Health::Flaky) => 2,
-        Some(Health::Down) => 3,
-        Some(Health::Unknown) => 4,
+        Some(Health::Down) => 2,
+        Some(Health::Unknown) => 3,
     }
 }
 
@@ -1197,5 +1185,6 @@ fn reason(r: CheckReason) -> (i8, &'static str) {
         CheckReason::BlockedAddress => (25, "blocked-address"),
         CheckReason::Mute => (26, "mute"),
         CheckReason::Unsupported => (27, "unsupported"),
+        CheckReason::NoName => (28, "no-name"),
     }
 }

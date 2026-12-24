@@ -123,6 +123,10 @@ pub enum Hostile {
     RefuseOld {
         before: u64,
     },
+    /// Answers each `REQ` that has a filter without `ids`, `authors`, `kinds` and tags with `CLOSED` `blocked:`, and no
+    /// `EVENT` or `EOSE`, as haven and wot-relay do; the subscription is not open after it. Every other request is
+    /// served as a normal relay serves it.
+    RefuseOpen,
     /// Answers each `REQ` whose filters all have `ids` with `CLOSED` `auth-required:`, and no `EVENT` or `EOSE`, as a
     /// relay answers a reader that did not authenticate; it sends no `AUTH` challenge, and the subscription is not open
     /// after it. Every other request is served as a normal relay of its class serves it. With `hide` its NIP-77 set
@@ -264,6 +268,7 @@ pub enum Refusal {
 pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allowed in a minute";
 pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id";
 pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
+pub(crate) const BLOCKED_OPEN: &str = "blocked: a filter needs kinds, authors, ids or tags";
 pub(crate) const AUTH_IDS: &str = "auth-required: reads by id are for authenticated users";
 pub(crate) const AUTH_READ: &str = "auth-required: this relay is for members";
 /// The text of a `NOTICE` about the rate.
@@ -315,6 +320,9 @@ pub(crate) fn refused_req(
                 .any(|f| f.ids.is_none() && f.until.is_some_and(|u| u < *before)) =>
         {
             Some(wire::closed_msg(sub, RESTRICTED_OLD))
+        }
+        Some(Hostile::RefuseOpen) if filters.iter().any(Filter::is_open) => {
+            Some(wire::closed_msg(sub, BLOCKED_OPEN))
         }
         // The parse refuses a `REQ` without a filter, so `all` never holds for an empty list here.
         Some(Hostile::Refuse(Refusal::RateLimitedIds { retry_ms }))

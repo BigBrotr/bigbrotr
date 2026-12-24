@@ -1,32 +1,32 @@
-0	user metadata	01	profile	
-1	short text note	10	note	
+0	user metadata	01	profile	text
+1	short text note	10	note	text
 3	follow list	02	list	
 4	encrypted direct message	04	message	encrypted restricted
 5	event deletion request	09	moderation	
 6	repost	18	reaction	
 7	reaction	25	reaction	
 8	badge award	58	profile	
-9	chat message	C7	group	
-11	thread	7D	note	
+9	chat message	C7	group	text
+11	thread	7D	note	text
 13	seal	59	message	encrypted
 14	direct message	17	message	
 15	file message	17	message	
 16	generic repost	18	reaction	
 17	reaction to a website	25	reaction	
-20	picture	68	media	
-21	video	71	media	
-22	short video	71	media	
-24	public message	A4	message	
+20	picture	68	media	text
+21	video	71	media	text
+22	short video	71	media	text
+24	public message	A4	message	text
 30	jester chess event		other	
-31	external web reference		note	
-32	hardcopy reference		note	
-33	prompt reference		note	
-40	channel creation	28	group	
-41	channel metadata	28	group	
-42	channel message	28	group	
+31	external web reference		note	text
+32	hardcopy reference		note	text
+33	prompt reference		note	text
+40	channel creation	28	group	text
+41	channel metadata	28	group	text
+42	channel message	28	group	text
 43	channel hide message	28	group	
 44	channel mute user	28	group	
-54	podcast episode	F4	media	
+54	podcast episode	F4	media	text
 62	request to vanish	62	moderation	
 64	chess game (pgn)	64	other	
 78	application-specific data	78	machine	restricted
@@ -35,50 +35,50 @@
 444	mls welcome message	EE	message	
 445	mls group event	EE	message	encrypted
 777	spell (saved relay query)		machine	
-818	wiki merge request	54	note	
-1010	text note edit		note	
+818	wiki merge request	54	note	text
+1010	text note edit		note	text
 1014	private group epoch ticket		group	
 1018	poll response	88	note	
 1021	auction bid	15	market	
 1022	auction bid confirmation	15	market	
 1040	opentimestamps attestation	03	other	
 1059	gift wrap	59	message	encrypted restricted
-1063	file metadata	94	media	
+1063	file metadata	94	media	text
 1064	file data		media	
 1065	file data header		media	
-1068	poll	88	note	
+1068	poll	88	note	text
 1073	music track scrobble		media	
-1111	comment	22	note	
+1111	comment	22	note	text
 1163	exclusive content membership		group	
 1222	voice message	A0	media	
 1227	scroll		machine	
 1234	draft checkpoint	37	note	encrypted
 1244	voice message comment	A0	media	
-1301	workout record		other	
-1311	live chat message	53	media	
-1312	live activity raid		media	
-1313	live activity clip		media	
+1301	workout record		other	text
+1311	live chat message	53	media	text
+1312	live activity raid		media	text
+1313	live activity clip		media	text
 1315	road event report		other	
 1316	road event confirmation		other	
-1337	code snippet	C0	note	
-1617	git patch	34	other	
-1618	git pull request	34	other	
+1337	code snippet	C0	note	text
+1617	git patch	34	other	text
+1618	git pull request	34	other	text
 1619	git pull request update	34	other	
-1621	git issue	34	other	
-1622	git reply	34	other	
-1630	git status: open	34	other	
-1631	git status: applied, merged or resolved	34	other	
-1632	git status: closed	34	other	
-1633	git status: draft	34	other	
+1621	git issue	34	other	text
+1622	git reply	34	other	text
+1630	git status: open	34	other	text
+1631	git status: applied, merged or resolved	34	other	text
+1632	git status: closed	34	other	text
+1633	git status: draft	34	other	text
 1740	concord timer notice		group	
 1808	audio header		media	
-1971	problem tracker		other	
-1984	report	56	moderation	
+1971	problem tracker		other	text
+1984	report	56	moderation	text
 1985	label	32	moderation	
-1986	relay review		relay	
+1986	relay review		relay	text
 1987	ai embeddings		machine	
-2003	torrent	35	media	
-2004	torrent comment	35	media	
+2003	torrent	35	media	text
+2004	torrent comment	35	media	text
 2022	coinjoin pool		payment	
 3063	software asset	82	other	
 3302	concord edit		group	
@@ -110,12 +110,12 @@
 7374	reserved cashu wallet tokens	60	payment	encrypted
 7375	cashu wallet tokens	60	payment	encrypted
 7376	cashu wallet history	60	payment	encrypted
-7516	geocache log	CC	other	
+7516	geocache log	CC	other	text
 7517	geocache proof of find	CC	other	
 8000	relay add member	43	relay	
 8001	relay remove member	43	relay	
 8333	on-chain zap		payment	
-8828	timeline act		note	
+8828	timeline act		note	text
 9000-9030	group control event	29	group	
 9000	group put user	29	group	
 9001	group remove user	29	group	
@@ -127,7 +127,7 @@
 9010	group update pin list	29	group	
 9021	group join request	29	group	
 9022	group leave request	29	group	
-9041	zap goal	75	payment	
+9041	zap goal	75	payment	text
 9321	nutzap	61	payment	
 9467	tidal login		machine	
 9733	private zap		payment	
@@ -135,7 +135,7 @@
 9735	zap receipt	57	payment	
 9738	tip intent		payment	
 9739	tip receipt		payment	
-9802	highlight	84	note	
+9802	highlight	84	note	text
 10000	mute list	51	list	
 10001	pin list	51	list	
 10002	relay list metadata	65	list	
@@ -171,7 +171,7 @@
 10102	good wiki relays list	51	list	
 10112	nests server list		list	
 10133	payment targets	A3	payment	
-10154	podcast metadata	F4	media	
+10154	podcast metadata	F4	media	text
 10163	exclusive content announcement		group	
 10164	authored podcasts	F4	list	
 10166	relay monitor announcement	66	relay	
@@ -228,70 +228,70 @@
 30008	badge set	58	profile	
 30009	badge definition	58	profile	
 30015	interest set	51	list	
-30017	market stall	15	market	
-30018	market product	15	market	
+30017	market stall	15	market	text
+30018	market product	15	market	text
 30019	marketplace appearance	15	market	
-30020	auction product	15	market	
-30023	long-form content	23	note	
+30020	auction product	15	market	text
+30023	long-form content	23	note	text
 30024	draft long-form content	23	note	encrypted
 30029	mute set	51	list	
 30030	emoji set	51	list	
 30031	sticker pack		list	
 30040	curated publication index		note	
-30041	curated publication content		note	
+30041	curated publication content		note	text
 30053	nns name		other	
-30063	software release	82	other	
+30063	software release	82	other	text
 30067	pinboard		list	
 30078	application-specific data	78	machine	restricted
 30166	relay discovery	66	relay	
 30267	app curation set	82	list	
-30296	interactive story prologue		note	
-30297	interactive story scene		note	
+30296	interactive story prologue		note	text
+30297	interactive story scene		note	text
 30298	interactive story reading state		note	
 30311	live event	53	media	
 30312	interactive room	53	media	
 30313	conference event	53	media	
-30315	user status	38	profile	
+30315	user status	38	profile	text
 30382	user trusted assertion	85	machine	
 30383	event trusted assertion	85	machine	
 30384	addressable trusted assertion	85	machine	
 30385	external identifier trusted assertion	85	machine	
 30388	slide set		media	
-30402	classified listing	99	market	
+30402	classified listing	99	market	text
 30403	draft classified listing	99	market	
 30509	app identity proof	82	other	
 30617	git repository announcement	34	other	
 30618	git repository state announcement	34	other	
-30818	wiki article	54	note	
+30818	wiki article	54	note	text
 30819	wiki redirect	54	note	
-30828	timeline card		note	
+30828	timeline card		note	text
 31234	draft event	37	note	encrypted
 31337	audio track		media	
 31388	link set		list	
-31436	gopherhole document		note	
+31436	gopherhole document		note	text
 31871	attestation		other	
 31872	attestation request		other	
 31873	attestor recommendation		other	
 31890	feed		list	
-31922	date-based calendar event	52	other	
-31923	time-based calendar event	52	other	
-31924	calendar	52	other	
-31925	calendar event rsvp	52	other	
+31922	date-based calendar event	52	other	text
+31923	time-based calendar event	52	other	text
+31924	calendar	52	other	text
+31925	calendar event rsvp	52	other	text
 31989	handler recommendation	89	machine	
 31990	handler information	89	machine	
 31992	slash command definition	CD	machine	
-32267	software application	82	other	
+32267	software application	82	other	text
 33301	concord public invite bundle		group	
 33302	concord community list		group	
 33401	exercise template		other	
 33534	relay role definition	43	relay	
 33660	current station price		other	
 33668	openfumes accepted events list		other	
-33863	fundraiser		payment	
+33863	fundraiser		payment	text
 34128	nsite manifest	5A	other	
 34139	music playlist		media	
-34235	addressable video	71	media	
-34236	addressable short video	71	media	
+34235	addressable video	71	media	text
+34236	addressable short video	71	media	text
 34550	community definition	72	group	
 34551	community rules		group	
 35128	named nsite manifest	5A	other	
@@ -301,7 +301,7 @@
 36787	music track		media	
 36820	hitchhiking ride		other	
 37515	geocache listing (earlier kind)		other	
-37516	geocache listing	CC	other	
+37516	geocache listing	CC	other	text
 37517	geocache curation list	CC	list	
 37773	bitcoin-otc identity proof		profile	
 38000	mint recommendation	87	payment	
@@ -318,4 +318,4 @@
 39067	pin		list	
 39089	starter pack	51	list	
 39092	media starter pack	51	list	
-39701	web bookmark	B0	list	
+39701	web bookmark	B0	list	text
