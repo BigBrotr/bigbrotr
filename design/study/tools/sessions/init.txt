@@ -2,6 +2,9 @@ $ bigbrotr init
 {b}bigbrotr init 0.3.0{/} {dim}·{/} this folder becomes an installation
 this machine   16 cores {dim}·{/} 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) {dim}·{/} 3.6 TB free
+speed          disk 1,000 synced writes a second (200 needed)
+               processor 14,200 signature checks a second for each core
+carries        the whole seed list, 1,812 relays, with 11GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.

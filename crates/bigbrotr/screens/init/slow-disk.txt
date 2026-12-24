@@ -2,7 +2,7 @@ $ bigbrotr init
 bigbrotr init 0.3.0 · this folder becomes an installation
 this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/sda2 (ext4) · 3.6 TB free
-speed          disk 59 synced writes a second (200 needed)
+speed          disk 59 synced writes a second (200 needed), slow
                processor 14,200 signature checks a second for each core
 carries        no relays that are supported
 network rate   3.0 M new events a day (seed list of 2027-01-20)

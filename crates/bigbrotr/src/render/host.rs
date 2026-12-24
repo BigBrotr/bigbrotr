@@ -1,18 +1,23 @@
 //! The numbers of the probe of the host in words, the same in `init` and `doctor` (docs/spec/deploy.md#host-probe).
 
-use bigbrotr_store::ops::doctor::{DiskSpeed, HostProbe, MemoryRoom, ProcessorSpeed};
+use bigbrotr_store::ops::doctor::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
 
 use super::form::{gb1, span, thousands};
 use crate::machine::probe::STALL_MS;
 
 pub(crate) fn disk(d: &DiskSpeed) -> String {
+    let state = match d.state {
+        DiskState::Ok => "",
+        DiskState::Busy => ", busy",
+        DiskState::TooSlow => ", slow",
+    };
     let stall = if d.longest_ms >= STALL_MS {
         format!(", one took {}", span(d.longest_ms))
     } else {
         String::new()
     };
     format!(
-        "disk {} synced writes a second ({} needed){stall}",
+        "disk {} synced writes a second ({} needed){state}{stall}",
         thousands(d.synced_writes_per_s),
         thousands(d.needed_per_s)
     )

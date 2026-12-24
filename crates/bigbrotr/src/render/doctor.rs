@@ -6,7 +6,7 @@ use bigbrotr_store::ops::doctor::{
     ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, Severity,
 };
 
-use super::form::{count, counted, disk_size, minute, span, thousands};
+use super::form::{count, counted, disk_size, gb1, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
@@ -220,7 +220,7 @@ fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
         ]],
     }));
     groups.push(disk(doc));
-    groups.extend(doc.probe.as_ref().map(|probe| host(doc, probe)));
+    groups.extend(doc.probe.as_ref().map(|probe| host(doc, probe, style)));
     groups.extend(backup(doc, style));
     groups
 }
@@ -454,9 +454,9 @@ fn open_day(part: InvariantsPart, style: &Style) -> Group {
     }
 }
 
-/// The free space, then what stops at which free space.
-/// The probe of this host. A part that does not carry the relays is a warning, whose finding has its mark.
-fn host(doc: &DoctorDoc, probe: &HostProbe) -> Group {
+/// The probe of this host. A part that does not carry the relays is a warning, whose finding has its mark. With `-v`
+/// also what decided the state of the disk, one core, and the memory that is free.
+fn host(doc: &DoctorDoc, probe: &HostProbe, style: &Style) -> Group {
     let item = |key: &'static str, text: String, bare: String| {
         let of_part = |f: &Finding| f.key.strip_prefix("probe.") == Some(key);
         match doc.findings.iter().any(of_part) {
@@ -465,36 +465,56 @@ fn host(doc: &DoctorDoc, probe: &HostProbe) -> Group {
         }
     };
     let or_none = |n: Option<u64>| n.map_or_else(String::new, |n| n.to_string());
-    let disk = probe.disk.as_ref().map(|d| {
+    let more = |key, n: u64, of: &str| {
+        let text = format!("{} {of}", thousands(n));
+        Item::fact(key, text, n.to_string())
+    };
+    let mut lines = Vec::new();
+    if let Some(d) = &probe.disk {
         let bare = format!("{}\t{}", d.synced_writes_per_s, d.needed_per_s);
-        item("disk", super::host::disk(d), bare)
-    });
+        let mut line = vec![item("disk", super::host::disk(d), bare)];
+        if style.detail {
+            line.push(more("best", d.best_per_s, "in the best half second"));
+            let others = |n| more("others", n, "operations a second for other programs");
+            line.extend(d.others_per_s.map(others));
+        }
+        lines.push(line);
+    }
     let p = &probe.processor;
+    let core = p.signatures_per_core_per_s;
     let bare = format!(
         "{}\t{}",
-        p.collect_per_s.unwrap_or(p.signatures_per_core_per_s),
+        p.collect_per_s.unwrap_or(core),
         or_none(p.needed_per_s)
     );
-    let processor = Some(item("processor", super::host::processor(p), bare));
-    let memory = probe.memory.as_ref().map(|m| {
+    let mut line = vec![item("processor", super::host::processor(p), bare)];
+    if style.detail {
+        line.push(more("core", core, "for each core"));
+    }
+    lines.push(line);
+    if let Some(m) = &probe.memory {
         let bare = format!("{}\t{}", m.total_bytes, or_none(m.needed_bytes));
-        item("memory", super::host::memory(m), bare)
-    });
-    let measured = [disk, processor, memory].into_iter().flatten();
-    let not_measured = probe.not_measured.iter().map(|what| {
+        let mut line = vec![item("memory", super::host::memory(m), bare)];
+        if style.detail {
+            let text = format!("{} GB available", gb1(m.available_bytes));
+            let bare = m.available_bytes.to_string();
+            line.push(Item::fact("available", text, bare));
+        }
+        lines.push(line);
+    }
+    lines.extend(probe.not_measured.iter().map(|what| {
         let what = inert(what);
-        Item::fact("not_measured", format!("not measured: {what}"), what)
-    });
+        let text = format!("not measured: {what}");
+        vec![Item::fact("not_measured", text, what)]
+    }));
     Group {
         name: "host",
         keys: &["probe"],
-        lines: measured
-            .chain(not_measured)
-            .map(|item| vec![item])
-            .collect(),
+        lines,
     }
 }
 
+/// The free space, then what stops at which free space.
 fn disk(doc: &DoctorDoc) -> Group {
     let d = &doc.disk;
     let percent = format!("{:.1}", d.free_ratio * 100.0);

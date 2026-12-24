@@ -179,7 +179,10 @@ impl Measured {
                     key: "probe.disk",
                     says: says + ".",
                     fix: vec![why.fix(folder)],
-                    before: "After the start: ./bigbrotr doctor --probe.".to_owned(),
+                    before: match why {
+                        Unmeasured::NotHere => format!("After the start: {}.", why.fix(folder)),
+                        _ => "After the start: ./bigbrotr doctor --probe.".to_owned(),
+                    },
                 });
                 None
             }
@@ -336,6 +339,11 @@ impl Unmeasured {
 
     fn fix(&self, folder: &str) -> String {
         match self {
+            // The container of the commands has the install folder and what is in it.
+            Unmeasured::NotHere if Path::new(folder).is_absolute() => {
+                let mount = bigbrotr_core::shell_word(&format!("{folder}:{folder}")).into_owned();
+                format!("docker compose run --rm -v {mount} cli doctor --probe")
+            }
             Unmeasured::NotHere | Unmeasured::DeadLink => {
                 "name the folder itself in BIGBROTR_DATA of .env, then: bigbrotr config env".to_owned()
             }
@@ -362,7 +370,7 @@ impl Disk {
         let per_s = self.writes.per_s();
         let best_per_s = self.writes.best_per_s();
         let others_per_s = self.others_per_s;
-        // What an HDD cannot do proves that the disk is none: more than an HDD in half a second, or as much for others.
+        // The signs of a faster disk than an HDD: 200 a second for half a second, or as many for other programs.
         let state = if per_s >= NEEDED {
             DiskState::Ok
         } else if best_per_s >= NEEDED || others_per_s.is_some_and(|n| n >= NEEDED) {

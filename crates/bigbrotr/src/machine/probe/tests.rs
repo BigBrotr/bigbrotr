@@ -88,7 +88,7 @@ fn probed(folder: &Path) -> Result<Disk, Unmeasured> {
 }
 
 // Property: a disk is slow under 200 synced writes a second, their count over the sum of their times, and it is as slow
-// as an HDD only when it showed nothing that an HDD cannot do: 200 writes a second in its best half second, or 200
+// as an HDD only when it showed no sign of a faster one: 200 writes a second in its best half second, or 200
 // operations a second for other programs. Each limit is met on both sides. Source of truth: the rule of
 // docs/spec/deploy.md#host-probe by hand; an HDD of 7,200 turns a minute gives at most 120 writes a second; the pattern
 // of the HDD profile of tests/load/machine.yaml (docs/spec/flow.md#load-test): 6 writes at the speed of the host, then
@@ -183,8 +183,9 @@ fn leaves_the_folder_as_it_was() {
 
 // Property (hostile, restricted): a folder that cannot be measured is named with its reason and a way forward, and
 // nothing that is not of the probe is written: a link to nowhere, a link in the place of the probe's file, a folder
-// that this user cannot write, a file in the place of the folder, a full disk. Source of truth: the errors of Linux,
-// and the bytes of the file that the link names.
+// that this user cannot write, a file in the place of the folder, a full disk, a folder of the host that the container
+// of the commands has not. Source of truth: the errors of Linux, the bytes of the file that the link names, and the
+// options of `docker compose run`.
 #[test]
 fn folders_that_cannot_be_measured() {
     let dir = empty("hostile");
@@ -235,6 +236,22 @@ fn folders_that_cannot_be_measured() {
         short.fix,
         ["free space on the disk of ./data, then: bigbrotr doctor --probe"]
     );
+    let away = |folder: &str| {
+        let measured = Measured {
+            disk: Err(Unmeasured::NotHere),
+            ..Measured::fast(folder)
+        };
+        let (_, mut short) = measured.judge(None);
+        let sentence = short[0].sentence();
+        (short.remove(0).fix.remove(0), sentence)
+    };
+    let mounted = "docker compose run --rm -v '/ssd/my data:/ssd/my data' cli doctor --probe";
+    let (fix, sentence) = away("/ssd/my data");
+    assert_eq!(fix, mounted);
+    let after = format!("After the start: {mounted}.");
+    assert!(sentence.ends_with(&after), "{sentence}");
+    let (fix, _) = away("../data");
+    assert!(fix.starts_with("name the folder itself"), "{fix}");
 }
 
 // Property (race): two probes of one folder never run at once, because each would see half of the disk: the second says
