@@ -2,7 +2,7 @@
 //! the same author, from `deletion`, and the current events that they mark, from `current`.
 
 use bigbrotr_core::doc::{
-    Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning, Denominator, Marked, Missing,
+    Cost, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning, Denominator, Marked, Missing,
     MissingWord, NoParams, Question, StatsPage, Targets,
 };
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -11,6 +11,7 @@ use super::ask::{Filter, Paging, Range};
 use super::events::{Which, of_kinds, per_group};
 use super::frame::{Frame, Reads, Start, Tables};
 use super::groups::Sort;
+use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
@@ -40,66 +41,70 @@ pub async fn deletions(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionsDoc, ReadError> {
-    ask.range.check()?;
-    let mut filter = Filter::default();
-    filter.range(&ask.range);
+    costed(budget, async {
+        ask.range.check()?;
+        let mut filter = Filter::default();
+        filter.range(&ask.range);
 
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<2> = Frame::open(r, Question::Deletions, asked, &TABLES, start).await?;
-    let days = ask.range.days(frame.day);
-    let which = Which::Page(frame.key, frame.limit + 1);
-    let periods = ("toStartOfMonth(day)", days);
-    let of = ("kind", &*of_kinds(&KINDS));
-    let mut found = per_group(r, periods, of, frame.day, (which, Sort::Start)).await?;
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let frame: Frame<2> = Frame::open(r, Question::Deletions, asked, &TABLES, start).await?;
+        let days = ask.range.days(frame.day);
+        let which = Which::Page(frame.key, frame.limit + 1);
+        let periods = ("toStartOfMonth(day)", days);
+        let of = ("kind", &*of_kinds(&KINDS));
+        let mut found = per_group(r, periods, of, frame.day, (which, Sort::Start)).await?;
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
 
-    let mut missing = Missing::default();
-    let periods = Periods::sql();
-    let periods = r.rows("levels of the periods", &periods, &[]).await?;
-    let periods = q.periods_of(periods).await?;
-    let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
-    let unknown = unknown.map(|k| q.not_known(*k));
-    let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));
-    let (no_targets, no_marked) = (
-        unknown.or(of_deletion),
-        unknown.or(of_deletion).or(of_current),
-    );
-    let (targets, marked) = tokio::join!(
-        within_budget(no_targets, targets(r)),
-        within_budget(no_marked, marked(r)),
-    );
-    let mut part = |field: &str, word: Option<MissingWord>| {
-        missing.0.extend(word.map(|word| (field.to_owned(), word)));
-    };
-    let ((targets, no_targets), (marked, no_marked)) = (targets?, marked?);
-    part("targets", no_targets);
-    part("marked", no_marked);
+        let mut missing = Missing::default();
+        let periods = Periods::sql();
+        let periods = r.rows("levels of the periods", &periods, &[]).await?;
+        let periods = q.periods_of(periods).await?;
+        let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
+        let unknown = unknown.map(|k| q.not_known(*k));
+        let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));
+        let (no_targets, no_marked) = (
+            unknown.or(of_deletion),
+            unknown.or(of_deletion).or(of_current),
+        );
+        let (targets, marked) = tokio::join!(
+            within_budget(no_targets, targets(r)),
+            within_budget(no_marked, marked(r)),
+        );
+        let mut part = |field: &str, word: Option<MissingWord>| {
+            missing.0.extend(word.map(|word| (field.to_owned(), word)));
+        };
+        let ((targets, no_targets), (marked, no_marked)) = (targets?, marked?);
+        part("targets", no_targets);
+        part("marked", no_marked);
 
-    let items = found.into_iter().map(|e| Deletions {
-        month: month_name(month_of(e.start)),
-        kind: e.group,
-        requests: e.events,
-    });
-    Ok(DeletionsDoc {
-        format: DeletionsFormat::V1,
-        meaning: DeletionsMeaning::Sentence,
-        params: NoParams {},
-        targets: targets.flatten(),
-        marked: marked.flatten(),
-        items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
-        missing,
-        complete: frame.complete(),
-        citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.deletions".to_owned(),
-        },
+        let items = found.into_iter().map(|e| Deletions {
+            month: month_name(month_of(e.start)),
+            kind: e.group,
+            requests: e.events,
+        });
+        Ok(DeletionsDoc {
+            format: DeletionsFormat::V1,
+            meaning: DeletionsMeaning::Sentence,
+            params: NoParams {},
+            targets: targets.flatten(),
+            marked: marked.flatten(),
+            items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
+            missing,
+            complete: frame.complete(),
+            citation: frame.citation(Denominator::None),
+            page: StatsPage {
+                next,
+                plan: "stats.deletions".to_owned(),
+                cost: Cost::default(),
+            },
+        })
     })
+    .await
 }
 
 /// What `count` gives, or no value with its word: `word` when there is one, `over_budget` when the count does not fit

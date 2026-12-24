@@ -53,7 +53,7 @@ async fn summary(caller: Caller, mut p: Params) -> Answer<StatsSummaryDoc> {
     Ok(Document(doc.await?))
 }
 
-/// Events per day or month, by kind, NIP or family, or all together
+/// Events per closed day or month, by kind, NIP or family, or all together; `/v1/events/count` counts any filter now
 #[utoipa::path(
     get,
     path = "/v1/stats/events",

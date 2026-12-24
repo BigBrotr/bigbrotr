@@ -69,6 +69,7 @@ pub(crate) struct AddItem {
     /// As given.
     pub(crate) input: String,
     /// The canonical form; null when rejected.
+    #[serde(rename = "relay")]
     pub(crate) url: Option<String>,
     pub(crate) result: AddResult,
     /// The relay id of a URL that is a relay of the registry.

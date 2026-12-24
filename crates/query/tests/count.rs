@@ -374,7 +374,7 @@ async fn says_how_complete() {
         end - 1
     );
     assert!(
-        cite.contains(" · count 2026-11, kinds 1 · as of "),
+        cite.contains(" · count 2026-11, kinds 1 · as of the start of this record · "),
         "{cite}"
     );
     assert!(

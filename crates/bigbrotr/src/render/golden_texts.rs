@@ -380,6 +380,7 @@ fn event_references() -> Vec<Reference> {
 
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
+        Reference::new("event/deleted", attic, &deleted_event(), both),
         Reference::new(
             "event/coordinate",
             format!("bigbrotr event 30023:{author}:attic-log"),
@@ -564,7 +565,7 @@ fn relay_item(
                 "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });
     json!({
-        "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
+        "relay": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
         "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
@@ -625,7 +626,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
     ];
     serde_json::from_value(json!({
         "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
-        "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
+        "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
 }
@@ -640,7 +641,7 @@ fn labels_in_one_place() {
         title.as_str().unwrap().to_uppercase()
     };
     let fields = [
-        "url",
+        "relay",
         "state",
         "health",
         "class",
@@ -666,7 +667,7 @@ fn wider_terminal_adds_columns() {
     let mut page = relay_page(true);
     page.items[1].url = format!("wss://relay.example.org/{}", "a".repeat(176));
     let titles = [
-        "URL",
+        "RELAY",
         "STATE",
         "HEALTH",
         "CLASS",
@@ -725,7 +726,7 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         "format": "bigbrotr.relays/1", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
-        "items": items, "next": null, "plan": "relays", "as_of_ms": 0
+        "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0
     }))
     .unwrap()
 }
@@ -1109,6 +1110,19 @@ fn provenance_off_not_recorded() {
     assert_eq!(after.trim(), "provenance not recorded in this period");
 }
 
+/// That note after its author asked for its deletion, and every relay to forget its events.
+fn deleted_event() -> (EventDoc, EventRelaysDoc) {
+    let (mut event, page) = attic_event();
+    event.marks.deletion_requested = Some(true);
+    event.marks.vanish_requested = Some(true);
+    let request = |id: &str, created_at: u64| {
+        serde_json::from_value(json!({ "id": id.repeat(32), "created_at": created_at })).unwrap()
+    };
+    event.deletion_request = Some(request("5e", 1_810_285_199));
+    event.vanish_request = Some(request("62", 1_810_286_400));
+    (event, page)
+}
+
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
 /// presence at 2027-05-14 09:41:12 UTC over 100 collected relays, the author's write relays, and the page of the
 /// five relays that served or announced it. `references` is `null`, as before v0.4.
@@ -1153,6 +1167,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
             seen("wss://relay.snort.social", "announced", "neg", 1_810_287_067_112, None),
         ],
         "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "id_index",
+        "cost": { "rows": 1_204, "ms": 18 },
         "as_of_ms": at_ms
     });
     (

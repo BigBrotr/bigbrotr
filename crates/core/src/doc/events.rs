@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{EventBody, Marks, Missing, Page, Stored, present};
 use crate::Method;
 
+use super::page::costed;
 format_word!(EventsFormat, "bigbrotr.events/1");
+costed!(EventsDoc: page.cost);
 
 /// A page of events. It can have fewer items than `limit`, also none, where the request budget or the most bytes of a
 /// page ended the walk early: only a null `next` is the end. When every kind of the filter is stored at `skip`, `items`
@@ -38,6 +40,11 @@ pub struct EventsDoc {
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,
+    /// Only on a page by arrival with a `next`: the milliseconds from `next` to `as_of_ms`. 0: the walk has all that is
+    /// stored now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub behind_ms: Option<u64>,
     #[serde(flatten)]
     pub page: Page,
 }

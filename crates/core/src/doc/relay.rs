@@ -9,12 +9,13 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
+use super::{CheckStatus, Cost, GoneByCause, Health, Missing, Network, RelayState, present};
 use crate::num::float;
 use crate::relay_state::{CheckReason, Failing, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
+use super::page::costed;
 format_word!(RelaysFormat, "bigbrotr.relays/1");
 format_word!(RelayFormat, "bigbrotr.relay/1");
 format_word!(SessionsFormat, "bigbrotr.sessions/1");
@@ -22,6 +23,7 @@ format_word!(ChecksFormat, "bigbrotr.checks/1");
 format_word!(RelayCountsFormat, "bigbrotr.relay_counts/1");
 format_word!(Nip11Format, "bigbrotr.nip11/1");
 format_word!(Nip11DocFormat, "bigbrotr.nip11_doc/1");
+costed!(RelaysDoc: cost, SessionsDoc: cost, ChecksDoc: cost, Nip11VersionsDoc: cost);
 
 /// A page of the relays that match a filter, with the registry totals whatever the filter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -33,6 +35,7 @@ pub struct RelaysDoc {
     pub items: Vec<RelayItem>,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 
@@ -126,6 +129,7 @@ pub struct ScopeCounts {
 /// One relay of the list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayItem {
+    #[serde(rename = "relay")]
     pub url: String,
     pub network: Network,
     pub state: RelayState,
@@ -349,6 +353,7 @@ pub struct SelfLink {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayDoc {
     pub format: RelayFormat,
+    #[serde(rename = "relay")]
     pub url: String,
     /// The number of the relay in the registry, which logs and notifications print; never used again for another URL.
     pub relay_id: u32,
@@ -1151,6 +1156,7 @@ pub struct SessionsDoc {
     pub items: Vec<SessionItem>,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 
@@ -1183,6 +1189,7 @@ pub struct ChecksDoc {
     pub items: Vec<CheckItem>,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 
@@ -1194,6 +1201,7 @@ pub struct Nip11VersionsDoc {
     pub items: Vec<Nip11Version>,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 

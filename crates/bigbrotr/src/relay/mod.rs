@@ -162,7 +162,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         sort: match args.sort {
             // `list` refused `UnexplainedShare`.
             Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
-            Some(Sort::Url) => lookup::Sort::Url,
+            Some(Sort::Relay) => lookup::Sort::Relay,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
         },
@@ -413,6 +413,7 @@ pub(crate) struct BlockDoc {
     pub(crate) format: BlockFormat,
     pub(crate) ok: bool,
     /// The canonical URL that was blocked.
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The relay number; null with `dry_run` for a URL that is no relay yet.
     pub(crate) relay_id: Option<u32>,
@@ -448,6 +449,7 @@ pub(crate) enum BlockFormat {
 pub(crate) struct UnblockDoc {
     pub(crate) format: UnblockFormat,
     pub(crate) ok: bool,
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The number of the relay.
     pub(crate) relay_id: u32,

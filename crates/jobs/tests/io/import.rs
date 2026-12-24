@@ -2373,7 +2373,7 @@ async fn the_number_of_a_rejected_row() {
             "SELECT if(number % 1000 = 999, concat('row ', toString(number + 1)), leftPad(lower(hex(number)), 64, '0')) AS id, \
                repeat('00', 32) AS pubkey, 9::UInt16 AS kind, {NOV}::UInt64 AS created_at, \
                []::Array(Array(String)) AS tags, NULL::Nullable(String) AS content, repeat('00', 64)::Nullable(String) AS sig, \
-               'meta' AS level, 0::UInt32 AS content_bytes FROM numbers({ROWS}) ORDER BY number \
+               'meta' AS level, 0::UInt32 AS received_bytes FROM numbers({ROWS}) ORDER BY number \
              SETTINGS output_format_parquet_row_group_size = {group}, output_format_parquet_parallel_encoding = 0"
         );
         let query = here.db.store().job_query(&sql, "test").unwrap();

@@ -80,6 +80,11 @@ impl<'q> Reads<'q> {
             .await
     }
 
+    /// The database of the tables.
+    pub(super) fn database(&self) -> &str {
+        &self.q.target.database
+    }
+
     /// What `read` gives, inside the budget of the request.
     pub(super) async fn within<T>(
         &self,

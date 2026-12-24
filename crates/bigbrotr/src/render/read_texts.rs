@@ -47,6 +47,16 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
     serde_json::from_value(doc).unwrap()
 }
 
+/// A page of a client that reads an hour behind.
+fn page_by_arrival() -> EventsDoc {
+    let mut page = events_page();
+    for item in page.items.iter_mut().flatten() {
+        item.arrived_ms = Some(1_810_281_504_250);
+    }
+    page.behind_ms = Some(3_695_750);
+    page
+}
+
 fn events_page() -> EventsDoc {
     let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
     let item = |at: u64, kind: u16, level: &str, content: &str| {
@@ -63,7 +73,7 @@ fn events_page() -> EventsDoc {
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
         "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
-        "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
+        "plan": "by_author", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_810_285_200_000_i64,
     }))
     .unwrap()
 }
@@ -83,11 +93,7 @@ fn text_renders_from_document() {
     same("coverage --by month", &golden("coverage"), of_coverage);
     same("coverage --by relay", &by_relay(), of_coverage);
     same("query", &events_page(), of_events);
-    let mut by_arrival = events_page();
-    for item in by_arrival.items.iter_mut().flatten() {
-        item.arrived_ms = Some(1_810_285_104_250);
-    }
-    same("query --sort arrived_ms", &by_arrival, of_events);
+    same("query --sort arrived_ms", &page_by_arrival(), of_events);
     same("query --count", &golden("count"), query::count);
     same(
         "stats events",
@@ -209,6 +215,40 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
         doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
     });
+    let of_month: StatsEventsDoc = changed("stats.events", |doc| {
+        doc["params"]["period"] = "month".into();
+        let item = |kind: u16, name: &str, family: &str, n: u64, bytes: [u64; 2]| {
+            json!({ "start": "2026-11-01", "kind": kind, "name": name, "nip": null, "family": family, "events": n,
+                    "received_bytes": bytes[0], "disk_bytes": bytes[1] })
+        };
+        doc["items"] = json!([
+            item(
+                1,
+                "short text note",
+                "note",
+                14_204_118,
+                [4_120_511_204, 6_204_118_377]
+            ),
+            item(
+                1059,
+                "gift wrap",
+                "message",
+                2_104_377,
+                [1_660_204_118, 412_004_118]
+            ),
+        ]);
+        let cite = doc["cite"].as_str().unwrap();
+        doc["cite"] = cite
+            .replace(
+                "events 2026-11-28..2026-11-30, kinds 1",
+                "events 2026-11, period month",
+            )
+            .replace(
+                "--period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+                "--period month --month 2026-11",
+            )
+            .into();
+    });
     let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
@@ -218,6 +258,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/rebuilding",
             "bigbrotr stats replication --since 2026-09 --until 2026-11",
             &rebuilding,
+            page,
+        ),
+        Reference::new(
+            "stats/events-month",
+            "bigbrotr stats events --period month --month 2026-11",
+            &of_month,
             page,
         ),
         Reference::new(
@@ -239,6 +285,12 @@ pub(crate) fn references() -> Vec<Reference> {
             format!("bigbrotr author {npub}"),
             &one_time,
             of_author,
+        ),
+        Reference::new(
+            "query/arrival",
+            format!("{query} --sort arrived_ms"),
+            &page_by_arrival(),
+            of_events,
         ),
         Reference::new("query/short", query, &short, of_events),
         Reference::new(
@@ -346,7 +398,7 @@ fn a_row_has_the_cells_of_its_group() {
         let doc: StatsEventsDoc = changed("stats.events", |doc| {
             doc["params"]["by"] = by.into();
             let mut item =
-                json!({ "start": "2026-11-28", "events": 1_500, "content_bytes": 2_000 });
+                json!({ "start": "2026-11-28", "events": 1_500, "received_bytes": 2_000 });
             let of = item.as_object_mut().unwrap();
             of.extend(keys.as_object().unwrap().clone());
             doc["items"] = json!([item]);
@@ -361,28 +413,28 @@ fn a_row_has_the_cells_of_its_group() {
         (
             "kind",
             unknown,
-            "DAY KIND NAME EVENTS CONTENT",
+            "DAY KIND NAME EVENTS RECEIVED",
             "\t65000\t—",
         ),
         (
             "nip",
             json!({ "nip": "25" }),
-            "DAY NIP EVENTS CONTENT",
+            "DAY NIP EVENTS RECEIVED",
             "\t25",
         ),
         (
             "nip",
             json!({ "nip": null }),
-            "DAY NIP EVENTS CONTENT",
+            "DAY NIP EVENTS RECEIVED",
             "\t—",
         ),
         (
             "family",
             json!({ "family": "note" }),
-            "DAY FAMILY EVENTS CONTENT",
+            "DAY FAMILY EVENTS RECEIVED",
             "\tnote",
         ),
-        ("all", json!({}), "DAY EVENTS CONTENT", ""),
+        ("all", json!({}), "DAY EVENTS RECEIVED", ""),
     ] {
         let want = (
             header.to_owned(),
@@ -469,7 +521,7 @@ fn first_screen_fits() {
     );
     fits("coverage --by relay", &of_coverage(&by_relay(), &TTY));
     let doc: StatsEventsDoc = changed("stats.events", |doc| {
-        (doc["items"][0]["events"], doc["items"][0]["content_bytes"]) =
+        (doc["items"][0]["events"], doc["items"][0]["received_bytes"]) =
             (large.into(), large.into());
         doc["coverage"][0]["low_coverage"] = true.into();
     });

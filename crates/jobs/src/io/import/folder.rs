@@ -372,18 +372,18 @@ struct EventRow {
     has_content: bool,
     sig: String,
     level: String,
-    content_bytes: u32,
+    received_bytes: u32,
 }
 
 const EVENT_COLUMNS: &str = "id String, pubkey String, kind UInt16, created_at UInt64, tags Array(Array(String)), \
-     content Nullable(String), sig Nullable(String), level String, content_bytes UInt32";
+     content Nullable(String), sig Nullable(String), level String, received_bytes UInt32";
 const EVENT_SQL: &str = "WITH isValidUTF8(r.id) AND isValidUTF8(r.pubkey) AND isValidUTF8(ifNull(r.content, '')) \
        AND isValidUTF8(ifNull(r.sig, '')) AND isValidUTF8(r.level) \
        AND arrayAll(t -> arrayAll(x -> isValidUTF8(x), t), r.tags) AS ok \
      SELECT ok AS utf8, if(ok, r.id, '') AS id, if(ok, r.pubkey, '') AS pubkey, r.created_at AS created_at, \
        r.kind AS kind, if(ok, r.tags, []) AS tags, if(ok, ifNull(r.content, ''), '') AS content, \
        r.content IS NOT NULL AS has_content, if(ok, ifNull(r.sig, ''), '') AS sig, if(ok, r.level, '') AS level, \
-       r.content_bytes AS content_bytes FROM rows AS r SETTINGS max_threads = 1";
+       r.received_bytes AS received_bytes FROM rows AS r SETTINGS max_threads = 1";
 
 /// The signed event as one JSON line, so a row of a file passes the admission of a line of a dump.
 #[derive(Serialize)]
@@ -421,8 +421,8 @@ impl EventRow {
         let row = match self.level.as_str() {
             "full" if self.has_content => admission.signed(&json),
             "full" => Err(Reject::MissingField),
-            "lean" => admission.stated(&json, Poorer::Lean, self.content_bytes),
-            "meta" => admission.stated(&json, Poorer::Meta, self.content_bytes),
+            "lean" => admission.stated(&json, Poorer::Lean, self.received_bytes),
+            "meta" => admission.stated(&json, Poorer::Meta, self.received_bytes),
             _ => Err(Reject::BadField),
         };
         row.map_err(|why| (why, Some(json)))

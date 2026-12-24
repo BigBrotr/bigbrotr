@@ -19,23 +19,6 @@
       "access": "ops"
     }
   ],
-  "limits": {
-    "page": {
-      "default": 100,
-      "max": 500
-    },
-    "ids": 1000,
-    "body_bytes": 65536,
-    "budget": {
-      "max_rows_to_read": 20000000,
-      "max_time_ms": 5000
-    },
-    "quota": {
-      "unit": "rows",
-      "per_minute": 200000000,
-      "requests_at_once": 4
-    }
-  },
   "bulk": [
     "bigbrotr export",
     "bigbrotr sql"

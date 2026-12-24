@@ -17,7 +17,7 @@
   },
   "items": [
     {
-      "url": "ws://b4voatfe…ct52c63.onion",
+      "relay": "ws://b4voatfe…ct52c63.onion",
       "network": "tor",
       "state": "active",
       "state_reason": "validated",
@@ -93,7 +93,7 @@
       }
     },
     {
-      "url": "ws://mlzqqphw…te63hyzr.onion",
+      "relay": "ws://mlzqqphw…te63hyzr.onion",
       "network": "tor",
       "state": "dormant",
       "state_reason": "down-7d",
@@ -137,5 +137,9 @@
   ],
   "next": "eyJrIjpbIndzOi8vbWx6cXFw…",
   "plan": "relays",
+  "cost": {
+    "rows": 25272,
+    "ms": 68
+  },
   "as_of_ms": 1796812937104
 }

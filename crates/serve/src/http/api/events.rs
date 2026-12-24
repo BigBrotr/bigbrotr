@@ -75,7 +75,8 @@ async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     events(caller, asked).await
 }
 
-/// The exact number of the events of a filter, and of each day, month or kind
+/// The number of the events of any filter that are stored now, and of each day, month or kind; `/v1/stats/events` has the
+/// closed days
 #[utoipa::path(
     get,
     path = "/v1/events/count",

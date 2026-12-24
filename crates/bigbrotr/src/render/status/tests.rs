@@ -425,13 +425,13 @@ pub(in crate::render) fn relay_now() -> RelayNow {
 
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
-    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "relay": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "revisit": [
-            { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
-            { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
+            { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
+            { "relay": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
         ],
         "paused": [
             {

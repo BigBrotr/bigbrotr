@@ -994,7 +994,7 @@ fn v03_tree() {
             "--scope",
             "collected",
         ],
-        &["relay", "list", "--sort", "url", "--health", "up,unknown"],
+        &["relay", "list", "--sort", "relay", "--health", "up,unknown"],
         &[
             "relay",
             "show",

@@ -350,7 +350,7 @@
           "meaning": "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration."
         },
         {
-          "name": "content_bytes",
+          "name": "received_bytes",
           "type": "UINTEGER",
           "meaning": "Bytes of content as received, at every level."
         },
@@ -787,7 +787,7 @@
           "meaning": "Distinct events seen."
         },
         {
-          "name": "content_bytes",
+          "name": "received_bytes",
           "type": "UBIGINT",
           "meaning": "Bytes of their content as received."
         },
@@ -1050,10 +1050,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 17515,
+      "bytes": 17517,
       "rows": null,
       "created_at": null,
-      "sha256": "55257e7ff382145871dded9a6beb35771d69c804bca0385f074ef2be3ed66d14"
+      "sha256": "871b62c138a2eeb98993da18cdd8e686c6a46e7b65213d40ad7c973b6e617a51"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1064,43 +1064,43 @@
     },
     {
       "path": "events/month=1970-01/part-0000.parquet",
-      "bytes": 6820,
+      "bytes": 6823,
       "rows": 1,
       "created_at": [
         1,
         1
       ],
-      "sha256": "f227d2b259f44094343252226c04ed9c841db7d42ebd62c62e1702e05e7e94a6"
+      "sha256": "6cace5e647f020650f5e362b587c43c17c0c592775522416d4a84f46cb68e09c"
     },
     {
       "path": "events/month=2026-10/part-0000.parquet",
-      "bytes": 8719,
+      "bytes": 8722,
       "rows": 13,
       "created_at": [
         1791000000,
         1791000013
       ],
-      "sha256": "6042ee6a0e2fc6cfb429edcbc9c33956de2efbd1b5e309cf762aa02ea4846937"
+      "sha256": "6216670ee0c1a61f14b2af5c7b8cec031585787818c425a06da84af159134708"
     },
     {
       "path": "events/month=2026-11/part-0000.parquet",
-      "bytes": 8951,
+      "bytes": 8954,
       "rows": 14,
       "created_at": [
         1793500000,
         1793500041
       ],
-      "sha256": "3d6b75b6add4fc646076a42a140bb2281fa777a60bb735d75c8638545952df6d"
+      "sha256": "3f6bc31e91fb92a763a39d0a2f1b68ee417557de244a5b0cb195e6260b8b0b21"
     },
     {
       "path": "events/month=2040-01/part-0000.parquet",
-      "bytes": 6983,
+      "bytes": 6986,
       "rows": 1,
       "created_at": [
         18446744073709551615,
         18446744073709551615
       ],
-      "sha256": "8f068f35a54c6ea7931ac415df1e87f9b37403ab8394348cedec56458aa510ff"
+      "sha256": "6d57362bc3e3596c5aeed9cecb1e95e5ce27c62f303252d85660d986840397ba"
     },
     {
       "path": "relays/part-0000.parquet",
@@ -1179,10 +1179,10 @@
     },
     {
       "path": "stats/kind_day/part-0000.parquet",
-      "bytes": 3501,
+      "bytes": 3504,
       "rows": 11,
       "created_at": null,
-      "sha256": "74253ba0a155f41c1d6d4f58ad8701255828ac3da1937fc243b63337420f82e0"
+      "sha256": "72cf3b0f7d608cc3ab649e96dd333bd7fd06485c160c375b46716f126b28f4c6"
     },
     {
       "path": "stats/relay_day/part-0000.parquet",
@@ -1228,10 +1228,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 21090,
+      "bytes": 21091,
       "rows": null,
       "created_at": null,
-      "sha256": "72c71e82259addd81f5fed74951c8067a8a2681d114ed8b89e331d23776155a4"
+      "sha256": "630059e4fffcfbb5b99c2d327eadd201b0ea644aedd0e795b5a9d0f04ea18fd5"
     }
   ]
 }

@@ -91,7 +91,7 @@ pub use meta::{
     Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
     SearchSurface, Software, StatisticsState, Surfaces,
 };
-pub use page::{Page, StatsPage};
+pub use page::{Cost, Costed, Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,

@@ -201,7 +201,7 @@ Distinct events seen per UTC day of `created_at` and kind, on the whole installa
 | `nip` | VARCHAR | The NIP that defines the kind, such as 01 or B0; NULL: none. |
 | `family` | VARCHAR | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
 | `events` | UBIGINT | Distinct events seen. |
-| `content_bytes` | UBIGINT | Bytes of their content as received. |
+| `received_bytes` | UBIGINT | Bytes of their content as received. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/relay_day

@@ -67,7 +67,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
     let mut header = heads(
         "relays",
         [
-            "url",
+            "relay",
             "state",
             "health",
             "class",
@@ -255,7 +255,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
         .collect();
     let mut s = String::new();
     let columns = Columns {
-        header: &["URL", "STATE", "HEALTH", "SOCKET", "ATTEMPTS", "NEXT UTC"],
+        header: &["RELAY", "STATE", "HEALTH", "SOCKET", "ATTEMPTS", "NEXT UTC"],
         right: &[4],
         from: &[],
         cut: Some(0),
@@ -444,7 +444,7 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     s.row("alerts", &alerts);
     if style.tty {
-        let relay = shell_word(&doc.url);
+        let relay = inert(&shell_word(&doc.url));
         let mut more = format!("bigbrotr stats relay {relay}");
         if !style.detail {
             let _ = write!(more, " · bigbrotr relay show {relay} -v");
@@ -485,7 +485,8 @@ fn received(style: &Style, c: &Received) -> Vec<Vec<String>> {
     lines
 }
 
-/// The refusals of 7 days by what the relay asks for or says no to; `None` with none.
+/// The refusals of 7 days by what the relay asks for or says no to, and when it asked for a login that still stands;
+/// `None` with neither.
 fn refusals(style: &Style, r: &Refused) -> Option<String> {
     let by = [
         ("login", r.by.login),
@@ -497,7 +498,12 @@ fn refusals(style: &Style, r: &Refused) -> Option<String> {
     let by: Vec<String> = by
         .map(|(word, n)| format!("{word} {}", count(style, *n)))
         .collect();
-    (!by.is_empty()).then(|| format!("in {}: {}", window(&r.last), by.join(", ")))
+    let by = (!by.is_empty()).then(|| format!("in {}: {}", window(&r.last), by.join(", ")));
+    let login = r
+        .login_ms
+        .map(|at| format!("asked for a login {} UTC", second(at)));
+    let said: Vec<String> = by.into_iter().chain(login).collect();
+    (!said.is_empty()).then(|| said.join(DOT))
 }
 
 /// The parts of the line `asked`; the refusals with their answers, the most frequent first.

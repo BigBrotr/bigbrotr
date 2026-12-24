@@ -808,8 +808,7 @@ impl<'a> EventPage<'a> {
         let kind = Kind(doc.event.kind);
         let json = format!("/v1/events/{id}");
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
-        let relays_sql =
-            format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen_ms");
+        let relays_sql = format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen");
         let of_relays = Source {
             json: Some(format!("{json}/relays?presence=served,announced")),
             sql: Some(relays_sql),

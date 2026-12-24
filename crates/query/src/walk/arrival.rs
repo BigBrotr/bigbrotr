@@ -38,6 +38,8 @@ struct Arrivals {
     items: Vec<EventItem>,
     /// The position that the request reached; `None` before it reached one, and when `arrived_until` ended the walk.
     at: Option<Key>,
+    /// The end of the walk when the request began; `None` before the first epoch.
+    end: Option<Key>,
 }
 
 /// The rows of `by_arrival` in a statement after the first one of a request: each statement reads the granule of its
@@ -205,6 +207,7 @@ impl Reads<'_> {
         let mut out = Arrivals {
             items: Vec::new(),
             at: page,
+            end: None,
         };
         let mut absent = None;
         let read = async {
@@ -229,6 +232,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            end: out.end,
             matching_at_most: None,
             asked: self.asked,
             plan: self.plan,
@@ -267,6 +271,10 @@ impl Reads<'_> {
             out.at = page.or(Some(start));
             return Ok(());
         };
+        out.end = Some(Key {
+            at: end,
+            id: EventId([0xff; 32]),
+        });
         // No epoch at or before the end can still come: a walk that reached its last one has ended.
         let is_over = f.arrived_until.is_some_and(|until| until <= end);
         let last = f.arrived_until.map_or(end, |until| until.min(end));

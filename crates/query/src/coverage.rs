@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, Network, Page,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, Network, Page,
     ProblemField, RelayCoverage, RelayState, Sought, Window,
 };
 use bigbrotr_core::session::Status;
@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cost::costed;
 use crate::cursor::{self, Fields};
 use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
@@ -182,53 +183,57 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<CoverageDoc, ReadError> {
-        f.check(by)?;
-        let (limit, rest, fields) = (rows(limit)?, Rest::of(budget), f.fields(by));
-        let as_of_ms = self.as_of().await?;
-        let broad = |e| match &f.relay {
-            Some(url) => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
-            None => refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]),
-        };
-        let day = rest
-            .within(self.last_day(&TABLES, rest))
-            .await
-            .map_err(broad)?
-            .ok();
-        let (items, next) = match (by, day) {
-            (By::Relay, day) => {
-                let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
-                let read = self.by_relay(f, limit, after, day, rest);
-                let (items, next) = rest.within(read).await.map_err(broad)?;
-                let next = next.map(|key| cursor::next(&key, &fields));
-                (CoverageItems::Relays(items), next)
-            }
-            (By::Month, None) => {
-                after.map(|c| cursor::read::<u32>(c, &fields)).transpose()?;
-                (CoverageItems::Months(Vec::new()), None)
-            }
-            (By::Month, Some(day)) => {
-                let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
-                let months = rest.within(self.asked_months(f, day, rest)).await;
-                let mut months = months.map_err(broad)?;
-                months.retain(|month| after.is_none_or(|after: u32| *month < after));
-                let is_last = months.len() <= limit;
-                months.truncate(limit);
-                let next = months.last().filter(|_| !is_last);
-                let next = next.map(|month| cursor::next(month, &fields));
-                let items = self.by_month(&months, day, rest).await?;
-                (CoverageItems::Months(items), next)
-            }
-        };
-        Ok(self.give(CoverageDoc {
-            format: CoverageFormat::V1,
-            items,
-            complete_to: day.map(|day| date(day.into())),
-            page: Page {
-                next,
-                plan: "coverage".to_owned(),
-                as_of_ms,
-            },
-        }))
+        costed(budget, async {
+            f.check(by)?;
+            let (limit, rest, fields) = (rows(limit)?, Rest::of(budget), f.fields(by));
+            let as_of_ms = self.as_of().await?;
+            let broad = |e| match &f.relay {
+                Some(url) => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
+                None => refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]),
+            };
+            let day = rest
+                .within(self.last_day(&TABLES, rest))
+                .await
+                .map_err(broad)?
+                .ok();
+            let (items, next) = match (by, day) {
+                (By::Relay, day) => {
+                    let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
+                    let read = self.by_relay(f, limit, after, day, rest);
+                    let (items, next) = rest.within(read).await.map_err(broad)?;
+                    let next = next.map(|key| cursor::next(&key, &fields));
+                    (CoverageItems::Relays(items), next)
+                }
+                (By::Month, None) => {
+                    after.map(|c| cursor::read::<u32>(c, &fields)).transpose()?;
+                    (CoverageItems::Months(Vec::new()), None)
+                }
+                (By::Month, Some(day)) => {
+                    let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
+                    let months = rest.within(self.asked_months(f, day, rest)).await;
+                    let mut months = months.map_err(broad)?;
+                    months.retain(|month| after.is_none_or(|after: u32| *month < after));
+                    let is_last = months.len() <= limit;
+                    months.truncate(limit);
+                    let next = months.last().filter(|_| !is_last);
+                    let next = next.map(|month| cursor::next(month, &fields));
+                    let items = self.by_month(&months, day, rest).await?;
+                    (CoverageItems::Months(items), next)
+                }
+            };
+            Ok(self.give(CoverageDoc {
+                format: CoverageFormat::V1,
+                items,
+                complete_to: day.map(|day| date(day.into())),
+                page: Page {
+                    next,
+                    plan: "coverage".to_owned(),
+                    cost: Cost::default(),
+                    as_of_ms,
+                },
+            }))
+        })
+        .await
     }
 
     /// The items by relay after the key `after`, and the key of the last one when more follow.

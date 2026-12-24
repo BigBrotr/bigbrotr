@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    AvailableDays, Change, Compared, Complete, Denominator, Grain, Headline, Instead, Missing,
-    Moved, Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
-    SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, questions_of_the_build,
+    AvailableDays, Change, Compared, Complete, Cost, Denominator, Grain, Headline, Instead,
+    Missing, Moved, Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc,
+    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    questions_of_the_build,
 };
 use clickhouse::Row;
 use serde::Deserialize;
@@ -14,6 +15,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, When, first_day};
 use super::cursor::Cursor;
 use super::frame::{Reads, cite, cut, states};
+use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
 use crate::error::date;
@@ -47,106 +49,110 @@ pub async fn summary(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsSummaryDoc, ReadError> {
-    ask.range.check()?;
-    let limit = rows(page.limit)?;
-    let mut names = ask.names.clone();
-    names.sort_unstable();
-    names.dedup();
-    let mut filter = Filter::default();
-    if !names.is_empty() {
-        let words: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
-        filter.word(words.join(", "));
-        filter.arg("--name", &words.join(","));
-    }
-    filter.range(&ask.range);
-
-    let cursor = page.after.map(Cursor::read).transpose()?;
-    let of_filter = |c: Cursor| c.of::<2>(Question::Summary, &filter.args(), &BTreeMap::new());
-    let (after, page_day) = cursor.map(of_filter).transpose()?.unzip();
-    let r = Reads::new(q, budget);
-    let (states, _) = states(r, &[&TABLES]).await?;
-    let done = states.get("kind_day").map_or(0, |state| state.done_ins);
-    if done == 0 {
-        return Err(ReadError::NoStatistics { table: "kind_day" });
-    }
-    let (first, newest) = days(r).await?.unwrap_or((done, done));
-    let day = match (page_day, ask.as_of) {
-        (Some(page), Some(day)) if page != day => return Err(ReadError::CursorFilterMismatch),
-        (Some(page), _) if !(first..=newest).contains(&page) => {
-            return Err(ReadError::CursorFilterMismatch);
+    costed(budget, async {
+        ask.range.check()?;
+        let limit = rows(page.limit)?;
+        let mut names = ask.names.clone();
+        names.sort_unstable();
+        names.dedup();
+        let mut filter = Filter::default();
+        if !names.is_empty() {
+            let words: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
+            filter.word(words.join(", "));
+            filter.arg("--name", &words.join(","));
         }
-        (Some(page), _) => page,
-        (None, Some(day)) if !(first..=newest).contains(&day) => {
-            return Err(ReadError::CutNotKept {
-                as_of: date(day.into()),
-                available: Some(AvailableDays {
-                    from: date(first.into()),
-                    to: date(newest.into()),
-                    month_ends: Vec::new(),
-                }),
-                instead: Instead::Methods("/docs/methods#headline-log"),
-            });
-        }
-        (None, day) => day.unwrap_or(newest),
-    };
-    let log = Log::read(r, day).await?;
+        filter.range(&ask.range);
 
-    let (from, to) = ask.range.days(day);
-    let is_whole = ask.range.since.is_none() && ask.range.until.is_none();
-    let after = after.map(|[name, start]| (name, start));
-    let is_asked = |row: &&Entry| {
-        let of_period = match row.start {
-            // a total has no period, also when a removal gave it a first month
-            _ if row.name.grain() == Grain::Whole => is_whole,
-            None => false,
-            Some(start) => (from..=to).contains(&start),
+        let cursor = page.after.map(Cursor::read).transpose()?;
+        let of_filter = |c: Cursor| c.of::<2>(Question::Summary, &filter.args(), &BTreeMap::new());
+        let (after, page_day) = cursor.map(of_filter).transpose()?.unzip();
+        let r = Reads::new(q, budget);
+        let (states, _) = states(r, &[&TABLES]).await?;
+        let done = states.get("kind_day").map_or(0, |state| state.done_ins);
+        if done == 0 {
+            return Err(ReadError::NoStatistics { table: "kind_day" });
+        }
+        let (first, newest) = days(r).await?.unwrap_or((done, done));
+        let day = match (page_day, ask.as_of) {
+            (Some(page), Some(day)) if page != day => return Err(ReadError::CursorFilterMismatch),
+            (Some(page), _) if !(first..=newest).contains(&page) => {
+                return Err(ReadError::CursorFilterMismatch);
+            }
+            (Some(page), _) => page,
+            (None, Some(day)) if !(first..=newest).contains(&day) => {
+                return Err(ReadError::CutNotKept {
+                    as_of: date(day.into()),
+                    available: Some(AvailableDays {
+                        from: date(first.into()),
+                        to: date(newest.into()),
+                        month_ends: Vec::new(),
+                    }),
+                    instead: Instead::Methods("/docs/methods#headline-log"),
+                });
+            }
+            (None, day) => day.unwrap_or(newest),
         };
-        of_period && (names.is_empty() || names.contains(&row.name))
-    };
-    let mut asked: Vec<&Entry> = log
-        .entries
-        .iter()
-        .filter(is_asked)
-        .filter(|row| after.is_none_or(|after| row.key() > after))
-        .take(limit + 1)
-        .collect();
-    let has_next = asked.len() > limit;
-    asked.truncate(limit);
-    let key = asked.last().filter(|_| has_next).map(|row| row.key());
-    let next = key.map(|(name, start)| {
-        let of = (Question::Summary, &*filter.args());
-        Cursor::after(of, &BTreeMap::new(), &[name, start], day).text()
-    });
-    let items = asked.into_iter().map(|row| log.item(row)).collect();
-    let cut = cut(r, day, &states).await?;
-    let text = |end: When| match end {
-        When::Day(day) => date(day.into()),
-        When::Month(month) => month_name(month),
-    };
-    Ok(StatsSummaryDoc {
-        format: StatsSummaryFormat::V1,
-        meaning: SummaryMeaning::Sentence,
-        params: SummaryParams {
-            name: (!names.is_empty()).then_some(names),
-            since: ask.range.since.map(text),
-            until: ask.range.until.map(text),
-            revised_share: REVISED / 100.0,
-            coverage_fell_share: f64::from(COVERAGE) / 100.0,
-        },
-        changes: log.changes(),
-        unknown_names: log.unknown,
-        items,
-        missing: Missing::default(),
-        complete: Complete {
-            complete_to: date(newest.into()),
-            rebuilding: None,
-        },
-        citation: cite(cut, Question::Summary, &filter, None, Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.summary".to_owned(),
-        },
+        let log = Log::read(r, day).await?;
+
+        let (from, to) = ask.range.days(day);
+        let is_whole = ask.range.since.is_none() && ask.range.until.is_none();
+        let after = after.map(|[name, start]| (name, start));
+        let is_asked = |row: &&Entry| {
+            let of_period = match row.start {
+                // a total has no period, also when a removal gave it a first month
+                _ if row.name.grain() == Grain::Whole => is_whole,
+                None => false,
+                Some(start) => (from..=to).contains(&start),
+            };
+            of_period && (names.is_empty() || names.contains(&row.name))
+        };
+        let mut asked: Vec<&Entry> = log
+            .entries
+            .iter()
+            .filter(is_asked)
+            .filter(|row| after.is_none_or(|after| row.key() > after))
+            .take(limit + 1)
+            .collect();
+        let has_next = asked.len() > limit;
+        asked.truncate(limit);
+        let key = asked.last().filter(|_| has_next).map(|row| row.key());
+        let next = key.map(|(name, start)| {
+            let of = (Question::Summary, &*filter.args());
+            Cursor::after(of, &BTreeMap::new(), &[name, start], day).text()
+        });
+        let items = asked.into_iter().map(|row| log.item(row)).collect();
+        let cut = cut(r, day, &states).await?;
+        let text = |end: When| match end {
+            When::Day(day) => date(day.into()),
+            When::Month(month) => month_name(month),
+        };
+        Ok(StatsSummaryDoc {
+            format: StatsSummaryFormat::V1,
+            meaning: SummaryMeaning::Sentence,
+            params: SummaryParams {
+                name: (!names.is_empty()).then_some(names),
+                since: ask.range.since.map(text),
+                until: ask.range.until.map(text),
+                revised_share: REVISED / 100.0,
+                coverage_fell_share: f64::from(COVERAGE) / 100.0,
+            },
+            changes: log.changes(),
+            unknown_names: log.unknown,
+            items,
+            missing: Missing::default(),
+            complete: Complete {
+                complete_to: date(newest.into()),
+                rebuilding: None,
+            },
+            citation: cite(cut, Question::Summary, &filter, None, Denominator::None),
+            page: StatsPage {
+                next,
+                plan: "stats.summary".to_owned(),
+                cost: Cost::default(),
+            },
+        })
     })
+    .await
 }
 
 /// The first and the last insert day of the log; `None` for an empty one.

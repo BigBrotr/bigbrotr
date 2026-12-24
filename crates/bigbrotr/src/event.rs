@@ -205,7 +205,7 @@ impl<'d> Signed<'d> {
 
 /// The page of a document with no relays read: the `--scan` path.
 fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
-    use bigbrotr_core::doc::{EventRelaysFormat, Missing};
+    use bigbrotr_core::doc::{Cost, EventRelaysFormat, Missing};
     EventRelaysDoc {
         format: EventRelaysFormat::V1,
         at_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
@@ -215,6 +215,7 @@ fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
         missing: Missing::default(),
         next: None,
         plan: "scan".into(),
+        cost: Cost::default(),
         as_of_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
     }
 }

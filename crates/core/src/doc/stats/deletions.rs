@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{DeletionsMeaning, NoParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
+costed!(DeletionsDoc: page.cost);
 
 /// A page of the deletion and vanish requests per month, with their targets and the current events they mark.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

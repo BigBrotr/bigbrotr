@@ -87,5 +87,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · selective-absence 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · author_share 0.9 · relay_share 0.1 · bigbrotr stats selective-absence --month 2026-11",
   "next": null,
-  "plan": "stats.selective_absence"
+  "plan": "stats.selective_absence",
+  "cost": {
+    "rows": 89245,
+    "ms": 197
+  }
 }

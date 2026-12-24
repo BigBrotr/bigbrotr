@@ -6,13 +6,15 @@ use std::num::NonZeroU64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Missing, Presence, Provenance, WriteRelays, thousands};
+use super::{Cost, Missing, Presence, Provenance, WriteRelays, thousands};
 use crate::nip19::short;
 use crate::time::at_second;
 use crate::{Access, Method};
 
+use super::page::costed;
 format_word!(EventFormat, "bigbrotr.event/1");
 format_word!(EventRelaysFormat, "bigbrotr.event_relays/1");
+costed!(EventRelaysDoc: cost);
 
 /// One event, its storage level, its presence summary and the author's write relays at its `created_at`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -66,7 +68,7 @@ impl EventDoc {
                 "marks.deletion_requested",
             ),
             (
-                "every relay to forget them",
+                "every relay to delete all events of this key",
                 marks.vanish_requested,
                 &self.vanish_request,
                 "marks.vanish_requested",
@@ -263,6 +265,7 @@ pub struct EventRelaysDoc {
     pub missing: Missing,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 

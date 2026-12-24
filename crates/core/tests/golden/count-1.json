@@ -13,5 +13,9 @@
   "skipped_kinds": [],
   "missing": {},
   "plan": "tags",
+  "cost": {
+    "rows": 16947,
+    "ms": 43
+  },
   "as_of_ms": 1796812937104
 }

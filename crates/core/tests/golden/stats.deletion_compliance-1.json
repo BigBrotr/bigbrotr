@@ -55,5 +55,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · deletion-compliance 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats deletion-compliance --month 2026-11",
   "next": null,
-  "plan": "stats.deletion_compliance"
+  "plan": "stats.deletion_compliance",
+  "cost": {
+    "rows": 7311,
+    "ms": 15
+  }
 }

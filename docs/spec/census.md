@@ -1164,7 +1164,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 ```json
 {
-  "url": "wss://relay.example.com", "network": "clearnet",
+  "relay": "wss://relay.example.com", "network": "clearnet",
   "state": "active", "health": "up", "collected": true,
   "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "discovered": { "at_ms": 1710144171000, "source": "event" },

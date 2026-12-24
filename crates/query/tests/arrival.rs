@@ -55,6 +55,7 @@ struct Walk {
 async fn walk(db: &TempDb, q: &Query, f: &Filter, after: Option<Cursor>, max: u64) -> Walk {
     let (mut items, mut pages, mut starts) = (Vec::new(), Vec::new(), Vec::new());
     let mut after = after;
+    let mut behind = None;
     let all = Reads::from_now(db).await;
     let next = loop {
         starts.push(Reads::from_now(db).await);
@@ -70,6 +71,10 @@ async fn walk(db: &TempDb, q: &Query, f: &Filter, after: Option<Cursor>, max: u6
             assert!(of_page.is_empty());
             break next;
         }
+        // a page that said "at the end" has nothing after it
+        assert!(of_page.is_empty() || behind != Some(0));
+        behind = page.behind_ms;
+        assert!(behind.is_some());
         pages.push(of_page.len());
         items.extend(of_page);
         after = Some(next);
@@ -276,6 +281,12 @@ async fn end_of_data() {
     let got = walk(&db, &q, &f, Some(first.next), 20_000).await;
     assert_eq!(got.items, stored(&db, "kind = 7").await);
     assert_eq!(got.items[199].0, last);
+    let end = q.events(&f, Some(&got.next), budget(1)).await.unwrap();
+    assert_eq!(end.behind_ms, Some(0));
+    // one item of the last epoch is left
+    let one = by_arrival(r#""kinds": [7]"#, 199);
+    let page = q.events(&one, None, ANSWER).await.unwrap();
+    assert!(page.behind_ms > Some(0), "{:?}", page.behind_ms);
 
     // Epochs of one row each: one of an import that stays open, two of collect above it.
     let add = async |salt: &'static str, epoch: u64| {

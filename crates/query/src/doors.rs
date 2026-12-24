@@ -17,6 +17,7 @@ use bigbrotr_store::lookup::{
     SessionFilter,
 };
 
+use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
 use crate::stats::collections;
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
@@ -70,14 +71,17 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
-        let limit = rows(limit)?;
-        let rest = Rest::of(budget);
-        let all = collections(self, None, rest).await?;
-        let (door, now_ms) = (self.door(rest), Wall.now_ms());
-        lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+        costed(budget, async {
+            let limit = rows(limit)?;
+            let rest = Rest::of(budget);
+            let all = collections(self, None, rest).await?;
+            let (door, now_ms) = (self.door(rest), Wall.now_ms());
+            lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
+                .await
+                .map(|doc| self.give(doc))
+                .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+        })
+        .await
     }
 
     /// The page of the URLs that are found and not validated, after the cursor `after`.
@@ -121,12 +125,15 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<Nip11VersionsDoc, ReadError> {
-        let limit = rows(limit)?;
-        let door = self.door(Rest::of(budget));
-        lookup::nip11(door, url, limit, after, Wall.now_ms())
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+        costed(budget, async {
+            let limit = rows(limit)?;
+            let door = self.door(Rest::of(budget));
+            lookup::nip11(door, url, limit, after, Wall.now_ms())
+                .await
+                .map(|doc| self.give(doc))
+                .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+        })
+        .await
     }
 
     /// The version `sha256` of the NIP-11 document of the relay of `url` (`-/nip11/{sha256}`).
@@ -154,17 +161,20 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
-        let limit = rows(limit)?;
-        in_order(filter.since, filter.until, after)?;
-        let door = self.door(Rest::of(budget));
-        lookup::checks(door, url, filter, limit, after, Wall.now_ms())
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| {
-                let add = filter.kind.is_none().then_some("add type");
-                let fix = add.into_iter().chain(["narrow since/until", USE_SQL]);
-                of_relay(e, url, budget, fix.map(str::to_owned).collect())
-            })
+        costed(budget, async {
+            let limit = rows(limit)?;
+            in_order(filter.since, filter.until, after)?;
+            let door = self.door(Rest::of(budget));
+            lookup::checks(door, url, filter, limit, after, Wall.now_ms())
+                .await
+                .map(|doc| self.give(doc))
+                .map_err(|e| {
+                    let add = filter.kind.is_none().then_some("add type");
+                    let fix = add.into_iter().chain(["narrow since/until", USE_SQL]);
+                    of_relay(e, url, budget, fix.map(str::to_owned).collect())
+                })
+        })
+        .await
     }
 
     /// The page of the sessions of the address `url`, newest first (`-/sessions`, docs/spec/api.md#res-relay).
@@ -176,18 +186,21 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
-        let limit = rows(limit)?;
-        in_order(filter.since, filter.until, after)?;
-        let door = self.door(Rest::of(budget));
-        lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| {
-                // `started` is no column of the key of `sessions`
-                let add = filter.method.is_none().then_some("add method");
-                let fix = add.into_iter().chain([USE_SQL]);
-                of_relay(e, url, budget, fix.map(str::to_owned).collect())
-            })
+        costed(budget, async {
+            let limit = rows(limit)?;
+            in_order(filter.since, filter.until, after)?;
+            let door = self.door(Rest::of(budget));
+            lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
+                .await
+                .map(|doc| self.give(doc))
+                .map_err(|e| {
+                    // `started` is no column of the key of `sessions`
+                    let add = filter.method.is_none().then_some("add method");
+                    let fix = add.into_iter().chain([USE_SQL]);
+                    of_relay(e, url, budget, fix.map(str::to_owned).collect())
+                })
+        })
+        .await
     }
 
     /// The rows of `sql`, the read of `what`, inside `rest`; with no time left it is not sent.

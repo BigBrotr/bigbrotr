@@ -27,9 +27,10 @@ use crate::render::screen::{Screen, WIDTH, words};
 pub(crate) struct AliasDoc {
     pub(crate) format: AliasFormat,
     pub(crate) ok: bool,
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The number of the relay.
-    pub(crate) relay: u32,
+    pub(crate) relay_id: u32,
     /// `alias` after `--of`, `active` after `--none`.
     pub(crate) state: RelayState,
     /// The state before the decision.
@@ -166,7 +167,7 @@ impl Wanted {
             format: AliasFormat::V1,
             ok: true,
             url: self.url.as_str().to_owned(),
-            relay: relay.0,
+            relay_id: relay.0,
             state: match self.target {
                 Some(_) => RelayState::Alias,
                 None => RelayState::Active,
@@ -246,7 +247,7 @@ fn text(doc: &AliasDoc, style: &Style) -> String {
             None => format!("{url} is a relay of its own again"),
         },
     );
-    s.row("relay", &[vec![doc.relay.to_string(), word(&doc.state)]]);
+    s.row("relay", &[vec![doc.relay_id.to_string(), word(&doc.state)]]);
     let map = if doc.map_loaded {
         "the counts say it already".to_owned()
     } else {
@@ -279,7 +280,7 @@ pub(crate) mod tests {
             format: AliasFormat::V1,
             ok: true,
             url: url.into(),
-            relay: 4_118,
+            relay_id: 4_118,
             state: RelayState::Alias,
             was: RelayState::Active,
             alias_of: Some("wss://relay.example.com".into()),
@@ -288,7 +289,7 @@ pub(crate) mod tests {
         };
         let largest = AliasDoc {
             url: format!("wss://{}.example.com/{}", "a".repeat(63), "b".repeat(180)),
-            relay: u32::MAX,
+            relay_id: u32::MAX,
             alias_of: Some(format!("wss://{}.example.com", "a".repeat(63))),
             map_version: u32::MAX,
             ..serde_json::from_value(serde_json::json!(&alias)).unwrap()
@@ -323,7 +324,7 @@ pub(crate) mod tests {
             format: AliasFormat::V1,
             ok: true,
             url: url.clone(),
-            relay: 4_118,
+            relay_id: 4_118,
             state: RelayState::Alias,
             was: RelayState::Active,
             alias_of: Some("wss://relay.example.com".into()),

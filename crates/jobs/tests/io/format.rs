@@ -231,7 +231,7 @@ const ELSEWHERE: [(&str, &str, &str); 20] = [
     ("retention", "n", "gone_events"),
     ("samples", "ins", "insert_day"),
     ("checks", "at", "checked_at"),
-    ("events", "content_len", "content_bytes"),
+    ("events", "content_len", "received_bytes"),
     ("events", "ins", "insert_day"),
     // which row of an id wins the merge: a file has the winner
     ("events", "ver", ""),
@@ -530,7 +530,7 @@ async fn golden_types() {
     let ch = db.clickhouse();
     for sql in [
         "CREATE TABLE back_events (id String, pubkey String, kind UInt16, created_at UInt64, \
-         tags Array(Array(String)), content Nullable(String), sig String, level String, content_bytes UInt32, \
+         tags Array(Array(String)), content Nullable(String), sig String, level String, received_bytes UInt32, \
          insert_day Date, deletion_requested Bool, expired Bool, vanish_requested Bool) ENGINE = Memory",
         "CREATE TABLE back_sightings (id String, created_at UInt64, kind UInt16, url String, relay String, \
          method String, access String, import_id Nullable(UInt16), first_seen DateTime64(3, 'UTC'), insert_day Date) \
@@ -574,7 +574,7 @@ async fn golden_types() {
     let record_events = format!(
         "SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at, \
          e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, lower(hex(e.sig)) AS sig, \
-         toString(e.level) AS level, e.content_len AS content_bytes, toDate(e.ins) AS insert_day, \
+         toString(e.level) AS level, e.content_len AS received_bytes, toDate(e.ins) AS insert_day, \
          m.deletion_requested AS deletion_requested, m.expired AS expired, m.vanish_requested AS vanish_requested \
          FROM events AS e FINAL INNER JOIN marks AS m ON m.id = lower(hex(e.id)) WHERE e.ins <= {}",
         fixture::CUT

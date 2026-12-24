@@ -9,7 +9,10 @@ use super::relay_reach::RelayReach;
 use super::{NoParams, RelayMeaning};
 use crate::doc::{Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther};
 
+use crate::doc::Cost;
+use crate::doc::page::costed;
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
+costed!(StatsRelayDoc: cost);
 
 /// The statistics of one relay: events per day, kinds per month, seen on no other relay, and the relays that also hold its
 /// events.
@@ -59,6 +62,7 @@ pub struct StatsRelayDoc {
     pub citation: Citation,
     /// The read path the plan chose; one object is no page, so it has no `next`.
     pub plan: String,
+    pub cost: Cost,
 }
 
 /// One log2 bucket of the delay of the first live arrival on the relay after the first live arrival anywhere,

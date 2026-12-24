@@ -280,13 +280,22 @@ impl Paged for StatsEventsDoc {
             .map(|i| {
                 let mut row = vec![inert_line(&i.start)];
                 row.extend(group(&i.group));
-                row.extend([count(style, i.events), size(style, i.content_bytes)]);
+                row.extend([count(style, i.events), size(style, i.received_bytes)]);
+                row.extend(
+                    i.disk_bytes
+                        .map(|n| n.map_or("—".to_owned(), |n| size(style, n))),
+                );
                 row
             })
             .collect();
         let start = from(self.params.period);
-        let numbers = ["EVENTS", "CONTENT"];
-        grouped(s, style, (self.params.by, start, &numbers), &rows, listing);
+        let by_month = self.params.period == Period::Month;
+        let numbers: &[&str] = if by_month {
+            &["EVENTS", "RECEIVED", "ON DISK"]
+        } else {
+            &["EVENTS", "RECEIVED"]
+        };
+        grouped(s, style, (self.params.by, start, numbers), &rows, listing);
     }
 }
 
@@ -576,7 +585,7 @@ fn grouped(
     let from: Vec<(usize, usize)> = [2, 4, 5]
         .map(|number| 1 + of.len() + number)
         .into_iter()
-        .filter(|column| *column < header.len())
+        .filter(|column| numbers.len() > 3 && *column < header.len())
         .map(|column| (column, 100))
         .collect();
     let columns = Columns {

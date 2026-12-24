@@ -3,6 +3,32 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// What an answer cost, beside the path of its read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Cost {
+    /// The rows that ClickHouse read for it. An event whose copies no merge has joined yet is a row for each copy.
+    pub rows: u64,
+    /// The time of the read, in milliseconds.
+    pub ms: u64,
+}
+
+/// A document that says what it cost.
+pub trait Costed {
+    fn cost_mut(&mut self) -> &mut Cost;
+}
+
+/// `costed!(EventsDoc: page.cost)`: where a document has it.
+macro_rules! costed {
+    ($($doc:ident: $($at:ident).+),+ $(,)?) => {
+        $(impl $crate::doc::Costed for $doc {
+            fn cost_mut(&mut self) -> &mut $crate::doc::Cost {
+                &mut self.$($at).+
+            }
+        })+
+    };
+}
+pub(crate) use costed;
+
 /// The keys that every page ends with (docs/spec/api.md#pagination); a page document flattens them after the
 /// fields of its object, so the key order of the examples holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -11,6 +37,7 @@ pub struct Page {
     pub next: Option<String>,
     /// The read path the plan chose.
     pub plan: String,
+    pub cost: Cost,
     /// The time `w` of the last acknowledged batch: every row received before it is in the answer.
     pub as_of_ms: i64,
 }
@@ -23,4 +50,5 @@ pub struct StatsPage {
     pub next: Option<String>,
     /// The read path the plan chose.
     pub plan: String,
+    pub cost: Cost,
 }

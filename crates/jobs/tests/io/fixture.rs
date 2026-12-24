@@ -117,7 +117,7 @@ impl Stored {
 /// `bb.event` of DuckDB as the lines of `Stored::line`.
 pub(crate) const EVENT_LINE: &str = "concat_ws('|', id, pubkey, kind, created_at, \
      hex(array_to_string(list_transform(tags, lambda t: array_to_string(t, chr(31))), chr(30))), \
-     coalesce(hex(content), '-'), coalesce(sig, '-'), level, content_bytes, insert_day, deletion_requested, expired, \
+     coalesce(hex(content), '-'), coalesce(sig, '-'), level, received_bytes, insert_day, deletion_requested, expired, \
      vanish_requested)";
 
 /// `YYYY-MM-DD` of an insert day, by coreutils.

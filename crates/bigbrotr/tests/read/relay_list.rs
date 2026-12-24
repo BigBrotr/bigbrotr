@@ -55,7 +55,7 @@ async fn holding(db: &TempDb, condition: &str) -> Vec<String> {
 }
 
 fn listed(args: &[&str], env: &pages::Env) -> Vec<String> {
-    let args = [&["relay", "list", "--sort", "url", "-q"], args].concat();
+    let args = [&["relay", "list", "--sort", "relay", "-q"], args].concat();
     let shown = pages::printed(&args, env);
     shown.lines().map(str::to_owned).collect()
 }
@@ -104,7 +104,7 @@ async fn socket_filter() {
             "relay",
             "list",
             "--sort",
-            "url",
+            "relay",
             "--socket",
             "backoff,refused",
         ],
@@ -255,7 +255,7 @@ async fn candidates() {
         &["--nip", "77"],
         &["--software", "strfry"],
         &["--requires", "auth"],
-        &["--sort", "url"],
+        &["--sort", "relay"],
     ] {
         let out = bigbrotr(&[&list[..], more].concat(), &env, "");
         assert_eq!(out.status.code(), Some(2), "{more:?}");

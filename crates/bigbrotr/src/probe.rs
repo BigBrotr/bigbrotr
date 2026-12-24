@@ -83,6 +83,7 @@ pub(crate) struct ProbeDoc {
     /// A class was found: always true; a probe with no class prints a problem document.
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The relay number; null for a URL that is no relay of the registry.
     pub(crate) relay_id: Option<u32>,

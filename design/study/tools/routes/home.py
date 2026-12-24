@@ -78,11 +78,11 @@ assert sum(CM_LOW[k] for k in ("relays_covered", "partial", "refused", "paused",
 STALE = "2026-12-09 10:36:39Z"      # the store-down state: the as_of_ms of the last answers that serve keeps in memory
 # the documents the home is made from: the summary (the headline numbers and what changed), the relay counts, the
 # coverage of the month, the events per day
-HOME_JSON = ["/v1/stats/summary", "/v1/relays/counts?by=health", "/v1/coverage?by=month&month=2026-11",
+HOME_JSON = ["/v1/stats/summary", "/v1/relays/count?by=health", "/v1/coverage?by=month&month=2026-11",
              "/v1/stats/events?period=day"]
 COVERAGE_SQL = ("SELECT relays_collected, relays_covered, partial, refused, paused, not_asked\n"
                 "FROM bb.coverage_month\nWHERE month = '2026-11-01' AND kind IS NULL;")
-MONITOR_COUNTS = "/v1/relays/counts?by=health&scope=known"
+MONITOR_COUNTS = "/v1/relays/count?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 
 
@@ -260,7 +260,7 @@ def pages():
                json=HOME_JSON, public=True, state="the last complete month is flagged low coverage: no change is printed across it", **share),
     ]
     out.append(W.Page("home-no-summary.html", "/", "Home", box_head() + "\n" + overview(summary=False), home=True, operator=False,
-                      json=["/v1/relays/counts?by=health", "/v1/stats/events?period=month", "/v1/stats/authors?period=month",
+                      json=["/v1/relays/count?by=health", "/v1/stats/events?period=month", "/v1/stats/authors?period=month",
                             "/v1/coverage?by=month&month=2026-11"], public=True,
                       state="a release before the summary document: tiles 1 to 3 with their values, no change, no series, "
                             "no \"What changed\"", **share))

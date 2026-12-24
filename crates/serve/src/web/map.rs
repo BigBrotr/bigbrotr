@@ -19,7 +19,7 @@ use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/map";
-const JSON: &str = "/v1/relays/counts";
+const JSON: &str = "/v1/relays/count";
 /// The countries that the ranked list shows; the numbers under it have them all.
 const COUNTRIES: usize = 10;
 /// The value of the relays behind a CDN, with `by=country`.

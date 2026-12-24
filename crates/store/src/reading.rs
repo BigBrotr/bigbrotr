@@ -1,6 +1,6 @@
 //! The ClickHouse client of the read path, whose statements can be counted: serve gives each reader a quota of rows
-//! (docs/spec/api.md#access). `RowCount::over` runs a request, and every statement inside it adds the rows that the
-//! engine read, so no path of a lookup can leave its rows out.
+//! (docs/spec/api.md#access), and an answer says what it cost. `RowCount::over` runs a request, and every statement
+//! inside it adds the rows that the engine read, so no path of a lookup can leave its rows out.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +42,25 @@ impl RowCount {
         COUNT.scope(self.clone(), request).await
     }
 
+    /// Runs `read`, which is all or a part of a request, and gives its rows and its time beside it. Each statement of it
+    /// reads at most `most` rows.
+    pub async fn measured<F: Future>(most: u64, read: F) -> (F::Output, u64, Duration) {
+        let start = Instant::now();
+        let (out, rows) = match COUNT.try_with(Clone::clone) {
+            Ok(count) => {
+                let before = count.rows();
+                (read.await, count.rows().saturating_sub(before))
+            }
+            Err(_) => {
+                let count = RowCount::new(most);
+                (count.over(read).await, count.rows())
+            }
+        };
+        let took = start.elapsed();
+        tracing::info!(rows, ms = took.as_millis(), "an answer is read");
+        (out, rows, took)
+    }
+
     /// The rows of the statements that ended so far.
     pub fn rows(&self) -> u64 {
         self.rows.load(Ordering::Relaxed)
@@ -51,14 +70,16 @@ impl RowCount {
 /// A statement on its way. Only an answer states its rows. A statement that ends with none, at a limit or with its
 /// client, read rows too, so it counts by its time: else a client that goes away before each answer passes its quota.
 struct Sent {
+    sql: String,
     count: Option<RowCount>,
     at: Instant,
     answered: Option<u64>,
 }
 
 impl Sent {
-    fn now() -> Sent {
+    fn now(sql: String) -> Sent {
         Sent {
+            sql,
             count: COUNT.try_with(Clone::clone).ok(),
             at: Instant::now(),
             answered: None,
@@ -73,6 +94,8 @@ impl Sent {
 
 impl Drop for Sent {
     fn drop(&mut self) {
+        let ms = self.at.elapsed().as_millis();
+        tracing::debug!(rows = self.answered, ms, "{}", self.sql);
         let Some(count) = &self.count else { return };
         let rows = self.answered.unwrap_or_else(|| {
             let ran = u64::try_from(self.at.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -114,29 +137,46 @@ impl Reading {
     }
 
     pub fn query(&self, sql: &str) -> Read {
-        Read(self.0.query(sql))
+        Read {
+            query: self.0.query(sql),
+            sql: sql.to_owned(),
+        }
     }
 }
 
 /// One statement, with the methods of `clickhouse::query::Query` that a read uses.
 #[must_use]
-pub struct Read(clickhouse::query::Query);
+pub struct Read {
+    query: clickhouse::query::Query,
+    /// Its text, with the names of its parameters and no value.
+    sql: String,
+}
 
 impl Read {
+    fn with(
+        self,
+        change: impl FnOnce(clickhouse::query::Query) -> clickhouse::query::Query,
+    ) -> Read {
+        Read {
+            query: change(self.query),
+            sql: self.sql,
+        }
+    }
+
     pub fn bind(self, value: impl Bind) -> Read {
-        Read(self.0.bind(value))
+        self.with(|q| q.bind(value))
     }
 
     pub fn param(self, name: &str, value: impl Serialize) -> Read {
-        Read(self.0.param(name, value))
+        self.with(|q| q.param(name, value))
     }
 
     pub fn with_setting(self, name: &str, value: impl Into<String>) -> Read {
-        Read(self.0.with_setting(name, value))
+        self.with(|q| q.with_setting(name, value))
     }
 
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {
-        let mut sent = Sent::now();
+        let mut sent = Sent::now(self.sql.clone());
         let mut cursor = self.fetch::<T>(&sent)?;
         let mut rows = Vec::new();
         while let Some(row) = cursor.next().await? {
@@ -147,7 +187,7 @@ impl Read {
     }
 
     pub async fn fetch_optional<T: RowOwned + RowRead>(self) -> Result<Option<T>> {
-        let mut sent = Sent::now();
+        let mut sent = Sent::now(self.sql.clone());
         let mut cursor = self.fetch::<T>(&sent)?;
         let row = cursor.next().await?;
         sent.answered(&cursor);
@@ -162,9 +202,9 @@ impl Read {
         // The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits
         // for the end of the statement, and they are all of them.
         let query = if sent.count.is_some() {
-            self.0.with_setting("wait_end_of_query", "1")
+            self.query.with_setting("wait_end_of_query", "1")
         } else {
-            self.0
+            self.query
         };
         query.fetch()
     }

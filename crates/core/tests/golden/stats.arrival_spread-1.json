@@ -95,5 +95,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · arrival-spread 2026-10..2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.arrival_spread"
+  "plan": "stats.arrival_spread",
+  "cost": {
+    "rows": 78404,
+    "ms": 104
+  }
 }

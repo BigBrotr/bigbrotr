@@ -52,7 +52,7 @@ SELECT r.url, r.relay FROM bb.relay AS r WHERE NOT suffix(r.url, '/…');
 
 CREATE OR REPLACE VIEW folder.event_row AS
 SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, CASE WHEN e.level <> 'meta' THEN e.sig END AS sig,
-       e.level, e.content_bytes, e.insert_day, e.deletion_requested, e.expired, e.vanish_requested,
+       e.level, e.received_bytes, e.insert_day, e.deletion_requested, e.expired, e.vanish_requested,
        folder.path(e.filename, 'events') AS path
 FROM read_parquet(folder.files('events/**/*.parquet'), hive_partitioning = false, filename = true) AS e;
 

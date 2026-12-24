@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::{
-    ContentGroups, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing, MonthGroups,
-    NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, Question,
-    StatsPage, share,
+    ContentGroups, Cost, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing,
+    MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams,
+    Question, StatsPage, share,
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
@@ -18,6 +18,7 @@ use serde::Deserialize;
 use super::ask::{Filter, LAST_MONTH, Paging, Range, first_day, next_month};
 use super::frame::{Frame, Reads, Start, Tables, bad, canonical, kept_months};
 use super::relay::is_collected;
+use crate::cost::costed;
 use crate::cursor::not_one;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -126,99 +127,103 @@ pub async fn overlap(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<OverlapDoc, ReadError> {
-    ask.range.check()?;
-    if !(0.0..=1.0).contains(&ask.group_containment) {
-        return Err(bad("group_containment", "not a share from 0 to 1"));
-    }
-    if ask.relay.is_some() && ask.pair.is_some() {
-        return Err(bad("relay", "not together with relay_a and relay_b"));
-    }
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter(ask), &ask.range);
-    let mut frame: Frame<3> = Frame::open(r, Question::Overlap, asked, &TABLES, start).await?;
-    let key = frame.key.map(narrow).transpose()?;
-    let end = End {
-        pairs: frame.limit,
-        months: MONTHS,
-    };
-    let (mut found, mut not_stored) = match (&ask.pair, &ask.relay) {
-        (Some((a, b)), _) => {
-            let (a, b) = (canonical(r, a).await?, canonical(r, b).await?);
-            if a.0 == b.0 {
-                return Err(bad("relay_b", "the same relay as relay_a"));
-            }
-            one_pair(r, (a, b), &frame, key, ask.range.since.is_some()).await?
+    costed(budget, async {
+        ask.range.check()?;
+        if !(0.0..=1.0).contains(&ask.group_containment) {
+            return Err(bad("group_containment", "not a share from 0 to 1"));
         }
-        (None, relay) => {
-            let relay = match relay {
-                Some(url) => Some(canonical(r, url).await?),
-                None => None,
-            };
-            let found = pairs(r, relay.as_ref(), &frame.runs, key, end).await?;
-            if let Some((id, _)) = relay.filter(|_| found.0.is_empty()) {
-                frame.is_collected = is_collected(r, id).await?;
-            }
-            found
+        if ask.relay.is_some() && ask.pair.is_some() {
+            return Err(bad("relay", "not together with relay_a and relay_b"));
         }
-    };
-    let has_next = end.is_passed(&found);
-    found.truncate(end.of(&found));
-    let mut next = None;
-    if let Some(last) = found.last().filter(|_| has_next) {
-        // the months after the last item of the page are those of the next one
-        not_stored.retain(|month| *month < last.month);
-        next = Some(frame.next([last.month, last.a.0, last.b.0].map(u64::from)));
-    }
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter(ask), &ask.range);
+        let mut frame: Frame<3> = Frame::open(r, Question::Overlap, asked, &TABLES, start).await?;
+        let key = frame.key.map(narrow).transpose()?;
+        let end = End {
+            pairs: frame.limit,
+            months: MONTHS,
+        };
+        let (mut found, mut not_stored) = match (&ask.pair, &ask.relay) {
+            (Some((a, b)), _) => {
+                let (a, b) = (canonical(r, a).await?, canonical(r, b).await?);
+                if a.0 == b.0 {
+                    return Err(bad("relay_b", "the same relay as relay_a"));
+                }
+                one_pair(r, (a, b), &frame, key, ask.range.since.is_some()).await?
+            }
+            (None, relay) => {
+                let relay = match relay {
+                    Some(url) => Some(canonical(r, url).await?),
+                    None => None,
+                };
+                let found = pairs(r, relay.as_ref(), &frame.runs, key, end).await?;
+                if let Some((id, _)) = relay.filter(|_| found.0.is_empty()) {
+                    frame.is_collected = is_collected(r, id).await?;
+                }
+                found
+            }
+        };
+        let has_next = end.is_passed(&found);
+        found.truncate(end.of(&found));
+        let mut next = None;
+        if let Some(last) = found.last().filter(|_| has_next) {
+            // the months after the last item of the page are those of the next one
+            not_stored.retain(|month| *month < last.month);
+            next = Some(frame.next([last.month, last.a.0, last.b.0].map(u64::from)));
+        }
 
-    let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
-    // By value: with a borrowed month the future is not `Send`, and no route could await it.
-    let months = stream::iter(of_page.keys().copied()).map(|month| groups(r, month, ask));
-    let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
-    let kept = frame.kept("overlap", &of_page);
-    let items = found.into_iter().map(|p| OverlapPair {
-        month: month_name(p.month),
-        as_of: date(p.as_of.into()),
-        jaccard: p.jaccard,
-        a_in_b: p.a_in_b,
-        b_in_a: p.b_in_a,
-        relay_a: p.a.1,
-        relay_b: p.b.1,
-        shared: p.shared,
-        events_a: p.events_a,
-        events_b: p.events_b,
-        form: p.form,
-    });
-    let items: Vec<OverlapPair> = items.collect();
-    let mut missing = Missing::default();
-    Ok(q.give(OverlapDoc {
-        format: OverlapFormat::V1,
-        meaning: OverlapMeaning::Sentence,
-        params: OverlapParams {
-            group_containment: ask.group_containment,
-            group_min_shared: ask.group_min_shared,
-        },
-        groups: ContentGroups {
-            group_containment: ask.group_containment,
-            group_min_shared: ask.group_min_shared,
-            months,
-        },
-        items: if not_stored.is_empty() {
-            frame.known(q, items, ("items", &[]), &mut missing)
-        } else {
-            Some(items)
-        },
-        not_stored: of_not_stored(not_stored),
-        not_recorded: frame.months_not_recorded(),
-        missing,
-        complete: frame.complete(),
-        kept: kept_months(kept),
-        citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.overlap".to_owned(),
-        },
-    }))
+        let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
+        // By value: with a borrowed month the future is not `Send`, and no route could await it.
+        let months = stream::iter(of_page.keys().copied()).map(|month| groups(r, month, ask));
+        let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
+        let kept = frame.kept("overlap", &of_page);
+        let items = found.into_iter().map(|p| OverlapPair {
+            month: month_name(p.month),
+            as_of: date(p.as_of.into()),
+            jaccard: p.jaccard,
+            a_in_b: p.a_in_b,
+            b_in_a: p.b_in_a,
+            relay_a: p.a.1,
+            relay_b: p.b.1,
+            shared: p.shared,
+            events_a: p.events_a,
+            events_b: p.events_b,
+            form: p.form,
+        });
+        let items: Vec<OverlapPair> = items.collect();
+        let mut missing = Missing::default();
+        Ok(q.give(OverlapDoc {
+            format: OverlapFormat::V1,
+            meaning: OverlapMeaning::Sentence,
+            params: OverlapParams {
+                group_containment: ask.group_containment,
+                group_min_shared: ask.group_min_shared,
+            },
+            groups: ContentGroups {
+                group_containment: ask.group_containment,
+                group_min_shared: ask.group_min_shared,
+                months,
+            },
+            items: if not_stored.is_empty() {
+                frame.known(q, items, ("items", &[]), &mut missing)
+            } else {
+                Some(items)
+            },
+            not_stored: of_not_stored(not_stored),
+            not_recorded: frame.months_not_recorded(),
+            missing,
+            complete: frame.complete(),
+            kept: kept_months(kept),
+            citation: frame.citation(Denominator::None),
+            page: StatsPage {
+                next,
+                plan: "stats.overlap".to_owned(),
+                cost: Cost::default(),
+            },
+        }))
+    })
+    .await
 }
 
 /// `not_stored` of a document.

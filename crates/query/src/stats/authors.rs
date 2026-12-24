@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Missing, Period, PeriodParams,
-    Question, StatsPage,
+    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Cost, Missing, Period,
+    PeriodParams, Question, StatsPage,
 };
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Reads, Start, Tables, of_months};
+use crate::cost::costed;
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -38,6 +39,7 @@ pub async fn authors(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorsDoc, ReadError> {
+    costed(budget, async {
     ask.range.check()?;
     let period = ask.period.unwrap_or(Period::Day);
     let word = match period {
@@ -120,6 +122,9 @@ pub async fn authors(
         page: StatsPage {
             next,
             plan: "stats.authors".to_owned(),
+            cost: Cost::default(),
         },
     })
+    })
+    .await
 }

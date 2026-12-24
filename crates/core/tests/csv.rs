@@ -179,7 +179,7 @@ fn header_of_no_item() {
     let file = Items::of(&doc).unwrap();
     assert_eq!(
         file.header(),
-        "\"start\",\"kind\",\"name\",\"nip\",\"family\",\"events\",\"content_bytes\"\r\n"
+        "\"start\",\"kind\",\"name\",\"nip\",\"family\",\"events\",\"received_bytes\"\r\n"
     );
     assert_eq!(file.rows(&doc).unwrap(), (String::new(), 0));
     let whole: StatsEventsDoc = serde_json::from_value(golden("stats.events")).unwrap();

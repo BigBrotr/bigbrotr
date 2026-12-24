@@ -685,7 +685,7 @@ pub const TABLES: [Table; 8] = [
                 "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
             ),
             col(
-                "content_bytes",
+                "received_bytes",
                 "UINTEGER",
                 "Bytes of content as received, at every level.",
             ),
@@ -821,7 +821,7 @@ pub const STATS: [Table; 7] = [
             ),
             col("events", "UBIGINT", "Distinct events seen."),
             col(
-                "content_bytes",
+                "received_bytes",
                 "UBIGINT",
                 "Bytes of their content as received.",
             ),

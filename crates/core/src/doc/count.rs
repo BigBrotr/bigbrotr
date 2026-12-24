@@ -4,10 +4,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cut, Missing, MissingWord, thousands};
+use super::{Cost, Cut, Missing, MissingWord, thousands};
 use crate::time::Date;
 
+use super::page::costed;
 format_word!(CountFormat, "bigbrotr.count/1");
+costed!(CountDoc: cost);
 
 /// A count of the events that are stored here: each once, and none is an estimate. `coverage` says how many relays gave
 /// their history of that time, so how far it can be from what was published.
@@ -46,6 +48,7 @@ pub struct CountDoc {
     pub missing: Missing,
     /// The read path the plan chose.
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 

@@ -362,7 +362,7 @@ pub(crate) enum Sort {
     // snake_case would write `events30d`.
     #[value(name = "events_30d")]
     Events30d,
-    Url,
+    Relay,
     OpenP50Ms,
     LastCheckMs,
     // No build prints this order yet.

@@ -178,7 +178,7 @@ async fn relay_doors_equal_lookup() {
     for scope in [Scope::Collected, Scope::Known] {
         for sort in [
             Sort::Events30d,
-            Sort::Url,
+            Sort::Relay,
             Sort::OpenP50Ms,
             Sort::LastCheckMs,
         ] {
@@ -448,7 +448,7 @@ async fn relay_list_walk_takes_a_new_relay() {
     let q = Arc::new(query(&db).await);
     let by_url = RelayFilter {
         scope: Scope::Known,
-        sort: Sort::Url,
+        sort: Sort::Relay,
         ..RelayFilter::default()
     };
     let page = async |after: Option<String>| {

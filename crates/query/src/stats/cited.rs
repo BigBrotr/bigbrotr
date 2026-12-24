@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator, EventItem, Missing,
-    MissingWord, Question, Reference, StatsPage,
+    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator, EventItem,
+    Missing, MissingWord, Question, Reference, StatsPage,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use clickhouse::Row;
@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Reads, Start, Tables};
+use crate::cost::costed;
 use crate::cursor::hex32;
 use crate::{Budget, Query, ReadError};
 
@@ -56,6 +57,7 @@ pub async fn cited(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<CitedDoc, ReadError> {
+    costed(budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
     filter.arg("--reference", word);
@@ -130,8 +132,11 @@ pub async fn cited(
         page: StatsPage {
             next,
             plan: "stats.cited".to_owned(),
+            cost: Cost::default(),
         },
     })
+    })
+    .await
 }
 
 /// Why no reference of this kind is known: no event of its kinds is stored with its tags.

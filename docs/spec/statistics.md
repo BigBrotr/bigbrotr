@@ -1482,15 +1482,15 @@ CREATE TABLE bigbrotr.seen_day (
   ins    UInt16,            -- the insert day
   month  Date,              -- mon_date(created_at) of the events (data.md#conventions)
   events UInt64,            -- events first stored on the day
-  content_bytes UInt64,     -- their content bytes (sum of content_len)
+  received_bytes UInt64,     -- their content bytes (sum of content_len)
   events_on_relays UInt64   -- (event, relay) pairs first known on the day
 ) ENGINE = ReplacingMergeTree ORDER BY (ins, month)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 INSERT INTO bigbrotr.seen_day
-SELECT ins, month, sum(events), sum(content_bytes), sum(events_on_relays) FROM (
-  SELECT fi AS ins, mon_date(created_at) AS month, count() AS events, sum(content_len) AS content_bytes, 0 AS events_on_relays
+SELECT ins, month, sum(events), sum(received_bytes), sum(events_on_relays) FROM (
+  SELECT fi AS ins, mon_date(created_at) AS month, count() AS events, sum(content_len) AS received_bytes, 0 AS events_on_relays
   FROM bigbrotr.day_new WHERE fi BETWEEN {d1} AND {d2} AND readded = 0 GROUP BY ins, month
   UNION ALL
   SELECT mi, mon_date(created_at) AS month, 0, 0, count()
@@ -1519,7 +1519,7 @@ The rows of a day are one `INSERT`. The job row `headline` holds the last day of
 
 | Name | Period | Value | From |
 |---|---|---|---|
-| `events_total`, `content_bytes_total`, `events_on_relays_total` | all time (`start` = 1970-01-01 in the table, NULL in `bb.headline_log`) | the sums of `seen_day` up to the cut | `seen_day` |
+| `events_total`, `received_bytes_total`, `events_on_relays_total` | all time (`start` = 1970-01-01 in the table, NULL in `bb.headline_log`) | the sums of `seen_day` up to the cut | `seen_day` |
 | `authors_total`, `authors_one_event`, `one_time_keys` | all time | the authors, the authors with one stored event, the one-time keys, as of the last month end | `author_dist` |
 | `events_day`, `events_month` | the last ended `created_at` day and the day before; the last ended month and the month before | events whose `created_at` is in the period | `kind_day` |
 | `authors_day`, `authors_week`, `authors_month` | the last ended day, week and month, and the one before each | authors of the period | `active_authors` |
@@ -2911,7 +2911,7 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 
 A relay statistic for a period with provenance `off` reads "not recorded"; a removed window keeps its counts ([#rules](#rules), [data.md#exact-counts](data.md#exact-counts)).
 
-<a id="view-names"></a>**The views of the tables from `seen_day` to `facet_day`** carry the names and types of the items of their documents ([data.md#views](data.md#views), [README.md#vocabulary](README.md#vocabulary)): a month as a `Date`, the insert day and `as_of` as a `Date` (`insert_day`, never `ins`), a count under the name of the thing counted, a bucket as its two bounds (`events_min` and `events_max` in `author_volume_month`; `value_min` and `value_max` in `author_dist`, whose `metric` says what the value counts; `content_bytes_min` and `content_bytes_max` for `size`), and NULL where the table holds a marker value (the row `''` of a facet: `value` and `events` are NULL there and `uses` holds the number; `keys` of that row). These tables hold the month as a `Date` already, the `mon_date` value of [data.md#conventions](data.md#conventions), so a filter on `month` of the view reaches the key, and in a monthly table its partition. The views of the first sets have the columns that [data.md#views](data.md#views) gives. Measured on ClickHouse 26.8.59.11 (a table of 24 month partitions and 240,000 rows, the filter `month = '2026-03-01'` on a view): the month as a `Date` in the table reads 1 of 24 parts; what a view over a number reads depends on its expression ([data.md#conventions](data.md#conventions), `mon_date`).
+<a id="view-names"></a>**The views of the tables from `seen_day` to `facet_day`** carry the names and types of the items of their documents ([data.md#views](data.md#views), [README.md#vocabulary](README.md#vocabulary)): a month as a `Date`, the insert day and `as_of` as a `Date` (`insert_day`, never `ins`), a count under the name of the thing counted, a bucket as its two bounds (`events_min` and `events_max` in `author_volume_month`; `value_min` and `value_max` in `author_dist`, whose `metric` says what the value counts; `received_bytes_min` and `received_bytes_max` for `size`), and NULL where the table holds a marker value (the row `''` of a facet: `value` and `events` are NULL there and `uses` holds the number; `keys` of that row). These tables hold the month as a `Date` already, the `mon_date` value of [data.md#conventions](data.md#conventions), so a filter on `month` of the view reaches the key, and in a monthly table its partition. The views of the first sets have the columns that [data.md#views](data.md#views) gives. Measured on ClickHouse 26.8.59.11 (a table of 24 month partitions and 240,000 rows, the filter `month = '2026-03-01'` on a view): the month as a `Date` in the table reads 1 of 24 parts; what a view over a number reads depends on its expression ([data.md#conventions](data.md#conventions), `mon_date`).
 
 <a id="summary-views"></a>**Summaries are views, not tables.** Where an answer is a small read of a ready table, a view gives it and nothing is stored:
 

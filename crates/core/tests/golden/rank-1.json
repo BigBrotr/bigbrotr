@@ -47,5 +47,9 @@
   ],
   "next": "eyJrIjpbMl19",
   "plan": "rank",
+  "cost": {
+    "rows": 16836,
+    "ms": 40
+  },
   "as_of_ms": 1796863312104
 }

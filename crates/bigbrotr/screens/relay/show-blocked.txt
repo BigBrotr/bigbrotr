@@ -11,6 +11,7 @@ aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
 twin        same host also as ws://relay.example.com
 refused     blocked by the CDN's bot protection since 2026-12-09 (HTTP 403,
             cf-mitigated challenge; one connection a day)
+refusals    in 7 d: rate 3
 limited     1 round in 24 h: new connections fail while the sockets of this
             installation get answers (timeout)
 live        socket refused · sockets live 1, history 1
@@ -18,8 +19,9 @@ live        socket refused · sockets live 1, history 1
             412 events/s now
             asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
-received    544,918 in the sessions of the last 24 h · 0 announced
-            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
+received    544,918 in the sessions that ended in the last 24 h · 0 announced
+            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
+            1 session is open, not counted yet
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4
@@ -31,3 +33,5 @@ rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history
             3 refusals (429 × 2, notice_slow × 1)
 alerts      CertExpiry since 2026-12-04 16:00 UTC: in 9 days
+more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
+            wss://relay.example.com -v

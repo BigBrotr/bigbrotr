@@ -147,7 +147,7 @@ async fn reference_forms() {
             .iter()
             .map(|name| document(&["relay", "show", name], &env))
             .collect();
-        assert_eq!(docs[0]["url"], url);
+        assert_eq!(docs[0]["relay"], url);
         assert_eq!(docs[0]["relay_id"], id);
         for (doc, name) in docs.iter().zip(names) {
             assert_eq!(doc, &docs[0], "{name}");
@@ -201,7 +201,7 @@ async fn reference_forms() {
         "",
     );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["items"][0]["url"], "wss://nos.lol/Inbox", "{doc}");
+    assert_eq!(doc["items"][0]["relay"], "wss://nos.lol/Inbox", "{doc}");
 }
 
 // Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
@@ -348,7 +348,7 @@ async fn check_replaces_probe() {
     .await;
     let doc = document(&["relay", "check", "7"], &env);
     assert_eq!(
-        (&doc["url"], &doc["relay_id"]),
+        (&doc["relay"], &doc["relay_id"]),
         (&url.as_str().into(), &7.into())
     );
     let out = bigbrotr(&["relay", "check", "7"], &env, "");
@@ -459,7 +459,7 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay_id": 17, "was": "active",
+            "format": "bigbrotr.relay.block/1", "ok": true, "relay": "wss://nos.lol", "relay_id": 17, "was": "active",
             "changed": false, "dry_run": true, "plan": {"health": null, "sockets": 2, "received": 3}
         })
     );
@@ -719,7 +719,7 @@ async fn alias_and_undo() {
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.alias/1", "ok": true, "url": INBOX, "relay": 19, "state": "alias", "was": "active",
+            "format": "bigbrotr.relay.alias/1", "ok": true, "relay": INBOX, "relay_id": 19, "state": "alias", "was": "active",
             "alias_of": ROOT, "map_version": 1, "map_loaded": false
         })
     );
@@ -787,7 +787,7 @@ fn normalize_in_words() {
 async fn list_all_pages() {
     let (_db, env) = pages::installed(250, record::now_ms()).await;
     let urls: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
-    let list = ["relay", "list", "--sort", "url"];
+    let list = ["relay", "list", "--sort", "relay"];
 
     let shown = pages::printed(&[&list[..], &["--all", "-q"]].concat(), &env);
     assert_eq!(shown.lines().collect::<Vec<_>>(), urls);
@@ -803,7 +803,7 @@ async fn list_all_pages() {
     assert_eq!(pages::sizes(&walk), [100, 100, 50]);
     let listed: Vec<Value> = pages::items(&walk)
         .iter()
-        .map(|i| i["url"].clone())
+        .map(|i| i["relay"].clone())
         .collect();
     assert_eq!(listed, urls);
     assert_eq!(pages::items(&walk), pages::by_hand(&limit("100"), &env));
@@ -858,7 +858,7 @@ async fn a_row_enters_between_two_pages() {
     let now = record::now_ms();
     let (db, env) = pages::installed(250, now).await;
     let args = [
-        "relay", "list", "--scope", "known", "--sort", "url", "--json", "--all", "--limit", "1",
+        "relay", "list", "--scope", "known", "--sort", "relay", "--json", "--all", "--limit", "1",
     ];
     let walk = || {
         Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -889,7 +889,7 @@ async fn a_row_enters_between_two_pages() {
         .collect();
     let walked: Vec<Value> = pages::items(&walked)
         .iter()
-        .map(|i| i["url"].clone())
+        .map(|i| i["relay"].clone())
         .collect();
     let mut want: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
     want.push("wss://z.example".to_owned());

@@ -53,5 +53,9 @@
   "read_to": 1795874591,
   "next": "eyJrIjpbMTc5NTg3NDU5MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiNDRlMGMxZjlhMmI3ZDM1NiJ9",
   "plan": "events_key",
+  "cost": {
+    "rows": 41145,
+    "ms": 97
+  },
   "as_of_ms": 1796812937104
 }

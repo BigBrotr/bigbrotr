@@ -72,12 +72,12 @@ Release: v0.6.
 
 | Route | Shows | Reads | Data from |
 |---|---|---|---|
-| `/` | home for everyone: the universal box and the headline numbers | `/v1/relays/counts`, `/v1/stats/events`, `/v1/stats/authors`, `/v1/coverage?by=month`; `/v1/stats/summary`, `/v1/stats/replication` | v0.4 |
+| `/` | home for everyone: the universal box and the headline numbers | `/v1/relays/count`, `/v1/stats/events`, `/v1/stats/authors`, `/v1/coverage?by=month`; `/v1/stats/summary`, `/v1/stats/replication` | v0.4 |
 | `/go?q=…` | the target of the universal box: a redirect to the page of the input | the resolver of the core | v0.3 |
-| `/relays` | relay list with filters, in two views: `view=directory` and `view=collection` | `/v1/relays`, `/v1/relays/counts` | v0.3; checks v0.5 |
+| `/relays` | relay list with filters, in two views: `view=directory` and `view=collection` | `/v1/relays`, `/v1/relays/count` | v0.3; checks v0.5 |
 | `/relays/compare?r=…&r=…` | two to four relays side by side | per relay `/v1/relays/{relay}` and `/v1/stats/relays/{relay}`; per pair `/v1/stats/overlap?relay_a=&relay_b=` | v0.4; checks v0.5 |
 | `/relays/{scheme}/{host}[/path]` | one relay; sub-views by `?view=` (`checks`, `collection`, `sessions`, `docs`) | `/v1/relays/{relay}`, `/v1/stats/relays/{relay}`, `…/-/sessions`, `…/-/checks`, `…/-/nip11` | v0.3; checks and removals v0.5 |
-| `/map` | relays by country and network: the second tab of Relays | `/v1/relays/counts?by=country`, `?by=network` | v0.5 (country) |
+| `/map` | relays by country and network: the second tab of Relays | `/v1/relays/count?by=country`, `?by=network` | v0.5 (country) |
 | `/events/{id}` | one event with its provenance; `{id}` is any id form, an `naddr` or a coordinate | `/v1/events/{id}`, `…/relays` | v0.3 |
 | `/events?…` | event list by filter, newest first or by arrival, with the exact count of the filter | `/v1/events`, `/v1/events/count`; a kind at level `skip` answers with `missing` ([api.md#res-events](api.md#res-events)) | v0.4 |
 | `/authors/{pubkey}` | one author | `/v1/authors/{pubkey}`, `/v1/events?authors=` | v0.4 |
@@ -136,7 +136,7 @@ The tiles. Each value is a field of one document; the page computes nothing.
 |---|---|---|---|---|---|---|---|
 | 1 | Events seen, 2027-05 | the events of the month (its `events` in `/v1/coverage?by=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/coverage`, `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
 | 2 | Keys that signed an event, 2027-05 | the authors of the month (`/v1/stats/authors`, `period=month`) | the change on the month before, with its value (q-108) | the keys that wrote a note (q-110) and the new keys (q-111) | 13 months (q-108) | `/v1/stats/authors`, `/v1/stats/summary` | v0.4 |
-| 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `down` with its lens | none; 30 days with q-120 | `/v1/relays/counts?by=health` | v0.3; series v0.5 |
+| 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `down` with its lens | none; 30 days with q-120 | `/v1/relays/count?by=health` | v0.3; series v0.5 |
 | 4 | Relays seen holding a note, 2027-05 | the median of kind 1 | the share of notes on one relay only | the relays that were seen holding half and 90 % of the events (q-112) | none | `/v1/stats/summary` (`relays_p50`, `one_relay_share`, `relays_half`, `relays_90`) | v0.4 |
 | 5 | First live arrival of a note, 2027-05 | the p50 bucket of the delay of kind 1 | the p95 bucket | the notes with a live arrival | none | `/v1/stats/delay` (`p50_s`, `p95_s`, `events_live`) | v0.5 |
 | 6 | Gone with no cause, 2027-05 | the share with the cause `unexplained` | the count, of the ids asked again | the relays audited | 13 months | the removals over all relays (q-118) | v0.5 |
@@ -578,7 +578,7 @@ Release: v0.6; v0.8; v0.10.
 <a id="map"></a>
 ### Relays by country and network
 
-The second tab of Relays, at `/map`. Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` (of the relays with `network=clearnet`: an overlay relay has no address to place) and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart: ranked bars of the ten countries with the most relays, then the other countries as one row. It draws no map of the world: a map gives the most ink to the largest land, the relays sit in a few countries, and the relays behind a CDN have no place. With the relay census over time (q-120; fields provisional) a second chart shows the relays that answered per day by network. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says once, in its first line, that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
+The second tab of Relays, at `/map`. Relays by country and by network, from the `geo` check, read through `GET /v1/relays/count` with `by=country` (of the relays with `network=clearnet`: an overlay relay has no address to place) and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart: ranked bars of the ten countries with the most relays, then the other countries as one row. It draws no map of the world: a map gives the most ink to the largest land, the relays sit in a few countries, and the relays behind a CDN have no place. With the relay census over time (q-120; fields provisional) a second chart shows the relays that answered per day by network. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says once, in its first line, that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
 
 Release: v0.6.
 

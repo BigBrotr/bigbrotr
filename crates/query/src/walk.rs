@@ -57,8 +57,8 @@ pub(crate) const TERMS: u16 = 502;
 const RUN: usize = 100;
 /// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
 const KEY: &str = "kind, pubkey, created_at, id";
-/// Its columns beside the key that a page reads.
-const BODY: &str = "sig, tags, content, level, ins";
+/// Its columns beside the key that a page reads; the last one only for the words of a search.
+const BODY: &str = "sig, tags, content, level, ins, search_text";
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
@@ -394,6 +394,8 @@ pub(crate) struct Read {
     pub(crate) not_found: Option<Vec<String>>,
     /// The position that `next` holds; `None` at the end.
     pub(crate) next: Option<Key>,
+    /// The last position that a walk by arrival can reach now; `None` for a page by `created_at`.
+    pub(crate) end: Option<Key>,
     /// The rows that a search matches in the whole range of its filter: no fewer than its events.
     pub(crate) matching_at_most: Option<u64>,
     /// What is known of the requests about its items; `None` with no item.
@@ -950,6 +952,7 @@ impl<'q> Reads<'q> {
             not_found: self.not_found(absent, &items).await?,
             items,
             next,
+            end: None,
             matching_at_most: self.matching_at_most(f).await?,
             asked: self.asked,
             plan,

@@ -1,6 +1,6 @@
 $ bigbrotr query --authors 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --limit 3
-CREATED (UTC)        KIND  LEVEL  CONTENT
-2027-05-14 08:58:21     1  full   first light from the relay in the attic. bigbrotr on an old laptop
+ID             AUTHOR         CREATED (UTC)        KIND  LEVEL  CONTENT
+7c0f3e91…3e91  npub12te…hqsj  2027-05-14 08:58:21     1  full   first light from the relay in the attic. bigbrotr…
 read down to 2027-05-13 09:20:00, where the budget of the request ended; the
 walk goes on
 next: --cursor eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0

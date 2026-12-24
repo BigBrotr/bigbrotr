@@ -496,19 +496,23 @@ fn the_command_of_a_screen_parses() {
 fn relay_show_names_the_other_views() {
     let tree = crate::cli::help::command();
     let mut read = 0;
-    for screen in all().iter().filter(|s| s.name.starts_with("relay/show")) {
+    // an alias names its relay in place of them, and a URL that is longer than a line goes on in the next one
+    let shown = |s: &&Reference| {
+        s.name.starts_with("relay/show")
+            && !["relay/show-alias", "relay/show-largest"].contains(&s.name)
+    };
+    for screen in all().iter().filter(shown) {
         let text = screen.text(&TTY);
         let (_, more) = text
             .split_once("\nmore: ")
             .unwrap_or_else(|| panic!("{}: {text}", screen.name));
         let commands: Vec<String> = more
-            .replace('\n', " ")
             .split(DOT)
-            .map(str::to_owned)
+            .map(|command| command.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
-        assert!(commands[0].contains(" stats relay "), "{more}");
+        assert!(commands[0].starts_with("bigbrotr stats relay "), "{more}");
         for command in commands {
-            let line = crate::cli::help::tests::shell(command.trim());
+            let line = crate::cli::help::tests::shell(&command);
             tree.clone().try_get_matches_from(line).unwrap();
             read += 1;
         }
@@ -520,8 +524,9 @@ fn relay_show_names_the_other_views() {
 const SILENT: &[(&str, &str, &str)] = &[
     (
         "",
-        "the frame of the JSON: a text has its command, the exit code and the next command in their place",
-        "/format /ok /as_of_ms /plan /links /items/*/links /missing /items/*/missing",
+        "the frame of the JSON: a text has its command, the exit code and the next command in their place; `-v` says the \
+         cost on stderr",
+        "/format /ok /as_of_ms /plan /cost /links /items/*/links /missing /items/*/missing",
     ),
     (
         "",
@@ -757,7 +762,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "the line `refused` has the words that the refusals give together",
-        "/refused/count /refused/last /refused/last_ms /refused/answer/server /refused/answer/via",
+        "/refused/count /refused/last_ms /refused/answer/server /refused/answer/via",
     ),
     (
         "bigbrotr.relay/1",

@@ -742,7 +742,7 @@
           "meaning": "Distinct events seen."
         },
         {
-          "name": "content_bytes",
+          "name": "received_bytes",
           "type": "UBIGINT",
           "meaning": "Bytes of their content as received."
         },
@@ -1005,10 +1005,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 16506,
+      "bytes": 16507,
       "rows": null,
       "created_at": null,
-      "sha256": "0966af1ae6be54e3fda43e6e341a7b05bbdaa9580d249d11de2774174d4480c2"
+      "sha256": "56054ec51bf61285cee1b20377844b87723d5524a7cad9d7ea36efdb46125905"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1074,10 +1074,10 @@
     },
     {
       "path": "stats/kind_day/part-0000.parquet",
-      "bytes": 3501,
+      "bytes": 3504,
       "rows": 11,
       "created_at": null,
-      "sha256": "74253ba0a155f41c1d6d4f58ad8701255828ac3da1937fc243b63337420f82e0"
+      "sha256": "72cf3b0f7d608cc3ab649e96dd333bd7fd06485c160c375b46716f126b28f4c6"
     },
     {
       "path": "stats/relay_day/part-0000.parquet",
@@ -1123,10 +1123,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 12063,
+      "bytes": 12064,
       "rows": null,
       "created_at": null,
-      "sha256": "a8b4b2ab3bb1ee21126b71911e221db5eabb0d122b925bc5bf7af8527ca3c3e3"
+      "sha256": "ce2c229fadcabc33f99ba469df8df126f621c69c7b3a8c3754e9e33493a2a189"
     }
   ]
 }

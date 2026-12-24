@@ -134,7 +134,7 @@ async fn relay_path_vs_subresource() {
     ) -> Document<Value> {
         Document(json!({"route": format!("docs/{sha256}"), "url": relay.as_str()}))
     }
-    #[utoipa::path(get, path = "/v1/relays/counts")]
+    #[utoipa::path(get, path = "/v1/relays/count")]
     async fn counts() -> Document<Value> {
         Document(json!({"route": "counts"}))
     }
@@ -213,7 +213,7 @@ async fn relay_path_vs_subresource() {
 
     // a literal route beside the relays, and what is no relay: never another relay, never another route
     assert_eq!(
-        get(addr, "/v1/relays/counts").await.json()["route"],
+        get(addr, "/v1/relays/count").await.json()["route"],
         "counts"
     );
     for absent in [

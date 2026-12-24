@@ -116,7 +116,7 @@ A name of this section is the name that a surface takes. Where a built document,
 5. The axis gives the unit: the author's clock is in seconds (`created_at`, `t_from`, `t_to`, `t_min`); this installation's clock is in milliseconds (`*_ms`); a day is `YYYY-MM-DD`, a month `YYYY-MM`, both UTC.
 6. `until` includes its end (NIP-01). `t_to` and `to_*` exclude theirs. `*_min` and `*_max` include both.
 7. `state` is where a lasting thing stands now (a relay, a role, an alert). `status` is how a finished thing ended (a session, a check, an HTTP answer). `change` is what an audit found (a transition).
-8. A reference to a thing has the name of the thing (`relay`, `event`, `author`); inside its own document the thing has `url`, `id`, `pubkey`. In an output a relay is its URL, never a number alone.
+8. A relay is `relay` in each document, its own too. A reference to an event or an author has the name of the thing (`event`, `author`); inside its own document the thing has `id`, `pubkey`. In an output a relay is its URL, never a number alone.
 9. `null`: no value. None exists, or it is not known; when it is not known for a known cause, `missing` names the cause. An absent key: the field does not belong to this shape, and the schema says so. `0`: a count.
 10. A count has the name of the thing it counts. A part of a counted whole is `*_share`, 0 to 1. A percentile is `p50`, `p95`. A half-open range is `from_*`, `to_*`.
 11. A name does not claim more than was observed. The point of view ("as this installation saw it") is said once per document, in `meaning`; it enters a name only where the name alone would state a fact about a relay or the network (`seen_on_no_other`).
@@ -196,7 +196,7 @@ A name of this section is the name that a surface takes. Where a built document,
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
-| relay | A canonical URL with its path, under URL rules v1. `ws://h` and `wss://h` are two relays. An internal id, never reused. | `relay` in a reference; `url` in its own document; `bigbrotr.relay/1`, `bigbrotr.relays/1` | the URL | `--relay`, `relay show <relay>`; head `URL` | all | `relay_url` (the type, not the thing); a number alone |
+| relay | A canonical URL with its path, under URL rules v1. `ws://h` and `wss://h` are two relays. An internal id, never reused. | `relay`; `bigbrotr.relay/1`, `bigbrotr.relays/1` | the URL | `--relay`, `relay show <relay>`; head `RELAY` | all | `relay_url` (the type, not the thing); a number alone |
 | relay number | the registry number of a URL, never reused | `relay_id` | "relay 17" in the header line of a relay command | a relay argument takes it | S C L | `relay` for a number; `id` |
 | alias | A URL that leads to the same relay as another URL of the same endpoint (scheme, host and port), or a `ws` URL that leads to the `wss` relay of the same host on the default ports (the scheme pair, [census.md#scheme-pair](census.md#scheme-pair)): proved by the alias test of the census (v0.5), or declared by the user with `bigbrotr relay alias <url> --of <url>` and undone with `--none` (v0.4). Recorded, never connected, never measured. Its canonical relay is a versioned mapping that reads apply; a sighting keeps the URL that produced it. | `alias_of` (the relay), `aliases` (a list), `alias` on a sighting; `state` `alias` | "alias of <relay>" | `relay alias <url> --of <relay>` | all | "mirror" (it asserts intent), "duplicate"; `address` |
 | relay map | the versioned mapping from each URL to its canonical relay | `cut.canon` | "map 14" in `cite` | — | A S X | "canonical table" |
@@ -312,7 +312,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | percentile | a value below which a share of the measurements lies | `<what>_p50_<unit>`, `p95_<unit>` | "median" for p50 | head `OPEN P50` | A C W S | `open_ms_p50`, `msat_median` |
 | bucket | a half-open range of a histogram | `from_s`, `to_s`, `from_ms`, `to_ms`; `from_*` `null`: no lower bound | "1–2 s" | the same | A C W S | `b`, `kb` (storage keys) |
 | closed range | a range that includes both ends | `relays_min`, `relays_max` | "3–5" | the same | A C W S | `relays_from`, `relays_to` |
-| size | bytes | `*_bytes`; `content_bytes` (the bytes of content, not of the event) | "0.14 GB" | GB = 10^9, GiB = 2^30 | all | `bytes` alone; "size" as a field |
+| size | bytes | `*_bytes`; `received_bytes` (the bytes of content that came, whatever level keeps them; not of the event), `disk_bytes` | "0.14 GB" | GB = 10^9, GiB = 2^30 | all | `bytes` alone; "size" as a field |
 | rounded count | a count in a sentence or a figure | — | "58.2 M", "1.28 billion" | the same | C W | "1.28 G" for a count, "1.28 B" |
 | estimate · measured · start value | the status of a number in a text | — | "about", "estimate" | `init`, `config check` | C D W | a number with no status |
 | unverified | a value that its publisher claims and BigBrotr cannot check | `"verified": false` | "Receipt amounts (unverified)"; "as written, not checked" beside a NIP-05 name | `stats zaps` | A C W | "claimed" as a field |

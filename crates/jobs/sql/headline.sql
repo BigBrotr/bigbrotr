@@ -17,7 +17,7 @@ FROM (
   SELECT 'events_total' AS name, of_all_time AS start, toNullable(toFloat64(sum(events))) AS value, of_all_time AS month
   FROM bb.seen_day HAVING count() > 0
   UNION ALL
-  SELECT 'content_bytes_total' AS name, of_all_time, sum(content_bytes), of_all_time
+  SELECT 'received_bytes_total' AS name, of_all_time, sum(received_bytes), of_all_time
   FROM bb.seen_day HAVING count() > 0
   UNION ALL
   SELECT 'events_on_relays_total' AS name, of_all_time, sum(events_on_relays), of_all_time

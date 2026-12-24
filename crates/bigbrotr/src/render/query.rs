@@ -7,7 +7,9 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy};
 
 use super::event::{content, npub, short as short_id};
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
+use super::form::{
+    Columns, DASH, Listing, age, count as number, or_dash, second, secs_ms, table, word,
+};
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
 use super::stats::cite;
@@ -112,6 +114,13 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
             .map(|(n, what)| format!("{n} {what}"))
             .collect();
         let _ = writeln!(s, "not found: {}", counts.join(", "));
+    }
+    if let Some(behind) = doc.behind_ms.filter(|ms| *ms > 0) {
+        let _ = writeln!(
+            s,
+            "behind: {} of arrivals; for a whole copy: bigbrotr export",
+            age(behind)
+        );
     }
     listing.next(&mut s, style, doc.page.next.as_ref());
     s
@@ -225,7 +234,8 @@ mod tests {
         };
         serde_json::from_value(json!({
             "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "not_found": not_found,
-            "missing": {}, "next": next, "plan": "id_index", "as_of_ms": 1_796_812_937_104_i64,
+            "missing": {}, "next": next, "plan": "id_index",
+            "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
         }))
         .unwrap()
     }
@@ -304,6 +314,14 @@ mod tests {
         let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
         let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";
         assert_eq!(walks, goes_on);
+        let behind = |ms| EventsDoc {
+            behind_ms: Some(ms),
+            ..page(json!([item("e1", "gm")]), &[], Some("abc"))
+        };
+        let text = show(&behind(11_520_000), &TTY);
+        let end = "\nbehind: 3 h 12 min of arrivals; for a whole copy: bigbrotr export\nnext: --cursor abc\n";
+        assert!(text.ends_with(end), "{text}");
+        assert!(!show(&behind(0), &TTY).contains("behind"));
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
         assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
     }
@@ -347,7 +365,7 @@ mod tests {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
-                "missing": {}, "plan": "by_time", "as_of_ms": 1,
+                "missing": {}, "plan": "by_time", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1,
             }))
             .unwrap()
         };
@@ -369,6 +387,7 @@ mod tests {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
                 "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "missing": {}, "plan": "kind_day",
+                "cost": { "rows": 1_204, "ms": 18 },
                 "as_of_ms": 1,
             }))
             .unwrap()

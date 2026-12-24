@@ -66,7 +66,7 @@ pub(crate) struct Global {
     /// Print only the result; on stderr only errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub(crate) quiet: bool,
-    /// More detail on stderr; -vv adds the engine queries
+    /// More detail on stderr; -vv adds each read of ClickHouse
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
     /// auto, always or never; NO_COLOR is respected

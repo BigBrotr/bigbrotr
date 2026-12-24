@@ -204,7 +204,7 @@ impl HomePage {
                 .and_then(|doc| up_tile(doc, known.collects)),
         ];
         let as_of_ms = known.up.as_ref().map_or(now_ms, |doc| doc.as_of_ms);
-        let mut json = vec!["/v1/relays/counts?by=health".to_owned()];
+        let mut json = vec!["/v1/relays/count?by=health".to_owned()];
         if let (Some(month), Some(day)) = (month, &known.day) {
             json.push("/v1/coverage?by=month&limit=3".to_owned());
             for (period, start) in [("month", month), ("day", day)] {

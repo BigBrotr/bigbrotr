@@ -608,7 +608,7 @@ fn statistics_keys_in_order() {
         if question != "relay" {
             want.push("next");
         }
-        want.push("plan");
+        want.extend(["plan", "cost"]);
         let printed = printed(doc.name, &golden(doc.name), true).unwrap();
         assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
         // The schema has the same keys and no other, each required: a null is written.
@@ -665,8 +665,9 @@ fn nullable(root: &Value, node: &Value) -> bool {
 
 /// The keys that a request asks for (`with=relays`, `by`), each with its type: absent when it does not, and `null` when
 /// it does and there is no value or it is not known.
-const ASKED: [&str; 5] = [
+const ASKED: [&str; 6] = [
     "EventItem.relays",
+    "EventsPerPeriod.disk_bytes",
     "EventsPerPeriod.name",
     "EventsPerPeriod.nip",
     "AuthorVolume.name",
@@ -738,7 +739,13 @@ fn no_value_absent_zero() {
         ("checks", vec!["reason", "reason_text"]),
         (
             "events",
-            vec!["arrived_ms", "matching_at_most", "not_found", "relays"],
+            vec![
+                "arrived_ms",
+                "behind_ms",
+                "matching_at_most",
+                "not_found",
+                "relays",
+            ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),
@@ -746,7 +753,10 @@ fn no_value_absent_zero() {
         ("kinds", vec![]),
         ("stats", vec![]),
         ("stats.summary", vec![]),
-        ("stats.events", vec!["family", "kind", "name", "nip"]),
+        (
+            "stats.events",
+            vec!["disk_bytes", "family", "kind", "name", "nip"],
+        ),
         ("stats.author_volume", vec!["family", "kind", "name", "nip"]),
         ("stats.delay", vec![]),
         ("stats.relay_reach", vec!["network"]),
@@ -801,6 +811,7 @@ fn no_value_absent_zero() {
         ("events", "relays"),
         ("stats.events", "name"),
         ("stats.events", "nip"),
+        ("stats.events", "disk_bytes"),
         ("stats.author_volume", "name"),
         ("stats.author_volume", "nip"),
     ] {
@@ -825,7 +836,12 @@ fn no_value_absent_zero() {
                 "{name}.{key}"
             );
         }
-        let zero = with(Some(json!(0)));
+        // a number that is not known is `null`, and 0 is another answer
+        let zero = with(Some(if key == "disk_bytes" {
+            json!("")
+        } else {
+            json!(0)
+        }));
         assert!(!schema_errors(name, &zero).is_empty(), "{name}.{key}");
         assert!(round_trip(name, &zero.to_string()).is_err(), "{name}.{key}");
     }
@@ -1842,7 +1858,7 @@ fn relay_lines_are_fields() {
     let state = screen_line("relay/show-alias", "state       ○ alias ");
     let target = between(&state, " of ", "\n");
     let doc = relay_with(|d| {
-        d["url"] = json!(head.split_whitespace().last().unwrap());
+        d["relay"] = json!(head.split_whitespace().last().unwrap());
         d["state"] = json!("alias");
         d["alias_of"] = json!(target);
         d["pace"] = Value::Null;
@@ -2153,6 +2169,9 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
     ("items[].status", "string"),
     ("items[].type", "string"),
     ("next", "null|string"),
+    ("cost", "object"),
+    ("cost.ms", "integer"),
+    ("cost.rows", "integer"),
     ("plan", "string"),
     ("relay", "string"),
 ];
@@ -2906,7 +2925,7 @@ fn v04_examples_of_api_md() {
         ),
         (
             "res-relays",
-            "$ curl -s 'http://localhost:7070/v1/relays/counts?",
+            "$ curl -s 'http://localhost:7070/v1/relays/count?",
             "relay_counts",
         ),
         (

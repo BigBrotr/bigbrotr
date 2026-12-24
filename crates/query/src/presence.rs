@@ -16,6 +16,7 @@ use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
+use crate::cost::costed;
 use crate::doors::{Rest, USE_SQL, refused, rows};
 use crate::walk::Asked;
 use crate::{Budget, Query, ReadError};
@@ -249,12 +250,15 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<EventRelaysDoc, ReadError> {
-        let limit = rows(limit)?;
-        let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-        lookup::event_relays(door, id, at, now_ms, filter, limit, after)
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
+        costed(budget, async {
+            let limit = rows(limit)?;
+            let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
+            lookup::event_relays(door, id, at, now_ms, filter, limit, after)
+                .await
+                .map(|doc| self.give(doc))
+                .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
+        })
+        .await
     }
 
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No

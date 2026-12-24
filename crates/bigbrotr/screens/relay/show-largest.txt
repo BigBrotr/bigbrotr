@@ -22,10 +22,11 @@ live        socket connected · sockets live 1, history 1
             many words a cause of many words a cause of many words a cause of
             many words a…
             0.4 % of the new events of the last 24 h came from no other relay
-received    18,446,744,073,709,551,615 in the sessions of the last 24 h
-            0 announced
-            18,446,744,073,709,551,615 in all sessions · 9,104,331 announced
+received    18,446,744,073,709,551,615 in the sessions that ended in the last 24
+            h · 0 announced
+            18,446,744,073,709,551,615 in all that ended · 9,104,331 announced
             0 rejected
+            1 session is open, not counted yet
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC
@@ -44,3 +45,11 @@ asked       today: 18,446,744,073,709,551,615 connections
             1,000,000,000,000, 503 × 1,000,000,000,000, notice_rate ×
             1,000,000,000,000, rate-limited × 1,000,000,000,000)
 alerts      none
+more:       bigbrotr stats relay
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ·
+            bigbrotr relay show
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -v

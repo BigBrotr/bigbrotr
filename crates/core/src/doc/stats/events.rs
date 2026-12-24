@@ -4,9 +4,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{By, EventsMeaning, KindGroup, MonthCoverage, Period};
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{Citation, Complete, Missing, StatsPage, present};
 
+use crate::doc::page::costed;
 format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
+costed!(StatsEventsDoc: page.cost);
 
 /// A page of the events per day or month and group of kinds, with the coverage of each month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -45,6 +47,15 @@ pub struct EventsPerPeriod {
     /// The events of the period, or of the group in it.
     #[schemars(title = "Events")]
     pub events: u64,
-    /// The bytes of `content` of these events as signed, at every storage level.
-    pub content_bytes: u64,
+    /// The bytes of `content` of these events as they came. A kind that is stored without its content has them here too.
+    pub received_bytes: u64,
+    /// Only with the period `month`: the bytes on disk that these events and those of the open days take now in the table
+    /// of the events, compressed, without the indexes. Null when the read of it left the budget (`over_budget`).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<u64>")]
+    pub disk_bytes: Option<Option<u64>>,
 }

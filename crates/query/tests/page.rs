@@ -118,6 +118,7 @@ async fn envelope_schema() {
                 "read_to",
                 "next",
                 "plan",
+                "cost",
                 "as_of_ms",
             ];
             let mut envelope = set(envelope);
@@ -125,7 +126,18 @@ async fn envelope_schema() {
                 envelope.insert("not_found");
                 assert_eq!(doc["not_found"], serde_json::json!([]), "{fields}");
             }
+            if is_arrival {
+                envelope.insert("behind_ms");
+            }
             assert_eq!(keys(&doc), envelope, "{fields}");
+            // a page that finds nothing can read nothing: the estimate says so
+            let has_rows = doc["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty());
+            assert!(
+                !has_rows || doc["cost"]["rows"].as_u64() > Some(0),
+                "{fields}: {doc}"
+            );
             assert_eq!(doc["format"], "bigbrotr.events/1");
             assert_eq!(doc["plan"], plan, "{fields}");
             assert_eq!(doc["skipped_kinds"], serde_json::json!([]));
@@ -160,6 +172,7 @@ async fn envelope_schema() {
             "skipped_kinds",
             "missing",
             "plan",
+            "cost",
             "as_of_ms",
         ];
         assert_eq!(keys(&doc), set(of_count), "{fields}");
@@ -789,7 +802,8 @@ mod events {
         ] {
             run(&db, &sql).await;
         }
-        done(&db, "deletion", INS, "ok").await;
+        // E0 is on the day INS + 3
+        done(&db, "deletion", INS + 3, "ok").await;
         rebuild(&db, &ALL).await;
         rebuild_day(&db, &ALL, INS + 2).await;
         arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
@@ -846,7 +860,8 @@ mod events {
             for item in page.items.iter_mut().flatten() {
                 item.relays = None;
             }
-            let plain = q.events(&without, None, ANSWER).await.unwrap();
+            let mut plain = q.events(&without, None, ANSWER).await.unwrap();
+            plain.page.cost = page.page.cost;
             assert_eq!(plain, page, "{json}");
         }
     }

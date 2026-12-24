@@ -1,0 +1,31 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay asks for a login (NIP-42): nothing can be read without it; [collect]
+auth = "on" answers it with the identity key of this installation.
+relay       wss://relay.example.com
+            204 · clearnet · class nip77
+state       ◌ active    it asks for a login (NIP-42): nothing can be read
+                        without it
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
+twin        same host also as ws://relay.example.com
+refusals    in 7 d: login 9, payment 1 · asked for a login 2026-12-09 10:30:17
+            UTC
+live        socket connected · sockets live 1, history 1
+            session 4,118,022 open since 2026-12-09 04:20:00 UTC
+            412 events/s now
+            asks the known kinds
+            0.4 % of the new events of the last 24 h came from no other relay
+received    1 session is open, not counted yet
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+checks      14:05 UTC · open 187 ms ok · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
+alerts      none
+more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
+            wss://relay.example.com -v

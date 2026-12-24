@@ -133,7 +133,7 @@ fn pipe_is_tab_separated_words() {
 }
 
 /// The first words of the header of each table on a terminal.
-const TTY_HEADERS: [&str; 3] = ["URL", "STARTED (UTC)", "TIME (UTC)"];
+const TTY_HEADERS: [&str; 3] = ["RELAY", "STARTED (UTC)", "TIME (UTC)"];
 
 #[test]
 fn quiet_keeps_the_result() {

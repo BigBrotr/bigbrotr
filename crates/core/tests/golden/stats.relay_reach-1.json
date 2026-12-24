@@ -84,5 +84,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --days 30 --min-checks 5 --network clearnet",
   "next": null,
-  "plan": "stats.relay_reach"
+  "plan": "stats.relay_reach",
+  "cost": {
+    "rows": 65972,
+    "ms": 168
+  }
 }
