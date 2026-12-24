@@ -193,8 +193,9 @@ pub(super) struct Frame<const N: usize> {
     pub(super) not_recorded: BTreeSet<u32>,
     /// False when the answer is about one relay that collect does not read now.
     pub(super) is_collected: bool,
-    /// False when the census, which gives the numbers, does not run: those that it left are of days gone by.
-    is_measured: bool,
+    origin: Origin,
+    /// The role that gives the numbers does not run. Those that the census left are then of days gone by.
+    is_off: bool,
     /// The key that the page starts after.
     pub(super) key: Option<[u64; N]>,
     /// The items of a page at most.
@@ -304,7 +305,8 @@ impl<const N: usize> Frame<N> {
             runs,
             not_recorded,
             is_collected: true,
-            is_measured: tables.origin != Origin::Census || !is_off,
+            origin: tables.origin,
+            is_off,
             key,
             limit,
             newest,
@@ -342,8 +344,9 @@ impl<const N: usize> Frame<N> {
         (field, kinds): (&str, &[u16]),
         missing: &mut Missing,
     ) -> Option<Vec<T>> {
-        let word = if !self.is_measured {
-            Some(MissingWord::NotMeasured)
+        let word = if self.origin == Origin::Census {
+            // what collect does says nothing of the rounds
+            self.is_off.then_some(MissingWord::NotMeasured)
         } else if !items.is_empty() {
             None
         } else if q.never_collects(kinds) || !self.is_collected {
