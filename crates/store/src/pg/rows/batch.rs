@@ -170,3 +170,58 @@ pub async fn newest(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{BodyWriter, last_epoch};
+    use crate::ops::doctor::last_closed;
+    use crate::testkit::TempDb;
+    use crate::writer::Lane;
+
+    // Property: W of a lane, its last epoch and the last closed day cost the same however many epochs the history holds:
+    // none of their reads scans `batch`, and all three together take a few entries of its indexes. W is the highest one
+    // also when the newest epoch has none, as the first one after a restart. Source of truth: the counters of
+    // PostgreSQL for the table, and the 60,000 epochs written here.
+    #[tokio::test]
+    async fn the_newest_of_a_lane_reads_no_history() {
+        let db = TempDb::new().await;
+        let store = db.store();
+        db.postgres()
+            .batch_execute(
+                "INSERT INTO batch SELECT n, CASE n % 6 WHEN 0 THEN 'bulk' ELSE 'live' END, \
+                   to_timestamp(CASE WHEN n > 59998 THEN 0 ELSE n END), 100 + n / 6000, 1, 1 \
+                 FROM generate_series(1, 60000) AS n; \
+                 UPDATE collect_stop SET clean = false; ANALYZE batch",
+            )
+            .await
+            .unwrap();
+        let counters = async || -> (i64, i64) {
+            // of the connection of the reads, at the end of this statement
+            let flush = "SELECT pg_stat_force_next_flush()";
+            store.postgres().batch_execute(flush).await.unwrap();
+            let read = "SELECT seq_scan, idx_tup_read FROM pg_stat_user_tables JOIN \
+                          (SELECT relid, sum(idx_tup_read)::bigint AS idx_tup_read FROM pg_stat_user_indexes \
+                           GROUP BY relid) AS i USING (relid) WHERE relname = 'batch'";
+            let row = db.postgres().query_one(read, &[]).await.unwrap();
+            (row.get(0), row.get(1))
+        };
+        let (scans, entries) = counters().await;
+
+        assert_eq!(store.w_ms().await.unwrap(), Some(59_998_000));
+        for (lane, last) in [(Lane::Live, 59_999), (Lane::Bulk, 60_000)] {
+            let writer = BodyWriter::Collect(lane);
+            assert_eq!(
+                last_epoch(store.postgres(), writer).await.unwrap(),
+                Some(last)
+            );
+        }
+        // the last day of live is 109, that of the other lane is 110
+        assert_eq!(last_closed(store, 200).await.unwrap(), 108);
+
+        let (scans_after, entries_after) = counters().await;
+        assert_eq!(scans_after, scans);
+        assert!(entries_after - entries < 50, "{entries} to {entries_after}");
+    }
+}
