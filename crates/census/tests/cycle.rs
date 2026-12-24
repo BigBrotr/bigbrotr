@@ -1098,7 +1098,7 @@ async fn a_check_after_its_round_is_late() {
     .await;
     let judged = T0 + SLICE_MS + EVIDENCE_WAIT_MS;
     clock.set(judged);
-    relays.publish(1, fixtures::synthetic(1).remove(0));
+    relays.publish(1, fixtures::sized_at(0, T0.cast_unsigned() / 1_000));
     relays.closed(1, "error: done");
     // Round 2 is open once its checks have ended: the late one among them.
     open_until(&clock, T0 + 2 * SLICE_MS).await;

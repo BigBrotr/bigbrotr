@@ -176,7 +176,8 @@ impl World {
 
     /// Registers `url` as `active` at `at_ms`, as a passed validation writes it (docs/spec/census.md#validation): health
     /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of
-    /// each 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
+    /// each 30 min (docs/spec/census.md#pace, rule 1), and beside a live socket the first of them in each 2 h: the id is
+    /// the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
         let canonical = canonical(url).unwrap();
         let (host, network) = (canonical.host().to_owned(), canonical.network().as_str());
@@ -193,7 +194,7 @@ impl World {
             .collect();
         let id = (1..)
             .find(|id: &i32| {
-                let of = STILL.offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
+                let of = STILL.offset(RelayId(id.cast_unsigned()), 4 * OPEN_READ_MS);
                 of == slot * SLICE_MS && !taken.contains(id)
             })
             .unwrap();
