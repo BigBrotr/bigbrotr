@@ -418,6 +418,26 @@ mod tests {
         }
     }
 
+    // Property: with no collect the notice says which of the two it is: an installation that checks relays, or one that
+    // asks none and holds imported data. Source of truth: docs/spec/web.md#states ("Monitor only", "Import only").
+    #[test]
+    fn what_an_installation_with_no_collect_is() {
+        let of = |only_imports| {
+            let known = Known {
+                only_imports,
+                ..Known::default()
+            };
+            notice(&known, 0).unwrap().as_str().to_owned()
+        };
+        let (checks, imports) = (of(false), of(true));
+        assert!(checks.contains("This installation checks relays and collects no events"));
+        assert!(imports.contains("This installation holds imported data and asks no relay"));
+        assert!(
+            !imports.contains("checks relays") && !imports.contains("skip"),
+            "{imports}"
+        );
+    }
+
     // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:
     // by hand (2027-01-02 is day 20,820 since 1970).
     #[test]

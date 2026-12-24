@@ -911,7 +911,7 @@ Release: v0.4
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, transitions, retention, samples, checks, relays, and the statistics by period of the whole installation, `stats`) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. With an identity key `MANIFEST.sig` signs it ([data.md#export](data.md#export)). A folder also has the table `requests`: the deletion and vanish requests that its marks rest on and its filter leaves out, so an import computes the same marks ([data.md#export-requests](data.md#export-requests)). The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, requests, sightings, sessions, transitions, retention, samples, checks, relays, and the statistics by period of the whole installation, `stats`) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst`, and `requests` and `sightings` the same way). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. With an identity key `MANIFEST.sig` signs it ([data.md#export](data.md#export)). A folder also has the table `requests`: the deletion and vanish requests that its marks rest on and its filter leaves out, so an import computes the same marks ([data.md#export-requests](data.md#export-requests)). The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
 $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
@@ -921,6 +921,8 @@ plan      filter kinds 1, 6, 7 · all relays
           kinds 5 and 62 left out: read with a later folder,
           an event of this one shows no deletion or vanish request that
           entered after the cut
+          with the requests to delete or to vanish that name these
+          events, of any kind and time: their marks rest on them
           format parquet
           cut rows inserted up to insert day 2027-06-20
           412,330 rows entered after it and are in no folder:
@@ -941,8 +943,9 @@ sessions  4,212 rows · 1 file
 samples   1,740 rows · 1 file
 checks    24,410 rows · 1 file
 events    10,088,104 rows · 48 files
+requests  3,911 rows · 14 files
 sightings 67,590,297 rows · 101 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 166 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 180 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
       --out <DIR> --kinds 1,6,7 --month 2027-05
@@ -952,10 +955,11 @@ next time:
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
 ...
 events    3,412,077 rows · 18 files
+requests  1,204 rows · 6 files
 sightings 4,620,411 rows · 9 files
 left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
           verify; Parquet keeps them, with their level
-✓ ./exports/nos-lol · 1.1 GB · 44 files
+✓ ./exports/nos-lol · 1.1 GB · 50 files
 next time:
   bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
       --out <DIR> --relay wss://nos.lol --format jsonl

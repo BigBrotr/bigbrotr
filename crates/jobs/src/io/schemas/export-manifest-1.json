@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "bigbrotr.export/1",
-  "description": "MANIFEST.json of an export folder (docs/spec/data.md#export). Every key is there; null is a fact that the writer does not know.",
+  "description": "MANIFEST.json of an export folder (docs/spec/data.md#export). Every key is there; null is a fact that the writer does not know. An import asks a folder of another maker for less (docs/spec/data.md#own-folder).",
   "type": "object",
   "additionalProperties": false,
   "required": [

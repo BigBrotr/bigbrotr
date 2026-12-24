@@ -52,7 +52,7 @@
     },
     "collects": {
       "title": "Collects",
-      "description": "The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is null because none is to run.",
+      "description": "The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and `roles.collect` is null.",
       "type": "boolean"
     },
     "config_applied": {
@@ -106,6 +106,18 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Delivery"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "imported": {
+      "title": "Imported",
+      "description": "The import that started last; null with none.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Imported"
         },
         {
           "type": "null"
@@ -232,6 +244,7 @@
     "collects",
     "roles",
     "seen",
+    "imported",
     "traffic",
     "lag",
     "disk",
@@ -925,6 +938,62 @@
       "required": [
         "days_left",
         "end"
+      ]
+    },
+    "Imported": {
+      "description": "The import that started last, from its job row.",
+      "type": "object",
+      "properties": {
+        "ended_ms": {
+          "title": "Ended",
+          "description": "null while it runs, and after a stop: the same command goes on.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "events": {
+          "title": "Events",
+          "description": "The new events that it has stored.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "import_id": {
+          "title": "Import ID",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "ok": {
+          "title": "OK",
+          "description": "Every row of the source was good; null before the end.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "title": "Source",
+          "description": "The name of its source, as `imports.source` has it: a text that the source can give.",
+          "type": "string"
+        },
+        "started_ms": {
+          "title": "Started",
+          "description": "The time of the start, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "import_id",
+        "source",
+        "started_ms",
+        "ended_ms",
+        "events",
+        "ok"
       ]
     },
     "IndexStep": {

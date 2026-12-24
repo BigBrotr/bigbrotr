@@ -392,7 +392,7 @@ pub(crate) fn references() -> Vec<Reference> {
 #[test]
 fn rows_in_a_pipe() {
     let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
-    let off = "used by no role: [collect] auth and [census.publish] enabled are off";
+    let off = "used by export (signs each folder); used by no role: [collect] auth and [census.publish] enabled are off";
     assert_eq!(
         show_text(&shown_key(), &PIPE),
         format!(

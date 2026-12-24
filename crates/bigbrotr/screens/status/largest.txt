@@ -23,6 +23,10 @@ maintain  ● idle      next: backup in 12 min · verify in 42 min
 stored    about 10,000.00 billion events · 10,000.00 billion sightings
           on 4,294,967,295 relays · today 10,000.00 billion
           yesterday 10,000.00 billion
+import    run 65535 of
+          export:widewidewidewidewidewidewidewidewidewidewidewidewidewidewide…
+          9,999,999,999,999 new events
+          not ended, started 21008 d 9 h ago
 history   stopped: the disk is almost full !
 traffic   998.9 of 999TB this month · the cap is reached on 2027-07-09 !
 disk      999 TB used · 41 GB free of 999 TB ✗

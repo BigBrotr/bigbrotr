@@ -28,7 +28,7 @@ use super::form::{
     age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
     or_dash, rounded, thousands, word,
 };
-use super::inert::inert_line;
+use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
 use crate::alerts::{self, BACKUP_LATE_MS};
@@ -152,7 +152,7 @@ fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
 }
 
 fn inert_all(texts: &[String]) -> Vec<String> {
-    texts.iter().map(|t| super::inert(t)).collect()
+    texts.iter().map(|t| inert(t)).collect()
 }
 
 fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
@@ -671,6 +671,9 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     s.row("stored", &groups);
 }
 
+/// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.
+const SOURCE_CHARS: usize = 55;
+
 /// `run 3 of export:alice · 2.1 M new events · 2 h ago`: the last import. Where collect runs it stands until a day
 /// after its end.
 fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
@@ -681,8 +684,13 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         Some(ms) => ago(ms),
         None => format!("not ended, started {}", ago(i.started_ms)),
     };
+    let source = if style.tty {
+        inert_cut(&i.source, SOURCE_CHARS)
+    } else {
+        inert(&i.source)
+    };
     let mut run = vec![
-        format!("run {} of {}", i.import_id, inert_line(&i.source)),
+        format!("run {} of {source}", i.import_id),
         format!("{} new events", count(style, i.events)),
     ];
     if i.ok == Some(false) {

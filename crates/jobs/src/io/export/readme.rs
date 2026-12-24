@@ -175,13 +175,17 @@ fn seen(manifest: &Manifest) -> String {
     // A foreign manifest gave the name, so nothing in it may end the code.
     let source =
         |of: &Brought| format!("import {}, `{}`", of.import_id, of.source.replace('`', "'"));
+    let sources: Vec<String> = sources.iter().map(source).collect();
+    let sources = match sources.join("; ") {
+        none if none.is_empty() => none,
+        some => format!(" ({some})"),
+    };
     format!(
-        "this installation {}, {}; imported, so others state it: {}, {} ({})",
+        "this installation {}, {}; imported, so others state it: {}, {}{sources}",
         counted(own.events, "event"),
         counted(own.sightings, "sighting"),
         counted(imported.events, "more event"),
         counted(imported.sightings, "sighting"),
-        sources.iter().map(source).collect::<Vec<_>>().join("; ")
     )
 }
 
@@ -216,8 +220,8 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
         |npub| {
             format!(
                 "`MANIFEST.sig` is the signature of `MANIFEST.json` by the key {npub}: the holder of that key made this \
-                 folder, and no file of it changed since. It does not prove that a relay served an event, or when: that is \
-                 the word of the maker."
+                 folder, and a file whose SHA-256 is not that of the manifest was changed since. It does not prove that a \
+                 relay served an event, or when: that is the word of the maker."
             )
         },
     ));

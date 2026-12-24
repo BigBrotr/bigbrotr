@@ -1422,8 +1422,10 @@ async fn jsonl_folder_keeps_sightings() {
     assert_eq!(
         report.sightings,
         Sightings {
+            read: stated,
             written: n(sightings.len()),
             left_out: stated - n(sightings.len()),
+            left_out_by: [("no_event".to_owned(), stated - n(sightings.len()))].into(),
             ..Sightings::default()
         }
     );
@@ -1511,7 +1513,7 @@ async fn more_lines_than_the_manifest_names() {
 // false row. A line of a sighting with a time that is no number, below zero or after the cut, of an unknown event, of
 // no method, on an address that the URL rules refuse or that is no JSON is left out and counted, and the good line
 // beside them is written. A line of an event that is no JSON or has a false signature goes to the rejects with its file
-// and its number. Source of truth: the lines written here.
+// and its number, and so does one of a sighting that is wrong in itself. Source of truth: the lines written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_lines_of_a_folder() {
     let of = |at: u64, relay| (stored(1, NOV + at, 1, &[], "text", CUT), relay);
@@ -1581,8 +1583,20 @@ async fn wrong_lines_of_a_folder() {
     assert_eq!(
         report.sightings,
         Sightings {
+            read: n(sightings.len()),
             written: 1,
             left_out: n(wrong.len()),
+            left_out_by: [
+                ("bad_time", 4),
+                ("bad_field", 2),
+                ("no_event", 1),
+                ("refused_url", 1),
+                ("unknown_access", 1),
+                ("unknown_method", 1),
+                ("unlisted_url", 1),
+            ]
+            .map(|(why, n)| (why.to_owned(), n))
+            .into(),
             placeholder: 1,
             ..Sightings::default()
         }
@@ -1606,7 +1620,19 @@ async fn wrong_lines_of_a_folder() {
             .iter()
             .map(|(n, why, _)| (*n, why.as_str()))
             .collect::<Vec<_>>(),
-        [(2, "bad_json"), (3, "bad_sig")]
+        [
+            // of the events, then of the sightings
+            (2, "bad_json"),
+            (3, "bad_sig"),
+            (1, "bad_time"),
+            (2, "bad_time"),
+            (3, "bad_time"),
+            (5, "bad_time"),
+            (7, "bad_field"),
+            (8, "unknown_method"),
+            (9, "unknown_access"),
+            (12, "bad_field"),
+        ]
     );
 }
 
@@ -1709,7 +1735,6 @@ async fn replaced_url_enters_no_registry() {
     drop(dir);
 }
 
-/// Writes `manifest` over the one of `folder`.
 /// Writes `manifest` into `folder`, with no signature: nobody signed this one.
 fn tell(folder: &Path, manifest: &Value) {
     let text = serde_json::to_vec_pretty(manifest).unwrap();
@@ -1873,9 +1898,8 @@ fn exchange(folder: &Path, manifest: &mut Value, n: usize, bytes: &[u8]) {
 // leaves the folder, a file named twice, a link in it, a file whose bytes or SHA-256 differ or that is not there, row
 // counts that do not add up, another format, a mode of access that is no word of a manifest, a table in two forms or in
 // one that it does not have, a manifest that is no JSON. No message holds a text of the manifest that is no path of an
-// export. A file that is no Parquet but has its SHA-256 ends the run with exit 1, and nothing of it is in the record. A
-// state that is no word of the registry is none. Source of truth: one change each to a folder that `export` wrote, and
-// that is imported when it is whole.
+// export. A file that is no Parquet is refused too when its SHA-256 is right. A state that is no word of the registry is
+// none. Source of truth: one change each to a folder that `export` wrote, and that is imported when it is whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_from_a_stranger() {
     let (there, dir) = origin().await;
@@ -1928,10 +1952,6 @@ async fn a_folder_from_a_stranger() {
         (
             Box::new(|m| m["files"][events]["rows"] = json!(u64::MAX)),
             "more than 1000000 rows",
-        ),
-        (
-            Box::new(|m| _ = m["tables"].as_object_mut().unwrap().remove("checks")),
-            "has no table checks",
         ),
         (
             set("/format", json!("bigbrotr.export/2")),
@@ -1995,25 +2015,18 @@ async fn a_folder_from_a_stranger() {
     let good = std::fs::read(&file).unwrap();
     exchange(&folder, &mut manifest, events, text.as_bytes());
     tell(&folder, &manifest);
-    let e = here.import(&folder, None).await.unwrap_err();
-    assert_eq!(e.exit_code(), 1);
-    let message = e.to_string();
+    let message = refused(here.import(&folder, None).await);
     assert!(
-        message.starts_with(&format!(
-            "import 1 stopped: ClickHouse did not read {} (code ",
-            paths[events]
-        )),
+        message.contains(&format!("{}: it is no Parquet file", paths[events])),
         "{message}"
     );
     assert!(!message.contains(text));
-    let first = |table: &str| format!("SELECT toString(count()) FROM {table}");
-    assert_eq!(here.ch(&first("sightings")).await, ["0"]);
+    assert_eq!(here.numbers().await, 0);
 
     exchange(&folder, &mut manifest, events, &good);
     tell(&folder, &whole);
     let (report, _) = here.import(&folder, None).await.unwrap();
-    // another manifest, so another source
-    assert_eq!((report.import_id, report.exit_code()), (2, 0));
+    assert_eq!((report.import_id, report.exit_code()), (1, 0));
 
     let row = "SELECT 'wss://known.example' AS url, 'clearnet' AS network, 'act\\0ive' AS state, \
                CAST(NULL, 'Nullable(String)') AS alias_of";
@@ -2167,15 +2180,15 @@ async fn left_out_rows_say_why() {
         ("unknown_method", 1),
     ];
     assert_eq!(s.left_out_by, by(&why));
-    // the two relays of the first event, one of the second, and the placeholder of the third
-    assert_eq!((s.written, s.placeholder), (4, 1));
+    // the two relays of the first event and the one of the second; the third gets the placeholder relay
+    assert_eq!((s.written, s.placeholder), (3, 1));
     let of_first = format!(
         "SELECT r.url || ' ' || s.method FROM sightings AS s FINAL \
          INNER JOIN (SELECT id, any(url) AS url FROM relays GROUP BY id) AS r ON r.id = s.relay WHERE s.id = unhex('{id}')"
     );
     assert_eq!(
         here.ch(&of_first).await,
-        ["wss://one.example req", "wss://two.example live-auth"]
+        ["wss://one.example req", "wss://two.example live_auth"]
     );
     for line in [
         "! export:mine is import 1 · ",
@@ -2365,7 +2378,7 @@ async fn new_relays_enter_in_groups() {
     assert_eq!(here.pg(count).await, [format!("{N}|{N}")]);
     assert_eq!((report.import_id, report.relays.new), (1, N));
     assert_eq!((report.sightings.written, report.ok), (N, true));
-    assert!(text.contains("\nrelays    200 rows\n"), "{text}");
+    assert!(text.contains("\nrelays    1,200 rows\n"), "{text}");
 }
 
 // Property: a person who follows the guide page gets a folder that an import takes whole: the lines of DuckDB as they are
@@ -2709,7 +2722,7 @@ async fn goes_on_after_a_stop() {
         "{text}"
     );
 
-    // `--again` with a level that reads no signature rejects nothing, and leaves no rejects of the run before.
+    // `--again` with a level that reads no signature rejects nothing; the rejects of the run before stay.
     let mut forged = stored(1, NOV + 9, 1, &[], "forged", CUT);
     forged.event.sig[0] ^= 1;
     write_dump(&dump, &[line(&forged)]);
@@ -2725,7 +2738,8 @@ async fn goes_on_after_a_stop() {
         (again.import_id, again.events.skipped, again.rejects),
         (5, 1, None)
     );
-    assert!(!here.file("rejects/5.jsonl").exists());
+    assert_eq!(here.rejects(5).len(), 1);
+    assert!(!here.file("rejects/5.2.jsonl").exists());
 }
 
 // Property: the `imports` row of a run names each kind of which the run stores an event at `meta`, before the first
@@ -3050,7 +3064,8 @@ fn seen_on(relay: u32, method: &'static str) -> fixture::Seen {
 async fn the_sightings_of_a_folder() {
     let here = Here::new().await;
     let of = |at: u64, relay| (stored(1, NOV + at, 1, &[], "text", CUT), relay);
-    let counts = |written, placeholder| Sightings {
+    let counts = |read, written, placeholder| Sightings {
+        read,
         written,
         placeholder,
         ..Sightings::default()
@@ -3088,7 +3103,7 @@ async fn the_sightings_of_a_folder() {
     tell(&folder, &manifest);
     let (report, _) = here.import(&folder, None).await.unwrap();
     assert_eq!((report.events.new, report.events.known), (5, 5));
-    assert_eq!(report.sightings, counts(1, 4));
+    assert_eq!(report.sightings, counts(2, 1, 4));
     assert_eq!(row(1).await, ["(1,5,5)"]);
 
     let events = [
@@ -3101,7 +3116,7 @@ async fn the_sightings_of_a_folder() {
     ];
     let (_dir, folder) = folder_of(&events).await;
     let (report, _) = here.import(&folder, None).await.unwrap();
-    assert_eq!(report.sightings, counts(3, 3));
+    assert_eq!(report.sightings, counts(3, 3, 3));
     let live: Vec<(&Stored, fixture::Seen)> = events[3..]
         .iter()
         .map(|(e, _)| (e, seen_on(1, "live")))
