@@ -173,7 +173,7 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 | `note1…`, `nevent1…` | the event page |
 | `naddr1…`, `kind:pubkey:d` | the event page of the current version of that coordinate |
 | `npub1…`, `nprofile1…` | the author page |
-| any text with one of the forms above or `nostr:` before one, as a link of another client: `https://njump.example/nevent1…` | the first of them that is whole; "one character is missing or wrong" when the text begins as one and is none |
+| any text with one of the forms above or `nostr:` before one, as a link of another client: `https://njump.example/nevent1…` | the first of them that is whole; "This id is not whole" when the text begins as one and is none |
 | `ws://…`, `wss://…`, `https://…`, `http://…`, or a bare host name (it has at least one dot; one word without a dot, and a number such as `3.14`, is text) | the relay page of the canonical URL (`wss://` is assumed for a bare host and for `https://`, `ws://` for `http://`); nothing is fetched. Three answers, the same on the page, in `/v1/resolve` and in the CLI: the relay is in the registry; "waits for its first check" when it is a candidate of the census; "not known here", with the URL rules that applied. Until the relay page exists, the event list of the relay |
 | `kind 1`, `kind:1`, a whole number from 0 to 65535, or the name of a kind as the pages print it (`follow list`) | the kind page `/kinds/1`, until it exists the event list `/events?kinds=1`: a bare number is never useful as search text |
 | `#nostr` | the event list with the tag filter, `/events?%23t=nostr` |
