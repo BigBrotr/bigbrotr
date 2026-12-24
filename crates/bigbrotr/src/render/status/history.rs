@@ -26,11 +26,11 @@ const NOT_READ: &str = "not read";
 pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     if !doc.collects {
-        super::answer(&mut s, &doc.verdict, OWN, NO_COLLECT, Next::Nothing);
+        super::answer(&mut s, Some(&doc.verdict), OWN, NO_COLLECT, Next::Nothing);
         return s.end();
     }
     let (sentence, next) = answer(doc, style);
-    super::answer(&mut s, &doc.verdict, OWN, &sentence, next);
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
     s.row("history", &[done(doc, style), windows(doc, style)]);
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()

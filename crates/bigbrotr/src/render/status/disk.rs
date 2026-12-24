@@ -25,7 +25,7 @@ const EFFECT: usize = 22;
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc);
-    super::answer(&mut s, &doc.verdict, super::DISK, &sentence, next);
+    super::answer(&mut s, Some(&doc.verdict), super::DISK, &sentence, next);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {

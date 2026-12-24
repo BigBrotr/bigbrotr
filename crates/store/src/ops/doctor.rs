@@ -14,8 +14,8 @@ mod probe;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{SetupGap, every_key_required};
-use bigbrotr_core::service::Service;
+use bigbrotr_core::doc::{SetupGap, Verdict, every_key_required};
+use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,11 @@ pub struct DoctorDoc {
     /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    // docs/spec/cli.md#judges.
+    /// `verdict` of `bigbrotr.status/1`: whether the installation works, which no check of the record says. Absent when no
+    /// status row can be read, as before the first start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
     /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigState>,
@@ -108,6 +113,9 @@ pub struct DoctorDoc {
     pub findings: Vec<Finding>,
     pub summary: Summary,
 }
+
+/// The key of the finding on the roles that do not run.
+pub const ROLES_STOPPED: &str = "roles_stopped";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DoctorFormat {
@@ -582,6 +590,23 @@ impl DoctorDoc {
         });
     }
 
+    /// Adds what `status` says of the installation: its verdict, and the roles that do not run, a warning. The exit code is
+    /// that of the record.
+    pub fn installation(&mut self, verdict: Option<Verdict>, stopped: &[Service], strict: bool) {
+        self.verdict = verdict;
+        if stopped.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = stopped.iter().map(|s| s.name()).collect();
+        self.warn(Finding {
+            key: ROLES_STOPPED.to_owned(),
+            severity: Severity::Warning,
+            detail: names.join(", "),
+            fix: vec![service::start(stopped)],
+        });
+        self.ok &= !strict;
+    }
+
     /// One more finding, a warning.
     fn warn(&mut self, finding: Finding) {
         self.findings.push(finding);
@@ -778,6 +803,7 @@ impl DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
             stop: None,
+            verdict: None,
             config: None,
             engines,
             schema,

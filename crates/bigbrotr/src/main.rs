@@ -468,13 +468,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
         _ => None,
     };
-    // `doctor --probe`, and whether its warnings count (`--strict`).
-    let probe = match &cmd {
-        StoreCmd::Ops(OpsCmd::Doctor {
-            probe: true,
-            strict,
-            ..
-        }) => Some(*strict),
+    // `doctor`: whether its warnings count (`--strict`), and whether it measures the host (`--probe`).
+    let doctor = match &cmd {
+        StoreCmd::Ops(OpsCmd::Doctor { strict, probe, .. }) => Some((*strict, *probe)),
         _ => None,
     };
     let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
@@ -514,9 +510,14 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
         Ok(Report::Ops(mut report)) => {
-            if let (Some(strict), OpsReport::Doctor(doc)) = (probe, &mut report) {
-                let (host, short) = probed(global, out);
-                doc.probed(host, short.into_iter().map(Short::finding).collect(), strict);
+            if let (Some((strict, probe)), OpsReport::Doctor(doc)) = (doctor, &mut report) {
+                let (verdict, stopped) = runtime.block_on(status::judged(global, pg));
+                doc.installation(verdict, &stopped, strict);
+                if probe {
+                    let (host, short) = probed(global, out);
+                    let short = short.into_iter().map(Short::finding).collect();
+                    doc.probed(host, short, strict);
+                }
             }
             match out.document(&report, |style| render::ops(&report, style)) {
                 0 => report.exit_code(),
@@ -530,7 +531,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Err(UserError::Engine(e)) => {
             let mut failure = stopped(wrong_folder, &e);
             // A slow disk can be why an engine does not answer.
-            if probe.is_some() && e.problem().engine.is_some() {
+            if doctor.is_some_and(|(_, probe)| probe) && e.problem().engine.is_some() {
                 let (host, short) = probed(global, out);
                 let problem = &mut failure.problem;
                 let speeds = render::host::speeds(&host).join(", ");

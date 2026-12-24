@@ -131,23 +131,25 @@ pub(crate) enum Next {
 
 /// The first lines of a screen of details (docs/spec/cli.md#first-screen, rule 5): the verdict of the installation with
 /// its fix while it is not `ok`, then what holds of the part. `Nothing to do.` is said here alone, and only beside an
-/// `ok`: a part does not see the faults of the others. `own`: the command of the screen, which is no way forward from it.
+/// `ok`: a part does not see the faults of the others. `verdict`: `None` where no row gives one. `own`: the command of the
+/// screen, which is no way forward from it.
 pub(crate) fn answer(
     s: &mut Screen<'_>,
-    verdict: &Verdict,
+    verdict: Option<&Verdict>,
     own: &str,
     sentence: &str,
     next: Next,
 ) {
     let mut fixes: Vec<String> = Vec::new();
-    if verdict.state != VerdictState::Ok {
+    let ok = verdict.is_some_and(|v| v.state == VerdictState::Ok);
+    if let Some(verdict) = verdict.filter(|_| !ok) {
         fixes = inert_all(&verdict.fix);
         fixes.retain(|fix| fix != own);
         s.row("verdict", &[state_and_reason(verdict)]);
         s.fix(LABEL, &fixes);
     }
     let run = match next {
-        Next::Nothing if verdict.state == VerdictState::Ok => {
+        Next::Nothing if ok => {
             return s.answer::<&str>(&format!("{sentence} Nothing to do."), &[]);
         }
         Next::Run(run) => run.into_iter().filter(|c| !fixes.contains(c)).collect(),

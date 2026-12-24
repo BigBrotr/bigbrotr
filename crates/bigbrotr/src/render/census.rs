@@ -29,7 +29,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     let up = of(RelayState::Active, Some(Health::Up));
     let (sentence, next) = answer(doc, style, up, active);
     let own = "bigbrotr status census";
-    answered(&mut s, &doc.verdict, own, &sentence, next);
+    answered(&mut s, Some(&doc.verdict), own, &sentence, next);
     head(&mut s, doc, style);
     let r = &doc.registry;
     s.row(

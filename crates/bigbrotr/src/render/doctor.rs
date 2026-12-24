@@ -3,14 +3,15 @@
 //! own: the word of its mark, the group, the check and its value.
 
 use bigbrotr_store::ops::doctor::{
-    ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked, Severity,
+    ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked, ROLES_STOPPED,
+    Severity,
 };
 
 use super::form::{count, counted, disk_size, gb1, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::{not_proven, setup_facts};
+use super::status::{Next, answer as answered, not_proven, setup_facts};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -24,8 +25,12 @@ const WRITE_CHAIN: [&str; 2] = ["sightings_without_event", "events_without_sight
 /// `-q`: the answer and the findings.
 pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
-    let none: [&str; 0] = [];
-    s.answer(&answer(doc), &none);
+    let next = match doc.findings.is_empty() {
+        true => Next::Nothing,
+        false => Next::Said,
+    };
+    let own = "bigbrotr doctor";
+    answered(&mut s, doc.verdict.as_ref(), own, &answer(doc), next);
     for finding in &doc.findings {
         found(&mut s, finding, style);
     }
@@ -48,11 +53,15 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
 fn answer(doc: &DoctorDoc) -> String {
     let of = &doc.summary;
     let checks = of.ok + of.fail;
-    let warnings = match of.warn {
+    // The record can be whole while no role runs.
+    let stopped = doc.findings.iter().find(|f| f.key == ROLES_STOPPED);
+    let stopped = stopped.map(|f| format!(" These do not run: {}.", inert(&f.detail)));
+    let warn = of.warn - u32::from(stopped.is_some());
+    let warnings = match warn {
         1 => "1 warning".to_owned(),
         n => format!("{n} warnings"),
     };
-    match (of.fail, of.warn) {
+    let record = match (of.fail, warn) {
         // A sample proves nothing of the events that it does not read, and no check has read a day that waits for its own.
         (0, 0) if doc.invariants_part.is_some() || doc.invariants_not_checked.is_some() => {
             let sample = match doc.invariants_part {
@@ -65,14 +74,15 @@ fn answer(doc: &DoctorDoc) -> String {
                 .map_or_else(String::new, |days| {
                     format!(" Not checked yet: {}.", insert_days(days))
                 });
-            format!("No check found a problem: {checks} passed{sample}.{waits} Nothing to do.")
+            format!("No check found a problem: {checks} passed{sample}.{waits}")
         }
-        (0, 0) => format!("The record is whole: {checks} checks passed. Nothing to do."),
+        (0, 0) => format!("The record is whole: {checks} checks passed."),
         (0, _) => format!("No check found a problem: {checks} passed, with {warnings}."),
         (1, 0) => format!("1 of {checks} checks found a problem."),
         (n, 0) => format!("{n} of {checks} checks found a problem."),
         (n, _) => format!("{n} of {checks} checks found a problem, with {warnings}."),
-    }
+    };
+    record + stopped.as_deref().unwrap_or_default()
 }
 
 /// `insert day 2027-05-17`, or `insert days 2027-05-15 to 2027-05-17`.

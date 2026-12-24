@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{StatusDoc, Verdict, VerdictState, every_key_required};
 use bigbrotr_core::pace::HOST_PER_HOUR;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_query::ReadError;
@@ -313,6 +314,31 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
             1
         }
     }
+}
+
+/// What `doctor` says of the installation of `postgres` beside its record: the verdict of `status`, `None` when no rows
+/// give one, and the roles that do not run. `doctor` has compared the schema itself.
+pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict>, Vec<Service>) {
+    let Some((_, keys)) =
+        crate::deploy::applied_file(&global.config).and_then(Checked::sound)
+    else {
+        return (None, Vec::new());
+    };
+    let engines = Engines {
+        postgres,
+        clickhouse: None,
+    };
+    let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
+    let verdict = view(&engines, &limits, &global.config, now_ms).await;
+    let rows = async {
+        let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
+        read(&mut c, None, instant(now_ms)).await.ok()
+    };
+    let stopped = rows.await.map(|rows| not_running(&rows, limits.collects));
+    (
+        verdict.ok().map(|view| view.doc.verdict),
+        stopped.unwrap_or_default(),
+    )
 }
 
 /// Why the installation of `engines` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither

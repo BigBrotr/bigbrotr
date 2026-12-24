@@ -16,7 +16,7 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
         Next::Run(inert_all(&doc.fix))
     };
     let own = "bigbrotr status backup";
-    super::answer(&mut s, &doc.verdict, own, &answer(doc, style), next);
+    super::answer(&mut s, Some(&doc.verdict), own, &answer(doc, style), next);
     let ago = |at: i64| format!("{} ago", age_between(at, doc.as_of_ms));
     let target = match doc.target.as_deref() {
         None => "maintain has not given a first tick yet".to_owned(),

@@ -16,7 +16,7 @@ use bigbrotr_core::doc::{
     TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
-use bigbrotr_core::service::Service;
+use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::{Date, age};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
@@ -42,6 +42,23 @@ use crate::{Query, ReadError};
 pub use roles::PRUNE;
 use roles::{COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix, of_part};
 use stages::{Collect, Inputs};
+
+/// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions of
+/// one read. While a `migrate` lives they wait for it.
+pub fn not_running(rows: &Rows, collects: bool) -> Vec<Service> {
+    let lives = |name: &str| rows.sessions.contains_key(name);
+    let roles = [
+        Service::Collect,
+        Service::Census,
+        Service::Maintain,
+        Service::Serve,
+    ];
+    roles
+        .into_iter()
+        .filter(|role| collects || *role != Service::Collect)
+        .filter(|role| !lives(role.name()) && !lives("migrate"))
+        .collect()
+}
 
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
@@ -420,8 +437,8 @@ fn judged(
             value: Some(value),
         };
     }
-    let maintain = maintain.filter(|r| r.state != State::Stopped);
-    if maintain.is_some() && fired.state == VerdictState::Fail {
+    let ticks = maintain.is_some_and(|r| r.state != State::Stopped);
+    if ticks && fired.state == VerdictState::Fail {
         return fired;
     }
     if let Some(value) = roles::roles_late(lives) {
@@ -432,7 +449,7 @@ fn judged(
             value: Some(value),
         };
     }
-    let (value, fix) = match maintain {
+    let (value, fix) = match maintain.filter(|r| r.state != State::Stopped) {
         Some(r) if judged_now(r, now_ms) && lives.iter().any(RoleRow::waits) => {
             return Verdict {
                 state: VerdictState::Warn,
@@ -476,10 +493,17 @@ fn judged(
         {
             return starting();
         }
-        None => (
-            "maintain does not run".to_owned(),
-            Service::Maintain.start(),
-        ),
+        // A person who stopped both starts both.
+        None => {
+            let mut gone = vec![Service::Maintain];
+            let collect = lives.iter().any(collect_stopped);
+            collect.then(|| gone.insert(0, Service::Collect));
+            let value = match collect {
+                true => "collect and maintain do not run",
+                false => "maintain does not run",
+            };
+            (value.to_owned(), service::start(&gone))
+        }
     };
     Verdict {
         state: VerdictState::Unknown,

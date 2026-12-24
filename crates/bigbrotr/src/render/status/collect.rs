@@ -36,11 +36,11 @@ type Row = (&'static str, [Vec<String>; 4]);
 pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     if !doc.collects {
-        super::answer(&mut s, &doc.verdict, OWN, NO_COLLECT, Next::Nothing);
+        super::answer(&mut s, Some(&doc.verdict), OWN, NO_COLLECT, Next::Nothing);
         return s.end();
     }
     let (sentence, next) = answer(doc);
-    super::answer(&mut s, &doc.verdict, OWN, &sentence, next);
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
     head(&mut s, doc);
     if !style.detail {
         plain(&mut s, doc, style);
