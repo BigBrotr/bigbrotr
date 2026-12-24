@@ -1178,8 +1178,8 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
-// Property: the chain row names the last acknowledged epoch of collect by the time of its seal, as a time of day in
-// UTC, also while an import wrote a later epoch; with no `batch` row of collect it says "no epoch". Source of truth:
+// Property: the chain row names the last acknowledged epoch of the live lane by the time of its seal, as a time of day in
+// UTC, also while history or an import wrote a later epoch; with no `batch` row of that lane it says "no epoch". Source of truth:
 // the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09 10:42:08.212 UTC is
 // 1,796,812,928,212 ms.
 #[tokio::test]
@@ -1213,8 +1213,10 @@ async fn chain_row_shows_the_seal_time() {
     };
     insert("2026-12-09 10:43:00+00", "import:1").await;
     assert!(chain().await.contains("no epoch"));
-    insert("2026-12-09 10:42:06.199+00", "collect").await;
-    insert("2026-12-09 10:42:08.212+00", "collect").await;
+    insert("2026-12-09 10:42:20+00", "bulk").await;
+    assert!(chain().await.contains("no epoch"));
+    insert("2026-12-09 10:42:06.199+00", "live").await;
+    insert("2026-12-09 10:42:08.212+00", "live").await;
     let row = chain().await;
     assert!(row.contains("epoch 10:42:08Z"), "{row}");
 }
