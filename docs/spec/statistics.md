@@ -2216,7 +2216,7 @@ Release: v0.8
 <a id="day-tags"></a>
 ### The facets of an event and day_tags
 
-A facet is a name and a rule that gives an event zero or more values. The pass computes the facets of each new event once, in the statement that copies the bodies, from the tags that it reads there (`facets`, [#day-job](#day-job)): no step reads `events` again for a tag. An event stored at `meta` has no facet, and an event of a kind that one-time keys sign ([#author-kind](#author-kind)) has none: its key is no author.
+A facet is a name and a rule that gives an event zero or more values. The pass computes the facets of each new event once, in the statement that copies the bodies, from the tags that it reads there (`facets`, [#day-job](#day-job)): no step reads `events` again for a tag. An event stored at `meta` has no facet, and an event of a kind that one-time keys sign ([#author-kind](#author-kind)) has none: its key is no author. An event of a restricted kind ([collect.md#restricted](collect.md#restricted)) has none either: a facet table can name a word that one key used, and a reader with no token sees no word of such an event ([security.md](security.md)). `size`, `hour` and `level` count these kinds.
 
 | Facet | Value | Events | Read by |
 |---|---|---|---|
@@ -2235,7 +2235,7 @@ A facet is a name and a rule that gives an event zero or more values. The pass c
 
 ```sql
 -- {facets}: the facets of one event, over tg = its tags at its richest level
-if(kind IN bigbrotr.one_time_kinds, [], arrayDistinct(arrayConcat(
+if(kind IN bigbrotr.one_time_kinds OR has({restricted}, kind), [], arrayDistinct(arrayConcat(
   arrayMap(t -> ('tag', substringUTF8(t[1], 1, 32)), arrayFilter(t -> length(t) >= 1, tg)),
   if(kind = 1, arrayMap(t -> ('hashtag', substringUTF8(lowerUTF8(t[2]), 1, 64)),
                         arrayFilter(t -> t[1] = 't' AND length(t) >= 2 AND t[2] != '', tg)), []),

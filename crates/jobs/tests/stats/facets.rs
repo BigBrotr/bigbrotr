@@ -1,6 +1,7 @@
 //! `seen_day`, `facet_month` and `facet_day`: what each insert day brought per month of `created_at`, and the events of a
 //! month or a day by a property of the event.
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Limits;
@@ -176,7 +177,7 @@ fn pairs(facet: &str, of: &str, values: &str) -> String {
     format!(
         "SELECT DISTINCT '{facet}' AS facet, arrayJoin({values}) AS value, id, substring(pubkey, 1, 8) AS key, kind, ins, \
                 created_at, toDate(toDateTime(least(created_at, 4294967295))) AS day \
-         FROM events FINAL WHERE level != 'meta' AND kind NOT IN (445, 1059) AND {of}"
+         FROM events FINAL WHERE level != 'meta' AND kind NOT IN (445, 1059, 4, 78, 30078) AND {of}"
     )
 }
 
@@ -335,6 +336,14 @@ fn tagged() -> Vec<Ev> {
     add(ev(1, 1, T, D).text(&nsec));
     add(ev(1, 1, T, D).text(&nsec).level("lean").tag(&["t", "x"]));
     add(ev(30_078, 1, T, D).text(&nsec));
+    // the words of the kinds that a relay serves only to a party
+    for kind in RESTRICTED {
+        add(ev(kind.0, 1, T, D)
+            .tag(&["client", "Private"])
+            .tag(&["private-name", "x"])
+            .tag(&["proxy", "x", "private-bridge"])
+            .tag(&["imeta", "url https://private.example/a"]));
+    }
     add(ev(1, 1, T, D).tag(&["client", "Kept"]).level("meta"));
     events
 }
@@ -407,6 +416,30 @@ async fn facet_day_equals_direct() {
     holds(&rows, &format!("client 2026-12-09 Kept {D} 6 3"));
     holds(&rows, &format!("client 2026-12-09 Rare {D} 2 1"));
     assert!(rows.iter().all(|row| !row.contains("  ")), "{rows:#?}");
+}
+
+// Property: a reader with no token finds no word of an event of a restricted kind in the two tables and the two views of
+// the facets, though the table has room for a word of one key; the numbers of these kinds stay (`size`). Source of
+// truth: the events written here, and docs/spec/security.md (no event of the restricted kinds without a token).
+#[tokio::test]
+async fn no_word_of_a_restricted_event() {
+    let rig = Rig::new().await;
+    rig.write(&tagged()).await;
+    run(&rig, D + 2, START).await;
+    let visitor = rig.db.clickhouse_as(&rig.db.reader_public().await);
+    let read = async |sql: &str| visitor.query(sql).fetch_one::<u64>().await.unwrap();
+    for table in ["facet_month", "facet_day", "bb_facet_month", "bb_facet_day"] {
+        let words = |of: &str| {
+            format!("SELECT count() FROM {table} WHERE positionCaseInsensitive(value, '{of}') > 0")
+        };
+        assert_eq!(read(&words("private")).await, 0, "{table}");
+        assert!(read(&words("Rare")).await > 0, "{table}");
+    }
+    let kinds = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    let sizes = format!(
+        "SELECT uniqExact(kind) FROM facet_month WHERE facet = 'size' AND kind IN ({kinds})"
+    );
+    assert_eq!(read(&sizes).await, 4);
 }
 
 // Property: with room for 3 values, of six client names of one insert day and month the three with the most keys are

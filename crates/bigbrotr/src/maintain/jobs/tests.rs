@@ -36,7 +36,7 @@ use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::config::ARRIVALS;
 use crate::maintain::tick::Maintain;
-use crate::maintain::tick::tests::{checked, log_lines, maintain, stored_row, unlock};
+use crate::maintain::tick::tests::{BACKUP_DAYS, checked, log_lines, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
@@ -469,7 +469,8 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
 // go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
-// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup). Source of truth:
+// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup), and it keeps to the
+// days of the key `backups` (docs/spec/config.md#backups). Source of truth:
 // docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
 #[tokio::test]
 async fn no_heavy_step_without_go_ahead() {
@@ -556,6 +557,9 @@ async fn no_heavy_step_without_go_ahead() {
     let manifest = s3.target.get(&manifest).await.unwrap().unwrap();
     let manifest: Value = serde_json::from_slice(&manifest).unwrap();
     assert_eq!(manifest["tag"], Value::Null);
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let room = c.backup_status(SystemTime::now()).await.unwrap().room;
+    assert_eq!(room.unwrap().kept_days, Some(BACKUP_DAYS));
     s3.clean().await;
 }
 

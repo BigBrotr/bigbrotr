@@ -6,7 +6,6 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
@@ -30,11 +29,14 @@ mod schema;
 
 const HOUR: i64 = 3_600_000;
 
+/// The key `backups` of a test: another number than the default.
+pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
+
 /// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
-        backup_days: KEEP_DAYS,
+        backup_days: BACKUP_DAYS,
         clickhouse_share: derived().split.clickhouse,
     }
 }

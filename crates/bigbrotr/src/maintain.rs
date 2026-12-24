@@ -17,7 +17,7 @@ use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Address;
-use bigbrotr_store::ops::{Checked, Facts, prune, repair};
+use bigbrotr_store::ops::{Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, Store};
 
@@ -142,11 +142,7 @@ async fn run(
     };
     let mut facts = Facts::default();
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
-    let checked = Checked {
-        disk_free_min: config.disk_free_min.of_store(),
-        backup_days: config.backups,
-        clickhouse_share: keys.split.clickhouse,
-    };
+    let checked = crate::for_store(config, &keys);
     let own = Store::connect(ch, pg).await?;
     let rank = ranking(config, &keys, secret, machine::cores());
     let mut m = Maintain {
