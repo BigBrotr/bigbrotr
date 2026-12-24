@@ -103,7 +103,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is down or a critical alert fires; `warn`: a role is late, or any other alert or warning fires.",
       "type": "string",
       "enum": [
         "ok",

@@ -131,15 +131,26 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     (start, hold_s)
 }
 
-/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old, running since `NOW`.
-fn role(role: &'static str, age_ms: i64) -> RoleRow {
+/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old and no session, running since `NOW`.
+pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
         age_ms: Some(age_ms),
+        alive: false,
+        starts: false,
+        held_by: None,
         stopped: false,
         since_ms: NOW,
         restarts: 0,
         restarts_known: true,
+    }
+}
+
+/// `role`, whose process holds its session.
+fn late(role: &'static str, age_ms: i64) -> RoleRow {
+    RoleRow {
+        alive: true,
+        ..self::role(role, age_ms)
     }
 }
 
@@ -199,7 +210,12 @@ pub(super) fn calm() -> Inputs {
 /// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
 /// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 7] = [
+const BY_HAND: [(&str, Edit, Edit); 8] = [
+    (
+        "RoleLate",
+        |i| i.roles = vec![late("collect", 30_000)],
+        |i| i.roles = vec![late("collect", 30_001)],
+    ),
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -267,18 +283,23 @@ const BY_HAND: [(&str, Edit, Edit); 7] = [
     ),
 ];
 
-/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", the others at once.
+/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `RoleLate` "for
+/// 1 min", the others at once.
 fn hold_by_hand(name: &str) -> u64 {
-    if name == "ListedRelayDown" { 300 } else { 0 }
+    match name {
+        "ListedRelayDown" => 300,
+        "RoleLate" => 60,
+        _ => 0,
+    }
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`) and
-// `RelayMapCycle` of v0.4, once each; each has the severity, what it says and the fix of its row, and the hold time and
-// the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
-// `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped` are rows of later releases. Source of
-// truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556,
-// #1895, and the v0.3 list of its Release line.
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
+// `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says and the fix of its row, and
+// the hold time and the start value of its condition: at the start value the condition does not hold, past it, it does;
+// its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped` are rows of later
+// releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file;
+// the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the

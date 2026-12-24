@@ -157,7 +157,11 @@ impl<R: Resolve + Sync> Net<R> {
         let mut held = None;
         let mut answers = [None, None];
         for (i, (read, reader)) in asked?.into_iter().zip(readers).enumerate() {
-            if let Some(refused) = monitor::read_refusal(&read, self.clock.unix_ms()) {
+            let at_ms = self.clock.unix_ms();
+            if let Some(refused) = monitor::read_refusal(&read, at_ms) {
+                if let Some(relay) = sides[i].relay {
+                    self.asks.refusal(relay, at_ms, refused.0);
+                }
                 held = Some(self.refused(urls[i], refused).await);
             } else if let Some(access) = access(&read) {
                 self.table.on_success(urls[i]);
@@ -214,12 +218,10 @@ impl<R: Resolve + Sync> Net<R> {
             ask(url, slot, filter.clone(), of_url),
             ask(reference, other, filter, of_reference)
         );
-        let at = system_time(self.clock.unix_ms());
+        let at_ms = self.clock.unix_ms();
         for (side, sent) in sides.into_iter().zip([a_sent, b_sent]) {
-            if let Some(relay) = side.relay.filter(|_| sent)
-                && let Err(e) = self.coordination.count_request(relay, at).await
-            {
-                tracing::warn!(relay = relay.0, error = %e, "a request is not counted");
+            if let Some(relay) = side.relay.filter(|_| sent) {
+                self.asks.request(relay, at_ms);
             }
         }
         Ok([a, b])

@@ -1958,9 +1958,10 @@ async fn document_rule_of_a_retest() {
 
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
-// another document and the same events, is an `active` relay with an inconclusive test. Source of truth:
-// docs/spec/census.md#document-rule ("Why": haven gives another document on each real path) and
-// docs/spec/code.md#replay-paths; the rows read with SQL.
+// another document and the same events, is an `active` relay with an inconclusive test. Each `REQ` of a comparison to
+// the root is in its day counters; a candidate has none. Source of truth: docs/spec/census.md#document-rule ("Why":
+// haven gives another document on each real path) and docs/spec/code.md#replay-paths; docs/spec/collect.md#limits (the
+// refusal measure); the rows read with SQL and the `REQ`s that the replay relays counted.
 #[tokio::test]
 async fn document_rule_replay() {
     let c = Census::new().await;
@@ -1978,7 +1979,25 @@ async fn document_rule_replay() {
     let paths = ["/x", "/inbox", "/inbox/x"].map(|p| format!("{root}{p}"));
     c.candidates(&paths.each_ref().map(String::as_str)).await;
     // One test an hour has its room on the host (docs/spec/census.md#alias-retest).
-    for hour in 0..4 {
+    c.validate(&tester, T0).await;
+    dialer.write_asks().await;
+    // A comparison sends one `REQ` with `until` to each of its two sides, and only the root is in the registry.
+    let of_comparisons: usize = (0..2)
+        .flat_map(|i| net.counters(i).reqs)
+        .filter(|r| r.filters.iter().any(|f| f.until.is_some()))
+        .count();
+    let requests: i32 =
+        c.db.postgres()
+            .query_one(
+                "SELECT requests_day FROM relay_status WHERE relay = $1",
+                &[&of.0.cast_signed()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert!(of_comparisons > 0);
+    assert_eq!(2 * usize::try_from(requests).unwrap(), of_comparisons);
+    for hour in 1..4 {
         c.validate(&tester, T0 + hour * HOUR).await;
     }
 

@@ -1,19 +1,25 @@
 //! `relay_status`: one row per relay. Four writers share it, each with its own columns:
 //!
-//! - the 10 s tick of collect writes the `Tick` columns, only for the relays whose values changed (`upsert_changed`);
+//! - the 10 s tick of collect writes the `Tick` columns and adds what it asked of each relay to the day counters, in
+//!   one statement for all relays, only for those with a new value or a count (`upsert_counted`);
 //! - the role that gets a refusal writes the host pause into every row of the host (`pause_host`,
 //!   docs/spec/collect.md#backoff), and the census the pause of the 403 rule (`pause_403`, `end_403`);
 //! - the census writes `refused_since`, in a statement of its own (`refused_since`): no tick, which writes from a row
 //!   read earlier, can write over it (docs/spec/census.md#registry-writes);
-//! - every role and the CLI count new connections, requests and refusals (`count_*`, docs/spec/collect.md#limits).
+//! - every role and the CLI count each new connection before its dial (`count_connection`); the census at its own tick
+//!   and the CLI add their requests and refusals (`add_asked`, docs/spec/collect.md#limits).
 //!
 //! Per host by sum: each row counts its own relay, and the count of a host is the sum over the rows of its relays
-//! (`read_host`). Day counters: `conns_day`, `requests_day`, `refusals_day`, `refused_after_success` and
-//! `spot_checks_day` start again at 0 when the UTC day changes (docs/spec/data.md#postgresql).
+//! (`read_host`). Day counters: `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when
+//! the UTC day changes (docs/spec/data.md#postgresql).
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+use bigbrotr_core::RelayId;
+use bigbrotr_core::asks::Asked;
+use bigbrotr_core::unix_ms;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
 
@@ -76,82 +82,41 @@ text_enum! {
     }
 }
 
-/// The refusal answers of docs/spec/collect.md#limits: the keys of `refusals_day`. Only written: a read gives the
-/// keys back as JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Http429,
-    Http403,
-    /// 503 with `Retry-After`.
-    Http503,
-    /// `CLOSED` or `OK` with `rate-limited:`.
-    RateLimited,
-    /// A refused-class `NOTICE`.
-    Notice,
-}
-
-impl Refusal {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Refusal::Http429 => "429",
-            Refusal::Http403 => "403",
-            Refusal::Http503 => "503",
-            Refusal::RateLimited => "rate-limited",
-            Refusal::Notice => "notice",
-        }
-    }
-}
-
-impl From<bigbrotr_core::refusal::Refusal> for Refusal {
-    fn from(refusal: bigbrotr_core::refusal::Refusal) -> Refusal {
-        use bigbrotr_core::refusal::Refusal as Answer;
-        match refusal {
-            Answer::Http(429) => Refusal::Http429,
-            Answer::Http(403) => Refusal::Http403,
-            // The refused class holds one more status: 503 with `Retry-After` (`Answer::from_upgrade`).
-            Answer::Http(_) => Refusal::Http503,
-            Answer::ClosedRateLimited => Refusal::RateLimited,
-            Answer::Notice => Refusal::Notice,
-        }
-    }
-}
-
 /// The socket state of a row that a count or a pause creates before the first tick: every relay starts from the
 /// probe (docs/spec/collect.md#backoff).
 const NEW_SOCKET: Socket = Socket::Probe;
 
-/// The columns of the tick, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [&str; 28] = [
-    "socket",
-    "class",
-    "probed_at",
-    "page",
-    "depth_limit",
-    "auth_required",
-    "outcome",
-    "outcome_reason",
-    "outcome_at",
-    "failed_run",
-    "spot_checks_day",
-    "broad_filters_refused",
-    "attempts",
-    "next_attempt",
-    "last_error",
-    "live_rate",
-    "live_event_at",
-    "live_filter",
-    "bucket",
-    "read_pause_ms",
-    "credit_bytes",
-    "served_today",
-    "cold_bytes",
-    "pinned",
-    "wanted",
-    "invalid",
-    "silence_closes",
-    "seen_on_no_other",
+/// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
+const TICK: [(&str, &str); 28] = [
+    ("socket", "text"),
+    ("class", "text"),
+    ("probed_at", "timestamptz"),
+    ("page", "integer"),
+    ("depth_limit", "bigint"),
+    ("auth_required", "boolean"),
+    ("outcome", "text"),
+    ("outcome_reason", "text"),
+    ("outcome_at", "timestamptz"),
+    ("failed_run", "smallint"),
+    ("spot_checks_day", "jsonb"),
+    ("broad_filters_refused", "boolean"),
+    ("attempts", "integer"),
+    ("next_attempt", "timestamptz"),
+    ("last_error", "text"),
+    ("live_rate", "real"),
+    ("live_event_at", "timestamptz"),
+    ("live_filter", "text"),
+    ("bucket", "real"),
+    ("read_pause_ms", "bigint"),
+    ("credit_bytes", "bigint"),
+    ("served_today", "bigint"),
+    ("cold_bytes", "bigint"),
+    ("pinned", "bigint"),
+    ("wanted", "integer"),
+    ("invalid", "jsonb"),
+    ("silence_closes", "integer"),
+    ("seen_on_no_other", "real"),
 ];
-const JSONB: [&str; 2] = ["spot_checks_day", "invalid"];
 
 /// The columns that the 10 s tick of collect writes. Meanings: docs/spec/data.md#postgresql.
 #[derive(Clone, Debug, PartialEq)]
@@ -222,15 +187,6 @@ impl Tick {
             seen_on_no_other: None,
         }
     }
-
-    /// The newest success of collect with the relay that the row holds: a new connection that the relay answered, or
-    /// an event on the live socket. A refused upgrade in the 24 h after it is refused after a success
-    /// (docs/spec/collect.md#limits, the refusal measure).
-    pub fn success_at(&self) -> Option<SystemTime> {
-        self.outcome_at
-            .filter(|_| self.outcome == Some(Outcome::Answered))
-            .max(self.live_event_at)
-    }
 }
 
 /// The whole row.
@@ -252,9 +208,8 @@ pub struct RelayStatus {
     pub day: Option<i32>,
     pub conns_day: i32,
     pub requests_day: i32,
-    /// Refusals by answer (`Refusal::as_str`).
+    /// Refusals by answer (`Refusal::key`).
     pub refusals_day: Option<serde_json::Value>,
-    pub refused_after_success: i32,
 }
 
 /// The counts of one host at one time: the sums over the rows of its relays, each counted only in its current hour
@@ -271,97 +226,188 @@ pub struct HostStatus {
     pub sockets: i64,
 }
 
+/// The day counters in the `SET` of a statement that adds `EXCLUDED` to the row `s`: counts of a later day than the
+/// row's start that day, and counts of an earlier one (a slower clock of another role) are added to the row's, never
+/// reset it. An `EXCLUDED.day` that is null adds nothing.
+const ADD_DAY: &str = "\
+    conns_day = CASE WHEN EXCLUDED.day > coalesce(s.day, '-infinity') THEN EXCLUDED.conns_day \
+                ELSE s.conns_day + EXCLUDED.conns_day END, \
+    requests_day = CASE WHEN EXCLUDED.day > coalesce(s.day, '-infinity') THEN EXCLUDED.requests_day \
+                   ELSE s.requests_day + EXCLUDED.requests_day END, \
+    refusals_day = CASE WHEN EXCLUDED.day > coalesce(s.day, '-infinity') THEN EXCLUDED.refusals_day \
+                   WHEN EXCLUDED.refusals_day IS NULL THEN s.refusals_day \
+                   ELSE (SELECT jsonb_object_agg(answer, n) FROM ( \
+                           SELECT answer, sum(n::bigint) AS n FROM ( \
+                             SELECT * FROM jsonb_each_text(coalesce(s.refusals_day, '{}')) \
+                             UNION ALL SELECT * FROM jsonb_each_text(EXCLUDED.refusals_day)) both_of(answer, n) \
+                           GROUP BY answer) sums) END, \
+    day = greatest(s.day, EXCLUDED.day)";
+
 fn upsert_sql() -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
     SQL.get_or_init(|| {
-        let values: Vec<String> = TICK
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let cast = if JSONB.contains(c) {
-                    "::text::jsonb"
-                } else {
-                    ""
-                };
-                format!("${}{cast}", i + 3)
-            })
+        let each = |of: &dyn Fn(&str, &str) -> String| -> String {
+            let all: Vec<String> = TICK.iter().map(|(c, ty)| of(c, ty)).collect();
+            all.join(", ")
+        };
+        // An array of `jsonb` binds as one of text.
+        let ticks = TICK.map(|(_, ty)| if ty == "jsonb" { "text" } else { ty });
+        let bound: Vec<String> = ["timestamptz", "integer"]
+            .into_iter()
+            .chain(ticks)
+            .chain(["integer", "integer", "text"])
+            .zip(1..)
+            .map(|(ty, i)| format!("${i}::{ty}[]"))
             .collect();
-        let set: Vec<String> = TICK.iter().map(|c| format!("{c} = EXCLUDED.{c}")).collect();
-        let old: Vec<String> = TICK.iter().map(|c| format!("s.{c}")).collect();
-        let new: Vec<String> = TICK.iter().map(|c| format!("EXCLUDED.{c}")).collect();
-        // `at` alone changes at each tick: a row is written only when a value changed.
+        // `at` alone changes at each tick: a row is written only when a value changed or a count came. The unchanged
+        // ones are left out before the insert, whose conflict would lock each of them, a write of its own. In the order
+        // of the relays, so two statements over many rows never wait for each other (`pause_host`).
         format!(
-            "INSERT INTO relay_status AS s (relay, at, {}) VALUES ($1, $2, {}) \
-             ON CONFLICT (relay) DO UPDATE SET at = EXCLUDED.at, {} \
-             WHERE ({}) IS DISTINCT FROM ({})",
-            TICK.join(", "),
-            values.join(", "),
-            set.join(", "),
-            old.join(", "),
-            new.join(", ")
+            "INSERT INTO relay_status AS s (relay, at, {columns}, day, requests_day, refusals_day) \
+             SELECT t.relay, t.at, {new}, DATE '1970-01-01' + t.day, coalesce(t.requests, 0), t.refusals::jsonb \
+             FROM unnest({bound}) AS t (at, relay, {columns}, day, requests, refusals) \
+             LEFT JOIN relay_status o ON o.relay = t.relay \
+             WHERE o.relay IS NULL OR t.day IS NOT NULL OR ({old}) IS DISTINCT FROM ({new}) \
+             ORDER BY t.relay \
+             ON CONFLICT (relay) DO UPDATE SET at = EXCLUDED.at, {set}, {ADD_DAY}",
+            columns = each(&|c, _| c.to_owned()),
+            new = each(&|c, ty| match ty {
+                "jsonb" => format!("t.{c}::jsonb"),
+                _ => format!("t.{c}"),
+            }),
+            bound = bound.join(", "),
+            old = each(&|c, _| format!("o.{c}")),
+            set = each(&|c, _| format!("{c} = EXCLUDED.{c}")),
         )
     })
 }
 
-/// Writes the tick of each relay at `at`: a new row, or the tick columns of a row whose values differ. The pause and
-/// the counters are never touched. Returns the rows written.
+/// `upsert_counted` with no counts.
 pub async fn upsert_changed(
     c: &impl GenericClient,
     at: SystemTime,
     ticks: &[Tick],
 ) -> Result<u64, Error> {
+    upsert_counted(c, at, ticks, &[], &HashMap::new()).await
+}
+
+/// Writes the tick of each relay of `ticks` at `at`, and each of `left` at the time beside it, in one statement: a new
+/// row, or the tick columns of a row whose values differ; and the counts of `asked` by relay on top of the day counters
+/// of the row (`today`). With no change and no count it writes nothing. The pause is never touched. Returns the rows
+/// written; a relay of `asked` that has no tick is left out.
+pub async fn upsert_counted(
+    c: &impl GenericClient,
+    at: SystemTime,
+    ticks: &[Tick],
+    left: &[(SystemTime, Tick)],
+    asked: &HashMap<RelayId, Asked>,
+) -> Result<u64, Error> {
+    let rows: Vec<(SystemTime, &Tick)> = (ticks.iter().map(|t| (at, t)))
+        .chain(left.iter().map(|(at, t)| (*at, t)))
+        .collect();
+    if rows.is_empty() {
+        return Ok(0);
+    }
     let step = "upsert relay status rows";
     let statement = c.prepare(upsert_sql()).await.map_err(pg_error(step))?;
-    let mut written = 0;
-    for t in ticks {
-        let (socket, class, outcome, live_filter) = (
-            t.socket.as_str(),
-            t.class.map(Class::as_str),
-            t.outcome.map(Outcome::as_str),
-            t.live_filter.map(LiveFilter::as_str),
-        );
-        let (spot, invalid) = (
-            json_text(t.spot_checks_day.as_ref()),
-            json_text(t.invalid.as_ref()),
-        );
-        let params: [&(dyn ToSql + Sync); 30] = [
-            &t.relay,
-            &at,
-            &socket,
-            &class,
-            &t.probed_at,
-            &t.page,
-            &t.depth_limit,
-            &t.auth_required,
-            &outcome,
-            &t.outcome_reason,
-            &t.outcome_at,
-            &t.failed_run,
-            &spot,
-            &t.broad_filters_refused,
-            &t.attempts,
-            &t.next_attempt,
-            &t.last_error,
-            &t.live_rate,
-            &t.live_event_at,
-            &live_filter,
-            &t.bucket,
-            &t.read_pause_ms,
-            &t.credit_bytes,
-            &t.served_today,
-            &t.cold_bytes,
-            &t.pinned,
-            &t.wanted,
-            &invalid,
-            &t.silence_closes,
-            &t.seen_on_no_other,
-        ];
-        written += c
-            .execute(&statement, &params)
-            .await
-            .map_err(pg_error(step))?;
+    let asked = |t: &Tick| {
+        let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
+        a.filter(today(at))
+    };
+    let params: [&(dyn ToSql + Sync); 33] = [
+        &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+        &column(&rows, |t| t.relay),
+        &column(&rows, |t| t.socket.as_str()),
+        &column(&rows, |t| t.class.map(Class::as_str)),
+        &column(&rows, |t| t.probed_at),
+        &column(&rows, |t| t.page),
+        &column(&rows, |t| t.depth_limit),
+        &column(&rows, |t| t.auth_required),
+        &column(&rows, |t| t.outcome.map(Outcome::as_str)),
+        &column(&rows, |t| t.outcome_reason.as_deref()),
+        &column(&rows, |t| t.outcome_at),
+        &column(&rows, |t| t.failed_run),
+        &column(&rows, |t| json_text(t.spot_checks_day.as_ref())),
+        &column(&rows, |t| t.broad_filters_refused),
+        &column(&rows, |t| t.attempts),
+        &column(&rows, |t| t.next_attempt),
+        &column(&rows, |t| t.last_error.as_deref()),
+        &column(&rows, |t| t.live_rate),
+        &column(&rows, |t| t.live_event_at),
+        &column(&rows, |t| t.live_filter.map(LiveFilter::as_str)),
+        &column(&rows, |t| t.bucket),
+        &column(&rows, |t| t.read_pause_ms),
+        &column(&rows, |t| t.credit_bytes),
+        &column(&rows, |t| t.served_today),
+        &column(&rows, |t| t.cold_bytes),
+        &column(&rows, |t| t.pinned),
+        &column(&rows, |t| t.wanted),
+        &column(&rows, |t| json_text(t.invalid.as_ref())),
+        &column(&rows, |t| t.silence_closes),
+        &column(&rows, |t| t.seen_on_no_other),
+        &column(&rows, |t| asked(t).map(day)),
+        &column(&rows, |t| asked(t).map(requests)),
+        &column(&rows, |t| asked(t).and_then(refusals)),
+    ];
+    c.execute(&statement, &params).await.map_err(pg_error(step))
+}
+
+/// Adds the counts of `asked` at `at` on top of the day counters of the rows of the relays (`today`), in one statement.
+/// A relay with no row gets one; a new day starts the spot checks of collect again too. Returns the rows written.
+pub async fn add_asked(
+    c: &impl GenericClient,
+    at: SystemTime,
+    asked: &HashMap<RelayId, Asked>,
+) -> Result<u64, Error> {
+    let (relays, counts): (Vec<i64>, Vec<&Asked>) = (asked.iter())
+        .filter(|(_, a)| today(at)(a))
+        .map(|(r, a)| (i64::from(r.0), a))
+        .unzip();
+    if relays.is_empty() {
+        return Ok(0);
     }
-    Ok(written)
+    let days: Vec<i32> = counts.iter().copied().map(day).collect();
+    let sent: Vec<i32> = counts.iter().copied().map(requests).collect();
+    let refused: Vec<Option<String>> = counts.iter().copied().map(refusals).collect();
+    c.execute(
+        &format!(
+            "INSERT INTO relay_status AS s (relay, at, socket, attempts, day, requests_day, refusals_day) \
+             SELECT relay, $1, $2, 0, DATE '1970-01-01' + day, requests, refusals::jsonb \
+             FROM unnest($3::bigint[], $4::integer[], $5::integer[], $6::text[]) \
+               AS t (relay, day, requests, refusals) ORDER BY relay \
+             ON CONFLICT (relay) DO UPDATE SET \
+               spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, {ADD_DAY}"
+        ),
+        &[&at, &NEW_SOCKET.as_str(), &relays, &days, &sent, &refused],
+    )
+    .await
+    .map_err(pg_error("add to the day counters of the relay status rows"))
+}
+
+/// Whether counts are still to add at `at`. Those of a day that is over by the clock of their own process are not: that
+/// day ended in the row too, and the row may count the next one already.
+fn today(at: SystemTime) -> impl Fn(&&Asked) -> bool {
+    let today = unix_ms(at).div_euclid(86_400_000);
+    move |a| a.day >= today
+}
+
+/// The UTC day of `a`, days since 1970-01-01; past the range of the column, its end.
+fn day(a: &Asked) -> i32 {
+    i32::try_from(a.day).unwrap_or(i32::MAX)
+}
+
+fn requests(a: &Asked) -> i32 {
+    i32::try_from(a.requests).unwrap_or(i32::MAX)
+}
+
+/// The refusals of `a` by answer, as JSON; `None` with none.
+fn refusals(a: &Asked) -> Option<String> {
+    (!a.refusals.is_empty()).then(|| serde_json::json!(a.refusals).to_string())
+}
+
+/// One column of the ticks of `rows`, as an array.
+fn column<'t, T>(rows: &[(SystemTime, &'t Tick)], of: impl Fn(&'t Tick) -> T) -> Vec<T> {
+    rows.iter().map(|(_, t)| of(t)).collect()
 }
 
 /// A row with the URL of its relay, as `list` gives it.
@@ -376,10 +422,10 @@ pub struct Listed {
 /// `WHERE` clause of the caller. A relay with no row gives a row of nulls, so a filter that names no `s` column
 /// tells "no relay" from "no row".
 fn select_sql(filter: &str) -> String {
-    let tick: Vec<String> = TICK.iter().map(|c| format!("s.{c}")).collect();
+    let tick: Vec<String> = TICK.iter().map(|(c, _)| format!("s.{c}")).collect();
     format!(
         "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
-           s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, \
+           s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, \
            s.refused_since, s.refused_daily, {} \
          FROM relay r LEFT JOIN relay_status s ON s.relay = r.id {filter} ORDER BY s.relay",
         tick.join(", ")
@@ -388,8 +434,8 @@ fn select_sql(filter: &str) -> String {
 
 /// A row of `select_sql`.
 fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
-    // The tick columns start after the 14 others, in the order of TICK.
-    let t = |i: usize| 14 + i;
+    // The tick columns start after the 13 others, in the order of TICK.
+    let t = |i: usize| 13 + i;
     let tick = Tick {
         relay: get(r, 0, at)?,
         socket: get(r, t(0), at)?,
@@ -428,15 +474,14 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
             tick,
             refused_until: get(r, 3, at)?,
             refused_wait: get(r, 4, at)?,
-            refused_daily: get(r, 13, at)?,
-            refused_since: get(r, 12, at)?,
+            refused_daily: get(r, 12, at)?,
+            refused_since: get(r, 11, at)?,
             hour_start: get(r, 5, at)?,
             conns_hour: get(r, 6, at)?,
             day: get(r, 7, at)?,
             conns_day: get(r, 8, at)?,
             requests_day: get(r, 9, at)?,
             refusals_day: json(r, 10, at)?,
-            refused_after_success: get(r, 11, at)?,
         },
     })
 }
@@ -610,11 +655,15 @@ pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Res
 /// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote, in one statement: the rows of
 /// the host whose pause is of that rule and ends no later than `at` plus its wait get no pause, so the refusal rule
 /// starts again from its first wait. A pause of the refusal rule, also one of 24 h that the relay asked for, and a 403
-/// pause renewed after `at` stay. Returns the rows written.
+/// pause renewed after `at` stay. The rows are taken in relay order, as `pause_host` takes them: the tick of collect
+/// holds its rows until its commit. Returns the rows written.
 pub async fn end_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
     c.execute(
-        "UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM relay r \
-         WHERE r.id = s.relay AND r.host = $1 AND s.refused_daily AND s.refused_until <= $2",
+        "WITH held AS ( \
+           SELECT s.relay FROM relay_status s JOIN relay r ON r.id = s.relay \
+           WHERE r.host = $1 AND s.refused_daily AND s.refused_until <= $2 ORDER BY s.relay FOR UPDATE OF s) \
+         UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM held \
+         WHERE s.relay = held.relay",
         &[&host, &until_403(at)],
     )
     .await
@@ -652,105 +701,28 @@ pub async fn refused_since(
     Ok(())
 }
 
-/// Counts one new connection attempt to `relay` at `at`, in its hour and its day: refused and failed ones too.
+/// Counts one new connection attempt to `relay` at `at`, in its hour and its day: refused and failed ones too. A
+/// connection of a later hour than the row's starts that hour again at this one; the day is that of `ADD_DAY`, and a
+/// new one starts the spot checks of collect again too.
 pub async fn count_connection(
     c: &impl GenericClient,
     relay: i32,
     at: SystemTime,
 ) -> Result<(), Error> {
-    count(c, relay, at, Count::Connection).await
-}
-
-/// Counts one request (`REQ`, `COUNT`, `NEG-OPEN`, a request by ids) to `relay` at `at`, in its day.
-pub async fn count_request(
-    c: &impl GenericClient,
-    relay: i32,
-    at: SystemTime,
-) -> Result<(), Error> {
-    count(c, relay, at, Count::Request).await
-}
-
-/// Counts one refusal by `relay` at `at`, by its answer, in its day; `after_success`: the relay had a success in the
-/// last 24 h.
-pub async fn count_refusal(
-    c: &impl GenericClient,
-    relay: i32,
-    at: SystemTime,
-    answer: Refusal,
-    after_success: bool,
-) -> Result<(), Error> {
-    count(
-        c,
-        relay,
-        at,
-        Count::Refusal {
-            answer,
-            after_success,
-        },
-    )
-    .await
-}
-
-enum Count {
-    Connection,
-    Request,
-    Refusal {
-        answer: Refusal,
-        after_success: bool,
-    },
-}
-
-/// The one statement of the counters. A count of a later hour or day than the row's starts that hour or day again at
-/// this count; a count of an earlier one (a slower clock of another role) is added to the row's, never resets it.
-async fn count(
-    c: &impl GenericClient,
-    relay: i32,
-    at: SystemTime,
-    what: Count,
-) -> Result<(), Error> {
-    let (conns, requests, answer, after_success): (i32, i32, Option<&str>, i32) = match what {
-        Count::Connection => (1, 0, None, 0),
-        Count::Request => (0, 1, None, 0),
-        Count::Refusal {
-            answer,
-            after_success,
-        } => (0, 0, Some(answer.as_str()), i32::from(after_success)),
-    };
     c.execute(
-        "INSERT INTO relay_status AS s (relay, at, socket, attempts, hour_start, conns_hour, day, conns_day, \
-           requests_day, refusals_day, refused_after_success) \
-         VALUES ($1, $2, $7, 0, date_trunc('hour', $2::timestamptz, 'UTC'), $3::integer, \
-           ($2::timestamptz AT TIME ZONE 'UTC')::date, $3::integer, $4::integer, \
-           CASE WHEN $5::text IS NULL THEN NULL ELSE jsonb_build_object($5::text, 1) END, $6::integer) \
-         ON CONFLICT (relay) DO UPDATE SET \
-           conns_hour = CASE WHEN s.hour_start >= EXCLUDED.hour_start THEN s.conns_hour + EXCLUDED.conns_hour \
-                        ELSE EXCLUDED.conns_hour END, \
-           hour_start = greatest(s.hour_start, EXCLUDED.hour_start), \
-           conns_day = CASE WHEN s.day >= EXCLUDED.day THEN s.conns_day + EXCLUDED.conns_day \
-                       ELSE EXCLUDED.conns_day END, \
-           requests_day = CASE WHEN s.day >= EXCLUDED.day THEN s.requests_day + EXCLUDED.requests_day \
-                          ELSE EXCLUDED.requests_day END, \
-           refusals_day = CASE WHEN s.day >= EXCLUDED.day THEN \
-                            CASE WHEN $5::text IS NULL THEN s.refusals_day \
-                            ELSE coalesce(s.refusals_day, '{}'::jsonb) || jsonb_build_object($5::text, \
-                                   coalesce((s.refusals_day ->> $5::text)::integer, 0) + 1) END \
-                          ELSE EXCLUDED.refusals_day END, \
-           refused_after_success = CASE WHEN s.day >= EXCLUDED.day \
-                                   THEN s.refused_after_success + EXCLUDED.refused_after_success \
-                                   ELSE EXCLUDED.refused_after_success END, \
-           spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, \
-           day = greatest(s.day, EXCLUDED.day)",
-        &[
-            &relay,
-            &at,
-            &conns,
-            &requests,
-            &answer,
-            &after_success,
-            &NEW_SOCKET.as_str(),
-        ],
+        &format!(
+            "INSERT INTO relay_status AS s (relay, at, socket, attempts, hour_start, conns_hour, day, conns_day) \
+             VALUES ($1, $2, $3, 0, date_trunc('hour', $2::timestamptz, 'UTC'), 1, \
+               ($2::timestamptz AT TIME ZONE 'UTC')::date, 1) \
+             ON CONFLICT (relay) DO UPDATE SET \
+               conns_hour = CASE WHEN s.hour_start >= EXCLUDED.hour_start THEN s.conns_hour + 1 ELSE 1 END, \
+               hour_start = greatest(s.hour_start, EXCLUDED.hour_start), \
+               spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, \
+               {ADD_DAY}"
+        ),
+        &[&relay, &at, &NEW_SOCKET.as_str()],
     )
     .await
-    .map_err(pg_error("count on a relay status row"))?;
+    .map_err(pg_error("count a connection on a relay status row"))?;
     Ok(())
 }

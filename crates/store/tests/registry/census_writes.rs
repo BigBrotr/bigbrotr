@@ -364,3 +364,46 @@ async fn refused_since_survives_the_tick() {
     );
     assert!(lock.lost().now_or_never().is_none());
 }
+
+// Property: end_403 beside the tick of collect, which holds the rows that it wrote until its one commit, takes the rows
+// of a host in relay order, so the two never wait for each other: while it waits for the row of the lower id it holds
+// no other, and after the commit of the writer both rows have no pause and what the writer wrote. Source of truth: the
+// row locks of PostgreSQL, taken here with NOWAIT; the rows read with SQL. The registry row and the status row of the
+// lower id are the last of their tables, where a write moves them.
+#[tokio::test]
+async fn end_403_takes_rows_in_relay_order() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let a = relay(&pg, "wss://two.example.com/a", "active", "up").await;
+    let b = relay(&pg, "wss://two.example.com/b", "active", "up").await;
+    let h: i32 = pg
+        .query_one("SELECT host FROM relay WHERE id = $1", &[&a])
+        .await
+        .unwrap()
+        .get(0);
+    let hu = u32::try_from(h).unwrap();
+    let lock = db.store().census_lock().await.unwrap();
+    assert_eq!(lock.pause_403(hu, t(100)).await.unwrap(), 2);
+    pg.execute("UPDATE relay SET health = 'down' WHERE id = $1", &[&a])
+        .await
+        .unwrap();
+    pg.batch_execute("BEGIN").await.unwrap();
+    let wrote = "UPDATE relay_status SET attempts = 7 WHERE relay = $1";
+    pg.execute(wrote, &[&a]).await.unwrap();
+    {
+        let pid = census_pid(&session(&db).await).await;
+        let mut call = pin!(lock.end_403(hu, t(400)));
+        until_waiting(&pg, &mut call, |p| p == [pid]).await;
+        let next = "SELECT 1 FROM relay_status WHERE relay = $1 FOR UPDATE NOWAIT";
+        pg.execute(next, &[&b])
+            .await
+            .expect("end_403 holds the row of the higher id");
+        pg.execute(wrote, &[&b]).await.unwrap();
+        pg.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(call.await.unwrap(), 2);
+    }
+    assert_eq!(pauses(&pg, h).await, vec![(None, None, false); 2]);
+    let written = "SELECT count(*) FROM relay_status WHERE attempts = 7";
+    let written: i64 = pg.query_one(written, &[]).await.unwrap().get(0);
+    assert_eq!(written, 2);
+}

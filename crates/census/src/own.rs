@@ -28,7 +28,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::chain::Clock;
 use bigbrotr_store::pg::rows::own_events::{OwnEvent, Publication, Send, Try};
-use bigbrotr_store::pg::rows::relay_status::{self, RelayStatus};
+use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use bigbrotr_store::writer::IpInfoRow;
 use futures_util::future::{BoxFuture, join_all};
 
@@ -629,10 +629,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 },
             ),
             Answer::Failed(failure) => (false, validate::word(failure.reason)),
-            Answer::Refused(refusal, _) => (
-                false,
-                relay_status::Refusal::from(*refusal).as_str().to_owned(),
-            ),
+            Answer::Refused(refusal, _) => (false, refusal.key().to_owned()),
             // Only a connection that is not made is paused (`open`).
             Answer::Paused(_) => return None,
         };

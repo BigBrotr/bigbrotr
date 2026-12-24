@@ -640,6 +640,12 @@ async fn stretch<R: Resolve + Sync>(
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
     let mut epochs = Epochs::new(rows, acked.clone(), held.first);
     let pause = Notify::new();
+    // The write of the day counters. Its statement waits for the one connection that the checks, the passes and the
+    // discovery of this task use too, so the loop drives it beside them: an arm that waited for it would leave the
+    // holder of the connection with nothing that drives it. It is out of the loop, whose end does not cut it.
+    let write = net.write_asks();
+    tokio::pin!(write);
+    let mut writing = false;
     let until_end = async {
         // A pause and the end of the ticks end the loop as the stop does: none cuts a judgement from its round.
         let ends = async {
@@ -684,6 +690,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut pass, if passing => passing = false,
                 () = &mut discovering => {}
                 () = &mut delivering => {}
+                () = &mut write, if writing => writing = false,
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, net, metrics, &held.fields));
                     reading = true;
@@ -700,7 +707,11 @@ async fn stretch<R: Resolve + Sync>(
                     Some(_) => {
                         ticked.send_replace(());
                         match schema.announced().await {
-                            Ok(None) => {}
+                            Ok(None) if writing => {}
+                            Ok(None) => {
+                                write.set(net.write_asks());
+                                writing = true;
+                            }
                             Ok(Some(_)) => {
                                 paused = true;
                                 pause.notify_one();
@@ -729,6 +740,10 @@ async fn stretch<R: Resolve + Sync>(
         },
         () = held.lock.lost() => return Err(chain.lost().await),
     };
+    if writing {
+        write.await;
+    }
+    net.write_asks().await;
     // The clean stop, and the pause: the chain commits what it holds once the sender is gone.
     drop(epochs);
     let committed = tokio::select! {

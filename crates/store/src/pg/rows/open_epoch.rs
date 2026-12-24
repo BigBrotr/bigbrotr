@@ -57,6 +57,18 @@ impl<'a> FromSql<'a> for BodyWriter {
     }
 }
 
+/// The oldest epoch of collect that is not acknowledged; `None` with none. A number is the ms of its seal, or a little
+/// more.
+pub async fn of_collect(c: &impl GenericClient) -> Result<Option<i64>, Error> {
+    let at = "read the open epoch of collect";
+    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer = $1";
+    let row = c
+        .query_one(sql, &[&BodyWriter::Collect.to_string()])
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
 /// Takes the number of an epoch that `writer` sealed at `seal_ms`: `seal_ms`, or 1 above the highest number of
 /// `batch` and `open_epoch` when that is higher; never 0, as a writer starts at 1 with a clock at 1970. The lock
 /// `epoch_number` is held before the statement that computes the number starts, so that statement reads every take that
