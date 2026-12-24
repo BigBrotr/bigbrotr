@@ -479,6 +479,33 @@ async fn common_word_answers() {
     }
 }
 
+// Property: each page of a walk begins after the one before it, also where a month was read to its first second and the
+// month below it holds more rows with the word than a request may read. Source of truth: a scan of the contents.
+#[tokio::test]
+async fn walk_passes_the_start_of_a_month() {
+    let (db, q) = archive().await;
+    let month = 1_796_083_200;
+    let texts = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SETTINGS exclude_materialize_skip_indexes_on_insert = ''";
+    run(
+        &db,
+        &format!(
+            "{texts} SELECT 1, SHA256('a'), {month} + number, SHA256(concat('first ', toString(number))), \
+             toFixedString('', 64), [], 'gm common', 9, 'full', {} FROM numbers(2)",
+            common::INS,
+        ),
+    )
+    .await;
+    common::rebuild(&db, &[Locator::ByTime]).await;
+    let scan = common::direct(&db, "content LIKE '% common%'").await;
+    let f = filter(r#"{"search": "common", "limit": 3}"#);
+    let pages = pages(&q, &f, common::budget(30_000), 4).await;
+    let next: Vec<_> = pages.iter().map(|p| p.page.next.clone()).collect();
+    let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+    assert_eq!(got, scan[..got.len()], "{next:?}");
+    assert!(got.len() > 6, "{} events, {next:?}", got.len());
+}
+
 // Property: a count of a search that does not fit the budget is refused with the `since` that fits, also where it asks for
 // whole days of kinds: `kind_day` knows no word. Source of truth: docs/spec/api.md#counts, and a table with other numbers.
 #[tokio::test]

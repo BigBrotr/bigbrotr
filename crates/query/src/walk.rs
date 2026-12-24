@@ -413,7 +413,12 @@ impl Start {
     /// After `page`, else at `until`.
     fn first(page: Option<Key>, until: Option<u64>) -> Start {
         let page = page.filter(|k| until.is_none_or(|until| k.at <= until));
-        page.map_or(Start::at(until), Start::after)
+        match page {
+            // After the end of a slice (`end_of`). A search that starts in this second pays its whole month again: when the
+            // month below then does not fit, the page has no event and the same `next`, for ever.
+            Some(Key { at, id }) if at > 0 && id.0 == [0xff; 32] => Start::at(Some(at - 1)),
+            page => page.map_or(Start::at(until), Start::after),
+        }
     }
 
     fn at(at: Option<u64>) -> Start {

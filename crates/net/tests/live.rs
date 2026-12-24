@@ -256,13 +256,17 @@ mod live {
         kinds
     }
 
-    /// `registry` without the kinds that a relay can refuse to an anonymous reader: those with a mark in the file, and
-    /// 14, 15, 444, 1058 and 1060 (docs/spec/collect.md#live-filter).
+    /// `registry` without the kinds that a relay can refuse to an anonymous reader: those with the mark `encrypted` or
+    /// `restricted` in the file, and 14, 15, 444, 1058 and 1060 (docs/spec/collect.md#live-filter). The mark `text` is of
+    /// the search and refuses nothing.
     fn public(more: &[u16]) -> Vec<u16> {
         let file = include_str!("../../../config/kinds.tsv");
         let marked: HashSet<u16> = file
             .lines()
-            .filter(|l| l.split('\t').nth(4).is_some_and(|marks| !marks.is_empty()))
+            .filter(|l| {
+                let mut marks = l.split('\t').nth(4).unwrap().split(' ');
+                marks.any(|m| m == "encrypted" || m == "restricted")
+            })
             .flat_map(|l| {
                 let kinds = l.split('\t').next().unwrap();
                 let (lo, hi) = kinds.split_once('-').unwrap_or((kinds, kinds));
