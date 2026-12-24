@@ -26,8 +26,12 @@ pub struct Table {
 enum Chunks {
     /// By a hash of the author: `{c}` of `{chunks}`.
     Hash(&'static str),
-    /// By the first byte `{c}` of the key, the order of the tables that the files read. A byte with no key has no chunk.
-    Byte(&'static [&'static str]),
+    /// By the first byte `{c}` of the key, the order of the tables that the files of `by_byte` read. A byte with no key has
+    /// no chunk. Then each file of `once` runs once, over every key; one with a kind counts the lists of that `{kind}`.
+    Byte {
+        by_byte: &'static [&'static str],
+        once: &'static [(&'static str, Option<u16>)],
+    },
 }
 
 pub const TABLES: [Table; 2] = [
@@ -39,9 +43,24 @@ pub const TABLES: [Table; 2] = [
     },
     Table {
         name: "author_dist",
-        reads: &["author_kind", "author_relay"],
+        reads: &[
+            "author_kind",
+            "author_relay",
+            "list_span",
+            "current",
+            "author_counts",
+        ],
         relays: true,
-        chunks: Chunks::Byte(&["author_dist", "author_dist_relays"]),
+        chunks: Chunks::Byte {
+            by_byte: &["author_dist", "author_dist_relays"],
+            once: &[
+                ("author_dist_lists", Some(3)),
+                ("author_dist_lists", Some(10_000)),
+                ("author_dist_mutual", None),
+                ("author_dist_list_age", None),
+                ("author_dist_reports", None),
+            ],
+        },
     },
 ];
 
@@ -51,7 +70,7 @@ impl Table {
         match self.chunks {
             // An author is `left` in the month after the one of its events.
             Chunks::Hash(_) => Some("toYYYYMM(if(key = 'left', addMonths(month, -1), month))"),
-            Chunks::Byte(_) => None,
+            Chunks::Byte { .. } => None,
         }
     }
 }
@@ -156,14 +175,19 @@ async fn locked(
                 run::statement(job, session, sql::load(file)?, &params, file).await?;
             }
         }
-        Chunks::Byte(files) => {
+        Chunks::Byte { by_byte, once } => {
             const BYTES: &str = "author_bytes";
             let bytes: Vec<u8> = run::rows(job, sql::load(BYTES)?, &[], BYTES).await?;
-            for file in files {
+            for file in by_byte {
                 for &c in &bytes {
                     let params = [("c", c.into()), ("d", d.into())];
                     run::statement(job, session, sql::load(file)?, &params, file).await?;
                 }
+            }
+            for &(file, kind) in once {
+                let mut params = vec![("d", d.into())];
+                params.extend(kind.map(|kind| ("kind", kind.into())));
+                run::statement(job, session, sql::load(file)?, &params, file).await?;
             }
         }
     }

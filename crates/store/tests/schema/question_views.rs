@@ -207,7 +207,10 @@ async fn v04_question_views_exact() {
                 "('events', 1, 5, {D2}), ('events', 2, 1, {D2}), ('events', 64, 1, {D2}), ('kinds', 1, 5, {D2}), \
                  ('kinds', 50, 1, {D2}), ('lifetime', 0, 5, {D2}), ('lifetime', 64, 1, {D2}), \
                  ('first_ins', 202611, 7, {D2}), ('one_time_keys', 0, 9, {D2}), ('seen_on_relays', 50, 2, {D2}), \
-                 ('seen_on_relays', 100, 1, {D2})"
+                 ('seen_on_relays', 100, 1, {D2}), ('followers', 0, 4, {D2}), ('followers', 3, 2, {D2}), \
+                 ('follows', 16, 1, {D2}), ('muted_by', 1, 3, {D2}), ('reports_recd', 0, 6, {D2}), \
+                 ('mutual', 0, 9, {D2}), ('mutual', 1, 2, {D2}), ('list_age', 2, 1, {D2}), ('list_age', 50, 1, {D2}), \
+                 ('list_age', 100, 1, {D2})"
             ),
             format!("('events', 1, 2, {D2}), ('one_time_keys', 0, 1, {D2})"),
         ],
@@ -220,11 +223,21 @@ async fn v04_question_views_exact() {
             r"events 2 3 \N 1 2026-11-04",
             r"events 9223372036854775808 18446744073709551615 \N 1 2026-11-04",
             r"first_ins \N \N 2026-11-01 7 2026-11-04",
+            r"followers 0 0 \N 4 2026-11-04",
+            r"followers 4 7 \N 2 2026-11-04",
+            r"follows 32768 65535 \N 1 2026-11-04",
             r"kinds 1 1 \N 5 2026-11-04",
             r"kinds 50 \N \N 1 2026-11-04",
             r"lifetime 0 0 \N 5 2026-11-04",
             r"lifetime 9223372036854775808 18446744073709551615 \N 1 2026-11-04",
+            r"list_age 2 2 \N 1 2026-11-04",
+            r"list_age 50 50 \N 1 2026-11-04",
+            r"list_age 100 100 \N 1 2026-11-04",
+            r"muted_by 1 1 \N 3 2026-11-04",
+            r"mutual 0 0 \N 9 2026-11-04",
+            r"mutual 1 1 \N 2 2026-11-04",
             r"one_time_keys \N \N \N 10 2026-11-04",
+            r"reports_recd 0 0 \N 6 2026-11-04",
             r"seen_on_relays 50 50 \N 2 2026-11-04",
             r"seen_on_relays 100 \N \N 1 2026-11-04",
         ]

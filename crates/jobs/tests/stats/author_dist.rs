@@ -1,10 +1,15 @@
 //! `author_dist` (docs/spec/statistics.md#author-dist).
 
 use crate::author_cohort::{rig, run_k};
-use crate::rig::{D, Ev, ONE, T, hex32};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
 
-const ROWS: &str =
+const ALL: &str =
     "SELECT toString(metric) AS m, b, sum(authors) FROM author_dist GROUP BY m, b ORDER BY m, b";
+/// The metrics of the events and the relays of an author, and those of the lists and the reports.
+const ROWS: &str = "SELECT toString(metric) AS m, b, sum(authors) FROM author_dist WHERE m NOT IN \
+    ('followers', 'follows', 'list_age', 'mutual', 'muted_by', 'reports_recd') GROUP BY m, b ORDER BY m, b";
+const GRAPH: &str = "SELECT toString(metric) AS m, b, sum(authors) FROM author_dist WHERE m IN \
+    ('followers', 'follows', 'list_age', 'mutual', 'muted_by', 'reports_recd') GROUP BY m, b ORDER BY m, b";
 
 /// The definition over `events` and `sightings`. The bits of a number are those of its binary form.
 const DIRECT: &str = "\
@@ -27,13 +32,15 @@ GROUP BY m, b ORDER BY m, b";
 // kinds; a time from the first to the last event at each edge of a bucket, where a rounded log2 is wrong, and the longest
 // one; a first event of an earlier insert month; an author on two relays with a gift wrap on a third, one on 101 relays,
 // one on an alias and its relay, and one with no sighting, in no `seen_on_relays` row. A key with gift wraps only
-// and one with a group message only are counted apart. The sum of `events` is the authors. Source of truth: the direct query, and the rows written by hand.
+// and one with a group message only are counted apart. The sum of `events` is the authors. A record with no list and no
+// report has no row of these metrics, and not "0: every key". Source of truth: the direct query, and the rows written by
+// hand.
 #[tokio::test]
 async fn author_dist_equals_direct() {
     const JANUARY: i32 = 20_819;
     let rig = rig().await;
     assert_eq!(run_k(&rig, 1, ONE).await, Some(D - 1));
-    assert_eq!(rig.read(ROWS).await, Vec::<String>::new(), "no author yet");
+    assert_eq!(rig.read(ALL).await, Vec::<String>::new(), "no author yet");
     rig.ch("INSERT INTO relays (id, url, network, host) \
             SELECT 100 + number, concat('wss://r', toString(number), '.example'), 'clearnet', 100 + number FROM numbers(101)")
         .await;
@@ -106,4 +113,207 @@ async fn author_dist_equals_direct() {
     let sums = "SELECT sumIf(authors, metric = 'events'), (SELECT uniqExact(pubkey) FROM events WHERE kind NOT IN (445, 1059)), \
                        min(as_of), max(as_of) FROM author_dist";
     assert_eq!(rig.read(sums).await, [format!("17 17 {JANUARY} {JANUARY}")]);
+    let keys = "SELECT count() > 0, sum(reports_recd) FROM author_counts";
+    assert_eq!(rig.read(keys).await, ["1 0"]);
+    assert_eq!(
+        rig.read(GRAPH).await,
+        Vec::<String>::new(),
+        "no list, no report"
+    );
+}
+
+/// The key number `n`.
+fn key(n: u8) -> String {
+    hex32(n, 1)
+}
+
+/// The list of `kind` that `author` signed at `at` and that names the keys `named`.
+fn list(kind: u16, author: u8, at: u64, named: &[u8]) -> Ev {
+    let event = Ev::new(kind, &key(author), at, &hex32(author, kind.into()), D);
+    let tag = |event: Ev, &n: &u8| event.tag(&["p", &key(n)]);
+    named.iter().fold(event, tag)
+}
+
+/// Writes `events` on the insert day `D`, and runs the day and then the month end.
+async fn counted(rig: &Rig, events: &[Ev]) {
+    rig.write(events).await;
+    rig.run(D).await;
+    let run = Box::pin(run_k(rig, 1, ONE));
+    assert_eq!(rig.beside_collect(run).await, Some(D));
+}
+
+/// Eight keys, with the follows 1 to 2 and 4, 2 to 1 and 8, 3 to 1, and 5 to 1, 2, 3 and 4. 1 names 2 twice, and itself.
+/// 2 has an older list, which named 5. The list of 3 is dated after the day `D`, that of 5 is two years old, that of 6
+/// names nobody, and that of 7, one year old, is at `meta`. 4 has no event, and 8 is a one-time key. 1 mutes 2 and 8, 2
+/// mutes 8. Reports: two of 2 and one of 3 name 7, one of 3 names 1, and one of 7 names 7.
+fn graph() -> Vec<Ev> {
+    let report = |author: u8, n: u64, named: u8| {
+        Ev::new(1984, &key(author), T, &hex32(author, 2_000 + n), D).tag(&["p", &key(named), "spam"])
+    };
+    let mut older = list(3, 2, T - DAY, &[5]);
+    older.id = hex32(2, 9);
+    vec![
+        list(3, 1, T, &[1, 2, 4, 2]),
+        older,
+        list(3, 2, T, &[1, 8]),
+        list(3, 3, T + DAY + 100, &[1]),
+        list(3, 5, T - 731 * DAY, &[1, 2, 3, 4]),
+        list(3, 6, T, &[]),
+        list(3, 7, T - 364 * DAY, &[1]).level("meta"),
+        Ev::new(1059, &key(8), T, &hex32(8, 2), D),
+        list(10_000, 1, T, &[2, 8]),
+        list(10_000, 2, T, &[8]),
+        report(2, 1, 7),
+        report(2, 2, 7),
+        report(3, 1, 7),
+        report(3, 2, 1),
+        report(7, 1, 7),
+        Ev::new(1, &key(7), T, &hex32(7, 1), D),
+    ]
+}
+
+// Property: each metric of the lists and the reports equals the count by hand. A key that names itself gives no follow, a
+// key named twice gives one, and a follow of a list that a newer one replaced gives none. A key that others name and that
+// has no list is in the row 0 of `follows`, the one-time key too; one that nobody follows is in the row 0 of `followers`.
+// A list with no key and one at `meta` have an age and no follow; a list is one year old at the second in which 365 days
+// are over; a list dated after the day has the age 0. A muter whom nobody mutes is in the row 0 of `muted_by`, and a report
+// by the key itself counts not. Source of truth: the lists of `graph`, counted by hand.
+#[tokio::test]
+async fn graph_metrics_equal_direct() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    assert_eq!(
+        rig.read(GRAPH).await,
+        [
+            "followers 0 1", // 5
+            "followers 1 2", // 3, 8
+            "followers 2 3", // 1 with three, 2 and 4 with two
+            "follows 0 2",   // 4, 8
+            "follows 1 1",   // 3
+            "follows 2 2",   // 1, 2
+            "follows 3 1",   // 5
+            "list_age 0 4",  // 1, 2, 3, 6
+            "list_age 1 1",  // 7
+            "list_age 2 1",  // 5
+            "muted_by 0 1",  // 1
+            "muted_by 1 1",  // 2
+            "muted_by 2 1",  // 8
+            "mutual 0 7",
+            "mutual 1 2",         // 1 and 2
+            "reports_recd 0 4",   // 2, 3, 5, 6
+            "reports_recd 1 1",   // 1
+            "reports_recd 2 1",   // 7
+        ]
+    );
+}
+
+// Property: the rows of `mutual` add up to the follows, and those of `followers`, as those of `follows`, to the keys of a
+// follow; the rows of `muted_by` add up to the keys of a mute. The largest list, of 50,000 keys, is one key in the bucket
+// of 2^15 to 2^16 - 1, and with the last of them, that follows its author, it has one mutual pair. Source of truth: the
+// views of the follows and the mutes, and 50,000 by hand.
+#[tokio::test]
+async fn edges_add_up() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let sums = "SELECT sumIf(authors, metric = 'mutual'), sumIf(authors, metric = 'followers'), \
+                       sumIf(authors, metric = 'follows'), sumIf(authors, metric = 'muted_by') FROM author_dist";
+    let direct = "SELECT (SELECT count() FROM bb_follows), \
+                         (SELECT uniqExact(arrayJoin([followed, follower])) FROM bb_follows) AS keys, keys, \
+                         (SELECT uniqExact(arrayJoin([muted, muter])) FROM bb_mutes)";
+    assert_eq!(rig.read(sums).await, ["9 6 6 3"]);
+    assert_eq!(rig.read(sums).await, rig.read(direct).await);
+
+    let large = |target: &str, author: &str, n: u32| {
+        format!(
+            "INSERT INTO list_span SELECT 3, {target}, {author}, {T}, unhex('{}'), 18446744073709551615, {D}, 1, {D}, 0 \
+             FROM numbers({n})",
+            key(99)
+        )
+    };
+    let (author, named) = (
+        "unhex(repeat('ee', 32))",
+        "toFixedString(concat('named', toString(number)), 32)",
+    );
+    rig.ch(&large(named, author, 50_000)).await;
+    rig.ch(&large(author, "toFixedString('named49999', 32)", 1))
+        .await;
+    let run = Box::pin(run_k(&rig, 1, ONE));
+    assert_eq!(rig.beside_collect(run).await, Some(D));
+    let rows = rig.read(GRAPH).await;
+    for row in [
+        "followers 1 50003",
+        "follows 0 50001",
+        "follows 1 2",
+        "follows 16 1",
+        "mutual 0 50006",
+        "mutual 1 4",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "{row}: {rows:?}");
+    }
+    assert_eq!(rig.read(sums).await, rig.read(direct).await);
+}
+
+// Property: neither the table nor its view can hold a key: beside the name of the metric they have numbers and days alone,
+// and `muted_by` and `reports_recd` have a bucket and a count. Source of truth: the columns of the migrated database, and
+// docs/spec/statistics.md#author-dist, "The table holds counts of keys, never a key".
+#[tokio::test]
+async fn counts_not_keys() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let columns = "SELECT table, groupArray((name, type)) FROM (SELECT * FROM system.columns \
+                   WHERE database = currentDatabase() AND table IN ('author_dist', 'bb_author_dist') ORDER BY position) \
+                   GROUP BY table ORDER BY table";
+    assert_eq!(
+        rig.read(columns).await,
+        [
+            "author_dist [('metric','LowCardinality(String)'),('b','UInt32'),('authors','UInt64'),('as_of','UInt16')]",
+            "bb_author_dist [('metric','String'),('value_min','Nullable(UInt64)'),('value_max','Nullable(UInt64)'),\
+             ('insert_month','Nullable(Date)'),('authors','UInt64'),('as_of','Nullable(Date)')]",
+        ]
+    );
+    let metrics = "SELECT arraySort(groupUniqArray(metric)) FROM bb_author_dist";
+    assert_eq!(
+        rig.read(metrics).await,
+        ["['events','first_ins','followers','follows','kinds','lifetime','list_age','muted_by','mutual','one_time_keys',\
+          'reports_recd','seen_on_relays']"]
+    );
+    let of_keys = "SELECT * FROM bb_author_dist WHERE metric IN ('muted_by', 'reports_recd') ORDER BY metric, value_min";
+    assert_eq!(
+        rig.read(of_keys).await,
+        [
+            r"muted_by 0 0 \N 1 2026-12-09",
+            r"muted_by 1 1 \N 1 2026-12-09",
+            r"muted_by 2 3 \N 1 2026-12-09",
+            r"reports_recd 0 0 \N 4 2026-12-09",
+            r"reports_recd 1 1 \N 1 2026-12-09",
+            r"reports_recd 2 3 \N 1 2026-12-09",
+        ]
+    );
+}
+
+// Property: the metrics of the events and the relays of an author are the same beside those of the lists: each still equals
+// its definition over the record. Source of truth: the direct query.
+#[tokio::test]
+async fn v04_rows_stay() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ROWS).await;
+    assert_eq!(rows, rig.read(DIRECT).await);
+    assert!(rows.iter().any(|row| row == "events 2 3"), "{rows:?}");
+}
+
+// Property: a record that has the lists and the reports at `meta` alone does not know whom they name, so no metric says
+// "0"; the age of a list is known. Source of truth: docs/spec/statistics.md#author-dist.
+#[tokio::test]
+async fn at_meta_nobody_is_named() {
+    let rig = rig().await;
+    let report = Ev::new(1984, &key(2), T, &hex32(2, 1), D).tag(&["p", &key(1)]);
+    let events = [
+        list(3, 1, T, &[2]),
+        list(3, 2, T, &[1]),
+        list(10_000, 1, T, &[2]),
+        report,
+    ];
+    counted(&rig, &events.map(|event| event.level("meta"))).await;
+    assert_eq!(rig.read(GRAPH).await, ["list_age 0 2"]);
 }
