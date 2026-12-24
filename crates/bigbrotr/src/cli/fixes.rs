@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use clap::CommandFactory;
 use clap::error::ErrorKind;
@@ -138,12 +139,15 @@ fn words(command: &str) -> Vec<String> {
     words
 }
 
+/// The command tree of the binary, made once: each command is tried with the values of its placeholders.
+static TREE: LazyLock<clap::Command> = LazyLock::new(Cli::command);
+
 /// Why `command`, with no placeholder left, does not run.
 fn refused(command: &str) -> Option<String> {
     let words = words(command);
     let of: Vec<&str> = words.iter().map(String::as_str).collect();
     match of.as_slice() {
-        ["bigbrotr" | "./bigbrotr", ..] => match Cli::command().try_get_matches_from(&words) {
+        ["bigbrotr" | "./bigbrotr", ..] => match TREE.clone().try_get_matches_from(&words) {
             Err(e) => match e.kind() {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
                     None

@@ -33,6 +33,54 @@ fn c(class: KindClass) -> Selector {
     Selector::Class(class)
 }
 
+/// `KindPolicy::runs` says what `level` says of each kind: the runs follow one another from 0 to 65535, each has the
+/// one level of its kinds and ends where the level changes, and the ephemeral kinds are in runs of their own. Source of
+/// truth: `level` of each kind.
+#[test]
+fn runs_are_the_levels() {
+    let sets: [(&[(Selector, Level)], Level); 5] = [
+        (&[], Full),
+        (&[], Skip),
+        (
+            &[(k(0), Skip), (k(65_535), Meta), (r(19_990, 30_009), Full)],
+            Lean,
+        ),
+        (
+            &[
+                (c(Regular), Skip),
+                (c(Replaceable), Meta),
+                (Selector::Encrypted, Lean),
+            ],
+            Full,
+        ),
+        (
+            &[
+                (r(20_000, 29_999), Full),
+                (k(25_000), Meta),
+                (c(Addressable), Full),
+            ],
+            Full,
+        ),
+    ];
+    for (rules, default) in sets {
+        let policy = KindPolicy::new(rules, default).unwrap();
+        let mut next = 0;
+        let mut before = None;
+        for (run, level) in policy.runs() {
+            assert_eq!(u32::from(*run.start()), next, "{rules:?}");
+            next = u32::from(*run.end()) + 1;
+            let is_ephemeral = Kind(*run.start()).class() == Some(Ephemeral);
+            assert_ne!(before, Some((level, is_ephemeral)), "{rules:?}: {run:?}");
+            before = Some((level, is_ephemeral));
+            for kind in run.map(Kind) {
+                assert_eq!(policy.level(kind), level, "{rules:?}: {kind:?}");
+                assert_eq!(kind.class() == Some(Ephemeral), is_ephemeral, "{kind:?}");
+            }
+        }
+        assert_eq!(next, 1 << 16, "{rules:?}");
+    }
+}
+
 /// The level of every kind, or the error with its selectors left out: the order of the rules may name either one
 /// of two overlapping ranges first.
 fn resolve(

@@ -320,6 +320,10 @@ impl Layout<'_> {
 
 /// The columns of `text` on a terminal: a color sequence has none, a character those of `inert::columns`.
 pub(crate) fn width(text: &str) -> usize {
+    // Most texts, which the layout measures again with each word that it adds.
+    if text.is_ascii() && !text.contains('\x1b') {
+        return text.len();
+    }
     pieces(text).map(|(_, w)| w).sum()
 }
 

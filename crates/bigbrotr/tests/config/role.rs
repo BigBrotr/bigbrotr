@@ -12,7 +12,7 @@ use bigbrotr_serve::settings::Settings;
 use bigbrotr_store::applied::Loaded;
 use sha2::{Digest, Sha256};
 
-use super::check_tests::seed_list;
+use super::check_tests::fixture;
 use super::keys::{self, KEYS};
 use super::kinds::Search;
 use super::rank::RankPublish;
@@ -226,7 +226,7 @@ pub(super) fn write(name: &str, text: &str) -> PathBuf {
 
 /// `for_role` with the seed list fixture at 3.0 M events a day.
 fn start(service: Service, name: &str, text: &str) -> Result<super::Start, Vec<Finding>> {
-    let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+    let seeds = fixture(3_000_000);
     for_role(&write(name, text), service, today(), Some(Ok(seeds)))
 }
 
@@ -544,7 +544,7 @@ fn role_derives_what_the_file_gives() {
     let mut runs = BTreeSet::new();
     for text in &files {
         let config = whole("derives", text);
-        let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+        let seeds = fixture(3_000_000);
         let memory = config.memory.unwrap();
         let all = super::Derived::of(&config, memory, today(), &seeds);
         runs.insert(all.collects);
