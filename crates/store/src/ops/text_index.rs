@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 use bigbrotr_core::{Kind, KindRuns};
 
-use crate::{Error, Store, ch_error};
+use crate::ops::compact;
+use crate::{Error, Store, ch_error, disk};
 
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
@@ -258,6 +259,22 @@ impl<'a> TextIndex<'a> {
         Ok((left.collect(), rows))
     }
 
+    /// The free space that the build of the partition `id` misses now; `None` when there is room.
+    pub async fn missing(&self, id: &str) -> Result<Option<u64>, Error> {
+        let bytes: u64 = self
+            .store
+            .clickhouse()
+            .query(
+                "SELECT sum(bytes_on_disk) FROM system.parts \
+                 WHERE database = currentDatabase() AND table = 'events' AND active AND partition_id = ?",
+            )
+            .bind(id)
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the size of a partition of the text index"))?;
+        Ok(misses(bytes, disk::volume(self.store).await?.free))
+    }
+
     /// Fills the column in the partition `id`, builds the index in its parts that lack it, and waits for the end. One
     /// build runs at a time: the memory of two is that of both. So a build that an earlier maintain started ends first. So
     /// does a clear: the engine takes a build behind it into the same mutation of a part, which then has no index. So does
@@ -355,6 +372,14 @@ impl<'a> TextIndex<'a> {
     }
 }
 
+/// What the build of a partition of `bytes` misses at `free` bytes, by the rule of a compaction. The engine does not start
+/// the mutation of a part above `free` / 1.1 and gives no error (measured on 26.8.73), so the build would wait for space
+/// with no end, and with it each other heavy job, the backup too.
+fn misses(bytes: u64, free: u64) -> Option<u64> {
+    let missing = compact::room(bytes).saturating_sub(free);
+    (missing > 0).then_some(missing)
+}
+
 /// The content of the kinds `kinds`, in SQL over a row of `events`.
 fn content_of(kinds: &KindRuns) -> String {
     if *kinds == KindRuns::all() {
@@ -419,4 +444,32 @@ pub async fn content(
         compressed: share(content.compressed),
         largest: share(content.largest),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::{PartitionSize, auto_value, thresholds};
+
+    // Property: a build does not start where the engine would leave its mutation waiting, and with `disk_free_min =
+    // "auto"` the go-ahead of the governor is room enough, whatever the size of the partition. Source of truth: a part of
+    // 150,394,412 bytes, for which the engine said "Current max source part size for mutation is 124779054"; the
+    // history guard of docs/spec/flow.md#disk.
+    #[test]
+    fn room_of_a_build() {
+        let free = 124_779_054 * 11 / 10;
+        assert_eq!(misses(150_394_412, free), Some(210_552_176 - free));
+        assert_eq!(misses(0, 0), None);
+        for bytes in [1, 10_000_000_000, 34_000_000_000, 900_000_000_000] {
+            let month = PartitionSize {
+                table: "events".to_owned(),
+                partition: "202612".to_owned(),
+                parts: 1,
+                bytes,
+                record: true,
+            };
+            let guard = thresholds(auto_value(&[month])).history;
+            assert_eq!(misses(bytes, guard), None, "{bytes}");
+        }
+    }
 }

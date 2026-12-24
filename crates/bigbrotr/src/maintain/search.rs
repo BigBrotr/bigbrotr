@@ -23,6 +23,8 @@ pub(super) enum Built {
     Part,
     /// The governor gives no go-ahead for the next partition.
     Held,
+    /// The disk has no room for the next partition.
+    NoRoom,
 }
 
 #[derive(Debug, Default)]
@@ -134,6 +136,10 @@ impl Search {
             }
             if governor::go_ahead(store, min).await != Bulk::MayStart {
                 return Ok(Built::Held);
+            }
+            if let Some(missing) = index.missing(id).await? {
+                tracing::warn!(partition = %id, missing, "no room for the text index of a partition");
+                return Ok(Built::NoRoom);
             }
             if let Err(e) = index.build(id).await {
                 // The engine would try it again for ever, and hold back the other mutations of the table.

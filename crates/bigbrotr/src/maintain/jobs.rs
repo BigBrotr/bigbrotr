@@ -929,6 +929,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 }
                 Built::Part => End::Again(0),
                 Built::Held => End::Again(MINUTE_MS),
+                Built::NoRoom => End::Again(AGAIN_MS),
             },
         ),
         Work::Refetch => loop {
