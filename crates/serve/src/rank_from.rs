@@ -126,12 +126,11 @@ struct Graphs {
     now: Mutex<Now>,
 }
 
-#[derive(Default)]
 struct Now {
     held: Option<Arc<Loaded>>,
     reading: Option<(Walked, watch::Receiver<Option<Read>>)>,
     /// The last request.
-    used: Option<Instant>,
+    used: Instant,
 }
 
 impl Graphs {
@@ -145,7 +144,11 @@ impl Graphs {
             read,
             room: Arc::new(Semaphore::new(room.min(Semaphore::MAX_PERMITS))),
             idle,
-            now: Mutex::default(),
+            now: Mutex::new(Now {
+                held: None,
+                reading: None,
+                used: Instant::now(),
+            }),
         })
     }
 
@@ -156,7 +159,7 @@ impl Graphs {
     /// The graph in memory for a request, when it is of one of `runs`: the rows of these name its nodes.
     fn held(&self, runs: &[Walked]) -> Option<Arc<Loaded>> {
         let mut now = self.now();
-        now.used = Some(Instant::now());
+        now.used = Instant::now();
         let held = now.held.as_ref();
         held.filter(|held| runs.contains(&held.run)).cloned()
     }
@@ -179,6 +182,7 @@ impl Graphs {
     /// one.
     fn read(self: &Arc<Self>, run: Walked) -> watch::Receiver<Option<Read>> {
         let mut now = self.now();
+        now.used = Instant::now();
         if let Some(held) = now.held.as_ref().filter(|held| held.run == run) {
             return watch::channel(Some(Ok(Arc::clone(held)))).1;
         }
@@ -241,7 +245,7 @@ impl Graphs {
     fn used_up(&self, run: Walked) -> Option<Instant> {
         let mut now = self.now();
         now.held.as_ref().filter(|held| held.run == run)?;
-        let at = now.used.map_or_else(Instant::now, |used| used + self.idle);
+        let at = now.used + self.idle;
         if at <= Instant::now() {
             now.held = None;
             return None;

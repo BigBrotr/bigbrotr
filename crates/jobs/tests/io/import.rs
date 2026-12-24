@@ -2458,6 +2458,7 @@ fn prints_the_examples() {
         }),
         rejects: None,
         rejects_full: false,
+        not_read: Vec::new(),
     };
     let file = Plan {
         import_id: 2,
@@ -2569,6 +2570,16 @@ fn prints_the_examples() {
             placeholder: large,
         },
         manifest: of_folder.manifest,
+        not_read: [
+            "follow_span",
+            "follows",
+            "rank",
+            "rank_runs",
+            "retention",
+            "transitions",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
         ..of_file.clone()
     };
     for said in [
@@ -2582,5 +2593,41 @@ fn prints_the_examples() {
         for line in said.to_string().lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
+    }
+}
+
+// Property (`import::skips_derived_graph_files`): an import of a folder with the graph writes no row of its tables, says
+// so with the other tables that it does not read, and a file has none. Source of truth: the tables here, and the four
+// tables that an import reads (docs/spec/data.md#export).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skips_derived_graph_files() {
+    let (there, dir) = origin().await;
+    fixture::put_graph(&there, &fixture::SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&there).await;
+    let folder = exported(&there, &dir).await;
+    let here = Here::new().await;
+    let (report, said) = here.import(&folder, None).await.unwrap();
+    let not_read = [
+        "follow_span",
+        "follows",
+        "rank",
+        "rank_runs",
+        "retention",
+        "samples",
+        "sessions",
+        "stats",
+        "transitions",
+    ];
+    assert_eq!(report.not_read, not_read);
+    assert!(
+        said.contains("not read  follow_span, follows, rank, rank_runs\n"),
+        "{said}"
+    );
+    assert!(report.events.new > 0);
+    for table in ["list_span", "rank", "rank_edges", "rank_runs"] {
+        let rows = here
+            .ch(&format!("SELECT toString(count()) FROM {table}"))
+            .await;
+        assert_eq!(rows, ["0"], "{table}");
     }
 }

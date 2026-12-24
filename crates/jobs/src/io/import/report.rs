@@ -42,6 +42,9 @@ pub struct Report {
     pub conflicts: Vec<Conflict>,
     /// The rows that the `MANIFEST.json` of a folder names; `null` for a file.
     pub manifest: Option<ManifestRows>,
+    /// The tables of a folder that an import does not read: what this installation computes itself, and what only the
+    /// installation of the folder can say.
+    pub not_read: Vec<String>,
     /// The file of the rejected rows, below the folder of the report; `null` with none.
     pub rejects: Option<String>,
     /// That file is at its largest size: it holds the first of the rejected rows, and `events` counts all of them.
@@ -328,6 +331,10 @@ impl fmt::Display for Report {
                 "            not verifiable {}",
                 thousands(e.not_verifiable)
             )?;
+        }
+        for (n, names) in self.not_read.chunks(4).enumerate() {
+            let head = if n == 0 { "not read  " } else { "          " };
+            writeln!(f, "  {head}{}", names.join(", "))?;
         }
         writeln!(f, "  report    imports/{}.json", self.import_id)?;
         f.write_str(&self.undo())

@@ -153,7 +153,10 @@ async fn run(
         }
     };
     let origins = config.serve.allowed_origins.clone();
-    let bound = start.derived.as_ref().map_or(0, |derived| derived.split.rank);
+    let bound = start
+        .derived
+        .as_ref()
+        .map_or(0, |derived| derived.split.rank);
     let app = app.trusting(trust).allowing(origins);
     let app = Arc::new(app.walking(bound));
     let listener = TcpListener::bind(addr).await.map_err(|e| {

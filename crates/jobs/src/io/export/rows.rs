@@ -148,10 +148,12 @@ const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
 const SPAN_IDS: u64 = 500_000;
 
 impl Source {
-    /// The table of the record that the rows come from.
+    /// The table that the rows come from.
     pub(super) fn stored(&self) -> &'static str {
-        let name = self.table.name;
-        name.rsplit_once('/').map_or(name, |(_, last)| last)
+        match self.table.name {
+            "follows" | "follow_span" => "list_span",
+            name => name.rsplit_once('/').map_or(name, |(_, last)| last),
+        }
     }
 
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
@@ -191,7 +193,7 @@ impl Source {
             .fill(include_str!("sql/files.sql"), select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.stored());
+        let kind = format!("export.{}.files", self.table.name);
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
