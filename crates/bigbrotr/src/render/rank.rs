@@ -143,6 +143,10 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
         "not converged after"
     };
     let passes = counted(style, doc.passes.into(), "pass", "passes");
+    let nodes = [doc.nodes, doc.listed, doc.dangling].map(u64::from);
+    let mut edges = graph(style, nodes, doc.edges);
+    let aged = count(style, doc.aged_lists.into());
+    edges.push(format!("{aged} lists older than one year"));
     let mut facts = vec![
         (
             "run",
@@ -155,14 +159,7 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
                 "a rank is the point of view of these seeds".to_owned(),
             ]],
         ),
-        (
-            "graph",
-            vec![graph(
-                style,
-                [doc.nodes, doc.listed, doc.dangling].map(u64::from),
-                doc.edges,
-            )],
-        ),
+        ("graph", vec![edges]),
     ];
     if let Some(key) = &doc.service_key {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));

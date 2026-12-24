@@ -2913,7 +2913,8 @@ fn kinds_flag() {
 /// Property: the `setup` line names only the open gaps and the page that closes them, and is not there when all are
 /// closed; `relays_see` is the
 /// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
-/// "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
+/// "off"` it exits 3; with a seed the default `memory` is too small for every relay live, and the check names the one that
+/// is not. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
 /// of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
 fn setup_line_names_the_page() {
@@ -2938,6 +2939,12 @@ fn setup_line_names_the_page() {
     // Seeds, a backup target and notify_url set: only the heartbeat is named; all four set: no setup line.
     let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
     let seeds = file_text.replace("# seeds = []", &format!("seeds = [\"{seed}\"]"));
+    // The ranking takes 2/16 of `memory`, so the file with a seed gets the memory that the check names for it.
+    let (code, doc) = check(&named("setup-short", &seeds), &["--strict"]);
+    let warning = doc["warnings"][0]["message"].as_str().unwrap();
+    assert!(warning.contains("write memory = \"13GB\""), "{warning}");
+    assert_eq!((code, &doc["warnings"][1]), (3, &Value::Null));
+    let seeds = seeds.replace("\"11GB\"", "\"13GB\"");
     let path = named("setup-seeds", &seeds);
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
@@ -2954,7 +2961,7 @@ fn setup_line_names_the_page() {
         }
         let host = Host { env: &env, ..PLAIN };
         let (code, json) = run(&path, &["--strict"], true, &host);
-        assert_eq!(code, 0);
+        assert_eq!(code, 0, "{json}");
         let (_, shown) = run(&path, &[], false, &host);
         let doc: Value = serde_json::from_str(&json).unwrap();
         (doc["setup"].clone(), shown)

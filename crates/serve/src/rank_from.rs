@@ -211,7 +211,7 @@ impl Graphs {
                     _room: room,
                 })
             });
-            graphs.end(run, read.map_err(Arc::new), &tell);
+            graphs.end(run, read.map_err(Arc::new), tell);
             // The next loop holds no graph and no cache alive.
             let idle = Arc::downgrade(&graphs);
             drop(graphs);
@@ -222,8 +222,8 @@ impl Graphs {
         read
     }
 
-    /// The end of the read of `run`: its graph takes the place of the old one.
-    fn end(&self, run: Walked, read: Read, tell: &watch::Sender<Option<Read>>) {
+    /// The end of the read of `run`: its graph takes the place of the old one. `tell` ends here: it holds the graph too.
+    fn end(&self, run: Walked, read: Read, tell: watch::Sender<Option<Read>>) {
         let mut now = self.now();
         // A newer run can have come since.
         if now.reading.as_ref().is_some_and(|(of, _)| *of == run) {
