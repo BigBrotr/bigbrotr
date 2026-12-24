@@ -179,6 +179,8 @@ async fn sets_that_are_read_start_the_next() {
     }
     let wiring = Wiring {
         room: 8_000_000,
+        // The step of each set that is read moves the clock too: the first relays would be due again before the last start.
+        step_s: 1,
         every: Duration::from_secs(86_400),
         ..Wiring::default()
     };
