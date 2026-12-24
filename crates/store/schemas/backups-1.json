@@ -51,6 +51,7 @@
       "properties": {
         "detail": {
           "title": "Detail",
+          "description": "The step that failed in its last proof, or the file that is not at the target.",
           "type": "string"
         },
         "name": {

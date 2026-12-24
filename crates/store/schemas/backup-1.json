@@ -153,13 +153,14 @@
       "properties": {
         "bytes": {
           "title": "Bytes",
-          "description": "The size, in bytes.",
+          "description": "The bytes of them together.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "files": {
           "title": "Files",
+          "description": "How many files the piece has.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
