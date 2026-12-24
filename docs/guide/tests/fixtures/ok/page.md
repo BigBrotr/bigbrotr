@@ -16,6 +16,11 @@ bigbrotr schema json \
 $ ./bigbrotr config check > /dev/null
 ```
 
+<!-- test: run:install -->
+```sh
+docker compose up -d
+```
+
 ```text
 the output of a command, with no prompt
 ```
