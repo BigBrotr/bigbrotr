@@ -5,6 +5,7 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use bigbrotr_store::migrations::SchemaLock;
 use sha2::{Digest, Sha256};
@@ -278,6 +279,45 @@ async fn applied_states() {
     ] {
         assert_eq!(doc[key], Value::Null, "{key} with no install folder");
     }
+}
+
+/// Property: the service `reader` has no key file, so `status` there finds no fault in a value that needs one, and
+/// compares the roles; on the host, where the file is missing, the same value is an error of the file. Sources of
+/// truth: the hashes typed here as `deploy/compose.yaml` gives them, docs/spec/security.md#secrets.
+#[tokio::test]
+async fn the_reader_judges_no_key_file() {
+    let f = Folder::new(TempDb::postgres_only().await).await;
+    let runs = f.load("");
+    f.runs(&runs).await;
+    let hashes = ROLES.iter().zip(&runs);
+    let hashes = hashes.map(|(role, (hash, ..))| format!("{role}:{hash}"));
+    let hashes = hashes.collect::<Vec<_>>().join(" ");
+    let auth = TOML.replace("[resources]", "auth = \"on\"\n\n[resources]");
+    f.write("bigbrotr.toml", &auth);
+
+    let in_reader = |args: &[&str]| {
+        let mut run = f.command(args);
+        run.env("BIGBROTR_TERMINALS", "")
+            .env("BIGBROTR_ROLES", &hashes)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = run.spawn().unwrap();
+        // The end of its input says that the person is gone.
+        let input = child.stdin.take();
+        let out = child.wait_with_output().unwrap();
+        drop(input);
+        stdout(&out)
+    };
+    let doc: Value = serde_json::from_str(&in_reader(&["status", "--json"])).unwrap();
+    assert_eq!(doc["config_error"], Value::Null, "{doc}");
+    assert_eq!(doc["config_applied"], true, "{doc}");
+    let text = in_reader(&["status"]);
+    assert!(!text.contains("identity key"), "{text}");
+
+    let doc = f.json(&["status"]);
+    let error = doc["config_error"].as_str().unwrap();
+    assert!(error.contains("identity key"), "{error}");
 }
 
 /// Property: `config check` on a terminal names the roles that do not run the file beside its hash, and ends with the

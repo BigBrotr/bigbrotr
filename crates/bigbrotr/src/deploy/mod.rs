@@ -45,9 +45,14 @@ enum ConfigEnvFormat {
     V1,
 }
 
-fn checked(file: &Path) -> Checked {
+/// `file` with no look at a key file.
+fn read(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
-    let mut checked = crate::config::check(file, crate::date::today(), seeds);
+    crate::config::check(file, crate::date::today(), seeds)
+}
+
+fn checked(file: &Path) -> Checked {
+    let mut checked = read(file);
     checked.key_files(|name| std::env::var(name).ok());
     checked
 }
@@ -214,7 +219,7 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
 /// The file of `path` as the roles have it: in its install folder the copy that the last `config env` wrote, so an
 /// edited file with an error in it hides nothing of the installation, else the file itself. `None`: it has an error.
 pub(crate) fn applied_file(path: &Path) -> Option<Checked> {
-    let edited = checked(path);
+    let edited = read(path);
     let copy = (env::is_install_folder() && env::is_own_file(&edited.text))
         .then(|| last_file(crate::config::seeds::Seeds::load()).ok());
     let file = copy.flatten().unwrap_or(edited);
@@ -236,16 +241,18 @@ pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked,
 /// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install
 /// folder, and this is not the service `reader`.
 pub(crate) fn file(path: &Path) -> Option<applied::File> {
-    let checked = checked(path);
-    let error = checked.errors.first().map(|e| e.message.clone());
+    let error = |file: &Checked| file.errors.first().map(|e| e.message.clone());
     if let Some(installed) = crate::caller::installed() {
+        // That service has no key file (docs/spec/security.md#secrets), so there a missing one says nothing.
+        let file = read(path);
         return Some(applied::File {
             path: path.display().to_string(),
-            error,
-            hash: checked.hash,
+            error: error(&file),
+            hash: file.hash,
             installed: Some(installed),
         });
     }
+    let checked = checked(path);
     // One that cannot be read, as while an editor saves it, is the file of the folder with an error.
     let is_other = checked.hash.is_some() && !env::is_own_file(&checked.text);
     if !env::is_install_folder() || is_other {
@@ -255,7 +262,7 @@ pub(crate) fn file(path: &Path) -> Option<applied::File> {
     let installed = toml.and_then(env::installed).and_then(Result::ok);
     Some(applied::File {
         path: path.display().to_string(),
-        error,
+        error: error(&checked),
         hash: checked.hash,
         installed: installed.map(|found| found.now()),
     })
