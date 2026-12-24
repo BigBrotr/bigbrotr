@@ -1333,6 +1333,45 @@ fn keep_line() {
     assert!(!summary.contains("keep = "), "{summary}");
 }
 
+/// Property: `--content-max` writes the key, which passes the check, and its file says how it was made; every size is
+/// then one number, the low end of the range that the default gives, and nothing offers the key again. A size that the
+/// file refuses is refused here. Source of truth: docs/spec/config.md#content-max, and the header of the fixture: 45 of
+/// its 481 B are large contents.
+#[test]
+fn content_max_flag() {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    let toml = planned(&["--content-max", "16KiB"], &host);
+    assert!(toml.contains("\ncontent_max = \"16KiB\" "), "{toml}");
+    assert!(
+        toml.contains("# same file: bigbrotr init --yes --content-max 16KiB\n"),
+        "{toml}"
+    );
+    let checked = crate::config::check_text(toml, host.today, &seeds);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    assert!(planned(&[], &host).contains("saves about 45 B per event"));
+
+    let of = |flags: &[&str]| {
+        empty("content-max");
+        yes(flags, &host).text
+    };
+    let (all, limited) = (of(&[]), of(&["--content-max", "16KiB"]));
+    assert!(all.contains("about 610 to 673 GB once"), "{all}");
+    assert!(limited.contains("about 610 GB once"), "{limited}");
+    let words = limited.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("no content above 16KiB of a kind that people do not read"),
+        "{limited}"
+    );
+    for wrong in ["16", "1MiB", "8GB"] {
+        let answers = Answers::of(&args(&["--content-max", wrong]), host.seeds);
+        assert!(
+            answers.is_err() || draft(&answers.unwrap(), &host).is_err(),
+            "{wrong}"
+        );
+    }
+}
+
 /// Property: `.env` names the Compose project after the install folder, as Compose names a folder: lower-case letters,
 /// digits, `-` and `_`, none of the last two at the start, and `bigbrotr` for a folder that has none of them; it has the
 /// SQL port, and `config env` takes both. The offset of the host from UTC, in the form of `date +%z`, stands in

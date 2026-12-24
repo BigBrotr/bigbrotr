@@ -1877,8 +1877,8 @@ async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreEr
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
-// collect does not stop, and beside the lowering of the marked events, which the day job does each day. Source of
-// truth: the folder that was written before.
+// collect does not stop, and beside the lowering of the marked events, whose row is as `prune --marked` writes it
+// (docs/spec/data.md#small-record). Source of truth: the folder that was written before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_takes_nothing() {
     let db = fixture::record().await;
@@ -1891,7 +1891,7 @@ async fn a_prune_takes_nothing() {
     let lock = "x'6262636f6c6c6563'::bigint";
     let lowers = |id: u64, state: &str| {
         format!(
-            "INSERT INTO prune_log VALUES ({id}, now64(3), 'level', '{{\"marked\":true,\"to\":\"lean\",\"day\":{CUT}}}', \
+            "INSERT INTO prune_log VALUES ({id}, now64(3), 'level', '{{\"marked\":true,\"to\":\"lean\"}}', \
              ['events'], '{state}', 1, 0, now64(3))"
         )
     };
