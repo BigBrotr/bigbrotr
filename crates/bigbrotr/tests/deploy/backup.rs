@@ -256,12 +256,13 @@ fn a_damaged_file_ends_no_server() {
     release.bigbrotr(&["config", "env"]);
     release.wait_for(&["clickhouse", "postgres"]);
     release.bigbrotr(&["migrate"]);
-    // 40 months from 2021-01 on, 20 rows in each.
+    // 40 months from 2021-01 on, 20 rows in each, in parts as an installation with search off has them: with the index
+    // `search_text` in a part, its load reads `skp_idx.packed` first, at a place that catches the error.
     release.admin(
         "INSERT INTO bigbrotr.events (id, created_at) \
          SELECT toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
                 toUnixTimestamp(addMonths(toDateTime('2021-01-01 00:00:00', 'UTC'), number % 40)) + number \
-         FROM numbers(800)",
+         FROM numbers(800) SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'",
     );
     let doc = backup(&release);
     let id = doc["id"].as_str().unwrap();
@@ -334,8 +335,6 @@ fn a_damaged_file_ends_no_server() {
     let old = server();
     let (code, proof) = verify(&release, &[id, "--all"]);
     assert_eq!(server(), old, "the server ended: {proof}");
-    assert_eq!(code, Some(3), "{proof}");
-    assert_eq!(damaged(&proof, "partitions"), expected);
 
     let gone = ["rm", "--stop", "--force", "clickhouse", "postgres"];
     text(&release.compose(&gone), "the old engines");
@@ -349,8 +348,10 @@ fn a_damaged_file_ends_no_server() {
     let out = restore.output().unwrap();
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(server(), new, "the server ended: {error}");
+    assert_eq!(code, Some(3), "{proof}");
     assert_eq!(out.status.code(), Some(3), "{error}");
     let restored: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(damaged(&proof, "partitions"), expected);
     assert_eq!(damaged(&restored, "damaged"), expected);
     let rows = release.admin(
         "SELECT _partition_id, count() FROM bigbrotr.events GROUP BY ALL ORDER BY ALL FORMAT TSV",
