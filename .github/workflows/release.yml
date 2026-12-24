@@ -67,7 +67,7 @@ jobs:
           build() { docker build --build-arg BIGBROTR_RELEASE=yes "$@" .; }
           build --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$REPOSITORY:$VERSION-runtime"
           build --target binary --output type=local,dest=binary
-          [ "$(binary/bigbrotr --version)" = "bigbrotr $VERSION" ]
+          [ "$(binary/bigbrotr --version | cut -d' ' -f1,2)" = "bigbrotr $VERSION" ]  # the target stands after them
       - name: The archive of the binary, compose.yaml, SHA256SUMS and the image of the tag
         timeout-minutes: 3
         run: |
