@@ -51,8 +51,7 @@ const fn kept(table: &'static str, month: &'static str, of: Of, ins: bool) -> Ke
 /// Of a `day`, a `month` that is `YYYYMM`, and one that is a `Date`.
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
-const OF_DATE: &str =
-    "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
+const OF_DATE: &str = "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
 
 /// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
 /// there compares the two.
@@ -100,7 +99,9 @@ impl Months<'_> {
     /// Of what a month goes.
     pub(super) fn removed(&self) -> Vec<Of> {
         let all = [Of::Events, Of::Sightings, Of::Samples];
-        all.into_iter().filter(|&of| !self.of(of).is_empty()).collect()
+        all.into_iter()
+            .filter(|&of| !self.of(of).is_empty())
+            .collect()
     }
 
     fn of(&self, of: Of) -> &[u32] {

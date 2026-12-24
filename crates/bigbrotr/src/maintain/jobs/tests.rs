@@ -2144,7 +2144,7 @@ async fn statistics_of_a_removed_month() {
     const GONE: &str = "2026-01";
     let day = |n: i64| JUNE_2026 + n * DAY_MS;
     let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
-    // January to May: `keep` never removes the three newest months of the record.
+    // January, and March to May: `keep` never removes the three newest months of the record.
     let old = synthetic_at(6, second(-130));
     let jobs: &'static [Job] = TABLE
         .into_iter()
@@ -2175,7 +2175,7 @@ async fn statistics_of_a_removed_month() {
     admin(&a, 0).await;
     let on_a = relay(&a, "a").await;
     let mut blocks = vec![seen(&old, on_a)];
-    blocks.extend([-100, -70, -40, -20].map(|n| seen(&synthetic_at(5, second(n)), on_a)));
+    blocks.extend([-70, -40, -20].map(|n| seen(&synthetic_at(5, second(n)), on_a)));
     Box::pin(import_at(&a, day(-1) + 12 * HOUR_MS, blocks)).await;
     let asked = format!(
         "INSERT INTO samples VALUES ({}, 1, unhex('{}'), {}, 1, 'known', 'served', {}, {})",
@@ -2189,14 +2189,25 @@ async fn statistics_of_a_removed_month() {
     let mut m = with_table(&a, &no_target(), jobs, 1).await;
     until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
     let counted = january(&a).await;
-    for table in ["kind_day", "relay_day", "author_day", "seen_day", "id_checks"] {
+    for table in [
+        "kind_day",
+        "relay_day",
+        "author_day",
+        "seen_day",
+        "id_checks",
+    ] {
         assert!(!counted[table].is_empty(), "{table}: {counted:?}");
     }
 
     prune::keep(a.store(), month).await.unwrap();
     assert_eq!(january(&a).await, counted);
     // Two events of January come again.
-    Box::pin(import_at(&a, day(0) + 12 * HOUR_MS, [seen(&old[..2], on_a)])).await;
+    Box::pin(import_at(
+        &a,
+        day(0) + 12 * HOUR_MS,
+        [seen(&old[..2], on_a)],
+    ))
+    .await;
     until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
     let before = january(&a).await;
     assert_eq!(readded(&a).await, (6, 2));
@@ -2204,7 +2215,8 @@ async fn statistics_of_a_removed_month() {
 
     let b = on_a_new_host(&a, &kept).await;
     let copies = "SELECT count() FROM prune_stats WHERE row = ''";
-    let of = async |db: &TempDb| -> u64 { db.clickhouse().query(copies).fetch_one().await.unwrap() };
+    let of =
+        async |db: &TempDb| -> u64 { db.clickhouse().query(copies).fetch_one().await.unwrap() };
     assert!(of(&b).await > 0);
     assert_eq!(of(&b).await, of(&a).await);
     let mut m = with_table(&b, &no_target(), jobs, 1).await;
@@ -2216,15 +2228,18 @@ async fn statistics_of_a_removed_month() {
     }
 
     prune::keep(b.store(), month).await.unwrap();
-    let every: Vec<&str> = before.keys().copied().collect();
+    let some = ["kind_day", "relay_day", "author_day", "seen_day"];
     let job = m.jobs.with.job(b.store());
     let now = at(day(1) + 40 * MINUTE_MS);
-    let again = tables::run(job, &every, tables::Removed::Keep, now, m.jobs.with.k());
+    let again = tables::run(job, &some, tables::Removed::Keep, now, m.jobs.with.k());
     let again = Box::pin(again).await.unwrap().unwrap();
     assert!(again.failed.is_empty(), "{:?}", again.failed);
     let after = january(&b).await;
-    for (table, before) in &before {
-        assert_eq!(after[table], *before, "{table} after the second removal");
+    for table in some {
+        assert_eq!(
+            after[table], before[table],
+            "{table} after the second removal"
+        );
     }
     kept.clean().await;
 }

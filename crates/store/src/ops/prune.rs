@@ -635,12 +635,19 @@ async fn act(
 
 /// The statistics tables that lose what `plans` remove, because they are not built.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
-    let of: Vec<_> = plans.iter().flat_map(|plan| plan.statistics().removed()).collect();
+    let of: Vec<_> = plans
+        .iter()
+        .flat_map(|plan| plan.statistics().removed())
+        .collect();
     if of.is_empty() {
         return Ok(Vec::new());
     }
     let mut waiting = statistics::not_whole(store).await?;
-    waiting.retain(|name| statistics::TABLES.iter().any(|t| t.table == *name && of.contains(&t.of)));
+    waiting.retain(|name| {
+        statistics::TABLES
+            .iter()
+            .any(|t| t.table == *name && of.contains(&t.of))
+    });
     Ok(waiting.into_iter().map(str::to_owned).collect())
 }
 

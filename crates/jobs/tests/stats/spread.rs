@@ -2,6 +2,7 @@
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
+use crate::rebuild::prune_before;
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 use crate::run::{apart, jobs, limited, memory, sent, slice};
 
@@ -162,13 +163,8 @@ async fn arrival_spread_equals_direct() {
     rebuild().await;
     assert_eq!(rig.read(ROWS).await, expected);
 
-    // The sightings of November go, and an event of it comes again: its rows stay, and it counts no second time.
-    rig.ch("ALTER TABLE sightings DROP PARTITION 202611").await;
-    rig.ch(
-        "INSERT INTO prune_log VALUES (77, now64(3), 'keep', '[202611]', ['events', 'sightings'], 'done', 3, 1, \
-         now64(3))",
-    )
-    .await;
+    // November goes, and an event of it comes again: its rows stay, and it counts no second time.
+    prune_before(&rig, "2026-12").await;
     live(&rig, 1, 1, november, &on(2, 3)).await;
     rebuild().await;
     assert_eq!(rig.read(ROWS).await, expected);

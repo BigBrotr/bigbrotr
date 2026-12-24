@@ -217,7 +217,10 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             "wait",
             &[
                 vec![format!("{tables} not built yet {}", style.attention())],
-                vec!["what goes now, no statistic will count: let maintain build them first".to_owned()],
+                vec![
+                    "what goes now, no statistic will count: let maintain build them first"
+                        .to_owned(),
+                ],
             ],
         );
     }

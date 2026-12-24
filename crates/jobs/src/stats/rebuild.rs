@@ -977,11 +977,7 @@ impl Rebuild<'_> {
     }
 
     /// A new `<table>_next` with the rows of the removed months.
-    async fn new_table(
-        &self,
-        step: &'static Step,
-        gone: &Gone,
-    ) -> Result<Filled, Error> {
+    async fn new_table(&self, step: &'static Step, gone: &Gone) -> Result<Filled, Error> {
         let name = step.table;
         let read = self.read(step.after).await?;
         let next = place::next(self.job.store, name).await?;

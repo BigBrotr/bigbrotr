@@ -30,7 +30,10 @@ async fn rows(db: &TempDb, table: &Kept) {
         .iter()
         .map(|(name, of)| match (name.as_str(), of.as_str()) {
             ("ins", _) => "toUInt16(60 + number % 6)".to_owned(),
-            ("day", _) => "if(number < 40, toDate('2024-11-07'), toDate('2025-01-07')) + number % 3".to_owned(),
+            ("day", _) => {
+                "if(number < 40, toDate('2024-11-07'), toDate('2025-01-07')) + number % 3"
+                    .to_owned()
+            }
             (name, "Date") if is(name) => {
                 "if(number < 40, toDate('2024-11-01'), toDate('2025-01-01'))".to_owned()
             }
@@ -130,7 +133,11 @@ async fn a_month_goes_into_the_record() {
         let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
         run(format!("CREATE TABLE put_back AS {name}")).await;
         run(back(db.store(), name, "put_back", &copied).await.unwrap()).await;
-        assert_eq!(hash(&db, table, "put_back", 202_411).await, before.0, "{name}");
+        assert_eq!(
+            hash(&db, table, "put_back", 202_411).await,
+            before.0,
+            "{name}"
+        );
         assert_eq!(hash(&db, table, "put_back", 202_501).await.0, 0, "{name}");
         run("DROP TABLE put_back SYNC".to_owned()).await;
     }

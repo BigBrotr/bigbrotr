@@ -1121,7 +1121,10 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
         return Ok(End::Again(TAKEN_MS));
     };
     if let Some(tables) = round.waits {
-        tracing::info!(?tables, "the removal of a month waits: the statistics do not hold all of it yet");
+        tracing::info!(
+            ?tables,
+            "the removal of a month waits: the statistics do not hold all of it yet"
+        );
         return Ok(End::Again(TAKEN_MS));
     }
     if let Some((month, _)) = round.removed {

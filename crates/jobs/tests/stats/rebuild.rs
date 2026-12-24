@@ -429,8 +429,9 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
 // alone. The tables with no month in their key count what is in the record now and keep nothing, and the month after it
 // is computed again; `author_cohort` counts the kept days of `author_day`. The next rebuild keeps the oldest version. With
 // `Removed::Drop` the rows of the month go, but for what came again, and `canon_removed` is NULL; `author_cohort` alone
-// leaves the month out while `author_day` still has it. Source of truth: the rows of the jobs before the removal, and the events
-// written here.
+// leaves the month out while `author_day` still has it. A table that lost all its rows gets those of the month back, until
+// `Removed::Drop` takes their copy too. Source of truth: the rows of the jobs before the removal, and the events written
+// here.
 #[tokio::test]
 async fn removed_months() {
     let rig = rig().await;
@@ -482,6 +483,10 @@ async fn removed_months() {
     kept.sort();
     let mut dropped = again.to_vec();
     dropped.sort();
+    // The rows come from their copy in the record, so a table that lost its own gets them back.
+    for table in ["kind_day", "seen_day", "overlap"] {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
     // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0.
     for nth in ["first", "second"] {
         run(&rig, &all(), Removed::Keep, D + 1, ONE).await;
@@ -536,6 +541,8 @@ async fn removed_months() {
     }
     assert_eq!(rig.read(november).await, ["1 202611 1"]);
     assert_eq!(rig.read(cohorts).await, [of_new]);
+    let copies = "SELECT DISTINCT tbl FROM prune_stats WHERE month = 202610";
+    assert_eq!(rig.read(copies).await, Vec::<String>::new());
 }
 
 // Property: a request that came into a month that `prune --before` removed is in `deletion`, after its day and after a
