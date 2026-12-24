@@ -1,0 +1,36 @@
+#!/bin/sh
+# gates/seeds/pass: one validation pass on an installation, from the candidates to config/seeds.txt and
+# config/cdn-ranges.txt (docs/spec/census.md#seeds-first): the command pass of the seed list tool.
+#   gates/seeds/pass [--installation DIR]     by default the staging instance, /data/staging
+#   gates/seeds/pass --help | --self-test
+# It takes the relays that the record of the installation names (its events of kind 30166 and its registry), gives them to
+# `./bigbrotr relay add`, waits 6 h while the census and collect work, and writes both files from the record of these
+# hours. The one step that asks relays is `relay add`, at the pace of the installation; the lists of the CDN providers are
+# two downloads.
+#
+# It needs:
+#   - the installation up, with collect and census on [collect] relays = "discovered", and events of kind 30166 of the last
+#     day in its record. With none of them the run says so and how to take the candidates from the public feed;
+#   - config/seeds-exclude.txt in this checkout (docs/spec/census.md#seeds-exclude), also when no relay asked to leave;
+#   - the ClickHouse of the installation on a port of this host (--clickhouse, by default that of staging,
+#     127.0.0.1:28123) and secrets/ch_admin in its folder, which this user can read. The admin creates and drops one
+#     database bigbrotr_seeds beside the record, and changes nothing in the record. A run that is killed while the bytes
+#     per kind are measured leaves it, and the next run drops it: only one that its comment says is of this tool and of
+#     this host. Any other database of that name stays, and the run ends and says what to do;
+#   - free disk for 4 times the table events above the history guard of the installation, looked at before anything
+#     starts and before the copies;
+#   - this checkout with the commit that the installation runs (git fetch), git, curl and cargo;
+#   - no other build on the installation until the end of the window: with another one the window starts again. And no
+#     stop of it: a list needs rounds of the census over 90% of the window, else the run ends and says how to get a new
+#     window.
+#
+# It can end at any point and be started again: the same command goes on where it was, from the folder --work
+# (/work/scratch/gates/seeds/pass). After the end it does nothing more; a new pass begins when that folder is gone. Of two
+# passes on one installation, or a pass and a build, the second one ends at once. Six hours outlive a terminal, so run it
+# in tmux.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${BB_CACHE_DIR:-/work/cache}/target-seeds}
+export CARGO_TARGET_DIR
+cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml"
+exec "$CARGO_TARGET_DIR/release/seeds" pass "$@"
