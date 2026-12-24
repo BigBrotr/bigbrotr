@@ -1786,12 +1786,13 @@ async fn reconcile_and_the_engines_that_answer() {
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
     assert_eq!(doc["title"], "ClickHouse does not answer", "{doc}");
 
-    // `doctor` reads the journal only beside a body with no sighting.
+    // `doctor` reads the journal only beside a body with no sighting, of an open day: tomorrow is one also when the day
+    // ends in the test.
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
