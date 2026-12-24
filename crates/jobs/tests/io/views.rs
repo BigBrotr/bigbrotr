@@ -338,7 +338,7 @@ const fn case(view: &'static str, columns: &'static str, direct: &'static str) -
 
 /// The name of a view in a read of all its rows: one that takes a relay gives every relay with `''`, in ClickHouse with
 /// `sign` `=` and in DuckDB with `:=`.
-fn every(view: &str, sign: &str) -> String {
+pub(crate) fn every(view: &str, sign: &str) -> String {
     match view {
         "relay_day" | "relay_kind_month" => format!("{view}(relay {sign} '')"),
         _ => view.to_owned(),

@@ -1445,9 +1445,9 @@ async fn import_id_bounds() {
 #[tokio::test]
 async fn level_raise_facet_day() {
     marks_read_back([
+        (level_raise::Table::CitedDay, "cited_day", 9735),
         (level_raise::Table::FacetDay, "facet_day", 1),
         (level_raise::Table::FacetDay, "facet_day", 65_535),
-        (level_raise::Table::CitedDay, "cited_day", 9735),
         (level_raise::Table::FacetMonth, "facet_month", 1),
     ])
     .await;

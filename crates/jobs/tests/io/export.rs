@@ -31,7 +31,7 @@ use crate::fixture::{
 };
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
-use crate::views::{self, DEC, LAST, author, id, read, record_of};
+use crate::views::{self, DEC, LAST, author, every, id, read, record_of};
 
 /// The exit code and the text of a refusal: the reason, then the way on. Its problem has the type and the status that
 /// docs/spec/api.md#errors gives to the exit code, and `what` only for the relay that is not there.
@@ -2235,6 +2235,7 @@ async fn statistics(rig: &Rig) -> Vec<Vec<String>> {
         } else {
             format!(", {share}")
         };
+        let view = every(view, "=");
         views.push(read(rig, &format!("SELECT {columns}{share} FROM bb.{view}")).await);
     }
     views
@@ -2254,10 +2255,11 @@ fn statistics_of(dir: &Path, folders: &[&str]) -> Vec<Vec<String>> {
                     r"coalesce(regexp_replace(CAST({share} AS VARCHAR), '\.0$', ''), '\N')"
                 ));
             }
+            let (cells, view) = (cells.join(", "), every(view, ":="));
             over(
                 dir,
                 folders,
-                &format!("SELECT concat_ws(' ', {}) FROM bb.{view}", cells.join(", ")),
+                &format!("SELECT concat_ws(' ', {cells}) FROM bb.{view}"),
             )
         })
         .collect()

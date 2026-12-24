@@ -998,10 +998,10 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5143,
+      "bytes": 5280,
       "rows": null,
       "created_at": null,
-      "sha256": "3874b1278755833325d177f75f4a382990c74e94a1c9edf26235e8496354bd34"
+      "sha256": "f1905e6c5ec85a7e497d71b7ccd50c93f7e6e0e5024a6cf46dbba10b0adad57a"
     },
     {
       "path": "SCHEMA.md",
