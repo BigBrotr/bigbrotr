@@ -1,11 +1,14 @@
 //! The text of `author` (docs/spec/cli.md#author-coverage-query): the summary of one author, a line for each group of
 //! facts. The profile is stranger text: it passes `inert`.
 
-use bigbrotr_core::doc::{AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, Stored};
+use bigbrotr_core::doc::{
+    AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, Stored,
+};
 use serde_json::Value;
 
 use super::form::{count, counted, day, or_dash, percent_whole, secs_ms, window, word};
 use super::inert::{inert, inert_field, inert_line};
+use super::rank::{graph, score as of_score};
 use super::screen::Screen;
 use super::stats::missing;
 use crate::cli::Style;
@@ -100,14 +103,16 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
         relays.extend(more(found.len() - shown, "relays").map(|more| vec![more]));
         row("found on", &relays);
     }
-    row("rank", &rank(doc, style));
-    if let Some(c) = &doc.follows_change {
-        let changed = [
-            format!("{} gained", n(c.gained)),
-            format!("{} lost", n(c.lost)),
-        ];
-        row("followers", &[changed.to_vec()]);
+    if let Some(c) = &doc.counts {
+        row("counts", &counts(c, style));
     }
+    if let Some(c) = &doc.follows_change {
+        let lost = format!("{} lost since {}", n(c.lost), inert_line(&c.since));
+        let changed = vec![format!("{} gained", n(c.gained)), lost];
+        let stored = "only the kind 3 versions this installation stored count";
+        row("followers", &[changed, vec![stored.to_owned()]]);
+    }
+    row("rank", &rank(doc, style));
     let words = missing(&doc.missing).into_iter();
     let words: Vec<Vec<String>> = words.map(|(_, facts)| facts).collect();
     row("missing", &words);
@@ -184,14 +189,57 @@ fn declared(r: &DeclaredRelay, last: &str, style: &Style) -> Vec<String> {
     facts
 }
 
+/// The measured counts that are known; `missing` names the others.
+fn counts(c: &AuthorCounts, style: &Style) -> Vec<Vec<String>> {
+    let n = |n: Option<u64>, one: &str, many: &str| n.map(|n| counted(style, n, one, many));
+    let of_others = [
+        n(c.followers, "follower", "followers"),
+        n(c.muted_by, "mute", "mutes"),
+        n(c.reports_recd, "report received", "reports received"),
+        n(c.reports_sent, "report sent", "reports sent"),
+    ];
+    let replies = c.replies.map_or(String::new(), |replies| {
+        format!(", {} of them replies", count(style, replies))
+    });
+    let notes = n(c.notes, "note", "notes").map(|notes| notes + &replies);
+    let first = c.first_created_at;
+    let of_events = [
+        notes,
+        n(c.reactions_recd, "reaction received", "reactions received"),
+        first.map(|at| format!("first event {}", day(secs_ms(at)))),
+    ];
+    let cut = format!("at insert day {}", inert_line(&c.as_of));
+    vec![
+        of_others.into_iter().flatten().collect(),
+        of_events.into_iter().flatten().collect(),
+        vec![cut],
+    ]
+}
+
+/// The rank with its run and whose opinion it is, or why there is none.
 fn rank(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
-    if let Some(r) = &doc.rank {
-        return vec![vec![
+    let Some(r) = &doc.rank else {
+        let state = doc.rank_state.iter();
+        return state.map(|s| vec![s.sentence().to_owned()]).collect();
+    };
+    let run = &r.run;
+    let seeds = u64::try_from(run.seeds.len()).unwrap_or(u64::MAX);
+    let nodes = [run.nodes, run.listed, run.dangling].map(u64::from);
+    let passes = counted(style, run.passes.into(), "pass", "passes");
+    vec![
+        vec![
             format!("{} of 100", r.rank),
             format!("position {}", count(style, r.position.into())),
-            format!("run {} of {}", r.run.run, inert_line(&r.run.as_of)),
-        ]];
-    }
-    let state = doc.rank_state.iter();
-    state.map(|s| vec![word(s).replace('_', " ")]).collect()
+            format!("score {}", of_score(r.score, style)),
+        ],
+        vec![format!(
+            "an opinion from the point of view of {}: bigbrotr rank",
+            counted(style, seeds, "seed", "seeds")
+        )],
+        vec![
+            format!("run {} of insert day {}", run.run, inert_line(&run.as_of)),
+            format!("converged after {passes}"),
+        ],
+        graph(style, nodes, run.edges),
+    ]
 }

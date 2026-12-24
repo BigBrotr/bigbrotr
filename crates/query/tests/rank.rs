@@ -436,8 +436,7 @@ async fn estimate_document() {
     let walked = q.walked(ANSWER).await.unwrap()[0];
     let graph = q.out_graph(walked).await.unwrap();
     let source = q.walk_source(walked, PubKey(key(3)), ANSWER).await.unwrap();
-    let threads = NonZeroUsize::new(3).unwrap();
-    let walks = walk(graph, walked, source, 100, threads).await.unwrap();
+    let walks = walk(graph, walked, source, 100).await.unwrap();
     let doc = q.estimated(&walks, ANSWER).await.unwrap();
 
     let pairs = fixture

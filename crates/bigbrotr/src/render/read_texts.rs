@@ -3,8 +3,8 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
-    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
-    StatsSummaryDoc,
+    OverlapDoc, RankDoc, RankEstimateDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc,
+    StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -16,7 +16,7 @@ use super::form::Listing;
 use super::screen::{WIDTH, width};
 use super::screens::{PIPE, Reference, TTY};
 use super::stats::Paged;
-use super::{author, coverage, kinds, query, stats};
+use super::{author, coverage, kinds, query, rank, stats};
 use crate::cli::Style;
 
 fn of_author(doc: &AuthorDoc, style: &Style) -> String {
@@ -30,6 +30,10 @@ fn of_author(doc: &AuthorDoc, style: &Style) -> String {
 
 fn of_events(doc: &EventsDoc, style: &Style) -> String {
     query::events(doc, 100, style, &mut Listing::default())
+}
+
+fn of_rank(doc: &RankDoc, style: &Style) -> String {
+    rank::rank(doc, style, &mut Listing::default())
 }
 
 fn of_coverage(doc: &CoverageDoc, style: &Style) -> String {
@@ -104,6 +108,8 @@ fn text_renders_from_document() {
         page,
     );
     same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
+    same("rank", &golden("rank"), of_rank);
+    same("rank --from", &golden("rank_estimate"), rank::estimate);
     same("kinds", &golden("kinds"), kinds::kinds);
     same(
         "stats deletions",
@@ -134,6 +140,57 @@ fn by_relay() -> CoverageDoc {
               "windows": [] },
         ]);
     })
+}
+
+// Property (`render::v010_words`): the author text keeps its measured counts whatever the state of the ranking, says that
+// only the stored lists count, and has the words of the state in place of a rank; a count that is not known is on the
+// line of its word and is no 0. Source of truth: the sentences of docs/spec/web.md#states, and the document.
+#[test]
+fn v010_words() {
+    let shown = |state: &str| {
+        let doc: AuthorDoc = changed("author", |doc| {
+            (doc["rank"], doc["rank_state"]) = (Value::Null, state.into());
+            doc["counts"]["muted_by"] = Value::Null;
+            doc["missing"]["counts.muted_by"] = "not_collected".into();
+        });
+        of_author(&doc, &TTY)
+    };
+    for (state, words) in [
+        (
+            "no_seeds",
+            "no ranking: set [rank] seeds, for example your own key",
+        ),
+        ("no_converged_run", "no converged run yet"),
+        (
+            "over_memory_bound",
+            "the follow graph is over the memory bound",
+        ),
+        ("not_in_graph", "not in the follow graph"),
+    ] {
+        let text = shown(state);
+        assert!(text.contains(&format!("rank       {words}\n")), "{text}");
+        for part in [
+            "1,873 followers",
+            "1,203 notes, 101 of them replies",
+            "41 gained · 9 lost since 2026-11-09",
+            "only the kind 3 versions this installation stored count",
+            "counts.muted by: not collected",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(
+            !text.contains("mutes") && !text.contains("of 100"),
+            "{text}"
+        );
+    }
+    let text = of_author(&golden("author"), &TTY);
+    for part in [
+        "25 of 100 · position 20,518",
+        "point of view of 10 seeds",
+        "run 412 of insert day 2026-12-09",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
 }
 
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.
@@ -174,6 +231,7 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     let only_wraps: AuthorDoc = changed("author", |doc| {
         for key in [
+            "counts",
             "profile",
             "events",
             "marked",
@@ -206,7 +264,24 @@ pub(crate) fn references() -> Vec<Reference> {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
     });
+    let from = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    let no_seeds: AuthorDoc = changed("author", |doc| {
+        (doc["rank"], doc["rank_state"]) = (Value::Null, "no_seeds".into());
+    });
     vec![
+        Reference::new("rank/rank", "bigbrotr rank", &golden("rank"), of_rank),
+        Reference::new(
+            "rank/from",
+            format!("bigbrotr rank --from {from}"),
+            &golden::<RankEstimateDoc>("rank_estimate"),
+            rank::estimate,
+        ),
+        Reference::new(
+            "author/no-seeds",
+            format!("bigbrotr author {npub}"),
+            &no_seeds,
+            of_author,
+        ),
         Reference::new(
             "stats/rebuilding",
             "bigbrotr stats replication --since 2026-09 --until 2026-11",

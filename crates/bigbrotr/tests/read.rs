@@ -19,6 +19,8 @@ mod meta;
 mod pages;
 #[path = "read/query.rs"]
 mod query;
+#[path = "read/rank.rs"]
+mod rank;
 #[path = "common/record.rs"]
 mod record;
 #[path = "read/relay.rs"]

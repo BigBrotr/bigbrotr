@@ -3,7 +3,6 @@
 //! counted against its bound before the read: one that does not fit is refused, and the graph of a new run stands beside
 //! the old one only where the two fit.
 
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -31,14 +30,11 @@ pub(crate) struct RankFrom {
     bound: u64,
     places: Arc<Semaphore>,
     graphs: Arc<Graphs>,
-    /// Those of one estimate.
-    threads: NonZeroUsize,
 }
 
 impl RankFrom {
     /// The graphs and the counters over them take at most `bound` bytes. `core` reads the graphs.
     pub(crate) fn new(core: Arc<Query>, bound: u64) -> RankFrom {
-        let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let read = move |run| -> Reading {
             let core = Arc::clone(&core);
             Box::pin(async move { core.out_graph(run).await })
@@ -47,7 +43,6 @@ impl RankFrom {
             bound,
             places: Arc::new(Semaphore::new(AT_ONCE.into())),
             graphs: Graphs::new(Box::new(read), bound, IDLE),
-            threads: NonZeroUsize::new(cores / 4).unwrap_or(NonZeroUsize::MIN),
         }
     }
 
@@ -83,7 +78,7 @@ impl RankFrom {
             graph,
             _place: place,
         };
-        let walks = walk(walking, run, from, limit, self.threads).await?;
+        let walks = walk(walking, run, from, limit).await?;
         Ok(core.estimated(&walks, budget).await?)
     }
 }

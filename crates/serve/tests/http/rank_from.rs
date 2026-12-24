@@ -37,7 +37,7 @@ fn hex(n: u16) -> String {
 }
 
 /// `n` keys: the key 0 follows every other, which follow each their next one, and the last one nobody.
-fn wheel(run: u32, n: u16) -> Ranking {
+pub(crate) fn wheel(run: u32, n: u16) -> Ranking {
     let score = |i: u16| 1.0 / (f64::from(i) + 2.0) / f64::from(n);
     let keys = (0..n).map(|i| Ranked {
         pubkey: key(i),
@@ -64,7 +64,7 @@ async fn serve(db: &TempDb, operator: Store, bound: u64) -> SocketAddr {
     .await
 }
 
-async fn direct(db: &TempDb, bound: u64) -> SocketAddr {
+pub(crate) async fn direct(db: &TempDb, bound: u64) -> SocketAddr {
     let reader = db.store_as(&db.reader().await).await;
     serve(db, reader, bound).await
 }

@@ -39,7 +39,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
     (
         "Read (read-only ClickHouse user)",
         &[
-            "event", "author", "kinds", "query", "coverage", "stats", "sql",
+            "event", "author", "kinds", "query", "coverage", "stats", "rank", "sql",
         ],
     ),
     ("Data in and out", &["export", "import"]),
@@ -256,6 +256,14 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("stats", "every question with its answer now"),
             ("stats events --month 2026-11", "one question"),
+        ],
+    ),
+    (
+        "rank",
+        &[
+            ("rank", "the first keys, with the run and its seeds"),
+            ("rank npub1…", "one key"),
+            ("rank --from npub1…", "the ranking as seen from that key"),
         ],
     ),
     (

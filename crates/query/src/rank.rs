@@ -101,15 +101,16 @@ pub struct Walks {
     visits: u64,
 }
 
-/// The walks from `from` over `graph`, the graph of `run`, for an answer of `limit` keys, on `threads` threads of their
-/// own. They hold `graph` until their counters are free again. When nobody waits for this any more they end at once.
+/// The walks from `from` over `graph`, the graph of `run`, for an answer of `limit` keys, on a quarter of the cores
+/// (start value). They hold `graph` until their counters are free again. When nobody waits for this any more they end at once.
 pub async fn walk<G: AsRef<OutGraph> + Send + 'static>(
     graph: G,
     run: Walked,
     from: Source,
     limit: u16,
-    threads: NonZeroUsize,
 ) -> Result<Walks, ReadError> {
+    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let threads = NonZeroUsize::new(cores / 4).unwrap_or(NonZeroUsize::MIN);
     let wanted = Wanted(Arc::new(AtomicBool::new(true)));
     let flag = Arc::clone(&wanted.0);
     let work = tokio::task::spawn_blocking(move || {

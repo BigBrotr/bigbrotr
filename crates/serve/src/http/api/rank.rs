@@ -66,7 +66,7 @@ async fn rank(
         }),
         as_of: p.one("as_of", insert_day),
     };
-    let page = p.page_of(most);
+    let page = p.page_of(1, most);
     p.done()?;
     let (core, budget) = (caller.query(), caller.budget());
     match from {

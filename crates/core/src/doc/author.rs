@@ -193,6 +193,18 @@ pub enum RankState {
     NotInTheGraph,
 }
 
+impl RankState {
+    /// What a surface for people says in place of the rank.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            RankState::NoSeeds => "no ranking: set [rank] seeds, for example your own key",
+            RankState::NoConvergedRun => "no converged run yet",
+            RankState::OverTheMemoryBound => "the follow graph is over the memory bound",
+            RankState::NotInTheGraph => "not in the follow graph",
+        }
+    }
+}
+
 /// The measured counts of the author, with a rank or without. A count that is not known is null, never 0, with its
 /// word in `missing`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -225,9 +237,9 @@ pub struct AuthorCounts {
 pub struct FollowsChange {
     /// `YYYY-MM-DD`.
     pub since: String,
-    /// The keys that the author follows now and did not follow then.
+    /// The keys that follow the author now and did not follow it then.
     pub gained: u64,
-    /// The keys that the author followed then and does not follow now.
+    /// The keys that followed the author then and do not follow it now.
     pub lost: u64,
 }
 

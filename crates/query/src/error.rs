@@ -480,6 +480,8 @@ impl std::error::Error for ReadError {
 /// `503 rank-unavailable`. A run is due some minutes after the seeds are set, and once a day after that, when the
 /// statistics of an insert day are complete; one over the bound is tried again with the next day.
 fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc {
+    let ask_again =
+        |s: u32| format!("ask again in {s} s: a run follows the statistics of each insert day");
     let (state, detail, retry_after_s, fix) = match (&last, &over) {
         (_, Some(o)) => (
             RankSurface::OverTheMemoryBound,
@@ -489,7 +491,7 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
                 o.as_of, o.nodes, o.edges, o.need_bytes, o.bound_bytes
             ),
             RETRY_NEXT_CUT_S,
-            "set a larger memory in [resources]",
+            "set a larger memory in [resources]".to_owned(),
         ),
         (Some(run), None) => (
             RankSurface::NoConvergedRun,
@@ -498,14 +500,14 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
                 run.run, run.as_of, run.passes
             ),
             RETRY_NEXT_CUT_S,
-            "ask again after the next statistics job",
+            ask_again(RETRY_NEXT_CUT_S),
         ),
         (None, None) => (
             RankSurface::NoConvergedRun,
             "seeds are set, and the ranking has not run yet: its first run follows the statistics of an insert day"
                 .to_owned(),
             RETRY_FIRST_RUN_S,
-            "ask again after the next statistics job",
+            ask_again(RETRY_FIRST_RUN_S),
         ),
     };
     ProblemDoc {
@@ -517,7 +519,7 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
             ProblemType::RankUnavailable,
             "No ranking can be given yet".to_owned(),
             detail,
-            vec![fix.to_owned()],
+            vec![fix],
         )
     }
 }

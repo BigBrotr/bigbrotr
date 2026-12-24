@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, EventsDoc, FollowsChange, FoundOn,
-    KindEvents, Marker, MonthEvents, OutboxReason, Profile, RankState, Stored,
+    KindEvents, Marker, MonthEvents, OutboxReason, Profile, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{Kind, PubKey};
@@ -318,14 +318,10 @@ impl<'a> AuthorPage<'a> {
 
     /// Why there is no rank.
     fn no_rank(&self) -> Html {
-        let words = match self.doc.rank_state {
-            Some(RankState::NoSeeds) => "no ranking: set [rank] seeds, for example your own key",
-            Some(RankState::NoConvergedRun) => "no converged run yet",
-            Some(RankState::OverTheMemoryBound) => "the follow graph is over the memory bound",
-            Some(RankState::NotInTheGraph) => "not in the follow graph",
-            None => return self.missing("rank"),
-        };
-        state::unknown(words)
+        match self.doc.rank_state {
+            Some(state) => state::unknown(state.sentence()),
+            None => self.missing("rank"),
+        }
     }
 
     /// `3.10e-6`.
@@ -515,7 +511,7 @@ fn about(profile: &Profile) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{Missing, MissingWord};
+    use bigbrotr_core::doc::{Missing, MissingWord, RankState};
 
     use super::*;
 

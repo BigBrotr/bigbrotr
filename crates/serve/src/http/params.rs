@@ -194,14 +194,15 @@ impl Params {
 
     /// `limit` and `cursor`.
     pub fn page(&mut self) -> Page {
-        self.page_of(MAX_LIMIT)
+        self.page_of(0, MAX_LIMIT)
     }
 
-    /// The same where a page has `most` items at most.
-    pub fn page_of(&mut self, most: u16) -> Page {
+    /// The same where a page has from `least` to `most` items.
+    pub fn page_of(&mut self, least: u16, most: u16) -> Page {
         let limit = self.one("limit", |text| {
             let digits = text.bytes().all(|b| b.is_ascii_digit());
-            let limit = text.parse().ok().filter(|n| digits && *n <= most);
+            let limit = text.parse().ok();
+            let limit = limit.filter(|n| digits && (least..=most).contains(n));
             limit.ok_or_else(|| format!("not a number from 1 to {most}"))
         });
         Page {
