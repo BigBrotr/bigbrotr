@@ -1,4 +1,4 @@
-//! What a damaged backup costs a restore (docs/spec/deploy.md#restore, "A damaged backup"). A month that is damaged costs
+//! What a damaged backup costs a restore (docs/spec/deploy.md#damaged-backup). A month that is damaged costs
 //! that month: the newest older piece of it that passes stands in its place, else it stays empty, and the record says
 //! nothing of it any more that it cannot prove (`settle`). A table with no month has no such way: the restore stops
 //! (`hopeless`).
