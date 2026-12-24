@@ -27,9 +27,9 @@ use super::common::role::{
     replay, urls, wait_until,
 };
 use super::{
-    UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since,
-    invariants, live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs,
-    recovery_since, relay_ids, w_ms,
+    COLLECT, UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env,
+    exited, gap_since, holders, invariants, live_only, live_only_ticking, live_pos, lock_free,
+    pairs, recovery_since, relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -209,21 +209,6 @@ async fn seeded_ids(db: &TempDb) -> Vec<u64> {
         .fetch_all()
         .await
         .unwrap()
-}
-
-/// Waits until the process has ended by itself, then reads its exit: a SIGTERM to a process that has exited and is
-/// not yet reaped is delivered to nothing, and `term` reaps it.
-async fn exited(c: Collect) -> (std::process::ExitStatus, String) {
-    let first = Instant::now();
-    while !c.ended() {
-        assert!(
-            first.elapsed() < DEADLINE,
-            "collect did not end; log:\n{}",
-            c.log()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    c.term().await
 }
 
 // start::killed_run_is_named_once. Property: a run that ends with no line of a clean stop is named by the next start, once,
@@ -523,8 +508,8 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .collect()
 }
 
-/// A journal row of `epoch` with `entries`, written with SQL in the layout of docs/spec/data.md#postgresql, as a
-/// crash leaves it.
+/// A journal row of `epoch` with `entries` and the open number of that epoch, taken by the live lane, written with SQL in
+/// the layout of docs/spec/data.md#postgresql, as a crash leaves them.
 async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
     let mut bytes = Vec::new();
     for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
@@ -542,6 +527,13 @@ async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
         .execute(
             "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4)",
             &[&epoch, &ins, &n, &bytes],
+        )
+        .await
+        .unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'live')",
+            &[&epoch],
         )
         .await
         .unwrap();
@@ -704,9 +696,9 @@ async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+/// The chain id of the live lane for `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The queries with the id `id` whose text holds `text`, as the admin user reads `system.processes`.
@@ -972,6 +964,8 @@ async fn replace_refused_stops_the_start() {
                 "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
             )
             .with_setting("query_id", id)
+            // A test that ends before its KILL leaves no sleeping query: that one holds the CPU slots of every reader.
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1")
             .execute()
             .await
         }
@@ -1820,7 +1814,11 @@ async fn unmigrated_waits_then_starts() {
     for c in &waiting {
         logged(c, older, 1).await;
     }
-    assert_eq!(lock_holder(&db).await, None, "empty: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "empty: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "empty: nothing written");
 
     let half = Options {
@@ -1834,7 +1832,11 @@ async fn unmigrated_waits_then_starts() {
     waiting.push(live_only(&db, &urls(&net)));
     logged(&waiting[2], older, 1).await;
     assert!(waiting.iter().all(|c| !c.ended()));
-    assert_eq!(lock_holder(&db).await, None, "half: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "half: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "half: nothing written");
 
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
@@ -1892,7 +1894,7 @@ async fn start_waits_for_an_apply() {
             == 1
     })
     .await;
-    assert_eq!(lock_holder(&db).await, None);
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
     sql(format!(
         "INSERT INTO schema_migrations (version, name, sha256, applied) \
          VALUES (9999, 'from_a_later_release', '{sha}', now64(3))"

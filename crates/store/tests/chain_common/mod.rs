@@ -367,7 +367,9 @@ pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     let doc = doctor::run_with(db.store(), args).await.unwrap();
     assert!(
         doc.invariants_part.is_none() && doc.invariants_not_checked.is_none(),
-        "a day or a part of one was not read"
+        "a day or a part of one was not read: {:?}, {:?}",
+        doc.invariants_part,
+        doc.invariants_not_checked
     );
     doc.invariants.unwrap().list().to_vec()
 }

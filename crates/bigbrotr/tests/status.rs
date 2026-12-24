@@ -1720,7 +1720,7 @@ async fn seen_counts() {
         sent += i64::try_from(part.len()).unwrap();
         publish(&db, &c, &net, part, (sent, sent * 4)).await;
     }
-    assert!(common::role::epochs(&db).await >= 3);
+    assert!(common::role::epochs_of(&db, &["live"]).await >= 3);
     let seen = seen(&db);
     let n = |key: &str| seen[key].as_u64().unwrap();
     assert_eq!(

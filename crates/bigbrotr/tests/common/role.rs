@@ -347,8 +347,16 @@ pub(crate) async fn count(db: &TempDb, sql: &str) -> u64 {
 }
 
 pub(crate) async fn epochs(db: &TempDb) -> i64 {
+    epochs_of(db, &["live", "bulk"]).await
+}
+
+/// How many epochs the lanes `lanes` of collect have acknowledged.
+pub(crate) async fn epochs_of(db: &TempDb, lanes: &[&str]) -> i64 {
     db.postgres()
-        .query_one("SELECT count(*) FROM batch WHERE writer = 'live'", &[])
+        .query_one(
+            "SELECT count(*) FROM batch WHERE writer = ANY($1)",
+            &[&lanes],
+        )
         .await
         .unwrap()
         .get(0)

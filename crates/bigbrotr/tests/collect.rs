@@ -81,11 +81,26 @@ fn live_only_ticking(db: &TempDb, urls: &[String]) -> Collect {
     Collect::spawn(&env, &[], std::process::Stdio::null())
 }
 
+/// Waits until the process has ended by itself, then reads its exit: a SIGTERM to a process that has exited and is
+/// not yet reaped is delivered to nothing, and `term` reaps it.
+async fn exited(c: Collect) -> (std::process::ExitStatus, String) {
+    let first = Instant::now();
+    while !c.ended() {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "collect did not end; log:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    c.term().await
+}
+
 /// Waits until no session holds the collect lock: the connection of the lock closed with the writer of `c`, and its
 /// backend ends a moment later. A take before that end is `CollectLocked` (exit 1).
 async fn lock_free(db: &TempDb, c: &Collect) {
     wait_until("no session holds the collect lock", c, || async {
-        lock_holder(db).await.is_none()
+        holders(db, COLLECT).await.is_empty()
     })
     .await;
 }
@@ -439,20 +454,69 @@ async fn refused_login_exits_2() {
     assert!(!stderr.contains("wrong-pw"), "{stderr}");
 }
 
-/// The pid of the backend that holds the collect lock of the test database, if one does. A bigint advisory key is in
+/// "bbcollec", the collect lock of docs/spec/collect.md#role. The session of each lane of a running collect holds it.
+const COLLECT: i64 = 0x6262_636f_6c6c_6563;
+/// "bblalive" and "bblabulk": the lock that the session of one lane alone holds (docs/spec/data.md#postgresql).
+const LANES: [(&str, i64); 2] = [
+    ("live", 0x6262_6c61_6c69_7665),
+    ("bulk", 0x6262_6c61_6275_6c6b),
+];
+
+/// The pids of the backends that hold the advisory lock `key` of the test database. A bigint advisory key is in
 /// `pg_locks` as `classid`, its high half, and `objid`, its low half, with `objsubid` 1 (PostgreSQL manual, "Advisory
-/// Locks"); the key is the one of docs/spec/collect.md#role.
-async fn lock_holder(db: &TempDb) -> Option<i32> {
+/// Locks").
+async fn holders(db: &TempDb, key: i64) -> BTreeSet<i32> {
     db.postgres()
-        .query_opt(
+        .query(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
              AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND classid = (x'6262636f'::bigint)::oid AND objid = (x'6c6c6563'::bigint)::oid",
-            &[],
+             AND ((classid::bigint << 32) | objid::bigint) = $1",
+            &[&key],
         )
         .await
         .unwrap()
+        .iter()
         .map(|r| r.get(0))
+        .collect()
+}
+
+/// The pids of the sessions of both lanes of `c`, once each one holds the collect lock.
+async fn lock_sessions(db: &TempDb, c: &Collect) -> BTreeSet<i32> {
+    wait_until("both lanes hold the collect lock", c, || async {
+        holders(db, COLLECT).await.len() == 2
+    })
+    .await;
+    holders(db, COLLECT).await
+}
+
+/// Ends the backends `pids`, in one statement.
+async fn end_sessions(db: &TempDb, pids: &BTreeSet<i32>) {
+    let pids: Vec<i32> = pids.iter().copied().collect();
+    db.postgres()
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM unnest($1::integer[]) AS pid",
+            &[&pids],
+        )
+        .await
+        .unwrap();
+}
+
+/// Takes the collect lock on the test's own connection, with no wait, as another process does; false: it is held.
+async fn try_lock(db: &TempDb) -> bool {
+    db.postgres()
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&COLLECT])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The pid of the test's own connection.
+async fn own_pid(db: &TempDb) -> i32 {
+    db.postgres()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0)
 }
 
 /// Ends every backend of the test database but the test's own (the engine stays up); returns how many.
@@ -481,7 +545,8 @@ async fn session_blocks(db: &TempDb) -> i64 {
 }
 
 // Property: every PostgreSQL connection of collect ended by pg_terminate_backend, three times, the engine up: each
-// time a new backend of collect holds the collect lock and collect goes on. The first block of session ids is taken
+// time a new backend of collect holds the collect lock and collect goes on, at the end with a session of each lane. The
+// first block of session ids is taken
 // only after the ends (no relay answers before them), and gives the live sessions of both relays, which are written;
 // a copy pushed then is a live sighting; a second collect exits 1 with the line of collect.md#role; SIGTERM ends with
 // exit 0 and no open session; the log names neither the id nor the author of the pushed event.
@@ -497,18 +562,19 @@ async fn backends_ended_lock_taken_again() {
     wait_until(
         "collect holds the lock and starts its actors",
         &c,
-        || async { lock_holder(&db).await.is_some() && c.count("collect starts") == 1 },
+        || async { !holders(&db, COLLECT).await.is_empty() && c.count("collect starts") == 1 },
     )
     .await;
     for round in 1..=3 {
-        let before = lock_holder(&db).await.unwrap();
+        let before = holders(&db, COLLECT).await;
         assert!(end_backends(&db).await >= 1, "round {round}");
         wait_until("a new backend holds the collect lock", &c, || async {
-            lock_holder(&db).await.is_some_and(|pid| pid != before)
+            let now = holders(&db, COLLECT).await;
+            !now.is_empty() && now.is_disjoint(&before)
         })
         .await;
     }
-    let holder = lock_holder(&db).await;
+    let sessions = lock_sessions(&db, &c).await;
     assert_eq!(session_blocks(&db).await, 0);
 
     net.restart(0).await.unwrap();
@@ -533,7 +599,7 @@ async fn backends_ended_lock_taken_again() {
         stderr.contains("another collect holds this database"),
         "{stderr}"
     );
-    assert_eq!(lock_holder(&db).await, holder);
+    assert_eq!(holders(&db, COLLECT).await, sessions);
 
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -545,22 +611,24 @@ async fn backends_ended_lock_taken_again() {
         .await,
         0
     );
-    assert_eq!(lock_holder(&db).await, None);
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
     for nostr in [hex::encode(event.id.0), hex::encode(event.pubkey.0)] {
         assert!(!log.contains(&nostr), "log:\n{log}");
     }
 }
 
 // Property: a second collect started while the PostgreSQL connections of the first are ended: exactly one of them
-// exits 1 with the line of collect.md#role, the other one goes on and holds the collect lock, and stops with exit 0.
-// Source of truth: docs/spec/collect.md#role; `pg_locks`.
+// exits 1, the other one goes on, holds the collect lock with a session of each lane, and stops with exit 0. The second
+// one says that another collect holds the database; the first one says that too, or that another collect changed the
+// database, when the second has let its sole hold of the start go. Source of truth: docs/spec/collect.md#role and
+// #collect-fence; `pg_locks`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn second_collect_in_the_gap_one_holds() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
-    let old = lock_holder(&db).await.unwrap();
+    let old = lock_sessions(&db, &first).await;
     assert!(end_backends(&db).await >= 2);
     let second = live_only(&db, &urls(&net));
     let started = Instant::now();
@@ -568,28 +636,81 @@ async fn second_collect_in_the_gap_one_holds() {
         assert!(started.elapsed() < DEADLINE, "neither collect ended");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let (ended, survivor) = if first.ended() {
-        (first, second)
+    let fenced =
+        "collect lost its lock session while a prune or another collect changed the database";
+    let (ended, survivor, changed) = if first.ended() {
+        (first, second, Some(fenced))
     } else {
-        (second, first)
+        (second, first, None)
     };
     let (status, log) = ended.term().await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(
-        log.contains("another collect holds this database"),
+        log.contains("another collect holds this database")
+            || changed.is_some_and(|line| log.contains(line)),
         "log:\n{log}"
     );
     wait_until("the other collect holds the lock", &survivor, || async {
-        lock_holder(&db).await.is_some_and(|pid| pid != old)
+        let now = holders(&db, COLLECT).await;
+        now.len() == 2 && now.is_disjoint(&old)
     })
     .await;
     assert!(!survivor.ended());
     let (status, log) = survivor.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    assert_eq!(lock_holder(&db).await, None);
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
 }
 
-// Property: another process that takes the collect lock in the gap after the connection of the collect writer ended:
+// Property: while one of the two lock sessions of collect is gone, whichever it is, the other one holds the collect
+// lock: a process that asks for the lock all the time never gets it, a second collect that starts then exits 1 with the
+// line of collect.md#role, and the first one opens the session again and goes on: each lane acknowledges a later epoch.
+// Source of truth: docs/spec/collect.md#role; the keys of docs/spec/data.md#postgresql in `pg_locks`;
+// `pg_try_advisory_lock` on the test's own connection; the `batch` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_lock_session_lost_lets_no_other_in() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    for (lane, key) in LANES {
+        let both = lock_sessions(&db, &c).await;
+        let lost = holders(&db, key).await;
+        assert_eq!(lost.len(), 1, "{lane}");
+        let stays = &both - &lost;
+        end_sessions(&db, &lost).await;
+        let second = live_only(&db, &urls(&net));
+        wait_until("the lane holds its lock again", &c, || async {
+            assert!(!try_lock(&db).await, "{lane}: the lock was free");
+            assert!(holders(&db, COLLECT).await.is_superset(&stays), "{lane}");
+            let now = holders(&db, key).await;
+            !now.is_empty() && now.is_disjoint(&lost)
+        })
+        .await;
+        let newest: i64 = db
+            .postgres()
+            .query_one("SELECT max(epoch) FROM batch", &[])
+            .await
+            .unwrap()
+            .get(0);
+        wait_until("each lane acknowledges a later epoch", &c, || async {
+            let later = "SELECT count(DISTINCT writer) FROM batch WHERE epoch > $1";
+            let row = db.postgres().query_one(later, &[&newest]).await.unwrap();
+            row.get::<_, i64>(0) == 2
+        })
+        .await;
+        let (status, log) = exited(second).await;
+        assert_eq!(status.code(), Some(1), "{lane}; log:\n{log}");
+        assert!(
+            log.contains("another collect holds this database"),
+            "{lane}; log:\n{log}"
+        );
+    }
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
+}
+
+// Property: another process that takes the collect lock in the gap after both lock sessions of collect ended:
 // collect exits 1 with the line of collect.md#role, with no clean stop and no `batch` row after the take, and the other
 // process keeps the lock. When collect takes it first, the other one is refused and collect goes on.
 // Source of truth: docs/spec/collect.md#role; `pg_locks`; `pg_try_advisory_lock` on the test's own connection; the
@@ -600,27 +721,15 @@ async fn lock_taken_in_the_gap_ends_collect() {
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
-    let old = lock_holder(&db).await.unwrap();
+    let old = lock_sessions(&db, &c).await;
     // The rival is the test's own connection, open before the end, so it asks at once.
-    let rival = db.postgres();
-    let rival_pid: i32 = rival
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await
-        .unwrap()
-        .get(0);
-    db.postgres()
-        .execute("SELECT pg_terminate_backend($1)", &[&old])
-        .await
-        .unwrap();
-    let try_lock = "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)";
+    let rival = own_pid(&db).await;
+    end_sessions(&db, &old).await;
     let rival_won = loop {
-        if rival.query_one(try_lock, &[]).await.unwrap().get(0) {
+        if try_lock(&db).await {
             break true;
         }
-        if lock_holder(&db)
-            .await
-            .is_some_and(|p| p != old && p != rival_pid)
-        {
+        if !holders(&db, COLLECT).await.is_subset(&old) {
             break false;
         }
     };
@@ -642,16 +751,10 @@ async fn lock_taken_in_the_gap_ends_collect() {
             "log:\n{log}"
         );
         assert!(!log.contains("collect stopped"), "log:\n{log}");
-        assert_eq!(lock_holder(&db).await, Some(rival_pid));
+        assert_eq!(holders(&db, COLLECT).await, BTreeSet::from([rival]));
         assert_eq!(epochs(&db).await, before);
     } else {
-        assert!(
-            !rival
-                .query_one(try_lock, &[])
-                .await
-                .unwrap()
-                .get::<_, bool>(0)
-        );
+        assert!(!try_lock(&db).await);
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
     }
@@ -670,26 +773,11 @@ async fn no_epoch_while_another_holds_the_lock() {
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
-    let old = lock_holder(&db).await.unwrap();
-    let own: i32 = db
-        .postgres()
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let old = lock_sessions(&db, &c).await;
+    let own = own_pid(&db).await;
     db.allow_connections(false).await;
-    db.postgres()
-        .execute("SELECT pg_terminate_backend($1)", &[&old])
-        .await
-        .unwrap();
-    let try_lock = "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)";
-    while !db
-        .postgres()
-        .query_one(try_lock, &[])
-        .await
-        .unwrap()
-        .get::<_, bool>(0)
-    {}
+    end_sessions(&db, &old).await;
+    while !try_lock(&db).await {}
     let before = epochs(&db).await;
     let refused = c.count("epoch not acknowledged");
     // Either collect sends its epoch again twice, or it wrote a `batch` row without the lock.
@@ -722,7 +810,7 @@ async fn no_epoch_while_another_holds_the_lock() {
     );
     assert!(!log.contains("collect stopped"), "log:\n{log}");
     assert_eq!(epochs(&db).await, before);
-    assert_eq!(lock_holder(&db).await, Some(own));
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::from([own]));
 }
 
 // Property: SIGTERM while every relay floods ends collect with exit 0, no open session, and every session closed at

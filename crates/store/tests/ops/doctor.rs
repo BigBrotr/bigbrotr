@@ -3080,7 +3080,7 @@ pub(crate) async fn token(db: &TempDb) -> String {
 
 /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The id of an insert of the import run `run`, in the form of docs/spec/data.md#writer-stopped, built here.
