@@ -4,9 +4,10 @@
 //! streams that are a terminal, and gives a stdin that stays open as long as the caller is there.
 
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::{IsTerminal, Read};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::shell_word;
 use bigbrotr_store::applied::Installed;
@@ -48,6 +49,13 @@ pub(crate) const NOT_WITH: [&str; 4] = ["-c", "--config", "--out", "--watch"];
 
 /// The longest read: the most that a statement of the ClickHouse user `reader` can ask for (`max_execution_time`).
 const LONGEST: Duration = Duration::from_secs(3600);
+
+/// The reads that run at one time in the service `reader` (start value); the others wait for their turn. ClickHouse takes
+/// 4 statements at once from this user on the smallest machine, and PostgreSQL has 115 MB there: 20 reads that began in
+/// one second ended it (measured).
+const AT_ONCE: usize = 2;
+/// The longest wait for a turn: after it a read runs beside the long ones that hold every place.
+const TURN: Duration = Duration::from_secs(10);
 
 fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -91,6 +99,24 @@ pub(crate) fn follow() {
         eprintln!("error: no whole answer in {} s", LONGEST.as_secs());
         std::process::exit(1)
     });
+    turn();
+}
+
+/// Waits for one of the `AT_ONCE` places: a lock on a file of `/tmp`, which the kernel ends with this process.
+fn turn() {
+    let start = Instant::now();
+    while start.elapsed() < TURN {
+        for place in 0..AT_ONCE {
+            let Ok(file) = File::create(std::env::temp_dir().join(format!("read.{place}"))) else {
+                return;
+            };
+            if file.try_lock().is_ok() {
+                std::mem::forget(file);
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// `bigbrotr wait`, the program of the service `reader`: it holds the container open until SIGTERM.
@@ -173,12 +199,19 @@ fn with_name<'a>(text: &'a str, name: &str) -> Cow<'a, str> {
         let (before, after) = (&rest[..at], &rest[at + PROGRAM.len()..]);
         let last = before.chars().next_back().or(out.chars().next_back());
         let alone = last.is_none_or(|c| !c.is_alphanumeric() && !"-_./".contains(c));
+        // The value of an option is a name, as that of a database.
+        let option = before.trim_end().rsplit(char::is_whitespace).next();
+        let of_option = option.is_some_and(|word| word.len() > 1 && word.starts_with('-'));
         let next = after.strip_prefix(' ').unwrap_or_default();
         let word = next.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
         let word = word.into_iter().next().unwrap_or_default();
         let types = word.starts_with('-') || COMMANDS.iter().any(|c| c == word);
         out.push_str(before);
-        out.push_str(if alone && types { name } else { PROGRAM });
+        out.push_str(if alone && !of_option && types {
+            name
+        } else {
+            PROGRAM
+        });
         rest = after;
     }
     out.push_str(rest);
@@ -223,6 +256,7 @@ mod tests {
             "ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env",
             "/usr/bin/bigbrotr status",
             "my-bigbrotr status",
+            "clickhouse client --user reader --database bigbrotr --ask-password",
         ] {
             assert_eq!(with_name(same, "./b"), same);
         }

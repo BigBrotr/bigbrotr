@@ -155,6 +155,34 @@ fn seconds(release: &Release) {
     );
 }
 
+/// Property: more reads at one time than the service runs wait for their turn, and each has its answer. Source of truth:
+/// the exit codes.
+fn many_reads_at_once(release: &Release) {
+    let many =
+        "for i in $(seq 12); do (./bigbrotr relay list >/dev/null || echo wrong) & done; wait";
+    let out = release.command("sh", &["-c", many]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{said}");
+}
+
+/// Property: a read whose answer does not fit in the memory of the service ends with 137 and says so, with the way that
+/// has no such limit; the service goes on. Source of truth: `mem_limit` of its container.
+fn a_read_that_does_not_fit(release: &Release) {
+    let row = "SELECT groupArray(number) FROM numbers(8000000)";
+    let out = release
+        .command("./bigbrotr", &["sql", row])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(137), "{said}");
+    assert!(said.contains("docker compose run --rm cli"), "{said}");
+    assert_eq!(
+        made_by(release, || status(release)).0,
+        0,
+        "the service goes on"
+    );
+}
+
 /// Property: in the service `reader` nothing can be written: a command that writes finds no password for it, and with
 /// the two passwords that are there PostgreSQL and ClickHouse refuse a write. It has no file of the install folder,
 /// so no other secret, and publishes no port.
@@ -468,10 +496,29 @@ fn a_project_of_another_folder(release: &Release) {
     let other = release.dir.with_file_name("other");
     fs::create_dir_all(&other).unwrap();
     let copy = |name: &str| fs::copy(release.dir.join(name), other.join(name)).unwrap();
-    copy("bigbrotr");
+    for folder in ["secrets", "deploy"] {
+        fs::create_dir_all(other.join(folder)).unwrap();
+    }
+    for secret in fs::read_dir(release.dir.join("secrets")).unwrap() {
+        let name = secret.unwrap().file_name().into_string().unwrap();
+        copy(&format!("secrets/{name}"));
+    }
+    for name in [
+        "bigbrotr",
+        "compose.yaml",
+        "compose.override.yaml",
+        "bigbrotr.toml",
+        ".env",
+        "deploy/compose.yaml",
+    ] {
+        copy(name);
+    }
     let before = release.container("reader");
-    let mut call = release.command("./bigbrotr", &["config", "env"]);
-    let out = call.current_dir(&other).output().unwrap();
+    let there = |program: &str, args: &[&str]| {
+        let mut call = release.command(program, args);
+        call.current_dir(&other).output().unwrap()
+    };
+    let out = there("./bigbrotr", &["config", "env"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{said}");
     let folder = fs::canonicalize(&release.dir).unwrap();
@@ -481,6 +528,23 @@ fn a_project_of_another_folder(release: &Release) {
         said.contains(&format!("COMPOSE_PROJECT_NAME={}2", release.project)),
         "{said}"
     );
+
+    // The two lines that it gives.
+    let env = fs::read_to_string(other.join(".env")).unwrap();
+    let old = format!("COMPOSE_PROJECT_NAME={}", release.project);
+    assert!(env.contains(&old), "{env}");
+    fs::write(other.join(".env"), env.replace(&old, &format!("{old}2"))).unwrap();
+    let done = there("./bigbrotr", &["config", "env"]);
+    let down = there(
+        "docker",
+        &["compose", "--profile", "*", "down", "--volumes"],
+    );
+    let said = text(&done, "config env");
+    assert!(
+        said.contains(&format!("project\t{}2\n", release.project)),
+        "{said}"
+    );
+    text(&down, "down");
     assert_eq!(release.container("reader"), before);
 }
 
@@ -540,6 +604,10 @@ pub(super) fn cases(release: &Release) -> Cases {
     let mut cases = Cases::default();
     cases.run("reads_at_once", || reads_at_once(release));
     cases.run("seconds", || seconds(release));
+    cases.run("many_reads_at_once", || many_reads_at_once(release));
+    cases.run("a_read_that_does_not_fit", || {
+        a_read_that_does_not_fit(release)
+    });
     cases.run("the_reader_cannot_write", || {
         the_reader_cannot_write(release)
     });

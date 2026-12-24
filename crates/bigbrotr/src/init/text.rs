@@ -42,7 +42,9 @@ pub(super) fn head(host: &Host<'_>, session: bool) -> String {
         }
         s.line("Four questions. Enter keeps the default. Every answer has a flag.");
         s.line("The machine facts are shown to check the answers, never to choose them.");
-        s.line("To try it small first, answer 2 with 20 relays, then 7d.");
+        if !host.seeds.lines.is_empty() {
+            s.line("To try it small first, answer 2 with 20 relays, then 7d.");
+        }
     }
     s.end()
 }

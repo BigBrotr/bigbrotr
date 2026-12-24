@@ -5,7 +5,9 @@
 name=$0
 case $name in "$(command -v bigbrotr)") name=bigbrotr ;; esac
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
-project=${COMPOSE_PROJECT_NAME:-@project@}
+# As Compose reads it: the shell, then .env, where a person can have written another name after config env.
+project=${COMPOSE_PROJECT_NAME:-$(sed -n "s/^COMPOSE_PROJECT_NAME=[\"']*\([a-z0-9_-]*\).*/\1/p" .env 2>/dev/null | tail -n 1)}
+project=${project:-@project@}
 export BIGBROTR_NAME="$name"
 
 # The service reader: whether it runs, what config env made it of, and the folder of its installation.
@@ -76,7 +78,15 @@ if [ "$reads" = yes ] && [ "${state%%|*}" = "running $last" ] && @there@ &&
     -e NO_COLOR -e COLUMNS "$reader" bigbrotr "$@" <&4 3>&- 4<&- &
   started=$!
   wait "$started"
-  exit
+  code=$?
+  if [ "$code" = 137 ]; then
+    cat >&2 <<END
+error: the service reader ended this read: its answer did not fit in the memory of that service, or the service stopped
+ways forward:
+    docker compose run --rm cli COMMAND   the same command in a container of its own, which has no such limit
+END
+  fi
+  exit "$code"
 fi
 
 # A command in a container of its own, with the terminal and the input of this one: a shell gives a command behind &
