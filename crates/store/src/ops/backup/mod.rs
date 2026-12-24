@@ -8,6 +8,7 @@
 pub mod list;
 pub mod manifest;
 pub mod piece;
+pub mod proof;
 pub mod target;
 pub mod verify;
 
@@ -18,6 +19,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::unix_ms;
 use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::piece::{PieceFiles, Pieces};
+use self::proof::Proofs;
 use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::Ids;
@@ -147,7 +150,7 @@ impl BackupCmd {
             // One page: `--all` is the walk of the binary, which runs this command once a page.
             BackupCmd::List { from, page, facts } => {
                 let target = facts.target_from(from.as_deref())?;
-                list::page(store, &target, page.rows(), page.cursor.as_deref())
+                list::page(&target, page.rows(), page.cursor.as_deref())
                     .await
                     .map(Report::List)
             }
@@ -856,6 +859,10 @@ async fn backup(
         postgres: files,
         config: config.clone(),
     };
+    // The pieces that this backup shares are proven as they were, also once the backup that proved them is gone.
+    let ids: Vec<&str> = existing.iter().map(|m| m.id.as_str()).collect();
+    let proofs = Proofs::read(target, &ids, unix_ms(SystemTime::now())).await?;
+    proofs.write(target, &manifest).await?;
     let json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| failed(format!("the manifest cannot be written: {e}")))?;
     target

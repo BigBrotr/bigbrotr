@@ -11,17 +11,18 @@ use serde::{Deserialize, Serialize};
 
 use super::super::backup::manifest::{Manifest, TableEntry};
 use super::super::backup::piece::Pieces;
+use super::super::backup::proof;
 use super::super::backup::target::Target;
 use super::super::backup::verify::NO_DROP_LIMIT;
 use super::super::prune::kept;
-use super::super::{sighted, thousands};
+use super::super::sighted;
 use super::command;
 use crate::calendar::{BEFORE_2020, FROM_2040, partition_bounds, partition_words};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The partition of a table with no `PARTITION BY`.
-pub(super) const WHOLE: &str = "all";
+pub(crate) const WHOLE: &str = "all";
 
 /// The tables whose partition is a run of the ranking, not a month.
 const OF_A_RUN: [&str; 2] = ["rank", "rank_edges"];
@@ -109,7 +110,7 @@ pub(super) async fn hopeless(
     };
     let failed = of(m);
     let mut good = None;
-    for other in before(all, m) {
+    for other in before(all, m).collect::<Vec<_>>() {
         let piece = of(other);
         if (piece.is_none() || piece != failed)
             && missing_whole(target, other, there).await?.is_none()
@@ -148,18 +149,10 @@ pub(super) async fn missing_whole(
         }
     }
     let files = target.files(&format!("backups/{}/postgres", m.id)).await?;
-    for f in &m.postgres {
-        let path = m.path_of(f);
-        let what = match files.get(&path) {
-            None => format!("{path} is not at the target"),
-            Some(bytes) if *bytes < f.bytes => {
-                format!("{path} is {} bytes short", thousands(f.bytes - bytes))
-            }
-            Some(_) => continue,
-        };
-        return Ok(Some((format!("the PostgreSQL table {}", f.table), what)));
-    }
-    Ok(None)
+    Ok(m.postgres.iter().find_map(|f| {
+        let what = f.missing(&m.path_of(f), &files)?;
+        Some((proof::name(&format!("pg:{}", f.table), ""), what))
+    }))
 }
 
 /// Makes the restored record say only what it can prove once the parts `damaged` of the backup `m` are replaced or empty,

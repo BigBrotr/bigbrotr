@@ -73,14 +73,14 @@ impl Drop for Folder {
 
 /// The SQL user of the user step of a test, `u_<B>`, with its secret file in `secrets`, dropped when the test ends: SQL
 /// users are global on the shared engine, so no test sets the password of `collect`, `census` or `reader`.
-struct User {
+pub(crate) struct User {
     name: String,
     password: String,
     ch: clickhouse::Client,
 }
 
 impl User {
-    fn new(b: &TempDb, secrets: &Folder) -> User {
+    pub(crate) fn new(b: &TempDb, secrets: &Folder) -> User {
         let name = format!("u_{}", b.name());
         let password = format!("pw{}", rand_hex());
         // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
@@ -1220,7 +1220,7 @@ struct Cli {
 /// The facts that the binary gives a command of an installation (`Facts`): the target of `BIGBROTR_BACKUP_URL`
 /// (`None`: `--from` names it) and its credentials file, the secret files and the SQL user of the test, and the path
 /// of `bigbrotr.toml.restored`.
-fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
+pub(crate) fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
     let credentials = out.0.join("backup_credentials");
     credentials_file(&credentials);
     Facts {
@@ -1269,7 +1269,7 @@ pub(crate) async fn command(
 }
 
 /// The tables of `db` in each engine, ClickHouse and PostgreSQL: engines that nothing wrote into have none.
-async fn tables(db: &TempDb) -> (u64, i64) {
+pub(crate) async fn tables(db: &TempDb) -> (u64, i64) {
     let ch: u64 = db
         .clickhouse()
         .query("SELECT count() FROM system.tables WHERE database = currentDatabase()")
@@ -1311,9 +1311,7 @@ async fn restore_command_on_a_new_host() {
     let backup = run(a.store(), &target, tagged).await.unwrap();
     let id = backup.id.as_str();
     let m = manifest(&target, id).await;
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     assert_eq!(listed.items.len(), 1);
 
     let b = TempDb::unmigrated().await;
@@ -1559,9 +1557,7 @@ async fn from_another_target_leaves_a_running_backup() {
             "{table} {partition} is not in the manifest"
         );
     }
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     let ids: Vec<&str> = listed.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
     clean(&target).await;

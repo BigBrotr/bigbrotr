@@ -58,7 +58,7 @@ fn v() -> Verify {
     }
 }
 
-async fn done(
+pub(crate) async fn done(
     db: &TempDb,
     collect: &CollectLock,
     target: &Target,
@@ -957,9 +957,7 @@ async fn backup_waits_while_verify_runs() {
         let mut short = plan(t0 + 60);
         short.lock_wait = Duration::from_secs(1);
         let e = run(db.store(), &target, short).await.unwrap_err();
-        let listed = list::page(db.store(), &target, usize::MAX, None)
-            .await
-            .unwrap();
+        let listed = list::page(&target, usize::MAX, None).await.unwrap();
         release.send(()).unwrap();
         (e, listed)
     };

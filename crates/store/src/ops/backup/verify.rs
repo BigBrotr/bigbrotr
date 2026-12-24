@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
 use super::piece::{Bring, Brought, still_there};
+use super::proof::{PieceProof, Proofs};
 use super::target::{Target, VERIFY_TRIES, failed, safe_segment};
 use super::{Lock, manifests, named};
 use crate::Engine;
@@ -115,6 +116,9 @@ pub struct VerifyDoc {
     /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
     /// restores without them, the settings do not.
     pub config_missing: Vec<String>,
+    /// Why the target did not take `PROOF.json`: this installation keeps the proofs of the run, and another machine
+    /// does not see them. Null when it did.
+    pub unwritten: Option<String>,
     /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
     pub cycle: u32,
     /// The partitions of the backup that this cycle proved.
@@ -335,11 +339,15 @@ async fn act(
         no_room: Vec::new(),
         postgres: Vec::new(),
         config_missing: Vec::new(),
+        unwritten: None,
         cycle: 0,
         cycle_done: 0,
         cycle_total: 0,
     };
     let mut waits = None;
+    // What is known of every backup at the target, with the proofs of this run, for the file beside the backup.
+    let ids: Vec<&str> = all.iter().map(|m| m.id.as_str()).collect();
+    let mut known = Proofs::read(target, &ids, unix_ms(SystemTime::now())).await?;
     let work = async {
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
@@ -379,20 +387,20 @@ async fn act(
                     .prove(store, target, m, e, v.sample, &mut hooks)
                     .await?;
                 let cycle_now = next_cycle(lock.pg(), m).await?;
-                backup_proof::put(
-                    lock.pg(),
-                    &Proof {
-                        tbl: e.table.clone(),
-                        partition: e.partition.clone(),
-                        backup: m.id.clone(),
-                        piece: e.piece.clone(),
-                        cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
-                        proven_at: SystemTime::now(),
-                        result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
-                        detail: proof.detail.clone(),
-                    },
-                )
-                .await?;
+                let row = Proof {
+                    tbl: e.table.clone(),
+                    partition: e.partition.clone(),
+                    backup: m.id.clone(),
+                    piece: e.piece.clone(),
+                    cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
+                    proven_at: SystemTime::now(),
+                    result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
+                    detail: proof.detail.clone(),
+                };
+                backup_proof::put(lock.pg(), &row).await?;
+                known.add(beside(&row), unix_ms(SystemTime::now()));
+                // The row stands, so a target that takes no file now does not end the proofs of the others.
+                doc.unwritten = known.write(target, m).await.err().map(|e| e.to_string());
                 doc.ok &= proof.ok;
                 doc.partitions.push(proof);
                 proven += 1;
@@ -413,7 +421,8 @@ async fn act(
             cycle(lock.pg(), m, &mut doc).await?;
             return Ok(wait);
         }
-        doc.postgres = postgres(lock.pg(), target, m).await?;
+        doc.postgres = postgres(lock.pg(), target, m, &mut known).await?;
+        doc.unwritten = known.write(target, m).await.err().map(|e| e.to_string());
         for rel in &m.config {
             if target
                 .get(&format!("backups/{}/{rel}", m.id))
@@ -426,7 +435,9 @@ async fn act(
         if !doc.config_missing.is_empty() {
             still_there(target, m).await?;
         }
-        doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
+        doc.ok &= doc.postgres.iter().all(|p| p.ok)
+            && doc.config_missing.is_empty()
+            && doc.unwritten.is_none();
         cycle(lock.pg(), m, &mut doc).await?;
         Ok(None)
     };
@@ -483,9 +494,9 @@ struct LastProof {
     passed: Option<String>,
 }
 
-type Proofs = BTreeMap<Name, LastProof>;
+type LastProofs = BTreeMap<Name, LastProof>;
 
-async fn proofs(pg: &tokio_postgres::Client) -> Result<Proofs, Error> {
+async fn proofs(pg: &tokio_postgres::Client) -> Result<LastProofs, Error> {
     let rows = pg
         .query(
             "SELECT tbl, partition, piece, CASE WHEN proven_at <= now() THEN proven_at ELSE to_timestamp(0) END, cycle, \
@@ -527,7 +538,7 @@ fn proven_lately(p: &LastProof, id: &str, now_ms: i64) -> bool {
 /// proof first, the newest piece first, and then the oldest proof. `Scope::All` proves each one.
 fn queues<'a>(
     tables: &'a [TableEntry],
-    proofs: &Proofs,
+    proofs: &LastProofs,
     scope: Scope,
 ) -> [(Vec<&'a TableEntry>, usize); 2] {
     let last = |e: &TableEntry| proofs.get(&(e.table.clone(), e.partition.clone()));
@@ -590,7 +601,7 @@ pub(crate) async fn cycle_of(
 /// partitions with a passed proof of it, whichever backup it proved: a partition that changes each day would else hold
 /// the cycle open for ever. A failed partition holds it open until a new base of it passes. A proof on a backup older
 /// than each one of `all` counts for none: it can be of another target.
-fn standing(all: &[Manifest], proofs: &Proofs, now_ms: i64) -> Option<Cycle> {
+fn standing(all: &[Manifest], proofs: &LastProofs, now_ms: i64) -> Option<Cycle> {
     let (oldest, m) = (all.first()?, all.last()?);
     let mut named_since = BTreeMap::new();
     for m in all {
@@ -799,6 +810,7 @@ async fn postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     m: &Manifest,
+    known: &mut Proofs,
 ) -> Result<Vec<PostgresProof>, Error> {
     let mut files = Vec::new();
     for f in &m.postgres {
@@ -820,20 +832,18 @@ async fn postgres(
     let mut out = Vec::new();
     for (f, (loaded, detail)) in m.postgres.iter().zip(loaded) {
         let ok = detail.is_none();
-        backup_proof::put(
-            pg,
-            &Proof {
-                tbl: format!("pg:{}", f.table),
-                partition: String::new(),
-                backup: m.id.clone(),
-                piece: m.path_of(f),
-                cycle: 0,
-                proven_at: SystemTime::now(),
-                result: if ok { Outcome::Ok } else { Outcome::Fail },
-                detail: detail.clone(),
-            },
-        )
-        .await?;
+        let row = Proof {
+            tbl: format!("pg:{}", f.table),
+            partition: String::new(),
+            backup: m.id.clone(),
+            piece: m.path_of(f),
+            cycle: 0,
+            proven_at: SystemTime::now(),
+            result: if ok { Outcome::Ok } else { Outcome::Fail },
+            detail: detail.clone(),
+        };
+        backup_proof::put(pg, &row).await?;
+        known.add(beside(&row), unix_ms(SystemTime::now()));
         out.push(PostgresProof {
             table: f.table.clone(),
             rows: f.rows,
@@ -843,6 +853,16 @@ async fn postgres(
         });
     }
     Ok(out)
+}
+
+/// The proof `row` as `PROOF.json` holds it.
+fn beside(row: &Proof) -> PieceProof {
+    PieceProof {
+        piece: row.piece.clone(),
+        at_ms: unix_ms(row.proven_at),
+        ok: row.result == Outcome::Ok,
+        detail: row.detail.clone(),
+    }
 }
 
 /// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to `version`, and the

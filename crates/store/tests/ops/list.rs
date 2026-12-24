@@ -5,21 +5,29 @@ use std::collections::BTreeSet;
 
 use bigbrotr_store::ops::backup::list::{self, ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::proof::Trust;
+use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::backup::verify::Scope;
 use bigbrotr_store::ops::backup::{Point, Report, run, run_with};
 use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
-use super::backup::{DEC, NOV, clean, files, insert, manifest, plan, start, target};
+use super::backup::{
+    DEC, NOV, clean, entry, files, insert, manifest, plan, start, target, target_url,
+};
+use super::restore::{Folder, User, command, facts, seeded, tables};
+use super::verify::done;
 
-/// Writes a passed proof of `table`/`partition` on `piece`.
-async fn proven(db: &TempDb, table: &str, partition: &str, piece: &str) {
-    db.postgres()
-        .execute(
-            "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result) \
-             VALUES ($1, $2, 'x', $3, 1, now(), 'ok')",
-            &[&table, &partition, &piece],
-        )
+/// Writes passed proofs of `pieces` beside the backup `id`, as another machine left them.
+async fn proven(target: &Target, id: &str, pieces: &[&str]) {
+    let proof = |p: &&str| serde_json::json!({"piece": p, "at_ms": 1, "ok": true, "detail": null});
+    let doc = serde_json::json!({
+        "format": "bigbrotr.backup.proof/1", "id": id, "proofs": pieces.iter().map(proof).collect::<Vec<_>>(),
+    });
+    let path = format!("backups/{id}/PROOF.json");
+    target
+        .put(&path, serde_json::to_vec(&doc).unwrap())
         .await
         .unwrap();
 }
@@ -30,7 +38,9 @@ async fn written(files: &[(String, Vec<u8>)], id: &str) -> u64 {
         .iter()
         .filter(|(p, _)| {
             (p.starts_with("pieces/") && p.split('/').nth(3) == Some(id))
-                || (p.starts_with(&format!("backups/{id}/")) && !p.ends_with("/BACKUP.json"))
+                || (p.starts_with(&format!("backups/{id}/"))
+                    && !p.ends_with("/BACKUP.json")
+                    && !p.ends_with("/PROOF.json"))
         })
         .map(|(_, b)| u64::try_from(b.len()).unwrap())
         .sum()
@@ -42,10 +52,10 @@ fn pieces(m: &Manifest) -> BTreeSet<&str> {
 
 // Property (test `backup::list_reads_manifests`): after two backups, one backup interrupted before its manifest and a
 // folder that is no backup, `backup list --json` gives the two complete ones, newest first, with `pieces`,
-// `pieces_shared` and `partitions` as their manifests name them, `bytes_written` equal to the bytes of the files each
-// wrote at the target, and `verified_partitions` from the passed proofs on the pieces each names; a damaged
-// `BACKUP.json` ends the command with exit 1. Source of truth: the manifests and files at the target, and the proofs
-// written here.
+// `pieces_shared` and `parts` as their manifests name them, `bytes_written` equal to the bytes of the files each
+// wrote at the target, and `proven` from the passed proofs on the pieces each names; the newest is the one to take; a
+// damaged `BACKUP.json` ends the command with exit 1. Source of truth: the manifests and files at the target, and the
+// proofs written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_reads_manifests() {
     let db = TempDb::new().await;
@@ -91,18 +101,22 @@ async fn list_reads_manifests() {
         .find(|e| e.table == "events" && e.partition == "202411")
         .unwrap();
     assert!(dec2.piece.ends_with(&second.id) && nov.piece.ends_with(&first.id));
-    proven(&db, "events", "202412", &dec2.piece).await;
-    proven(&db, "events", "202411", &nov.piece).await;
-    // A proof of another piece counts for no backup that names a different one.
-    proven(&db, "sightings", "202412", "pieces/sightings/202412/other").await;
+    // A proof of another piece counts for no backup, and neither does the file of another backup.
+    proven(
+        &target,
+        &first.id,
+        &[&nov.piece, "pieces/sightings/202412/other"],
+    )
+    .await;
+    proven(&target, &second.id, &[&dec2.piece]).await;
+    proven(&target, "notes", &[&dec2.chain[0]]).await;
+    target.remove("backups/notes/PROOF.json").await.unwrap();
 
-    let doc: ListDoc = list::page(db.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let doc: ListDoc = list::page(&target, usize::MAX, None).await.unwrap();
     let all = files(&target).await;
     let ids: Vec<&str> = doc.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
-    for (item, m, verified) in [(&doc.items[0], &m2, 2), (&doc.items[1], &m1, 1)] {
+    for (item, m, proven) in [(&doc.items[0], &m2, 2), (&doc.items[1], &m1, 1)] {
         let named = pieces(m);
         let shared = named
             .iter()
@@ -110,14 +124,24 @@ async fn list_reads_manifests() {
             .count();
         assert_eq!(item.pieces, u64::try_from(named.len()).unwrap());
         assert_eq!(item.pieces_shared, u64::try_from(shared).unwrap());
-        assert_eq!(item.partitions, u64::try_from(m.tables.len()).unwrap());
-        assert_eq!(item.verified_partitions, verified, "{item:?}");
+        let parts = m.tables.len() + m.postgres.len();
+        assert_eq!(item.parts, u64::try_from(parts).unwrap());
+        assert_eq!(
+            (item.proven, item.trust),
+            (proven, Trust::InPart),
+            "{item:?}"
+        );
+        assert_eq!(
+            (item.take, item.damaged.len()),
+            (m.id == second.id, 0),
+            "{item:?}"
+        );
         assert_eq!(item.bytes_written, written(&all, &m.id).await, "{item:?}");
         assert_eq!(item.bytes_written, m.bytes_written);
     }
     assert!(doc.items[0].pieces_shared > 0 && doc.items[1].pieces_shared == 0);
     // With no flag of the page, the page of the command is that list.
-    let page = list::page(db.store(), &target, 100, None).await.unwrap();
+    let page = list::page(&target, 100, None).await.unwrap();
     assert_eq!(page, doc);
     let report = OpsReport::Backup(Report::List(doc));
     assert_eq!(report.exit_code(), 0);
@@ -132,9 +156,7 @@ async fn list_reads_manifests() {
         )
         .await
         .unwrap();
-    let e = list::page(db.store(), &target, usize::MAX, None)
-        .await
-        .unwrap_err();
+    let e = list::page(&target, usize::MAX, None).await.unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(
         e.to_string()
@@ -165,7 +187,7 @@ async fn pages_of_a_target() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     let read = async |limit: usize, after: Option<&str>| {
-        let page = list::page(db.store(), &target, limit, after).await?;
+        let page = list::page(&target, limit, after).await?;
         let ids: Vec<String> = page.items.into_iter().map(|i| i.id).collect();
         Ok::<_, bigbrotr_store::Error>((ids, page.next))
     };
@@ -201,11 +223,162 @@ async fn pages_of_a_target() {
     let other = TempDb::new().await;
     let elsewhere = super::backup::target(&other).await;
     for (target, cursor) in [(&elsewhere, next.as_str()), (&target, ""), (&target, "e30")] {
-        let e = list::page(db.store(), target, 2, Some(cursor))
-            .await
-            .unwrap_err();
+        let e = list::page(target, 2, Some(cursor)).await.unwrap_err();
         assert_eq!(e.exit_code(), 2, "{cursor}: {e}");
         assert!(e.to_string().starts_with(NOT_ITS_CURSOR), "{cursor}: {e}");
+    }
+    clean(&target).await;
+}
+
+/// Each backup of the list in one line, as `backup list --json` of an installation gives it: what is known of it, the
+/// damaged parts in words, and whether it is the one to take.
+fn told(report: &OpsReport) -> Vec<(String, Trust, u64, u64, Vec<String>, bool)> {
+    let OpsReport::Backup(Report::List(doc)) = report else {
+        panic!("{report:?}");
+    };
+    let item = |i: &list::Item| {
+        let damaged = i.damaged.iter().map(|d| d.name.clone()).collect();
+        (i.id.clone(), i.trust, i.proven, i.parts, damaged, i.take)
+    };
+    doc.items.iter().map(item).collect()
+}
+
+// Property (docs/spec/deploy.md#proofs): what the list says of a backup is known from the target alone, so the command
+// on a machine with empty engines and only the URL of the target gives the document of the machine that made the
+// backups and proved them: not proven yet, proven in part, proven, damaged with the month in words; and it marks the
+// one to take: the newest with no damage, else the newest whose damage is one of months. The proofs of a piece that
+// two backups share count for both, and they stay when the backup that they were made on is gone. A `PROOF.json`
+// changed by hand proves nothing and stops nothing. Source of truth: the proofs that `backup verify` gives here, the
+// files that the test changes, and the document of the old machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proofs_on_an_empty_host() {
+    let a = seeded().await;
+    let collect = a.store().collect_lock().await.unwrap();
+    let target = target(&a).await;
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let url = target_url(&a);
+    let at_a = facts(Some(url.clone()), &out, &secrets, &user);
+    let at_b = facts(None, &out, &secrets, &user);
+    // The list of both machines, equal as documents.
+    let list = async || {
+        let here = command(a.store(), &["backup", "list"], &at_a)
+            .await
+            .unwrap();
+        let from = ["backup", "list", "--from", &url];
+        let there = command(b.store(), &from, &at_b).await.unwrap();
+        assert_eq!(super::json(&here), super::json(&there));
+        assert_eq!(tables(&b).await, (0, 0), "the list writes into no engine");
+        told(&there)
+    };
+
+    let t0 = start();
+    let first = run(a.store(), &target, plan(t0)).await.unwrap().id;
+    let m = manifest(&target, &first).await;
+    let parts = u64::try_from(m.tables.len() + m.postgres.len()).unwrap();
+    let line = |id: &str, trust, proven, damaged: &[&str], take| {
+        let damaged: Vec<String> = damaged.iter().map(|d| (*d).to_owned()).collect();
+        (id.to_owned(), trust, proven, parts, damaged, take)
+    };
+    assert_eq!(list().await, [line(&first, Trust::NotProven, 0, &[], true)]);
+
+    let step = done(&a, &collect, &target, None, Scope::Next).await;
+    let proven = u64::try_from(step.partitions.len() + step.postgres.len()).unwrap();
+    assert!(step.ok && proven < parts, "{step:?}");
+    assert_eq!(
+        list().await,
+        [line(&first, Trust::InPart, proven, &[], true)]
+    );
+    assert!(
+        done(&a, &collect, &target, Some(&first), Scope::All)
+            .await
+            .ok
+    );
+    assert_eq!(
+        list().await,
+        [line(&first, Trust::Proven, parts, &[], true)]
+    );
+
+    // The next backup shares the pieces of the months and has PostgreSQL files of its own.
+    let second = run(a.store(), &target, plan(t0 + 60)).await.unwrap().id;
+    let m = manifest(&target, &second).await;
+    let shared = m
+        .tables
+        .iter()
+        .filter(|e| e.piece.ends_with(&first))
+        .count();
+    let shared = u64::try_from(shared).unwrap();
+    assert!(shared > 0);
+    let both = [
+        line(&second, Trust::InPart, shared, &[], true),
+        line(&first, Trust::Proven, parts, &[], false),
+    ];
+    assert_eq!(list().await, both);
+
+    // A month that lost a file is damaged in both, whatever its proof said; it is still the way with the least loss.
+    let events = entry(&m, "events", "202411").piece.clone();
+    let lost = target
+        .files(&events)
+        .await
+        .unwrap()
+        .into_keys()
+        .next()
+        .unwrap();
+    let bytes = target.get(&lost).await.unwrap().unwrap();
+    target.delete(&lost).await.unwrap();
+    let bad = ["events November 2024"];
+    let damaged = [
+        line(&second, Trust::Damaged, shared - 1, &bad, true),
+        line(&first, Trust::Damaged, parts - 1, &bad, false),
+    ];
+    assert_eq!(list().await, damaged);
+    target.put(&lost, bytes).await.unwrap();
+
+    // A table that every restore needs: the older backup is the one to take.
+    let relay = m.postgres.iter().find(|f| f.table == "relay").unwrap();
+    let path = m.path_of(relay);
+    let bytes = target.get(&path).await.unwrap().unwrap();
+    target.put(&path, bytes[1..].to_vec()).await.unwrap();
+    let damaged = [
+        line(
+            &second,
+            Trust::Damaged,
+            shared,
+            &["the PostgreSQL table relay"],
+            false,
+        ),
+        line(&first, Trust::Proven, parts, &[], true),
+    ];
+    assert_eq!(list().await, damaged);
+    target.put(&path, bytes).await.unwrap();
+
+    // The proofs of the shared pieces are in the file of the second backup too, but for those that it wrote.
+    let of_first = target
+        .get(&format!("backups/{first}/PROOF.json"))
+        .await
+        .unwrap()
+        .unwrap();
+    target
+        .delete(&format!("backups/{first}/PROOF.json"))
+        .await
+        .unwrap();
+    let own = line(&first, Trust::InPart, shared, &[], false);
+    assert_eq!(list().await, [both[0].clone(), own.clone()]);
+    for (hand, why) in [
+        (b"{\"format\":".to_vec(), "cut"),
+        (of_first.clone(), "of another backup"),
+    ] {
+        let path = format!("backups/{second}/PROOF.json");
+        target.put(&path, hand).await.unwrap();
+        let none = [
+            line(&second, Trust::NotProven, 0, &[], true),
+            line(&first, Trust::NotProven, 0, &[], false),
+        ];
+        assert_eq!(list().await, none, "{why}");
     }
     clean(&target).await;
 }

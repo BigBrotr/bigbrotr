@@ -447,13 +447,22 @@ pub(crate) async fn canon_loader(db: &TempDb) {
 
 /// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
 /// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
-pub(crate) async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
+async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
+    presence_as(&db.clickhouse_as(&db.reader().await), db, e, at_ms).await
+}
+
+/// `presence`, as the user of `ch`.
+pub(crate) async fn presence_as(
+    ch: &clickhouse::Client,
+    db: &TempDb,
+    e: &Event,
+    at_ms: i64,
+) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
-    db.clickhouse_as(&db.reader().await)
-        .query(&target.statement(&format!(
+    ch.query(&target.statement(&format!(
             "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",
             hex::encode(e.id.0)
         )))

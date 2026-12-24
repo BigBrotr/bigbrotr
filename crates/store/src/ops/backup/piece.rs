@@ -88,7 +88,7 @@ impl Pieces {
         Ok(Pieces::of(&target.files(piece).await?).0.remove(piece))
     }
 
-    fn of(files: &BTreeMap<String, u64>) -> Pieces {
+    pub(super) fn of(files: &BTreeMap<String, u64>) -> Pieces {
         let mut lines: BTreeMap<String, (u64, u64, blake3::Hasher)> = BTreeMap::new();
         for (path, size) in files {
             // `pieces/<table>/<partition>/<id>/<name>`.
@@ -116,6 +116,11 @@ impl Pieces {
                 })
                 .collect(),
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_files(self) -> BTreeMap<String, PieceFiles> {
+        self.0
     }
 
     /// The bytes of the pieces together.

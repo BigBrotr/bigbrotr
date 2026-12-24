@@ -259,13 +259,18 @@ pub enum Plan {
 pub type Begin<'a> = &'a mut (dyn FnMut(&Plan) + Send);
 
 impl OpsCmd {
-    /// The document types of these commands, and `BACKUP.json` (`backup`), the manifest that `backup run` writes at the
-    /// target, for `bigbrotr schema json`.
+    /// The document types of these commands, and the two files of a backup at the target, `BACKUP.json` (`backup`) and
+    /// `PROOF.json` (`backup.proof`), for `bigbrotr schema json`.
     pub const DOCUMENTS: &[Document] = &[
         Document {
             name: "backup",
             major: 1,
             schema: schema_of::<backup::manifest::Manifest>,
+        },
+        Document {
+            name: "backup.proof",
+            major: 1,
+            schema: schema_of::<backup::proof::ProofDoc>,
         },
         Document {
             name: "backup.run",

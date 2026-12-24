@@ -833,11 +833,13 @@ async fn load_postgres(
         Ok::<_, Error>((loaded, locators, statistics))
     }
     .await;
+    // A file that fails can fail those that name its rows: the one whose own bytes are wrong is the cause.
     let bad = match &loaded {
         Ok((per_file, ..)) => per_file
             .iter()
             .zip(&m.postgres)
-            .find_map(|((_, detail), f)| detail.as_ref().map(|d| (f.table.as_str(), d.as_str()))),
+            .filter_map(|((_, detail), f)| Some((f.table.as_str(), detail.as_deref()?)))
+            .min_by_key(|(_, detail)| !detail.starts_with("blake3: ")),
         Err(_) => None,
     };
     if loaded.is_err() || bad.is_some() {

@@ -2634,9 +2634,7 @@ async fn json_matches_schema() {
     let target = target(&a).await;
     let done = run(a.store(), &target, plan(start())).await.unwrap();
     let id = done.id.clone();
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     assert_eq!(listed.items.len(), 1);
     let manifest = target
         .get(&format!("backups/{id}/BACKUP.json"))

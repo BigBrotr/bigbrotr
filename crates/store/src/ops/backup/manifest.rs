@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::COPIED;
 use super::piece::PieceFiles;
 use super::target::safe_segment;
+use crate::ops::thousands;
 use crate::{Engine, Error, calendar, migrations};
 
 /// A partition gets a new base piece when its chain reaches this many pieces, so a restore reads a bounded chain
@@ -230,6 +231,20 @@ pub struct PostgresFile {
     pub bytes: u64,
     /// BLAKE3 of the file as written, hex.
     pub blake3: String,
+}
+
+impl PostgresFile {
+    /// What the target lacks of this file, whose path from the target is `path`; `files`: the paths and sizes there.
+    pub(crate) fn missing(&self, path: &str, files: &BTreeMap<String, u64>) -> Option<String> {
+        match files.get(path) {
+            None => Some(format!("{path} is not at the target")),
+            Some(bytes) if *bytes < self.bytes => {
+                let short = thousands(self.bytes - bytes);
+                Some(format!("{path} is {short} bytes short"))
+            }
+            Some(_) => None,
+        }
+    }
 }
 
 /// `pieces/<table>/<partition>/<backup id>`: the folder of one ClickHouse `BACKUP`.

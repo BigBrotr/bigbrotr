@@ -16,7 +16,7 @@ use bigbrotr_store::ops::{OpsReport, REBUILT, doctor};
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
-use super::prune::{canon_loader, presence};
+use super::prune::{canon_loader, presence_as};
 use super::rebuild::commit;
 use super::restore::{onto, rebuilt, seeded};
 
@@ -81,7 +81,8 @@ async fn answers(db: &TempDb, e: &Event) -> BTreeSet<(String, String)> {
         .fetch_one()
         .await
         .unwrap();
-    let all = presence(db, e, now).await;
+    // The engines of a restore have the users of the installation, not those of a test.
+    let all = presence_as(db.clickhouse(), db, e, now).await;
     assert!(!all.is_empty());
     all.into_iter().map(|(_, word, why)| (word, why)).collect()
 }
