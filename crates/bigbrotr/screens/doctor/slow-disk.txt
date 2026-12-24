@@ -26,4 +26,4 @@ No check found a problem: 15 passed, with 1 warning.
               processor 53,250 signature checks a second (2,035 needed)
               memory 64.0 GB (10.9 GB needed)
               not measured: the network: see bigbrotr status while collect runs
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC

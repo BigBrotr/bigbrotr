@@ -148,14 +148,14 @@ fn doc(got: &Got) -> NotifyDoc {
     serde_json::from_slice(&got.body).unwrap()
 }
 
-// maintain::alert_metrics, metrics::build_and_verdict, metrics::last_backup_time. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
-// it, and to 0 at the tick after a backup ended, while every other rule has its series at 0, also before the first
-// tick; the next maintain, whose first evaluation waits for collect, shows the alert that still fires. Each post that
-// the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is accepted adds none.
-// `bb_verdict` has 1 for the verdict of each tick and 0 for the three others, and no series before the first tick; the
-// time of the last backup is 0 before the first and then its end, in Unix seconds.
-// Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the rule list, the
-// requests that the two receivers read.
+// maintain::alert_metrics, metrics::build_and_verdict, metrics::last_backup_time. Property: a backup that is late sets
+// the series of `BackupLate` to 1 at the tick that finds it, and to 0 at the tick after a backup ended, while every
+// other rule has its series at 0, also before the first tick; the next maintain, whose first evaluation waits for
+// collect, shows the alert that still fires. Each post that the webhook refuses, and each heartbeat that is sent, adds 1
+// to its counter, and a post that is accepted adds none. `bb_verdict` has 1 for the verdict of each tick and 0 for the
+// three others, and no series before the first tick; the time of the last backup is 0 before the first and then its end,
+// in Unix seconds. Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the
+// rule list, the requests that the two receivers read.
 #[tokio::test]
 async fn alert_metrics() {
     let db = TempDb::new().await;

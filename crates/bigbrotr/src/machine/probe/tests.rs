@@ -123,30 +123,38 @@ fn names_a_slow_disk() {
     }
 }
 
-// Property: the probe ends after 2,000 writes, after 2 s on a disk that gives what is needed and after 10 s on every
-// other; a write that does not end is time without a write, and with none at all nothing is said of the speed. Source
-// of truth: the limits of docs/spec/deploy.md#host-probe; the times are those that the test sends.
+// Property: the probe ends after 2,000 writes; after 2 s on a disk that gives what is needed, and on one that it knows
+// as busy, by 200 operations a second of other programs or by its own calm half second, so it never loads such a disk
+// longer; after 10 s on every other. A write that does not end is time without a write, and with none at all nothing is
+// said of the speed. Source of truth: the limits of docs/spec/deploy.md#host-probe; the times are those that the test
+// sends.
 #[test]
 fn ends_in_its_time() {
-    let watched = |took: &[Duration]| {
+    let watched = |took: &[Duration], others: Option<u64>| {
         let (results, writes) = mpsc::channel();
         for took in took {
             results.send(io::Result::Ok(*took)).unwrap();
         }
         // With no sender left the next read ends at once, as the time of the probe does for a write that hangs.
         drop(results);
-        watch(&writes, END)
+        watch(&writes, |_| others, END)
     };
-    for (took, count) in [
-        (MS / 10, 2_000),
-        (5 * MS, 400),
-        (10 * MS, 1_000),
-        (3_000 * MS, 4),
+    let calm = [&[5 * MS; 100][..], &[500 * MS; 100]].concat();
+    for (took, others, count, state) in [
+        (vec![MS / 10; 3_000], None, 2_000, DiskState::Ok),
+        (vec![5 * MS; 3_000], None, 400, DiskState::Ok),
+        (vec![10 * MS; 3_000], None, 1_000, DiskState::TooSlow),
+        (vec![10 * MS; 3_000], Some(199), 1_000, DiskState::TooSlow),
+        (vec![10 * MS; 3_000], Some(200), 200, DiskState::Busy),
+        (vec![3_000 * MS; 10], None, 4, DiskState::TooSlow),
+        (vec![3_000 * MS; 10], Some(200), 1, DiskState::Busy),
+        (calm, None, 103, DiskState::Busy),
     ] {
-        let writes = watched(&vec![took; 3_000]).unwrap();
-        assert_eq!(writes.ends.len(), count, "{took:?}");
+        let disk = watched(&took, others).unwrap();
+        let got = (disk.writes.ends.len(), disk.speed().state);
+        assert_eq!(got, (count, state), "{:?}, {others:?}", took[0]);
     }
-    assert!(matches!(watched(&[]), Err(Unmeasured::NoAnswer)));
+    assert!(matches!(watched(&[], None), Err(Unmeasured::NoAnswer)));
     // 5 writes of 1 s, then one that has not ended at 10 s: half a write a second, and 5 s for the longest.
     let mut writes = Writes::default();
     for _ in 0..5 {

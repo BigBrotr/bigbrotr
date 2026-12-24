@@ -30,8 +30,8 @@ const BLOCK: [u8; 4096] = [0x42; 4096];
 /// The synced writes a second that a disk has to give (start value). An HDD of 7,200 turns a minute gives at most 120,
 /// one a turn, and a small SSD about 1,000: the limit is 1.7 times the one and a fifth of the other.
 const NEEDED: u64 = 200;
-/// Where a probe ends: after 2,000 writes, or after `SHORT` on a disk that gives what is needed; a slow one has 10 s to
-/// show a calm half second.
+/// Where a probe ends: after 2,000 writes, or after `SHORT` once the disk is known as good or busy, where more writes
+/// would only load it more; one with no sign of a faster disk than an HDD has 10 s to show it.
 const END: End = End {
     writes: 2_000,
     time: Duration::from_secs(10),
@@ -81,7 +81,7 @@ struct End {
 }
 
 /// The writes of a probe and what else the disk did meanwhile.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Disk {
     writes: Writes,
     others_per_s: Option<u64>,
@@ -366,26 +366,34 @@ impl Unmeasured {
 }
 
 impl Disk {
-    fn speed(&self) -> DiskSpeed {
-        let per_s = self.writes.per_s();
-        let best_per_s = self.writes.best_per_s();
-        let others_per_s = self.others_per_s;
+    fn state(&self) -> DiskState {
         // The signs of a faster disk than an HDD: 200 a second for half a second, or as many for other programs.
-        let state = if per_s >= NEEDED {
+        let enough = |per_s: u64| per_s >= NEEDED;
+        if enough(self.writes.per_s()) {
             DiskState::Ok
-        } else if best_per_s >= NEEDED || others_per_s.is_some_and(|n| n >= NEEDED) {
+        } else if self.others_per_s.is_some_and(enough) || enough(self.writes.best_per_s()) {
             DiskState::Busy
         } else {
             DiskState::TooSlow
-        };
-        DiskSpeed {
-            synced_writes_per_s: per_s,
-            needed_per_s: NEEDED,
-            state,
-            best_per_s,
-            longest_ms: millis(self.writes.longest),
-            others_per_s,
         }
+    }
+
+    fn speed(&self) -> DiskSpeed {
+        DiskSpeed {
+            synced_writes_per_s: self.writes.per_s(),
+            needed_per_s: NEEDED,
+            state: self.state(),
+            best_per_s: self.writes.best_per_s(),
+            longest_ms: millis(self.writes.longest),
+            others_per_s: self.others_per_s,
+        }
+    }
+
+    fn is_measured(&self, end: End) -> bool {
+        let writes = &self.writes;
+        writes.ends.len() >= end.writes
+            || writes.time >= end.time
+            || (writes.time >= SHORT && self.state() != DiskState::TooSlow)
     }
 }
 
@@ -440,12 +448,6 @@ impl Writes {
         }
         rate(most, CALM).max(self.per_s())
     }
-
-    fn are_enough(&self, end: End) -> bool {
-        self.ends.len() >= end.writes
-            || self.time >= end.time
-            || (self.time >= SHORT && self.per_s() >= NEEDED)
-    }
 }
 
 /// `count` in `time`, a second.
@@ -454,22 +456,26 @@ fn rate(count: u64, time: Duration) -> u64 {
     u64::try_from(u128::from(count) * 1_000_000_000 / nanos).unwrap_or(u64::MAX)
 }
 
-/// The writes of `results` until they are enough, at most for the time of `end`: a write that a full queue holds ends
-/// when it ends, and the probe does not wait for it.
-fn watch(results: &Receiver<io::Result<Duration>>, end: End) -> Result<Writes, Unmeasured> {
+/// The disk by the writes of `results`, until they are enough, at most for the time of `end`: a write that a full queue
+/// holds ends when it ends, and the probe does not wait for it. `others`: the operations a second of other programs up
+/// to now, beside so many writes of the probe.
+fn watch(
+    results: &Receiver<io::Result<Duration>>,
+    others: impl Fn(u64) -> Option<u64>,
+    end: End,
+) -> Result<Disk, Unmeasured> {
     let started = Instant::now();
-    let mut writes = Writes::default();
-    while !writes.are_enough(end) {
+    let mut disk = Disk::default();
+    while !disk.is_measured(end) {
+        let writes = &mut disk.writes;
         match results.recv_timeout(end.time.saturating_sub(started.elapsed())) {
             Ok(result) => writes.add(result.map_err(Unmeasured::Refused)?),
             Err(_) if writes.ends.is_empty() => return Err(Unmeasured::NoAnswer),
-            Err(_) => {
-                writes.held(end.time.saturating_sub(writes.time));
-                break;
-            }
+            Err(_) => writes.held(end.time.saturating_sub(writes.time)),
         }
+        disk.others_per_s = others(disk.writes.count());
     }
-    Ok(writes)
+    Ok(disk)
 }
 
 /// The folder that the probe writes in: the data folder, or, before it is there, the nearest one above it, on the disk
@@ -521,17 +527,12 @@ fn measured(file: File, operations: Option<Operations>, end: End) -> Result<Disk
     std::thread::Builder::new()
         .spawn(writes)
         .map_err(Unmeasured::Refused)?;
-    let writes = watch(&watched, end)?;
-    let after = operations.as_ref().and_then(Operations::done);
-    let own = PER_WRITE.saturating_mul(writes.count());
-    let others = before
-        .zip(after)
-        .map(|(before, after)| after.saturating_sub(before).saturating_sub(own));
-    let time = started.elapsed();
-    Ok(Disk {
-        writes,
-        others_per_s: others.map(|n| rate(n, time)),
-    })
+    let others = |writes: u64| {
+        let done = operations.as_ref()?.done()?.saturating_sub(before?);
+        let own = PER_WRITE.saturating_mul(writes);
+        Some(rate(done.saturating_sub(own), started.elapsed()))
+    };
+    watch(&watched, others, end)
 }
 
 /// The counter of the reads and writes of a disk (Documentation/block/stat.rst of Linux).
