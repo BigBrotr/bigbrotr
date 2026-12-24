@@ -61,8 +61,8 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MESSAGE_POOL,
-    POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR,
+    Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap, whole_gb,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -77,13 +77,12 @@ pub(crate) use role::{
     BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
 };
 use seeds::Seeds;
-pub(crate) use size::{GB, GIB};
+pub(crate) use size::GB;
 use size::{KIB, SizeError};
 
 /// The last release whose every key this binary reads.
 const RELEASE: &str = "v0.4";
 
-pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
 /// The days that the walk by arrival goes back by default: as long as the backups stay (start value).
@@ -126,6 +125,7 @@ pub(crate) struct Config {
     pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
+    pub(crate) memory_parts: Parts,
     pub(crate) cores: Cores,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
@@ -159,6 +159,7 @@ impl Default for Config {
             rank: Rank::default(),
             serve: Settings::default(),
             memory: None,
+            memory_parts: Parts::default(),
             cores: Cores::Auto,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -194,11 +195,13 @@ impl Config {
         self.networks.contains(&Network::Tor)
     }
 
-    /// What takes memory before the shares.
-    pub(crate) fn helpers(&self) -> Helpers {
-        Helpers {
+    /// What the split of `memory` follows.
+    pub(crate) fn layout(&self) -> Layout {
+        Layout {
             tor: self.tor(),
             rank: !self.rank.seeds.is_empty(),
+            collects: self.collects(),
+            parts: self.memory_parts,
         }
     }
 
@@ -298,6 +301,7 @@ impl Since {
 #[derive(Debug)]
 pub(crate) struct FromKeys {
     pub(crate) memory: u64,
+    pub(crate) layout: Layout,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
     /// `Config::collects`.
@@ -343,9 +347,11 @@ impl Deref for Derived {
 
 impl FromKeys {
     fn of(config: &Config, memory: u64, today: Date) -> FromKeys {
+        let layout = config.layout();
         FromKeys {
             memory,
-            split: Split::of(memory, config.helpers()),
+            layout,
+            split: Split::of(memory, &layout),
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
             bandwidth: config.bandwidth,
@@ -402,18 +408,13 @@ impl Derived {
         let text = (config.search.enabled && collects)
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
+        let layout = keys.layout;
         Derived {
             keys,
             load,
             collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
-            need: if collects {
-                derived::need(
-                    derived::sockets_of_need(load.relays, config.bandwidth),
-                    config.helpers(),
-                )
-            } else {
-                split.fixed + split.rank
-            },
+            need: derived::need(derived::sockets_of_need(reads, config.bandwidth), &layout)
+                .unwrap_or_else(|| layout.least()),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -440,7 +441,11 @@ impl Derived {
 
     /// The memory that holds the relays of the computed need and the text index (docs/spec/config.md#search-cost).
     pub(crate) fn memory_need(&self) -> u64 {
-        let of_index = estimate::index_need(self.load.events_per_day, self.text_per_event());
+        let of_index = estimate::index_need(
+            self.load.events_per_day,
+            self.text_per_event(),
+            &self.layout,
+        );
         self.need.max(of_index)
     }
 }
@@ -797,6 +802,7 @@ impl File {
     ) -> Option<Derived> {
         self.outward(config);
         self.ranking(config);
+        self.memory_parts(config);
         if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
@@ -980,9 +986,11 @@ impl File {
                 keys::REQUIRED,
                 None,
                 "required",
-                "memory in [resources] is the one required key; write memory = \"6GB\" or more (bigbrotr init \
-                 writes the computed need)"
-                    .into(),
+                format!(
+                    "memory in [resources] is the one required key; write memory = \"{}\" or more (bigbrotr init \
+                     writes the computed need)",
+                    size::text(config.layout().smallest())
+                ),
             );
             self.errors.push(f);
         }
@@ -1603,21 +1611,24 @@ impl File {
         None
     }
 
-    fn memory(&mut self, item: &Item<'_>) -> Option<u64> {
-        let bytes = self.size("resources.memory", item, "11GB")?;
-        if bytes >= SMALLEST_MEMORY {
-            return Some(bytes);
+    /// A key of `[resources.memory_parts]`: `Some(None)` for `"auto"`.
+    fn memory_part(&mut self, part: Part, item: &Item<'_>) -> Option<Option<u64>> {
+        if matches!(item.get_ref(), DeValue::String(s) if s == "auto") {
+            return Some(None);
+        }
+        let key = format!("resources.memory_parts.{}", part.name());
+        let bytes = self.size(&key, item, "1GB")?;
+        if bytes >= part.least() {
+            return Some(Some(bytes));
         }
         let message = format!(
-            "memory = {} is below the smallest supported memory, \"6GB\"; write memory = \"6GB\" or more",
-            self.written(item)
+            "{} = {} is below what the service needs to work, {}; write \"auto\" or a size from \"{}\"",
+            part.name(),
+            self.written(item),
+            size::text(part.least()),
+            size::text(part.least()),
         );
-        self.error_at(
-            "resources.memory",
-            item.span().start,
-            "smallest-memory",
-            message,
-        );
+        self.error_at(&key, item.span().start, "memory-part", message);
         None
     }
 

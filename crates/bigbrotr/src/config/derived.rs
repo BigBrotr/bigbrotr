@@ -10,17 +10,12 @@ use super::estimate::index_need;
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
-// The constants of docs/spec/config.md#shares and #constants (start values).
-pub(crate) const CENSUS: u64 = GIB;
-pub(crate) const MAINTAIN: u64 = GIB;
 /// The Tor proxy, which runs with `"tor"` in `networks` (start value).
 pub(crate) const TOR: u64 = GIB / 4;
 /// The memory bound of the ranking: this part of `memory` (docs/spec/config.md#rank, start value). maintain gets it for
 /// the computation, and serve once more for the graph of the estimates.
 const RANK_PART: u64 = 16;
 const RANK_ROLES: u64 = 2;
-/// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
-const SHARES: [u64; 4] = [62, 28, 7, 3];
 /// R: 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB, which holds what TLS and the task take.
 pub(crate) const SOCKET: u64 = 464 * KIB;
 pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
@@ -285,50 +280,222 @@ impl Collect {
     }
 }
 
-/// What runs beside the four shares: the file says it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Helpers {
+/// A service with a part of `memory` (docs/spec/config.md#shares), in the order of the table there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    ClickHouse,
+    Collect,
+    Postgres,
+    Serve,
+    Census,
+    Maintain,
+}
+
+impl Part {
+    pub(crate) const ALL: [Part; 6] = [
+        Part::ClickHouse,
+        Part::Collect,
+        Part::Postgres,
+        Part::Serve,
+        Part::Census,
+        Part::Maintain,
+    ];
+
+    /// Its service in `compose.yaml` and its key in `[resources.memory_parts]`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Part::ClickHouse => "clickhouse",
+            Part::Collect => "collect",
+            Part::Postgres => "postgres",
+            Part::Serve => "serve",
+            Part::Census => "census",
+            Part::Maintain => "maintain",
+        }
+    }
+
+    /// What the service needs to do its work, the ranking apart: `"auto"` never gives less.
+    pub(crate) fn need(self) -> u64 {
+        match self {
+            Part::ClickHouse => 5 * GIB / 4,
+            Part::Collect => FIXED_PARTS + 2 * HISTORY_FLOOR * SOCKET,
+            Part::Postgres => 256 * MIB,
+            Part::Serve | Part::Census => 128 * MIB,
+            Part::Maintain => 64 * MIB,
+        }
+    }
+
+    /// The least that a person can write: below it the service does not work, whatever the installation is.
+    pub(crate) fn least(self) -> u64 {
+        match self {
+            Part::ClickHouse => GIB,
+            Part::Collect => Part::Collect.need(),
+            Part::Postgres => 192 * MIB,
+            Part::Serve => 64 * MIB,
+            Part::Census | Part::Maintain => 32 * MIB,
+        }
+    }
+
+    /// Its hundredths of the memory that no service needs: ClickHouse and collect turn it into speed.
+    fn weight(self) -> u64 {
+        match self {
+            Part::ClickHouse => 69,
+            Part::Collect => 31,
+            _ => 0,
+        }
+    }
+
+    /// The ranking is a part of it.
+    pub(crate) fn ranks(self) -> bool {
+        matches!(self, Part::Maintain | Part::Serve)
+    }
+}
+
+/// `[resources.memory_parts]` as written, in the order of `Part::ALL`; `None` is `"auto"`.
+pub(crate) type Parts = [Option<u64>; 6];
+
+/// What the split of `memory` follows: which services run, and the parts that the file sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Layout {
     /// The Tor proxy.
     pub(crate) tor: bool,
     /// The ranking job of maintain.
     pub(crate) rank: bool,
+    pub(crate) collects: bool,
+    pub(crate) parts: Parts,
 }
 
-impl Helpers {
-    fn tor(self) -> u64 {
-        if self.tor { TOR } else { 0 }
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout {
+            tor: false,
+            rank: false,
+            collects: true,
+            parts: Parts::default(),
+        }
+    }
+}
+
+impl Layout {
+    pub(crate) fn set(&self, part: Part) -> Option<u64> {
+        self.parts[part as usize]
+    }
+
+    fn runs(&self, part: Part) -> bool {
+        part != Part::Collect || self.collects
+    }
+
+    /// What `part` takes before the memory that no service needs is given away, the ranking apart.
+    fn first(&self, part: Part) -> u64 {
+        match self.set(part) {
+            _ if !self.runs(part) => 0,
+            Some(bytes) => bytes,
+            None => part.need(),
+        }
+    }
+
+    /// The hundredths of what is left that go to `part`: a part that the file sets gets none, nor does collect where it
+    /// does not run, and then the other one gets all.
+    pub(crate) fn weight(&self, part: Part) -> u64 {
+        if !self.runs(part) || self.set(part).is_some() {
+            return 0;
+        }
+        let all: u64 = Part::ALL
+            .into_iter()
+            .filter(|p| self.runs(*p) && self.set(*p).is_none())
+            .map(Part::weight)
+            .sum();
+        (part.weight() * 100).checked_div(all).unwrap_or(0)
+    }
+
+    /// The parts whose ranking is not in a number of the file.
+    fn ranking_roles(&self) -> u64 {
+        let auto = |p: &Part| p.ranks() && self.set(*p).is_none();
+        let roles = Part::ALL.into_iter().filter(auto).count();
+        if self.rank { len(roles) } else { 0 }
+    }
+
+    /// The least `memory` that holds what each service takes.
+    pub(crate) fn least(&self) -> u64 {
+        self.holding(0, 0).unwrap_or(u64::MAX)
+    }
+
+    /// `least` as a value of `memory`: whole GB, rounded up.
+    pub(crate) fn smallest(&self) -> u64 {
+        whole_gb(self.least())
+    }
+
+    /// The least `memory` that gives ClickHouse and collect these bytes; `None` where no memory does, because the file
+    /// sets the part below them.
+    pub(crate) fn holding(&self, clickhouse: u64, collect: u64) -> Option<u64> {
+        let mut left = 0_u128;
+        for (part, bytes) in [(Part::ClickHouse, clickhouse), (Part::Collect, collect)] {
+            let more = u128::from(bytes.saturating_sub(self.first(part)));
+            if more == 0 {
+                continue;
+            }
+            match u128::from(self.weight(part)) {
+                0 => return None,
+                weight => left = left.max((more * 100).div_ceil(weight)),
+            }
+        }
+        let first: u128 = Part::ALL.map(|p| u128::from(self.first(p))).iter().sum();
+        let need = first + left + u128::from(if self.tor { TOR } else { 0 });
+        // The bound of the ranking is a part of the memory itself, so what it leaves has to hold the rest.
+        let part = u128::from(RANK_PART);
+        let need = (need * part).div_ceil(part - u128::from(self.ranking_roles()));
+        u64::try_from(need).ok()
     }
 }
 
 /// The memory split of docs/spec/config.md#shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
-    pub(crate) fixed: u64,
-    /// The bound of the ranking, a part of maintain and once more of serve: 0 with no seeds.
+    /// The part of the Tor proxy: 0 where it does not run.
+    pub(crate) tor: u64,
+    /// The bound of the ranking, in the part of maintain and once more in that of serve: 0 with no seeds.
     pub(crate) rank: u64,
-    /// The part of maintain in `fixed`.
-    pub(crate) maintain: u64,
     pub(crate) clickhouse: u64,
+    /// 0 where collect does not run.
     pub(crate) collect: u64,
-    pub(crate) serve: u64,
     pub(crate) postgres: u64,
+    pub(crate) serve: u64,
+    pub(crate) census: u64,
+    pub(crate) maintain: u64,
 }
 
 impl Split {
-    pub(crate) fn of(memory: u64, helpers: Helpers) -> Split {
-        let rank = if helpers.rank { memory / RANK_PART } else { 0 };
-        let maintain = MAINTAIN + rank;
-        let fixed = CENSUS + maintain + helpers.tor();
-        let rest = memory.saturating_sub(fixed + rank);
-        let [clickhouse, collect, serve, postgres] = SHARES.map(|p| mul_div(rest, p, 100));
+    /// Each service gets what it needs, or what the file gives it; the rest goes to ClickHouse and collect. A `memory`
+    /// below `Layout::least` gives parts whose sum is above it, which the check of the file refuses.
+    pub(crate) fn of(memory: u64, layout: &Layout) -> Split {
+        let tor = if layout.tor { TOR } else { 0 };
+        let rank = if layout.rank { memory / RANK_PART } else { 0 };
+        let first = |part: Part| {
+            let ranking = part.ranks() && layout.set(part).is_none();
+            layout.first(part) + if ranking { rank } else { 0 }
+        };
+        let taken = Part::ALL.map(first).iter().fold(tor, |a, b| a.saturating_add(*b));
+        let left = memory.saturating_sub(taken);
+        let of = |part: Part| first(part) + mul_div(left, layout.weight(part), 100);
         Split {
-            fixed,
+            tor,
             rank,
-            maintain,
-            clickhouse,
-            collect,
-            serve: serve + rank,
-            postgres,
+            clickhouse: of(Part::ClickHouse),
+            collect: of(Part::Collect),
+            postgres: of(Part::Postgres),
+            serve: of(Part::Serve),
+            census: of(Part::Census),
+            maintain: of(Part::Maintain),
+        }
+    }
+
+    pub(crate) fn part(&self, part: Part) -> u64 {
+        match part {
+            Part::ClickHouse => self.clickhouse,
+            Part::Collect => self.collect,
+            Part::Postgres => self.postgres,
+            Part::Serve => self.serve,
+            Part::Census => self.census,
+            Part::Maintain => self.maintain,
         }
     }
 
@@ -480,32 +647,16 @@ pub(crate) fn room(share: u64) -> u64 {
     share.saturating_sub(FIXED_PARTS) / SOCKET
 }
 
-/// The memory whose collect share holds `sockets` and the fixed parts: the share is 28% of what the helper roles leave
-/// (docs/spec/config.md#shares, "computed need").
-/// Above `u64::MAX` it saturates: no `memory` holds it.
-pub(crate) fn need(sockets: u64, helpers: Helpers) -> u64 {
-    u64::try_from(need_wide(sockets, helpers)).unwrap_or(u64::MAX)
+/// The memory whose collect part holds `sockets` beside the fixed parts (docs/spec/config.md#shares, "computed need");
+/// `None` where no `memory` does: the file sets the part of collect below it.
+pub(crate) fn need(sockets: u64, layout: &Layout) -> Option<u64> {
+    let collect = sockets.checked_mul(SOCKET)?.checked_add(FIXED_PARTS)?;
+    layout.holding(0, collect)
 }
 
-/// `need` in u128: `sockets × R × 100` passes `u64::MAX` at about 3.1e11 sockets (review of #1076).
-fn need_wide(sockets: u64, helpers: Helpers) -> u128 {
-    let share = u128::from(sockets) * u128::from(SOCKET) + u128::from(FIXED_PARTS);
-    let fixed = u128::from(CENSUS + MAINTAIN + helpers.tor());
-    let need = (share * 100).div_ceil(u128::from(SHARES[1])) + fixed;
-    // The bound of the ranking is a part of the memory itself, so what it leaves has to hold the rest.
-    if helpers.rank {
-        let part = u128::from(RANK_PART);
-        (need * part).div_ceil(part - u128::from(RANK_ROLES))
-    } else {
-        need
-    }
-}
-
-/// `need` in whole GB, rounded up: the `memory` that a fix names; `None` when that many GB is above `u64::MAX` bytes,
-/// so no `memory` value holds it.
-pub(crate) fn memory_for(sockets: u64, helpers: Helpers) -> Option<u64> {
-    let need = need_wide(sockets, helpers);
-    let gb = u64::try_from(need.div_ceil(u128::from(GB))).ok()?;
+/// `need` in whole GB, rounded up: the `memory` that a fix names.
+pub(crate) fn memory_for(sockets: u64, layout: &Layout) -> Option<u64> {
+    let gb = need(sockets, layout)?.div_ceil(GB);
     gb.checked_mul(GB).map(|_| gb)
 }
 
@@ -520,16 +671,21 @@ pub(crate) fn best_list(
     seeds: &Seeds,
     bandwidth: Option<u64>,
     memory: u64,
-    helpers: Helpers,
+    layout: &Layout,
     text_per_event: u64,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let load = Load::first_lines(seeds, n);
         let sockets = sockets_of_need(load.relays, bandwidth);
-        let of_relays = need(sockets, helpers);
-        let need = of_relays.max(index_need(load.events_per_day, text_per_event));
+        let of_index = index_need(load.events_per_day, text_per_event, layout);
+        let need = need(sockets, layout)?.max(of_index);
         (need <= memory).then_some((n, need))
     })
+}
+
+/// The whole GB that hold `bytes`.
+pub(crate) fn whole_gb(bytes: u64) -> u64 {
+    bytes.div_ceil(GB).saturating_mul(GB)
 }
 
 /// `value × num ÷ den` without overflow: u128 holds the product.

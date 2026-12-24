@@ -23,7 +23,9 @@ use bigbrotr_store::{Store, disk};
 
 use crate::config::edit::{Change, Lowered, Stored, changes};
 use crate::config::seeds::LARGE;
-use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
+use crate::config::{
+    Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size, whole_gb,
+};
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::key::{KeyFile, file_mode, identity, npub_text};
@@ -144,15 +146,24 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         }
         None => None,
     };
-    let plan = content.map(|c| SearchPlan::of(Source::Archive, c.compressed, None, c.largest));
+    let plan = content.map(|c| {
+        SearchPlan::of(Source::Archive, c.compressed, None, c.largest, &derived.layout)
+    });
     let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
     if let Some(row) = largest.map(IndexRow::of)
-        && row.memory > memory
+        && row.part() > derived.split.clickhouse
     {
+        let more = match row.memory(&derived.layout) {
+            Some(memory) => format!("memory = \"{}\"", size::text(memory)),
+            None => format!(
+                "clickhouse = \"{}\" in [resources.memory_parts]",
+                size::text(whole_gb(row.part()))
+            ),
+        };
         let message = format!(
             "the text index of the search can take {} GB of memory for {} of text in one part of events ({}), and \
-             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write memory = \
-             \"{}\", or enabled = false in [search]",
+             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write {more}, or \
+             enabled = false in [search]",
             gb(row.index),
             disk_size(largest.unwrap_or_default()),
             if content.is_some() {
@@ -161,7 +172,6 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
                 "estimate"
             },
             size::text(memory),
-            size::text(row.memory),
         );
         warn(checked, "resources.memory", "search-memory", message);
     }

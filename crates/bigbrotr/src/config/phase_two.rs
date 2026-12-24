@@ -14,8 +14,8 @@ use crate::render::form::{gb, gb_short, gb1, thousands};
 use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
-    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, WORKING_MEMORY, Window, build,
-    census, derived, keys, kinds, serve,
+    MESSAGE_POOL, POOL_FLOOR, Part, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
+    build, census, derived, keys, kinds, serve, size,
 };
 
 impl File {
@@ -137,8 +137,62 @@ impl File {
         }
     }
 
+    /// The parts of `memory` fit in it together (docs/spec/config.md#shares).
+    pub(super) fn memory_parts(&mut self, config: &Config) {
+        const MEMORY: &str = "resources.memory";
+        let (Some(memory), true) = (config.memory, self.reads(&[MEMORY])) else {
+            return;
+        };
+        let layout = config.layout();
+        let least = layout.least();
+        if memory >= least {
+            return;
+        }
+        let split = Split::of(memory, &layout);
+        let (set, auto): (Vec<Part>, Vec<Part>) = Part::ALL
+            .into_iter()
+            .filter(|part| split.part(*part) > 0)
+            .partition(|part| config.memory_parts[*part as usize].is_some());
+        let name = |part: &Part| format!("{} {}", part.name(), gb(split.part(*part)));
+        let tor = (split.tor > 0).then(|| format!("tor {}", gb(split.tor)));
+        let auto: Vec<String> = auto.iter().map(name).chain(tor).collect();
+        let auto = auto.join(", ");
+        let smallest = size::text(layout.smallest());
+        let (key, rule, message) = match set.first() {
+            None => (
+                MEMORY.to_owned(),
+                "smallest-memory",
+                format!(
+                    "memory = \"{}\" is below the {} GB that the services need together ({}); write memory = \
+                     \"{smallest}\" or more",
+                    size::text(memory),
+                    gb(least),
+                    auto,
+                ),
+            ),
+            Some(first) => {
+                let names: Vec<&str> = set.iter().map(|p| p.name()).collect();
+                (
+                    format!("resources.memory_parts.{}", first.name()),
+                    "memory-parts",
+                    format!(
+                        "the parts take {} GB, more than memory = \"{}\": {} by hand, and {} that the other services \
+                         need; lower {} in [resources.memory_parts], or write memory = \"{smallest}\" or more",
+                        gb(least),
+                        size::text(memory),
+                        set.iter().map(name).collect::<Vec<_>>().join(", "),
+                        auto,
+                        names.join(" or "),
+                    ),
+                )
+            }
+        };
+        let f = self.finding(&key, self.at(&key), rule, message);
+        self.errors.push(f);
+    }
+
     /// `connections` fits in the collect share beside its fixed parts (docs/spec/config.md#shares). With `"auto"` the
-    /// sockets follow the share, which holds the history floor at the smallest `memory` (`SMALLEST_MEMORY`).
+    /// sockets follow the share, which holds the history floor at the smallest `memory` (`Part::least`).
     fn collect_share(&mut self, config: &Config, derived: &Derived) {
         let room = derived.collect.socket_room;
         let Connections::Fixed(n) = config.connections else {
@@ -149,7 +203,7 @@ impl File {
         }
         let mut writes = format!("connections <= {room}, \"auto\"");
         // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes.
-        if let Some(gb) = derived::memory_for(n, config.helpers()) {
+        if let Some(gb) = derived::memory_for(n, &config.layout()) {
             writes.push_str(&format!(", or memory >= \"{gb}GB\""));
         }
         let reserve = u128::from(n) * u128::from(SOCKET);
@@ -456,6 +510,12 @@ impl File {
                 json!(format!("{} days", config.arrivals)),
             ),
         ]);
+        for part in Part::ALL {
+            if let Some(bytes) = config.memory_parts[part as usize] {
+                let key = format!("resources.memory_parts.{}", part.name());
+                values.push(plain(&key, json!(bytes)));
+            }
+        }
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {
             if set(key) {

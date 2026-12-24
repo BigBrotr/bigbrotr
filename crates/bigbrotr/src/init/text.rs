@@ -335,7 +335,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     row("traffic", &traffic);
     let need = estimate.memory_need_bytes;
     let of_index = estimate.search.as_ref().and_then(|s| s.memory_bytes);
-    let memory = if answers.memory_bytes == super::whole_need(need) {
+    let memory = if answers.memory_bytes == super::whole_gb(need) {
         let what = if of_index == Some(need) {
             ", that of the text index"
         } else {
@@ -349,7 +349,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         format!(
             "{}; the computed need is {}",
             size::text(answers.memory_bytes),
-            size::text(super::whole_need(need))
+            size::text(super::whole_gb(need))
         )
     };
     let available = format!("{} GB available", gb1(host.memory.available));

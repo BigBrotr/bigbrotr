@@ -2,16 +2,18 @@
 //! `bigbrotr.config/1` of a serve, and the parts of it that `config check` prints.
 
 use bigbrotr_query::config::{
-    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
+    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
+    TrafficPlan,
 };
 use bigbrotr_store::disk;
 
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays,
-    SOCKET, TOR, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Part, Relays,
+    SOCKET, WORKING_MEMORY,
 };
+use crate::render::form::gb;
 
 /// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names
 /// a secret file gives its path, and `[census] directories` the name and the host of each entry, because a query can hold
@@ -34,13 +36,8 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
             .collect(),
         memory: MemorySplit {
             memory_bytes: keys.memory,
-            fixed_bytes: keys.split.fixed,
-            tor_bytes: if config.tor() { TOR } else { 0 },
+            parts: parts(keys),
             rank_bytes: keys.split.rank,
-            clickhouse_bytes: keys.split.clickhouse,
-            collect_bytes: keys.split.collect,
-            serve_bytes: keys.split.serve,
-            postgres_bytes: keys.split.postgres,
         },
         collect: derived.map(|derived| collect_plan(config, derived)),
         disk: disk_plan(config.disk_free_min),
@@ -58,6 +55,43 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
         },
         history_from: keys.since.to_string(),
     }
+}
+
+/// The part of each service that runs, with its reason (docs/spec/config.md#shares).
+fn parts(keys: &FromKeys) -> Vec<MemoryPart> {
+    let split = &keys.split;
+    let of_part = |part: Part| {
+        let set = keys.layout.set(part).is_some();
+        let mut why = match part {
+            _ if set => format!("{} in [resources.memory_parts]", part.name()),
+            Part::ClickHouse | Part::Collect => format!(
+                "{} GB to work, and {}% of what is left",
+                gb(part.need()),
+                keys.layout.weight(part)
+            ),
+            Part::Postgres => "its buffers, the connections of every role, a health check".into(),
+            Part::Serve => "the answers on their way to a reader".into(),
+            Part::Census => "a round of checks and the new addresses that it hears".into(),
+            Part::Maintain => "its jobs, whose data stays in the engines".into(),
+        };
+        if split.rank > 0 && !set && part.ranks() {
+            why = format!("{why}, {} GB for the ranking", gb(split.rank));
+        }
+        MemoryPart {
+            service: part.name().to_owned(),
+            bytes: split.part(part),
+            set,
+            why,
+        }
+    };
+    let tor = MemoryPart {
+        service: "tor".to_owned(),
+        bytes: split.tor,
+        set: false,
+        why: "the Tor proxy".to_owned(),
+    };
+    let all = Part::ALL.into_iter().map(of_part).chain([tor]);
+    all.filter(|part| part.bytes > 0).collect()
 }
 
 fn collect_plan(config: &Config, derived: &Derived) -> CollectPlan {

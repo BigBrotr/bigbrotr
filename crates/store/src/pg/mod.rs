@@ -41,13 +41,20 @@ const LOCK_WAIT_MS: u32 = 5_000;
 /// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
 const WANT_STATEMENT_IDS: usize = 10_000;
 
-/// The settings of the PostgreSQL server of an installation from its share of `memory`, in bytes
-/// (docs/spec/deploy.md#sizing): a quarter for the buffers of every session together, a 64th for one sort or hash. The
-/// defaults are of a server of no known size: 128 MB of buffers are more than the share of `memory = "6GB"`.
-pub fn server_settings(share: u64) -> [(&'static str, String); 2] {
+/// The settings of the PostgreSQL server of an installation from its part of `memory`, in bytes
+/// (docs/spec/deploy.md#sizing): an eighth for the buffers of every session together, because each session has memory of
+/// its own beside them; a 16th for a `VACUUM`, a 64th for one sort or hash. The defaults are of a server of no known
+/// size: three autovacuum workers with 64 MB each, and a hundred sessions, are more than the part. A session past the
+/// last one is refused, where one more would make the kernel end them all.
+pub fn server_settings(part: u64) -> [(&'static str, String); 7] {
     [
-        ("shared_buffers", format!("{}MB", share / 4 / (1 << 20))),
-        ("work_mem", format!("{}kB", share / 64 / (1 << 10))),
+        ("shared_buffers", format!("{}MB", part / 8 / (1 << 20))),
+        ("maintenance_work_mem", format!("{}kB", part / 16 / (1 << 10))),
+        ("work_mem", format!("{}kB", part / 64 / (1 << 10))),
+        ("max_connections", "60".to_owned()),
+        ("autovacuum_max_workers", "2".to_owned()),
+        ("max_parallel_workers_per_gather", "0".to_owned()),
+        ("jit", "off".to_owned()),
     ]
 }
 

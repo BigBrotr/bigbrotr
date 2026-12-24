@@ -18,7 +18,7 @@ use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::estimate::Estimate;
 use crate::config::kinds::{self, Left, SearchKinds, level_name};
-use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since, size};
+use crate::config::{self, Config, QuietHour, Relays, Since, size};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
@@ -377,8 +377,8 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "the whole installation; computed need for these answers: {} GB",
                 gb1(derived.memory_need())
             );
-            if derived.memory_need() < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
-                format!("{need}; the smallest supported memory")
+            if derived.memory == derived.layout.smallest() {
+                format!("{need}; the smallest that this file can have")
             } else {
                 need
             }

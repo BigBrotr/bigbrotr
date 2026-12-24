@@ -13,7 +13,7 @@ use crate::around::Around;
 use crate::config::edit::{Change, Probe, probes};
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
-    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow, Layout,
     Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
@@ -505,7 +505,7 @@ pub(crate) struct SearchPlan {
     pub(crate) largest_text_bytes: Option<u64>,
     /// The memory of the index for such a part.
     pub(crate) index_memory_bytes: Option<u64>,
-    /// The `memory` that holds it.
+    /// The `memory` that holds it; `null` when the file sets the part of ClickHouse below it.
     pub(crate) memory_bytes: Option<u64>,
     /// The part has more text than any that was measured: the two numbers of memory are the least.
     pub(crate) at_least: bool,
@@ -516,7 +516,13 @@ pub(crate) struct SearchPlan {
 impl SearchPlan {
     /// `content`: the compressed bytes of the text; `month`: those of a month of new events; `largest`: the text of the
     /// largest part.
-    pub(crate) fn of(source: Source, content: u64, month: Option<u64>, largest: u64) -> SearchPlan {
+    pub(crate) fn of(
+        source: Source,
+        content: u64,
+        month: Option<u64>,
+        largest: u64,
+        layout: &Layout,
+    ) -> SearchPlan {
         let row = IndexRow::of(largest);
         SearchPlan {
             source,
@@ -525,17 +531,17 @@ impl SearchPlan {
             month_bytes: month.map(index_bytes),
             largest_text_bytes: Some(largest),
             index_memory_bytes: Some(row.index),
-            memory_bytes: Some(row.memory),
+            memory_bytes: row.memory(layout),
             at_least: largest > row.text,
             at_most: false,
         }
     }
 
-    fn estimate(text: &Result<Text, String>) -> SearchPlan {
+    fn estimate(text: &Result<Text, String>, layout: &Layout) -> SearchPlan {
         match text {
             Ok(t) => SearchPlan {
                 at_most: t.at_most,
-                ..SearchPlan::of(Source::Estimate, t.history, Some(t.month), t.largest)
+                ..SearchPlan::of(Source::Estimate, t.history, Some(t.month), t.largest, layout)
             },
             Err(why) => SearchPlan {
                 source: Source::Estimate,
@@ -654,7 +660,10 @@ impl EstimateDoc {
                 .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
-            search: derived.text.as_ref().map(SearchPlan::estimate),
+            search: derived
+                .text
+                .as_ref()
+                .map(|text| SearchPlan::estimate(text, &derived.layout)),
             large_content: disk.filter(|d| d.large_month > 0).map(|d| LargePlan {
                 source: Source::Estimate,
                 events: None,

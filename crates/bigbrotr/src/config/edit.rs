@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
-use super::{Checked, Config, Directory, size};
+use super::{Checked, Config, Directory, Split, size};
 use crate::render::form::{about_bytes, first_items, thousands};
 
 /// One key whose value changes.
@@ -95,6 +95,7 @@ pub(crate) fn changes(
         None => "line removed: default".to_owned(),
     };
     let machine = crate::machine::cores();
+    let limits = resized(&before.split, &derived.split);
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
     for key in KEYS.iter().filter(|key| !of_levels(key)) {
         let [old, new] = [was, now].map(|config| value(key, config));
@@ -106,9 +107,11 @@ pub(crate) fn changes(
             "resources.cores" if now.cores.of(machine) != was.cores.of(machine) => {
                 Some("ClickHouse")
             }
-            "resources.memory" if derived.memory != before.memory => Some(ENGINES),
-            "collect.networks" if now.helpers().tor != was.helpers().tor => Some(ENGINES),
-            "rank.seeds" if now.helpers().rank != was.helpers().rank => Some(ENGINES),
+            "resources.memory" => limits,
+            "collect.networks" if now.tor() != was.tor() => limits,
+            "rank.seeds" if now.rank.seeds.is_empty() != was.rank.seeds.is_empty() => limits,
+            "collect.relays" if now.collects() != was.collects() => limits,
+            _ if key.table == "resources.memory_parts" => limits,
             _ => None,
         };
         let [before, after] = [(&old, was), (&new, now)].map(|(v, config)| items(v, config));
@@ -149,8 +152,15 @@ pub(crate) fn changes(
 const ACCESS: &str = "serve.access";
 const CONTENT_MAX: &str = "collect.content_max";
 const SURFACES: &str = "serve.surfaces";
-/// The engines whose limits are shares of `memory` (docs/spec/config.md#shares).
-const ENGINES: &str = "ClickHouse and PostgreSQL";
+/// The engines that get another part of `memory` (docs/spec/config.md#shares).
+fn resized(was: &Split, now: &Split) -> Option<&'static str> {
+    match (was.clickhouse != now.clickhouse, was.postgres != now.postgres) {
+        (true, true) => Some("ClickHouse and PostgreSQL"),
+        (true, false) => Some("ClickHouse"),
+        (false, true) => Some("PostgreSQL"),
+        (false, false) => None,
+    }
+}
 
 /// What another `content_max` does with new events and with those that are stored (docs/spec/config.md#content-max).
 fn limited(was: Option<u32>, now: Option<u32>) -> Vec<Effect> {

@@ -445,7 +445,7 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
         .map_err(|errors| config::refused(file, &errors).print(out))?
         .config;
     Ok(config.memory.map(|memory| Machine {
-        clickhouse_share: config::Split::of(memory, config.helpers()).clickhouse,
+        clickhouse_share: config::Split::of(memory, &config.layout()).clickhouse,
         cores: config::Cpus::of(config.cores.of(machine::cores())).of_clickhouse(),
     }))
 }
