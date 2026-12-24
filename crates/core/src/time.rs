@@ -20,6 +20,14 @@ pub fn unix_ms(t: SystemTime) -> i64 {
     }
 }
 
+/// `2026-12-09 10:42:17 UTC`: the second of an instant in Unix milliseconds.
+pub fn at_second(ms: i64) -> String {
+    let second = ms.div_euclid(1_000);
+    let (day, of_day) = (second.div_euclid(86_400), second.rem_euclid(86_400));
+    let (h, m, s) = (of_day / 3_600, of_day / 60 % 60, of_day % 60);
+    format!("{} {h:02}:{m:02}:{s:02} UTC", Date::from_days(day))
+}
+
 /// An age or a wait in whole minutes from 1 min on, never rounded up: `41 s`, `31 min`, `2 h 10 min`, `31 h`,
 /// `6 d 3 h`.
 pub fn age(ms: u64) -> String {

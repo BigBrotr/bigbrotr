@@ -4,11 +4,9 @@
 //! stored events that cite it.
 
 use bigbrotr_core::doc::{
-    EventBody, EventDoc, EventItem, EventRelaysDoc, EventRequest, Missing, MissingWord, References,
-    Sought,
+    EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, References, Sought,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
-use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::Error;
@@ -19,6 +17,7 @@ use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused, rows};
+use crate::walk::Asked;
 use crate::{Budget, Query, ReadError};
 
 /// The kind of a deletion request (NIP-09).
@@ -88,18 +87,27 @@ impl Periods {
         )
     }
 
-    /// Whether what a value of `kind` reads can lack the tags of a row, as at levels that this build does not read: no
-    /// raise that is served started after the end of each writer of such rows. The marks read `deletion`, which has the
-    /// tags of a raised request only from its next rebuild on (docs/spec/statistics.md#level-raise).
+    /// Whether the record can lack the tags of a row of `kind`, as at levels that this build does not read: no raise that
+    /// is served started after the end of each writer of such rows.
     fn left_out_tags(&self, kind: u16) -> bool {
-        let is_read = CITING.contains(&kind) || self.raises.in_deletion.contains(&kind);
+        self.lacks(kind, false)
+    }
+
+    /// The same of `deletion`, which has the tags of a raised request only from its next rebuild on
+    /// (docs/spec/statistics.md#level-raise).
+    fn left_out_requests(&self, kind: u16) -> bool {
+        self.lacks(kind, true)
+    }
+
+    fn lacks(&self, kind: u16, in_deletion: bool) -> bool {
+        let is_read = !in_deletion || self.raises.in_deletion.contains(&kind);
         let served = self.raises.served.get(&kind).filter(|_| is_read);
         self.writers.iter().any(|writer| {
             let is_after = |end: &i64| served.is_some_and(|served| served > end);
             let is_over = match &writer.end {
                 End::At(ms) => is_after(ms),
                 End::Import(run) => self.raises.ended.get(run).is_some_and(is_after),
-                End::Rebuild => self.raises.is_rebuilt,
+                End::Rebuild => !in_deletion || self.raises.is_rebuilt,
             };
             let levels = writer.levels.as_ref();
             levels.is_none_or(|levels| levels.level(Kind(kind)) == Level::Meta) && !is_over
@@ -140,10 +148,7 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        // An address finds its event by the key of `events`, also while `id_index` lacks it.
-        let by_key = matches!(input, Input::Address(_));
-        let whole = self.complete(&mut doc, by_key, rest).await;
-        whole.map_err(refused)?;
+        self.complete(&mut doc, rest).await.map_err(refused)?;
         Ok(doc)
     }
 
@@ -169,25 +174,22 @@ impl Query {
         found.map_err(|e| refused(e, Sought::Coordinate, Some(rest.budget), fix()))
     }
 
-    /// Fills what the lookup leaves out of its document: the marks, read by the key of `events` or by `id_index`, and the
-    /// references.
+    /// Fills what the lookup leaves out of its document: the marks and the references, read at one time.
     pub(crate) async fn complete(
         &self,
         doc: &mut EventDoc,
-        by_key: bool,
         rest: Rest,
     ) -> Result<(), LookupError> {
-        let periods = rest
-            .within(async {
-                let periods = self.periods(rest).await?;
-                self.mark(doc, by_key, &periods, rest).await?;
-                Ok(periods)
-            })
-            .await?;
-        let references = match self.can_count(&periods) {
-            Err(word) => Err(word),
-            Ok(()) => self.references(&doc.event.id, rest).await?,
+        let periods = rest.within(self.periods(rest)).await?;
+        let id = doc.event.id.clone();
+        let references = async {
+            match self.can_count(&periods) {
+                Err(word) => Ok(Err(word)),
+                Ok(()) => self.references(&id, rest).await,
+            }
         };
+        let marks = rest.within(self.mark(doc, &periods, rest));
+        let ((), references) = tokio::try_join!(marks, references)?;
         match references {
             Ok(found) => doc.references = Some(found),
             Err(word) => doc.missing.0.push(("references".to_owned(), word)),
@@ -218,7 +220,7 @@ impl Query {
         };
         let kinds = CITING.iter().chain(&[DELETION, VANISH]).copied();
         let kinds: Vec<u16> = kinds
-            .filter(|kind| self.keeps_tags(*kind) && periods.left_out_tags(*kind))
+            .filter(|kind| self.keeps_tags(*kind) && periods.left_out_requests(*kind))
             .collect();
         if !kinds.is_empty() {
             let runs = periods
@@ -259,161 +261,44 @@ impl Query {
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
-    /// Fills the marks that the lookup leaves out: `expired` from the tags of the event, the other two from the
-    /// requests that the statistics job has read (`deletion`), and the request that sets each of these. What is not
-    /// known is `null`, with its word in `missing`.
-    async fn mark(
-        &self,
-        doc: &mut EventDoc,
-        by_key: bool,
-        periods: &Periods,
-        rest: Rest,
-    ) -> Result<(), LookupError> {
-        let event = &doc.event;
-        let view = if by_key {
-            format!(
-                "bb.events_of(author = '{}', kinds = [{}])",
-                event.pubkey, event.kind
-            )
-        } else {
-            format!("bb.event_by_id(id = '{}')", event.id)
-        };
-        let sql = format!(
-            "SELECT deletion_requested, expired, vanish_requested FROM {view} WHERE id = '{}'",
-            event.id
-        );
-        let rows: Vec<(Option<bool>, bool, Option<bool>)> =
-            self.read(&sql, "marks of the event", rest).await?;
-        // no row: a prune took the event after the lookup, and nothing is known of its marks
-        let Some(&(deletion, expired, vanish)) = rows.first() else {
-            return Ok(());
-        };
-        let marks = &mut doc.marks;
-        marks.expired = Some(expired);
-        for (field, mark, found, kind) in [
-            (
-                "marks.deletion_requested",
-                &mut marks.deletion_requested,
-                deletion,
-                DELETION,
-            ),
-            (
-                "marks.vanish_requested",
-                &mut marks.vanish_requested,
-                vanish,
-                VANISH,
-            ),
-        ] {
-            *mark = self.requested(found, kind, periods);
-            if mark.is_none() {
-                let word = self.not_known(kind);
-                doc.missing.0.push((field.to_owned(), word));
-            }
-        }
-        for (field, mark, kind) in [
-            ("deletion_request", marks.deletion_requested, DELETION),
-            ("vanish_request", marks.vanish_requested, VANISH),
-        ] {
-            let request = match mark {
-                Some(true) => self.request(&doc.event, kind, rest).await?,
-                Some(false) => continue,
-                None => None,
-            };
-            if request.is_none() {
-                let word = match mark {
-                    // the job has read it, and the record has it no more, or without its tags
-                    Some(_) => MissingWord::NotMeasured,
-                    None => self.not_known(kind),
-                };
-                doc.missing.0.push((field.to_owned(), word));
-            } else if kind == DELETION {
-                doc.deletion_request = request;
-            } else {
-                doc.vanish_request = request;
-            }
-        }
-        Ok(())
-    }
-
-    /// The newest valid request of the kind `kind` of the author that marks `event`, by the time that `deletion` keeps
-    /// of it, then the lowest id. `None` when the record does not hold it with its tags.
-    async fn request(
-        &self,
-        event: &EventBody,
-        kind: u16,
-        rest: Rest,
-    ) -> Result<Option<EventRequest>, LookupError> {
-        let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
-        // The coordinate stays inside the engine: its `d` is a text of the event, of any length.
-        let (tag, named) = if kind == VANISH {
-            (
-                "t[1] = 'relay' AND t[2] = 'ALL_RELAYS'".to_owned(),
-                "tk = 'v' AND scope = '' AND target = author".to_owned(),
-            )
-        } else {
-            (
-                format!(
-                    "t[1] = 'e' AND t[2] = '{id}' \
-                     OR t[1] = 'a' AND coordinate != '' AND t[2] = coordinate AND created_at >= {at}"
-                ),
-                format!(
-                    "(tk = 'e' AND target = unhex('{id}') \
-                      OR tk = 'a' AND coordinate != '' AND target = coordinate AND del_ca >= {at})"
-                ),
-            )
-        };
-        let class = Kind(event.kind).class();
-        let coordinate = match class {
-            Some(KindClass::Replaceable) => format!("'{}:{author}:'", event.kind),
-            Some(KindClass::Addressable) => format!(
-                "(SELECT concat('{}:{author}:', arrayFirst(t -> t[1] = 'd', tags)[2]) FROM bigbrotr.events \
-                  WHERE kind = {0} AND pubkey = unhex('{author}') AND created_at = {at} AND id = unhex('{id}') LIMIT 1)",
-                event.kind
-            ),
-            _ => "''".to_owned(),
-        };
-        let sql = format!(
-            "WITH {coordinate} AS coordinate \
-             SELECT lower(hex(id)), created_at FROM bigbrotr.events \
-             WHERE kind = {kind} AND pubkey = unhex('{author}') \
-               AND created_at = (SELECT max(del_ca) FROM bigbrotr.deletion WHERE author = unhex('{author}') AND {named}) \
-               AND arrayExists(t -> {tag}, tags) \
-             ORDER BY id LIMIT 1"
-        );
-        let found: Vec<(String, u64)> = self.read(&sql, "request of a mark", rest).await?;
-        let of = |(id, created_at)| EventRequest { id, created_at };
-        Ok(found.into_iter().next().map(of))
-    }
-
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No
-    /// request found is an answer only where the record has the tags of each stored one
-    /// (docs/spec/data.md#current-state, "Levels").
+    /// request found is an answer only where `deletion` can have each stored one (docs/spec/data.md#current-state,
+    /// "Levels").
     pub(crate) fn requested(
         &self,
         found: Option<bool>,
         kind: u16,
         periods: &Periods,
     ) -> Option<bool> {
-        found.filter(|is_requested| *is_requested || self.has_tags(kind, periods))
+        found.filter(|is_requested| *is_requested || self.has_requests(kind, periods))
     }
 
-    /// The marks that are `null` in some item of a page, with the reason that they share.
-    pub(crate) fn unknown_of(&self, items: &[EventItem]) -> Missing {
+    /// The marks that are `null` in some item of a page, with the reason that they share: the installation does not have
+    /// each request, or the job has not closed the day on which the item arrived.
+    pub(crate) fn unknown_of(&self, items: &[EventItem], asked: Asked) -> Missing {
         let mut missing = Missing::default();
-        for (field, kind, is_null) in [
+        let [has_deletions, has_vanishes] = asked.has;
+        for (field, kind, has, is_null) in [
             (
                 "items.marks.deletion_requested",
                 DELETION,
+                has_deletions,
                 items.iter().any(|i| i.marks.deletion_requested.is_none()),
             ),
             (
                 "items.marks.vanish_requested",
                 VANISH,
+                has_vanishes,
                 items.iter().any(|i| i.marks.vanish_requested.is_none()),
             ),
         ] {
             if is_null {
-                missing.0.push((field.to_owned(), self.not_known(kind)));
+                let word = if has {
+                    MissingWord::NotYet
+                } else {
+                    self.not_known(kind)
+                };
+                missing.0.push((field.to_owned(), word));
             }
         }
         if items.iter().any(|i| i.relays == Some(None)) {
@@ -426,6 +311,11 @@ impl Query {
     /// Whether the installation stores the events of this kind and the record has the tags of each.
     pub(crate) fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
         self.keeps_tags(kind) && !periods.left_out_tags(kind)
+    }
+
+    /// The same for a kind of request and the table `deletion`.
+    pub(crate) fn has_requests(&self, kind: u16, periods: &Periods) -> bool {
+        self.keeps_tags(kind) && !periods.left_out_requests(kind)
     }
 
     fn keeps_tags(&self, kind: u16) -> bool {

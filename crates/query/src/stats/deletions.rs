@@ -62,7 +62,7 @@ pub async fn deletions(
     let periods = Periods::sql();
     let periods = r.rows("levels of the periods", &periods, &[]).await?;
     let periods = q.periods_of(periods).await?;
-    let unknown = KINDS.iter().find(|k| !q.has_tags(**k, &periods));
+    let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
     let unknown = unknown.map(|k| q.not_known(*k));
     let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));
     let (no_targets, no_marked) = (

@@ -28,6 +28,15 @@ type Requests = HashMap<(String, String), u64>;
 /// The `created_at` and id of the winner, by kind, pubkey and the hash of `d`.
 type Winners = HashMap<(u16, String, String), (u64, String)>;
 
+/// What is known of the requests of the authors about the items of a page.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked {
+    /// The last closed insert day of `deletion`: a request that arrived after it marks no item. 0 before the first one.
+    pub(crate) to: u16,
+    /// Whether the table can have every kind 5 up to that day, and every kind 62.
+    pub(crate) has: [bool; 2],
+}
+
 /// A key of a table: a tuple of the values of its first columns, or a condition of its own.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Term {
@@ -260,11 +269,11 @@ impl Reads<'_> {
         let rows = &rows[..n];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
-        let (mut is_known, mut periods) = (false, Vec::new());
+        let (mut to, mut periods) = (0, Vec::new());
         for sql in of_requests {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
                 match tk.as_str() {
-                    "day" => is_known = at > 0,
+                    "day" => to = u16::try_from(at).unwrap_or(u16::MAX),
                     "e" | "a" | "v" => {
                         requests.insert((tk, target), at);
                     }
@@ -272,8 +281,13 @@ impl Reads<'_> {
                 }
             }
         }
-        let requests = is_known.then_some(&requests);
+        let requests = (to > 0).then_some(&requests);
         let periods = self.q.periods_of(periods).await?;
+        self.asked = Some(Asked {
+            // an earlier part of the page can have met a day less
+            to: self.asked.map_or(to, |asked| asked.to.min(to)),
+            has: [DELETION, VANISH].map(|kind| self.q.has_requests(kind, &periods)),
+        });
         let mut winners = Winners::new();
         for sql in of_winners {
             let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);
@@ -290,7 +304,11 @@ impl Reads<'_> {
         let now = now();
         let beside = |b: &&Body| {
             let marks = of(b).marks(now, requests, &winners);
-            let requested = |mark, kind| self.q.requested(mark, kind, &periods);
+            // of an event that arrived after the last closed day the table knows nothing yet
+            let requested = |mark: Option<bool>, kind| {
+                let mark = mark.filter(|is_requested| *is_requested || b.ins <= to);
+                self.q.requested(mark, kind, &periods)
+            };
             Beside {
                 marks: Marks {
                     deletion_requested: requested(marks.deletion_requested, DELETION),

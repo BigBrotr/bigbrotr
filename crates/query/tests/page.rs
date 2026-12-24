@@ -114,6 +114,7 @@ async fn envelope_schema() {
                 "items",
                 "skipped_kinds",
                 "missing",
+                "marks_to",
                 "read_to",
                 "next",
                 "plan",
@@ -154,6 +155,8 @@ async fn envelope_schema() {
             "format",
             "count",
             "basis",
+            "coverage",
+            "cite",
             "skipped_kinds",
             "missing",
             "plan",
@@ -513,7 +516,7 @@ async fn marks_of_items() {
 }
 
 // Property: an item whose requests are not known has `null` for their marks, never false, and the page names the reason:
-// before the first closed day of the job, where the installation stores no request of the kind, and where a period of it
+// before the first closed day of the job and where the item arrived after the last one, where the installation stores no request of the kind, and where a period of it
 // stored them with no tags, at `meta`; a request that it has from before still marks its event. A page with no item has
 // no reason. Source of truth: docs/spec/data.md#current-state ("Levels"), docs/spec/config.md#change-level and
 // docs/spec/api.md#conventions ("Missing words").
@@ -559,11 +562,22 @@ async fn marks_not_known() {
             .unwrap();
         assert_eq!((empty.items, empty.missing.0), (Some(vec![]), vec![]));
     };
-    let word = MissingWord::NotMeasured;
+    let word = MissingWord::NotYet;
+    let not_yet = [(deletion, word), (vanish, word)];
     let q = query(&db).await;
-    check(&q, [(None, None); 2], &[(deletion, word), (vanish, word)]).await;
+    let marks_to = async || {
+        let page = q.events(&filter("{}"), None, ANSWER).await.unwrap();
+        page.marks_to
+    };
+    check(&q, [(None, None); 2], &not_yet).await;
+    assert_eq!(marks_to().await, None);
+
+    done(&db, "deletion", INS - 1, "ok").await;
+    check(&q, [(None, None), (Some(true), None)], &not_yet).await;
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-27"));
 
     done(&db, "deletion", INS, "ok").await;
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-28"));
     let no = Some(false);
     check(&q, [(no, no), (Some(true), no)], &[]).await;
     let word = MissingWord::NotCollected;

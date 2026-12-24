@@ -145,7 +145,7 @@ pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
 pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     for (path, word) in &missing.0 {
-        let label = state(*word);
+        let label = word.label();
         let part = inert_line(&path.replace('_', " "));
         match facts.iter_mut().find(|(l, _)| l == label) {
             Some((_, parts)) => parts.push(part),
@@ -164,20 +164,9 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
         .collect()
 }
 
-pub(super) fn state(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => "not recorded",
-        MissingWord::NotCollected => "not collected",
-        MissingWord::NotAudited => "not audited",
-        MissingWord::NotMeasured => "not measured by this installation",
-        MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-        MissingWord::OverBudget => "over the budget of the request",
-    }
-}
-
 /// The citation in lines of the terminal. Joined by one space they are the citation again: a line ends between two
 /// words, first where a part ends, and a longer word stays whole.
-fn cite(text: &str) -> Vec<String> {
+pub(super) fn cite(text: &str) -> Vec<String> {
     let text = inert(text);
     let mut lines: Vec<String> = Vec::new();
     let mut put = |piece: &str, starts: bool| match lines.last_mut() {
@@ -234,7 +223,7 @@ fn months(coverage: &[MonthCoverage]) -> Vec<Fact> {
 /// The months of a count of sightings with provenance off: they have no number, and never 0.
 fn not_recorded(months: &[String]) -> Option<Fact> {
     let months: Vec<String> = months.iter().map(|m| inert_line(m)).collect();
-    let state = state(MissingWord::NotRecorded);
+    let state = MissingWord::NotRecorded.label();
     (!months.is_empty()).then(|| {
         (
             "missing".into(),
@@ -1073,7 +1062,7 @@ fn removed(r: &Removals, style: &Style) -> Vec<String> {
     if style.tty {
         // The share of a good relay is a zero with a decimal, so the text has its two numbers.
         row.push(match r.audited {
-            0 => state(MissingWord::NotAudited).to_owned(),
+            0 => MissingWord::NotAudited.label().to_owned(),
             audited => format!(
                 "unexplained: {} of {} audited",
                 n(r.unexplained),

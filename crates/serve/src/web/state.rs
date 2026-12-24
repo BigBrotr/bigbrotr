@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
-use bigbrotr_query::missing::{Reason, label};
+use bigbrotr_query::missing::Reason;
 
 use super::html::Html;
 
@@ -100,7 +100,7 @@ pub fn unknown(text: &str) -> Html {
 /// else `—`, a value that is not known yet.
 pub fn value(shown: Option<Html>, path: &str, missing: &Missing) -> Html {
     shown.unwrap_or_else(|| match word(path, missing) {
-        Some(word) => unknown(label(word)),
+        Some(word) => unknown(word.label()),
         None => unknown("—"),
     })
 }
@@ -128,7 +128,7 @@ struct Why<'a> {
 pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
     Html::of(&Why {
         what,
-        label: label(word),
+        label: word.label(),
         why,
     })
 }
@@ -155,7 +155,7 @@ mod tests {
             .and_then(|rest| rest.split("The API and the CLI").next())
             .unwrap();
         for word in ALL {
-            assert!(list.contains(&format!("\"{}\"", label(word))), "{word:?}");
+            assert!(list.contains(&format!("\"{}\"", word.label())), "{word:?}");
         }
     }
 

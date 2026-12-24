@@ -3,6 +3,7 @@
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 mod author;
+mod complete;
 pub mod config;
 mod coverage;
 pub mod cursor;
@@ -12,6 +13,7 @@ mod error;
 pub mod filter;
 mod installation;
 mod kinds;
+mod marks;
 pub mod meta;
 pub mod missing;
 pub mod plan;
@@ -29,10 +31,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
-    NamesRelays, Page, ProblemField, Sought, Source,
+    CountBasis, CountDoc, CountFormat, Denominator, EventsDoc, EventsFormat, GroupBy, Missing,
+    MissingWord, NamesRelays, Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::time::at_second;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
@@ -204,6 +207,7 @@ impl Query {
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
+            marks_to: None,
             read_to: None,
             page: Page {
                 next: None,
@@ -227,7 +231,10 @@ impl Query {
         doc.page.plan = page.plan.as_str().to_owned();
         doc.matching_at_most = page.matching_at_most;
         doc.not_found = page.not_found;
-        doc.missing = self.unknown_of(&page.items);
+        if let Some(asked) = page.asked {
+            doc.marks_to = (asked.to > 0).then(|| date(i32::from(asked.to)));
+            doc.missing = self.unknown_of(&page.items, asked);
+        }
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
         Ok(self.give(doc))
@@ -270,8 +277,10 @@ impl Query {
             basis: CountBasis::DistinctIds,
             by,
             items: None,
+            coverage: None,
             complete_to: None,
             cut: None,
+            cite: None,
             skipped_kinds: self.skipped(f),
             missing: Missing::default(),
             plan: plan.as_str().to_owned(),
@@ -281,11 +290,27 @@ impl Query {
             doc.missing = not_collected("count");
         } else {
             let reads = walk::Reads::new(self, plan, budget, question);
-            let counted = reads.count(f, by, path).await?;
+            let beside = self.beside_count(f, doc.as_of_ms, Rest::of(budget));
+            let (counted, beside) = tokio::join!(reads.count(f, by, path), beside);
+            // the refusal of the count itself says what fits
+            let (counted, beside) = (counted?, beside?);
             doc.count = Some(counted.count);
             doc.basis = counted.basis;
             doc.items = counted.items;
             doc.plan = counted.plan.as_str().to_owned();
+            doc.coverage = beside.coverage.ok();
+            if let Err(Some(word)) = beside.coverage {
+                doc.missing.0.push(("coverage".to_owned(), word));
+            }
+            let denominator = doc.coverage.map_or(Denominator::None, |c| Denominator::Covered {
+                covered: c.relays_covered,
+                collected: c.relays_collected,
+            });
+            let (at, cut) = match &counted.cut {
+                Some((day, cut)) => (format!("insert day {day}"), cut),
+                None => (at_second(doc.as_of_ms), &beside.cut),
+            };
+            doc.cite = Some(cut.cite_count(&f.words(), &at, denominator, &f.command(by)));
             (doc.complete_to, doc.cut) = counted.cut.unzip();
         }
         Ok(doc)

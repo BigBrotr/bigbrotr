@@ -1,13 +1,16 @@
-//! `bigbrotr.count/1` (docs/spec/api.md#counts): an exact count of the events that match a filter, and its basis.
+//! `bigbrotr.count/1` (docs/spec/api.md#counts): the stored events that match a filter, how they were counted, and how
+//! complete the history of their time is.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cut, Missing};
+use super::{Cut, Missing, MissingWord, thousands};
+use crate::time::Date;
 
 format_word!(CountFormat, "bigbrotr.count/1");
 
-/// Every count is exact; a count that cannot be exact inside the budget is an error, never a number.
+/// A count of the events that are stored here: each once, and none is an estimate. `coverage` says how many relays gave
+/// their history of that time, so how far it can be from what was published.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CountDoc {
     pub format: CountFormat,
@@ -23,6 +26,10 @@ pub struct CountDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<CountGroup>")]
     pub items: Option<Vec<CountGroup>>,
+    /// The relays that gave the time that the filter asks for. Null when history asks for nothing of it
+    /// (`not_collected`), when the count left no room to read it (`over_budget`), and for a filter with ids or
+    /// coordinates, which asks for no time.
+    pub coverage: Option<CountCoverage>,
     // A count from a statistics table says how complete it is and carries its cut; any other has neither.
     /// The last insert day that the job finished; only with a statistics table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,12 +39,74 @@ pub struct CountDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Cut")]
     pub cut: Option<Cut>,
+    /// The line to cite the number with; null when `count` is null.
+    pub cite: Option<String>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
     pub skipped_kinds: Vec<u16>,
     pub missing: Missing,
     /// The read path the plan chose.
     pub plan: String,
     pub as_of_ms: i64,
+}
+
+/// How complete the history of a count is: the rule of the denominators of a month, for the time of the filter, now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CountCoverage {
+    /// The first second of `created_at` of the filter that history asks for.
+    pub since: u64,
+    /// The last one; at most the second of the request.
+    pub until: u64,
+    /// Those of `relays_collected` that could have held events of that time and whose sessions covered 90% of it, for
+    /// each kind of the filter.
+    pub relays_covered: u64,
+    /// The relays that this installation read at any time since `since`.
+    pub relays_collected: u64,
+    /// Fewer than 80% of the relays covered it.
+    pub low_coverage: bool,
+}
+
+impl CountCoverage {
+    /// `month` when the time is one whole month, `day` when it is one whole day, else `time`.
+    fn of(&self) -> &'static str {
+        let (day, after) = (self.since / 86_400, self.until.saturating_add(1) / 86_400);
+        let is_whole = self.since.is_multiple_of(86_400) && self.until % 86_400 == 86_399;
+        let date = Date::from_days(i64::try_from(day).unwrap_or(0));
+        let month = [date, date.next_month()].map(|d| u64::try_from(d.days()).unwrap_or(0));
+        if is_whole && after == day + 1 {
+            "day"
+        } else if is_whole && date == date.month_start() && month == [day, after] {
+            "month"
+        } else {
+            "time"
+        }
+    }
+}
+
+impl CountDoc {
+    /// What stands behind the number in every text: `stored here so far; 1 of 427 relays read for this month`.
+    pub fn said(&self) -> String {
+        let stored = match &self.complete_to {
+            Some(day) => format!("stored here up to {day}"),
+            None => "stored here so far".to_owned(),
+        };
+        let read = self.coverage.map(|c| match c.relays_collected {
+            0 => "no relay was read since then".to_owned(),
+            all => format!(
+                "{} of {} relays read for this {}{}",
+                thousands(c.relays_covered),
+                thousands(all),
+                c.of(),
+                if c.low_coverage { " (low coverage)" } else { "" }
+            ),
+        });
+        let word = |(field, word): &(String, MissingWord)| match word {
+            _ if field != "coverage" => None,
+            MissingWord::NotCollected => Some("the history of this time is not collected"),
+            _ => Some("how many relays gave it is not known"),
+        };
+        let read = read.or_else(|| self.missing.0.iter().find_map(word).map(str::to_owned));
+        read.map_or(stored.clone(), |read| format!("{stored}; {read}"))
+    }
 }
 
 /// The groups of a count. A closed list.
@@ -76,7 +145,7 @@ pub struct KindCount {
     pub count: u64,
 }
 
-/// How it was counted. An open list.
+/// How it was counted; the number is the same. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CountBasis {

@@ -239,6 +239,7 @@ impl Reads<'_> {
                 vanish_requested: None,
                 replaced,
             },
+            marks_as_of_ms: None,
             deletion_request: None,
             vanish_request: None,
             versions,

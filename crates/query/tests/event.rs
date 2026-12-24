@@ -5,7 +5,7 @@
 
 mod common;
 
-use bigbrotr_core::doc::{EventDoc, Marks, MissingWord, References};
+use bigbrotr_core::doc::{EventDoc, EventRequest, Marks, MissingWord, References};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
@@ -15,7 +15,8 @@ use bigbrotr_store::testkit::TempDb;
 use std::time::SystemTime;
 
 use common::{
-    A1, ALL, ANSWER, INS, T0, budget, database, done, query, query_storing, rebuild, run,
+    A1, ALL, ANSWER, INS, T0, acknowledge, bodies, budget, database, done, filter, query,
+    query_storing, rebuild, run,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -111,7 +112,7 @@ async fn get(q: &Query, n: u8) -> EventDoc {
 // an `e` tag once: not twice for two such tags or for rows that the engine did not merge, and never an event of another
 // kind, with another tag or that cites another event. Cited by none is four times 0. The scan, which has neither
 // sightings nor presence, gives the same marks and references. A reader with a budget that holds the document and not
-// the rows of a popular event gets the document with `references` null. Source of truth: the events and the requests
+// the rows of a popular event gets the document with `references` null, and does not say that nobody asked to delete it. Source of truth: the events and the requests
 // written here by the rules of docs/spec/data.md#current-state, the counts by hand, and `direct`.
 #[tokio::test]
 async fn marks_and_references() {
@@ -232,18 +233,26 @@ async fn marks_and_references() {
     .await;
     assert_eq!(get(&q, 6).await.references, of(2, 50_003, 3, 1));
     let cut = q.event(&input(6), None, budget(20_000)).await.unwrap();
-    assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
+    let over_budget = ["marks.deletion_requested", "deletion_request", "references"];
+    assert_eq!(
+        missing(&cut),
+        over_budget.map(|field| (field, MissingWord::OverBudget))
+    );
     let whole = get(&q, 6).await;
-    assert_eq!((cut.references, cut.marks), (None, whole.marks));
+    let known = Marks {
+        deletion_requested: None,
+        ..whole.marks
+    };
+    assert_eq!((cut.references, cut.marks), (None, known));
     assert_eq!(
         (cut.event, cut.presence.map(|p| p.counts)),
         (whole.event, whole.presence.map(|p| p.counts))
     );
 }
 
-// Property: what the installation cannot know is null, with its word, and never false or 0. Before the first closed day
-// of the job no request is known, and `expired` and `replaced` are; while `tags` can lack rows there is no count, and
-// after its rebuild there is. Where the installation stores no request, none found is no answer, but one that it has
+// Property: what the installation cannot know is null, with its word, and never false or 0. The job of the day is not
+// needed to say that nobody asked. While `tags` can lack rows there is no count, and no request to delete found is no
+// answer; after its rebuild there are both. A mark that the job has read holds then too. Where the installation stores no request, none found is no answer, but one that it has
 // from before still marks its event; where it stores no reaction, or zaps without their tags, there is no count. A
 // period that stored a kind at `meta` leaves its events with no tags after a raise too: a reaction and a request of that
 // time are stored and in no count, so the answer is as while the kind is at `meta`. A period at `lean` or `skip` changes
@@ -277,13 +286,11 @@ async fn not_known_is_null() {
         zaps: 0,
     });
     let new = get(&q, 1).await;
-    assert_eq!((new.marks, new.references), (unmarked(None, None), one));
+    let no = Some(false);
+    assert_eq!((new.marks, new.references), (unmarked(no, no), one));
+    assert_eq!(missing(&new), []);
     let not_measured = MissingWord::NotMeasured;
     let (by_deletion, by_vanish) = ("deletion_request", "vanish_request");
-    assert_eq!(
-        missing(&new),
-        [deletion, vanish, by_deletion, by_vanish].map(|field| (field, not_measured))
-    );
 
     run(
         &db,
@@ -303,8 +310,15 @@ async fn not_known_is_null() {
     // the record has no request of that mark
     let no_request = (by_deletion, not_measured);
     assert_eq!(missing(&gap), [no_request, ("references", not_measured)]);
+    let gap = get(&q, 2).await;
+    assert_eq!(gap.marks, unmarked(None, no));
+    assert_eq!(
+        missing(&gap),
+        [deletion, by_deletion, "references"].map(|field| (field, not_measured))
+    );
     rebuild(&db, &[Locator::Tags]).await;
     assert_eq!(get(&q, 1).await.references, one);
+    assert_eq!(get(&q, 2).await.marks, unmarked(no, no));
 
     let storing = async |kind: u16, level: Level| {
         let kinds = KindPolicy::new(&[(Selector::Kind(Kind(kind)), level)], Level::Full);
@@ -482,10 +496,13 @@ async fn kinds_with_no_tags() {
 async fn known_again_after_a_refetch() {
     // (name, state, started, ended, the end of the checkpoint)
     type Row<'a> = (&'a str, &'a str, u32, u32, &'a str);
-    type Case<'a> = (Vec<Row<'a>>, [bool; 3]);
+    type Case<'a> = (Vec<Row<'a>>, [bool; 5]);
     const NONE: &str = r#"{"left":{}}"#;
     const LEAN: &str = r#"{"left":{"lean":4}}"#;
     const META: &str = r#"{"left":{"lean":4,"meta":1}}"#;
+
+    // known in the document alone: the requests are in the record, and not in the table of the job yet
+    const DELETION: [bool; 5] = [false, true, false, false, false];
 
     let db = database().await;
     events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
@@ -509,62 +526,65 @@ async fn known_again_after_a_refetch() {
     let raised_5 = ("refetch:5", "done", 201, 250, NONE);
     let rebuilt = |state, started| ("rebuild:deletion", state, started, started + 50, "{}");
     // the rows of the record, and for them: job rows, and whether the references, the mark of a deletion and that of a
-    // vanish are known
+    // vanish are known, then the two marks of an item of a list
     let cases: [(&str, Vec<Case>); 4] = [
         (
             raised,
             vec![
-                (vec![], [false; 3]),
-                (vec![refetch(201, NONE)], [true, false, false]),
-                (vec![refetch(201, LEAN)], [true, false, false]),
-                (vec![refetch(201, META)], [false; 3]),
-                (vec![refetch(201, "{}")], [false; 3]),
-                (vec![refetch(199, NONE)], [false; 3]),
-                (vec![("refetch:7", "failed", 201, 250, NONE)], [false; 3]),
+                (vec![], [false; 5]),
+                (vec![refetch(201, NONE)], [true, false, false, false, false]),
+                (vec![refetch(201, LEAN)], [true, false, false, false, false]),
+                (vec![refetch(201, META)], [false; 5]),
+                (vec![refetch(201, "{}")], [false; 5]),
+                (vec![refetch(199, NONE)], [false; 5]),
+                (vec![("refetch:7", "failed", 201, 250, NONE)], [false; 5]),
                 (
                     vec![refetch(201, META), refetch(300, NONE)],
-                    [true, false, false],
+                    [true, false, false, false, false],
                 ),
-                (vec![refetch(201, NONE), refetch(300, META)], [false; 3]),
+                (vec![refetch(201, NONE), refetch(300, META)], [false; 5]),
                 (
                     vec![refetch(201, NONE), ("refetch:7", "running", 300, 300, "{}")],
-                    [true, false, false],
+                    [true, false, false, false, false],
                 ),
-                (vec![raised_5], [false; 3]),
-                (vec![raised_5, rebuilt("done", 249)], [false; 3]),
-                (vec![raised_5, rebuilt("running", 251)], [false; 3]),
-                (vec![raised_5, rebuilt("done", 251)], [false, true, false]),
+                (vec![raised_5], DELETION),
+                (vec![raised_5, rebuilt("done", 249)], DELETION),
+                (vec![raised_5, rebuilt("running", 251)], DELETION),
+                (
+                    vec![raised_5, rebuilt("done", 251)],
+                    [false, true, false, true, false],
+                ),
                 (
                     vec![("refetch:62", "done", 201, 250, LEAN), rebuilt("done", 251)],
-                    [false, false, true],
+                    [false, false, true, false, true],
                 ),
             ],
         ),
         (
             &import,
             vec![
-                (vec![refetch(201, NONE)], [false, true, true]),
+                (vec![refetch(201, NONE)], [false, true, true, true, true]),
                 (
                     vec![of_import("running"), refetch(201, NONE)],
-                    [false, true, true],
+                    [false, true, true, true, true],
                 ),
                 (
                     vec![of_import("done"), refetch(199, NONE)],
-                    [false, true, true],
+                    [false, true, true, true, true],
                 ),
-                (vec![of_import("done"), refetch(201, NONE)], [true; 3]),
+                (vec![of_import("done"), refetch(201, NONE)], [true; 5]),
             ],
         ),
         (
             &prune("done"),
             vec![
-                (vec![refetch(199, NONE)], [false, true, true]),
-                (vec![refetch(201, NONE)], [true; 3]),
+                (vec![refetch(199, NONE)], [false, true, true, true, true]),
+                (vec![refetch(201, NONE)], [true; 5]),
             ],
         ),
         (
             &prune("running"),
-            vec![(vec![refetch(201, NONE)], [false, true, true])],
+            vec![(vec![refetch(201, NONE)], [false, true, true, true, true])],
         ),
     ];
     for (record, cases) in cases {
@@ -585,19 +605,105 @@ async fn known_again_after_a_refetch() {
             db.postgres().batch_execute(&sql).await.unwrap();
             let doc = get(&q, 1).await;
             let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
+            let list = filter(&format!(r#"{{"ids": ["{}"]}}"#, id(1)));
+            let page = q.events(&list, None, ANSWER).await.unwrap();
+            let item = page.items.unwrap()[0].marks;
             let is_known = [
                 doc.references.is_some(),
                 marks[0].is_some(),
                 marks[1].is_some(),
+                item.deletion_requested.is_some(),
+                item.vanish_requested.is_some(),
             ];
             assert_eq!(is_known, known, "{record}\n{jobs:?}");
         }
     }
 }
 
-mod lookup {
-    use bigbrotr_core::doc::EventRequest;
+// Property: a request of the author that came with its event, or a second later, marks the event at once: before the job
+// has closed a day, and after it closed one that does not have the request; the document names the request, and says up to
+// when no request found is none. One of another author changes nothing, also where the two public keys begin alike, nor
+// one whose address begins as that of the event or names another kind, author or `d`. An author of 60,000 requests costs
+// the rows of one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
+#[tokio::test]
+async fn deletion_of_today() {
+    let db = database().await;
+    let like_a1 = format!("{}{}", &A1[..8], &A2[8..]);
+    let d = |d: &str| format!("[['d', '{d}']]");
+    let of = |tag: &str, value: &str| format!("[['{tag}', '{value}']]");
+    let rows = [
+        (1, 1, A1, AT, "[]".to_owned()),
+        (2, 1, A1, AT, "[]".to_owned()),
+        (3, 30_023, A1, AT, d("a")),
+        (4, 30_023, A1, AT, d("ab")),
+        (5, 0, A1, AT, "[]".to_owned()),
+        (6, 1, A2, AT, "[]".to_owned()),
+        // the requests: of the author, of another one, of one whose key begins as that of the author
+        (10, 5, A1, AT + 98, of("e", &id(1))),
+        (11, 5, A2, AT + 98, of("e", &id(2))),
+        (12, 5, &like_a1, AT + 98, of("e", &id(2))),
+        (13, 5, A1, AT + 1, of("a", &format!("30023:{A1}:a"))),
+        (14, 5, A1, AT + 1, of("a", &format!("30024:{A1}:ab"))),
+        (15, 5, A1, AT + 1, of("a", &format!("30023:{A2}:ab"))),
+        (16, 5, A1, AT + 1, of("a", &format!("0:{A2}:"))),
+        (17, 62, A2, AT, of("relay", "ALL_RELAYS")),
+        (18, 62, A1, AT - 1, of("relay", "ALL_RELAYS")),
+    ];
+    events(&db, &rows).await;
+    let q = query(&db).await;
+    assert_eq!(get(&q, 1).await.marks_as_of_ms, None);
+    let w = T0 * 1_000 + 7;
+    acknowledge(&db, &[w]).await;
+    // the job has closed no day, then one before the requests
+    for day in [None, Some(INS - 1)] {
+        if let Some(day) = day {
+            done(&db, "deletion", day, "ok").await;
+        }
+        for (n, deletion, vanish) in [
+            (1, Some((10, AT + 98)), None),
+            (2, None, None),
+            (3, Some((13, AT + 1)), None),
+            (4, None, None),
+            (5, None, None),
+            (6, None, Some((17, AT))),
+        ] {
+            let doc = get(&q, n).await;
+            let of = |request: Option<EventRequest>| request.map(|r| (r.id, r.created_at));
+            let want = |request: Option<(u8, u64)>| request.map(|(n, at)| (id(n), at));
+            let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
+            assert_eq!(marks, [Some(deletion.is_some()), Some(vanish.is_some())], "{n}");
+            assert_eq!(
+                (of(doc.deletion_request.clone()), of(doc.vanish_request.clone())),
+                (want(deletion), want(vanish)),
+                "{n}"
+            );
+            assert_eq!(missing(&doc), [], "{n}");
+            assert_eq!(doc.marks_as_of_ms, i64::try_from(w).ok(), "{n}");
+        }
+    }
+    let asked = get(&q, 1).await.asked();
+    let said = format!("its author asked for its deletion 2026-11-29 00:54:58 UTC, request {}…", &id(10)[..8]);
+    assert!(asked.len() == 1 && asked[0].starts_with(&said), "{asked:?}");
+    let asked = get(&q, 2).await.asked();
+    assert_eq!(asked, ["no request of its author to delete it up to 2026-11-30 00:53:20 UTC"]);
 
+    let author = format!("unhex('{A1}')");
+    let at = format!("{AT} + number");
+    let other = "[['e', lower(hex(SHA256(toString(number))))]]";
+    bodies(&db, "r", 60_000, ["5", &author, &at, other]).await;
+    rebuild(&db, &ALL).await;
+    assert!(get(&q, 1).await.deletion_request.is_some());
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT max(read_rows) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query LIKE '%SELECT \\'deletion\\', lower(hex(id))%'",
+            1,
+        )
+        .await;
+    assert!(read[0] < 60_000 / 2, "{read:?}");
+}
+
+mod lookup {
     use super::*;
 
     /// The kind 5 of the stored events as the job reads them: its own statement, as this crate may not depend on the
@@ -704,11 +810,13 @@ mod lookup {
         check(7, None, None).await;
         check(8, None, None).await;
 
-        run(
-            &db,
-            &format!("DELETE FROM events WHERE id = unhex('{}')", id(31)),
-        )
-        .await;
+        let remove = async |n: u8| {
+            let sql = format!("DELETE FROM events WHERE id = unhex('{}')", id(n));
+            run(&db, &sql).await;
+        };
+        remove(31).await;
+        check(6, None, request(30, AT)).await;
+        remove(30).await;
         let gone = get(&q, 6).await;
         assert_eq!(
             (gone.marks.vanish_requested, gone.vanish_request.clone()),
@@ -720,8 +828,8 @@ mod lookup {
         );
     }
 
-    // Property: a budget that holds the document and not the count of the events that cite it leaves `references` null,
-    // named `over_budget`; the budget of an answer gives the count, and `missing` has no such key. A budget of one row
+    // Property: a budget that holds the document and not the rows of the events that cite it leaves `references` null, and
+    // the mark of a deletion, but one that the job has read, each named `over_budget`; the budget of an answer gives the count, and `missing` has no such key. A budget of one row
     // holds no event, so the whole document is refused. Source of truth: a count over `tags` made here.
     #[tokio::test]
     async fn over_budget_names_the_part() {
@@ -735,8 +843,18 @@ mod lookup {
         done(&db, "deletion", INS, "ok").await;
         let q = query(&db).await;
         let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
-        assert_eq!(cut.references, None);
-        assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
+        assert_eq!((cut.references, cut.marks.deletion_requested), (None, None));
+        let (mark, over_budget) = ("marks.deletion_requested", MissingWord::OverBudget);
+        let rest = ["deletion_request", "references"].map(|field| (field, over_budget));
+        assert_eq!(missing(&cut), [&[(mark, over_budget)], &rest[..]].concat());
+        // the job has read a request of the author
+        let asked = "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+                     SELECT 'e', substring(id, 1, 32), pubkey, '', created_at FROM events";
+        run(&db, asked).await;
+        let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
+        assert_eq!(cut.marks.deletion_requested, Some(true));
+        assert_eq!(missing(&cut), rest);
+        run(&db, "TRUNCATE TABLE deletion").await;
         let whole = get(&q, 1).await;
         let count = "SELECT count() FROM (SELECT DISTINCT created_at, pk4, id4 FROM tags WHERE name = 'e' AND kind = 7)";
         let reactions: u64 = db.clickhouse().query(count).fetch_one().await.unwrap();

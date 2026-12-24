@@ -74,6 +74,10 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
     s.row("content", &[text.unwrap_or_else(not_stored)]);
     let list = e.tags.as_deref().map(|t| tags(t, style));
     s.row("tags", &[list.unwrap_or_else(not_stored)]);
+    for (i, sentence) in doc.asked().iter().enumerate() {
+        let sentence = inert_line(sentence);
+        s.text(if i == 0 || !style.tty { "marks" } else { "" }, &sentence);
+    }
     s.gap();
     let (Provenance::All, Some(presence)) = (doc.provenance, &doc.presence) else {
         s.line("provenance not recorded in this period");
@@ -81,14 +85,14 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
     };
     match &doc.write_relays {
         Some(w) => {
-            s.name(
-                &format!(
-                    "on {} of the author's {} write relays",
-                    count(style, w.served + w.announced),
-                    count(style, w.declared)
-                ),
-                &[],
+            let on = format!(
+                "on {} of the author's {} write relays",
+                count(style, w.served + w.announced),
+                count(style, w.declared)
             );
+            // a relay that says nothing of the event is not one without it
+            let unknown = (w.unknown > 0).then(|| format!("{} unknown", count(style, w.unknown)));
+            s.name(&on, unknown.as_slice());
             let list = format!(
                 "their kind 10002 {} of {}, the list at created_at",
                 short(&w.relay_list),

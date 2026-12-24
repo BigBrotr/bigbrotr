@@ -59,7 +59,9 @@ pub use author::{
     DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
     OutboxError, OutboxReason, Profile, RankState,
 };
-pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
+pub use count::{
+    CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount,
+};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
     Window,
@@ -424,6 +426,23 @@ pub enum MissingWord {
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// The job that says it runs once a day and has not closed the day.
+    NotYet,
+}
+
+impl MissingWord {
+    /// The words of it on every surface (docs/spec/web.md#states).
+    pub fn label(self) -> &'static str {
+        match self {
+            MissingWord::NotRecorded => "not recorded",
+            MissingWord::NotCollected => "not collected",
+            MissingWord::NotAudited => "not audited",
+            MissingWord::NotMeasured => "not measured by this installation",
+            MissingWord::NotKeptPerInsertDay => "not kept per insert day",
+            MissingWord::OverBudget => "over budget",
+            MissingWord::NotYet => "not yet: after the next closed day",
+        }
+    }
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

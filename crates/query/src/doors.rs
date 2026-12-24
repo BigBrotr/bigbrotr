@@ -39,7 +39,7 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        let whole = self.complete(&mut doc, true, Rest::of(SQL)).await;
+        let whole = self.complete(&mut doc, Rest::of(SQL)).await;
         whole.map_err(refused)?;
         Ok(doc)
     }

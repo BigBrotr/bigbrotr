@@ -222,6 +222,7 @@ impl Reads<'_> {
             items: out.items,
             next: out.at,
             matching_at_most: None,
+            asked: self.asked,
             plan: self.plan,
         })
     }

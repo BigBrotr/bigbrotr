@@ -31,6 +31,10 @@ pub struct EventsDoc {
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
     pub missing: Missing,
+    /// The insert day (`YYYY-MM-DD`) up to which the requests of the authors are in the marks of the items: a `false` says
+    /// nothing of a request that arrived later, and an item that arrived later has null (`not_yet`). Null before the
+    /// first closed day, and with no item.
+    pub marks_to: Option<String>,
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,

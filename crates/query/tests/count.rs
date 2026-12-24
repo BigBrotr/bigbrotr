@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
+use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, MissingWord};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, fixture};
 use common::{
@@ -275,6 +275,8 @@ async fn whole_days_from_the_statistics() {
     assert_eq!(doc.plan, "kind_day");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-11-28"));
     assert_eq!(doc.cut.unwrap().as_of, "2026-11-28");
+    let cite = doc.cite.unwrap();
+    assert!(cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-28 · "), "{cite}");
     let (nov, dec) = (Some("2026-11-01".to_owned()), Some("2026-12-02".to_owned()));
     for (by, expected) in [
         (GroupBy::Day, vec![(nov.clone(), 40), (dec, 5)]),
@@ -301,6 +303,135 @@ async fn whole_days_from_the_statistics() {
         let fits = refused.problem().fits.unwrap();
         assert!(fits.unwrap().since > NOV, "{json}: {fits:?}");
     }
+}
+
+/// A history session of the relay `relay`, whose number it has, that asked November and wrote it up to `to`.
+async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
+    let (until, started) = (NOV + 30 * DAY - 1, NOV + 40 * DAY);
+    run(
+        db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) VALUES \
+             ({relay}, {relay}, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until},\"skipped\":[[20000,29999]]}}', {NOV}, \
+              {to}, {started}, {}, {found}, '{status}')",
+            started + 10
+        ),
+    )
+    .await;
+}
+
+// Property: a count says for its own time how many relays were read and how many gave all of it: a relay that gave the
+// half of the month, and one whose session is still open, are among the read ones and gave none; so says the line to cite
+// it with. It is so before the first closed day of the statistics and after it, when the closed spans say it; a relay
+// whose oldest event is younger than the month could not hold any of it. History asks for nothing before its first day,
+// so a count of that time has a word in place of 0 relays, and one of a longer time names the part that is asked. A
+// filter of ids asks for no time. A coverage over the budget is left out and the number stays. Source of truth: the
+// sessions and the spans written here, by hand; docs/spec/statistics.md#coverage.
+#[tokio::test]
+async fn says_how_complete() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let (first, end) = (NOV - 10 * DAY, NOV + 30 * DAY);
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!(
+            "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{{\"default\":\"full\"}}', {first})"
+        ),
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+         (3, 'wss://r3.example.com', 'clearnet', 3, now64(3), 'test')"
+            .to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    session(&db, 1, end, 3, "ok").await;
+    session(&db, 2, NOV + 15 * DAY, 1, "refused_age").await;
+    session(&db, 3, end, 0, "open").await;
+    let q = query(&db).await;
+    let month = format!(r#"{{"kinds": [1], "since": {NOV}, "until": {}}}"#, end - 1);
+    let of = async |json: &str, by| q.count(&filter(json), by, ANSWER).await.unwrap();
+    let coverage = |since, (relays_covered, relays_collected), low_coverage| CountCoverage {
+        since,
+        until: end - 1,
+        relays_covered,
+        relays_collected,
+        low_coverage,
+    };
+
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+    let said = "stored here so far; 1 of 3 relays read for this month (low coverage)";
+    assert_eq!((doc.count, &*doc.said()), (Some(3), said));
+    let cite = doc.cite.unwrap();
+    let command = format!(
+        "bigbrotr query '{{\"kinds\":[1],\"since\":{NOV},\"sort\":\"created_at\",\"until\":{}}}' --count",
+        end - 1
+    );
+    assert!(cite.contains(" · count 2026-11, kinds 1 · as of "), "{cite}");
+    assert!(
+        cite.ends_with(&format!(" · relays covered 1 of 3 · {command}")),
+        "{cite}"
+    );
+    let by_day = of(&month, Some(GroupBy::Day)).await;
+    assert_eq!(by_day.coverage, Some(coverage(NOV, (1, 3), true)));
+    assert!(by_day.cite.unwrap().ends_with(&format!("{command} --by day")));
+
+    let of_relay = |n: u8| month.replace('{', &format!(r#"{{"relay": "wss://r{n}.example.com", "#));
+    let (whole, none) = (of(&of_relay(1), None).await, of(&of_relay(3), None).await);
+    assert_eq!(whole.coverage, Some(coverage(NOV, (1, 1), false)));
+    assert_eq!(none.coverage, Some(coverage(NOV, (0, 1), true)));
+    // a kind that is not collected asks nothing of a relay
+    let doc = of(&month.replace("[1]", "[1, 20001]"), None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+
+    let longer = of(&format!(r#"{{"until": {}}}"#, end - 1), None).await;
+    assert_eq!(longer.coverage, Some(coverage(first, (0, 3), true)));
+    assert!(longer.said().ends_with("0 of 3 relays read for this time (low coverage)"));
+    let before = of(&format!(r#"{{"until": {}}}"#, first - 1), None).await;
+    let word = |word| vec![("coverage".to_owned(), word)];
+    assert_eq!(
+        (before.count, before.coverage, before.missing.0),
+        (Some(0), None, word(MissingWord::NotCollected))
+    );
+    let id = direct(&db, "1").await.remove(0);
+    let of_id = of(&format!(r#"{{"ids": ["{id}"]}}"#), None).await;
+    assert_eq!((of_id.coverage, of_id.missing.0.len()), (None, 0));
+    assert_eq!(of_id.said(), "stored here so far");
+
+    // the night closes the day of the sessions: its spans are read, and not the sessions again
+    let day = NOV / DAY + 40;
+    let span = |relay: u32| format!("({relay}, 'anon', 'req', [({NOV}, {end}, [(20000, 29999)])], [], [], {day})");
+    run(
+        &db,
+        &format!("INSERT INTO coverage_span VALUES {}, {}", span(1), span(2)),
+    )
+    .await;
+    let relay_spans = format!(
+        "INSERT INTO relay_span (relay, first_ca, last_ca) VALUES (1, {NOV}, {end}), (2, {NOV}, {end})"
+    );
+    run(&db, &relay_spans).await;
+    done(&db, "coverage_span", u16::try_from(day).unwrap(), "ok").await;
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (2, 3), true)));
+    run(&db, "TRUNCATE TABLE relay_span").await;
+    run(&db, &relay_spans.replace(&format!("(2, {NOV}"), &format!("(2, {end}"))).await;
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+
+    run(
+        &db,
+        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
+         SELECT 100 + number, 1, 'anon', 'live', now64(3), now64(3), 'ok' FROM numbers(100000)",
+    )
+    .await;
+    let doc = q.count(&filter(&month), None, budget(50_000)).await.unwrap();
+    assert_eq!(
+        (doc.count, doc.coverage, doc.missing.0),
+        (Some(3), None, word(MissingWord::OverBudget))
+    );
 }
 
 // Property: a count of a tag among so many authors that no second of their rows fits the memory of one query is still

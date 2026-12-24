@@ -1,0 +1,203 @@
+//! The marks of one event (docs/spec/api.md#res-event), read from the record as it is now: its expiration, and the requests
+//! of its author that cover it, a kind 5 through `tags` and a kind 62 by the key of `events`. `deletion` tells of those
+//! that the statistics job read and the record holds no more. The items of a list have their marks by requests from
+//! `deletion` alone (`walk/marks.rs`).
+
+use bigbrotr_core::Kind;
+use bigbrotr_core::doc::{EventBody, EventDoc, EventRequest, MissingWord};
+use bigbrotr_core::policy::KindClass;
+use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::pg::rows::marked_day::Locator;
+
+use crate::Query;
+use crate::doors::Rest;
+use crate::presence::{DELETION, Periods, VANISH};
+
+/// A row of a read here: `expired`, `deletion` or `vanish`; the id of the request, empty for one of `deletion`; its
+/// `created_at`, or for `expired` whether it is true.
+type Row = (String, String, u64);
+
+/// The newest valid request in the record, and whether `deletion` has one. The word: why the record tells nothing.
+struct Requested {
+    now: Result<Option<EventRequest>, MissingWord>,
+    was: bool,
+}
+
+/// The coordinate of `event` in SQL, `''` for a kind that has none. It stays inside the engine: its `d` is a text of the
+/// event, of any length.
+fn coordinate(event: &EventBody) -> String {
+    let (kind, author) = (event.kind, &event.pubkey);
+    match Kind(kind).class() {
+        Some(KindClass::Replaceable) => format!("'{kind}:{author}:'"),
+        Some(KindClass::Addressable) => format!(
+            "(SELECT concat('{kind}:{author}:', arrayFirst(t -> t[1] = 'd', tags)[2]) FROM bigbrotr.events \
+              WHERE {} LIMIT 1)",
+            key(event)
+        ),
+        _ => "''".to_owned(),
+    }
+}
+
+/// The condition on the key of `events` that finds `event` alone.
+fn key(event: &EventBody) -> String {
+    format!(
+        "kind = {} AND pubkey = unhex('{}') AND created_at = {} AND id = unhex('{}')",
+        event.kind, event.pubkey, event.created_at, event.id
+    )
+}
+
+/// The expiration, what `deletion` has of the event, and the newest kind 62 of the author that covers it. No row
+/// `expired`: the record holds the event no more.
+fn stored(event: &EventBody) -> String {
+    let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
+    // a request to delete a request has no effect
+    let deletion = if event.kind == DELETION {
+        String::new()
+    } else {
+        format!(
+            " OR tk = 'e' AND target = unhex('{id}') \
+              OR tk = 'a' AND coordinate != '' AND target = coordinate AND del_ca >= {at}"
+        )
+    };
+    format!(
+        "WITH {coordinate} AS coordinate \
+         SELECT 'expired', '', toUInt64(match(arrayFirst(t -> t[1] = 'expiration', tags)[2] AS expiration, \
+                                              '^0*[1-9][0-9]{{0,18}}$') \
+                                        AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) \
+         FROM bigbrotr.events WHERE {key} LIMIT 1 \
+         UNION ALL SELECT if(tk = 'v', 'vanish', 'deletion'), '', max(del_ca) FROM bigbrotr.deletion \
+         WHERE author = unhex('{author}') AND scope = '' \
+           AND (tk = 'v' AND target = unhex('{author}') AND del_ca >= {at}{deletion}) GROUP BY 1 \
+         UNION ALL SELECT * FROM (\
+           SELECT 'vanish', lower(hex(id)), created_at FROM bigbrotr.events \
+           WHERE kind = {VANISH} AND pubkey = unhex('{author}') AND created_at >= {at} \
+             AND arrayExists(t -> t[1] = 'relay' AND t[2] = 'ALL_RELAYS', tags) \
+           ORDER BY created_at DESC, id LIMIT 1)",
+        coordinate = coordinate(event),
+        key = key(event),
+    )
+}
+
+/// The newest kind 5 of the author whose tags name the event: the times by `tags`, whose `pk4` is the start of an author
+/// and not one, then the requests of the author at these times by the key of `events`.
+fn deletion(event: &EventBody) -> String {
+    let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
+    let of_author = format!("kind = {DELETION} AND pk4 = substring(unhex('{author}'), 1, 4)");
+    format!(
+        "WITH {coordinate} AS coordinate \
+         SELECT 'deletion', lower(hex(id)), created_at FROM bigbrotr.events \
+         WHERE kind = {DELETION} AND pubkey = unhex('{author}') AND created_at IN (\
+             SELECT created_at FROM bigbrotr.tags WHERE name = 'e' AND value = '{id}' AND {of_author} \
+             UNION ALL SELECT created_at FROM bigbrotr.tags \
+             WHERE name = 'a' AND coordinate != '' AND value = coordinate AND created_at >= {at} AND {of_author}) \
+           AND arrayExists(t -> t[1] = 'e' AND t[2] = '{id}' \
+                                OR t[1] = 'a' AND coordinate != '' AND t[2] = coordinate AND created_at >= {at}, tags) \
+         ORDER BY created_at DESC, id LIMIT 1",
+        coordinate = coordinate(event),
+    )
+}
+
+/// The request of the kind `what` in `rows`.
+fn request(rows: &[Row], what: &str) -> Option<EventRequest> {
+    let of = rows.iter().find(|(w, id, _)| w == what && !id.is_empty());
+    of.map(|(_, id, created_at)| EventRequest {
+        id: id.clone(),
+        created_at: *created_at,
+    })
+}
+
+impl Query {
+    /// Fills the marks that the lookup leaves out, the request that sets each of the two by a request, and the time up to
+    /// which no request found is none. What is not known is `null`, with its word in `missing`.
+    pub(crate) async fn mark(
+        &self,
+        doc: &mut EventDoc,
+        periods: &Periods,
+        rest: Rest,
+    ) -> Result<(), LookupError> {
+        // before the reads: they have every request of the epochs up to there
+        let as_of = self.store.w_ms().await.map_err(LookupError::Store)?;
+        let stored = stored(&doc.event);
+        let (rows, now) = tokio::try_join!(
+            self.read::<Row>(&stored, "marks of the event", rest),
+            self.deletion(&doc.event, rest),
+        )?;
+        let was = |what: &str| rows.iter().any(|(w, id, _)| w == what && id.is_empty());
+        let Some((_, _, expired)) = rows.iter().find(|(what, ..)| what == "expired") else {
+            // a prune took the event after the lookup, and nothing is known of its marks
+            return Ok(());
+        };
+        doc.marks.expired = Some(*expired > 0);
+        doc.marks_as_of_ms = as_of;
+        let deletion = Requested {
+            now,
+            was: was("deletion"),
+        };
+        let vanish = Requested {
+            now: Ok(request(&rows, "vanish")),
+            was: was("vanish"),
+        };
+        let deletion = self.told(deletion, DELETION, periods);
+        let vanish = self.told(vanish, VANISH, periods);
+        doc.marks.deletion_requested = deletion.0;
+        doc.marks.vanish_requested = vanish.0;
+        for (field, word) in [
+            ("marks.deletion_requested", deletion.0.is_none().then_some(&deletion.1)),
+            ("marks.vanish_requested", vanish.0.is_none().then_some(&vanish.1)),
+            ("deletion_request", Some(&deletion.1)),
+            ("vanish_request", Some(&vanish.1)),
+        ] {
+            if let Some(Err(word)) = word {
+                doc.missing.0.push((field.to_owned(), *word));
+            }
+        }
+        doc.deletion_request = deletion.1.ok().flatten();
+        doc.vanish_request = vanish.1.ok().flatten();
+        Ok(())
+    }
+
+    /// The mark by the requests of `kind`, and the request, `Ok(None)` where the mark is `false`. No request found is an
+    /// answer only where the record has the tags of each stored one (docs/spec/data.md#current-state, "Levels").
+    fn told(
+        &self,
+        Requested { now, was }: Requested,
+        kind: u16,
+        periods: &Periods,
+    ) -> (Option<bool>, Result<Option<EventRequest>, MissingWord>) {
+        match now {
+            Ok(Some(request)) => (Some(true), Ok(Some(request))),
+            // the job has read it, and the record has it no more, or without its tags
+            Ok(None) if was => (Some(true), Err(MissingWord::NotMeasured)),
+            Err(word) if was => (Some(true), Err(word)),
+            _ if !self.has_tags(kind, periods) => (None, Err(self.not_known(kind))),
+            Ok(None) => (Some(false), Ok(None)),
+            Err(word) => (None, Err(word)),
+        }
+    }
+
+    /// The request to delete `event` that the record has. The word where the read does not tell: it does not fit `rest`, or
+    /// `tags` can lack rows (docs/spec/api.md#read-paths).
+    async fn deletion(
+        &self,
+        event: &EventBody,
+        rest: Rest,
+    ) -> Result<Result<Option<EventRequest>, MissingWord>, LookupError> {
+        if event.kind == DELETION {
+            return Ok(Ok(None));
+        }
+        let look = async || {
+            let look = self.coordination.lock().await.look(Locator::Tags).await;
+            look.map_err(LookupError::Store)
+        };
+        let before = look().await?;
+        let rows: Vec<Row> = match self.read(&deletion(event), "request to delete", rest).await {
+            Err(e) if e.limit().is_some() => return Ok(Err(MissingWord::OverBudget)),
+            rows => rows?,
+        };
+        let found = request(&rows, "deletion");
+        if found.is_none() && before.proves_miss(&look().await?).is_err() {
+            return Ok(Err(MissingWord::NotMeasured));
+        }
+        Ok(Ok(found))
+    }
+}

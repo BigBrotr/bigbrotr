@@ -139,6 +139,13 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
+            let style = out.style();
+            // a pipe has the number alone
+            if !(out.json() || style.tty || style.quiet) {
+                for line in render::query::beside_count(&doc) {
+                    out.line(&line);
+                }
+            }
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
         out.pages(

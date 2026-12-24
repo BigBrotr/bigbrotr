@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::cursor::Cursor;
+use crate::complete::Ground;
 use crate::denominator::{
     self, Weights, month_kindless_weighed, month_name, month_of, month_weighed,
 };
@@ -148,14 +149,6 @@ impl State {
             updated_ms: 0,
         }
     }
-}
-
-/// What the numbers of an answer rest on beside the tables, at the end of its insert day.
-#[derive(Default, Row, Deserialize)]
-struct Installation {
-    /// The import runs that began up to that day.
-    imports: Vec<u16>,
-    config_hash: String,
 }
 
 /// Where an answer starts.
@@ -538,16 +531,10 @@ pub(super) async fn cut(
     states: &BTreeMap<String, State>,
 ) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
-    let sql = format!(
-        "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
-         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash \
-         FROM bigbrotr.config_log AS c WHERE at < {end}"
-    );
-    let found: Vec<Installation> = r.rows("cut of the answer", &sql, &[]).await?;
-    let Installation {
-        imports,
-        config_hash,
-    } = found.into_iter().next().unwrap_or_default();
+    let found: Vec<Ground> = r
+        .rows("cut of the answer", &Ground::sql(&end), &[])
+        .await?;
+    let ground = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
     let canon = of_relays().map(|s| s.canon).min();
@@ -557,12 +544,8 @@ pub(super) async fn cut(
         source: r.q.source.clone(),
         canon: canon.or(done().map(|s| s.canon).min()).unwrap_or_default(),
         canon_removed: of_relays().filter_map(|s| s.canon_removed).min(),
-        imports,
-        config_hash: if config_hash.is_empty() {
-            "none".to_owned()
-        } else {
-            config_hash
-        },
+        imports: ground.imports,
+        config_hash: ground.config_hash,
         schema: schema.map_or(0, |m| m.version),
         software: env!("CARGO_PKG_VERSION").to_owned(),
     })

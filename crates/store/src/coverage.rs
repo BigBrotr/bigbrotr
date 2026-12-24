@@ -9,10 +9,11 @@
 //! the ids that a relay gave and a session claims absent (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
 //! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
 //! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
-//! count, for the readers of the statistics, in `denominators`.
+//! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`.
 
 mod deletion;
 mod denominators;
+mod window;
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
@@ -27,6 +28,7 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
 pub use denominators::{Count, Denominators, denominators, weighed};
+pub use window::{Covered, window};
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the

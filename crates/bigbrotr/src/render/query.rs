@@ -4,12 +4,13 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy};
+use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy};
 
 use super::event::content;
 use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
-use super::inert::inert;
+use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
+use super::stats::cite;
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here, and with `--with relays` the number of its
@@ -117,7 +118,8 @@ pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
     ))
 }
 
-/// The number, and on a terminal what it counts. With `--by` one row per group; a pipe and `--quiet` have the rows alone.
+/// The number, and on a terminal what stands behind it (`CountDoc::said`) and the line to cite it with. With `--by` one
+/// row per group; a pipe and `--quiet` have the rows alone.
 pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     let n = or_dash(doc.count, |n| number(style, n));
     let groups = doc.items.iter().flatten();
@@ -140,22 +142,30 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
             format!("{n}\n")
         };
     }
-    let what = match (doc.count, doc.basis) {
-        (None, _) => format!(
-            "no kind of this filter is stored ({})",
-            skipped(&doc.skipped_kinds)
-        ),
-        (_, CountBasis::DistinctIds | CountBasis::Locator) => "events, each id once".to_owned(),
-        (_, CountBasis::Statistics) => format!(
-            "events that arrived up to {}, from the statistics",
-            or_dash(doc.complete_to.as_deref(), str::to_owned)
-        ),
-    };
-    let _ = writeln!(s, "{n}  {what}");
-    if doc.count.is_some() && !doc.skipped_kinds.is_empty() {
+    if doc.count.is_none() {
+        let which = skipped(&doc.skipped_kinds);
+        return format!("{n}  no kind of this filter is stored ({which})\n");
+    }
+    for line in words(&format!("{n} {}", inert_line(&doc.said())), WIDTH) {
+        let _ = writeln!(s, "{line}");
+    }
+    if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
+    if let Some(text) = &doc.cite {
+        s.push_str("\ncite\n");
+        for line in cite(text) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
     s
+}
+
+/// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
+pub(crate) fn beside_count(doc: &CountDoc) -> Vec<String> {
+    let said = doc.count.map(|_| format!("count\t{}", inert_line(&doc.said())));
+    let cite = doc.cite.as_ref().map(|text| format!("cite\t{}", inert(text)));
+    said.into_iter().chain(cite).collect()
 }
 
 /// The first day or the kind of a group, and its events.

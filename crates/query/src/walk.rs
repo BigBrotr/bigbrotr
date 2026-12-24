@@ -34,6 +34,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::estimate::Cost;
+pub(crate) use self::marks::Asked;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
@@ -387,6 +388,8 @@ pub(crate) struct Read {
     pub(crate) next: Option<Key>,
     /// The rows that a search matches in the whole range of its filter: no fewer than its events.
     pub(crate) matching_at_most: Option<u64>,
+    /// What is known of the requests about its items; `None` with no item.
+    pub(crate) asked: Option<Asked>,
     /// The path of the page.
     pub(crate) plan: Plan,
 }
@@ -777,6 +780,8 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Current>>,
+    /// What is known of the requests about the items so far.
+    asked: Option<Asked>,
     /// The search of the filter.
     question: Option<Question>,
     /// The end of the time of the budget.
@@ -879,6 +884,7 @@ impl<'q> Reads<'q> {
             full: None,
             relay: Vec::new(),
             current: None,
+            asked: None,
             question,
             deadline: Instant::now() + budget.max_time,
         }
@@ -937,6 +943,7 @@ impl<'q> Reads<'q> {
             items,
             next,
             matching_at_most: self.matching_at_most(f).await?,
+            asked: self.asked,
             plan,
         })
     }
