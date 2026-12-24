@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -22,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::neg::{Caps, ServerSet};
-use bigbrotr_query::{Budget, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -54,6 +55,8 @@ pub struct Limits {
     pub sessions: Caps,
     /// The sessions of one client address.
     pub sessions_per_address: usize,
+    /// A connection to a `private` installation that has proven nothing ends after this: a person may have to allow it.
+    pub auth_time: Duration,
 }
 
 impl Limits {
@@ -63,6 +66,7 @@ impl Limits {
         subscriptions: 20,
         sessions: Caps::START,
         sessions_per_address: 4,
+        auth_time: Duration::from_secs(120),
     };
 }
 
@@ -173,6 +177,8 @@ struct Reader {
     app: Arc<App>,
     /// `None`: nobody, who reads in `public` mode alone.
     ticket: Option<Ticket>,
+    /// The keys that the connection has proven: the events of a restricted kind go to a party of them.
+    party: Party,
     address: IpAddr,
 }
 
@@ -181,6 +187,30 @@ impl Reader {
     fn is_known(&self) -> Result<(), Reason> {
         let caller = self.app.caller(self.ticket.as_ref(), self.address);
         caller.map(drop).map_err(|e| reason(&e))
+    }
+
+    /// Refuses, by the words of `filters` alone and before any read, what no answer may be about yet: everything until the
+    /// client is known, and a message that names a restricted kind until it has proven a key. A refusal that looked at the
+    /// record would say what is there. A filter whose kinds are all stored without their content needs no key: `admit`
+    /// refuses it for everybody.
+    fn may_ask(&self, filters: &[Filter]) -> Result<(), Reason> {
+        self.is_known()?;
+        let mut kinds: Vec<u16> = filters
+            .iter()
+            .filter(|filter| !self.app.stores_none_whole(filter))
+            .flat_map(|filter| self.party.withheld(filter))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
+        Err(Reason::new(&format!(
+            "auth-required: an event of kind {} goes only to its author and to the keys of its p tags; answer the AUTH \
+             challenge of this connection and ask again",
+            kinds.join(", ")
+        )))
     }
 
     /// Refuses a filter whose every kind the installation keeps without its content.
@@ -257,6 +287,7 @@ async fn connect(State(app): State<Arc<App>>, mut request: Request) -> Response 
     };
     let reader = Reader {
         ticket: app.access.ticket(request.headers()),
+        party: Party::default(),
         address: client.address,
         app: Arc::clone(&app),
     };

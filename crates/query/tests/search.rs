@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::live::{Arrived, Watch};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
@@ -276,7 +276,7 @@ async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
 
 /// The numbers of the events of `tail` that a live search of `text` takes, newest first.
 fn taken(tail: &[Arrived], text: &str) -> Vec<u64> {
-    let watch = Watch::new(filter(&searches(text))).unwrap();
+    let watch = Watch::new(filter(&searches(text)), Party::default()).unwrap();
     let numbers = tail.iter().filter(|e| watch.takes(e)).map(|e| {
         let event: EventBody = serde_json::from_str(&e.json).unwrap();
         event.created_at - T0

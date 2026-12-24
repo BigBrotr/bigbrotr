@@ -414,9 +414,11 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anyone reads the pages, /v1 and the relay",
         ),
-        "serve.url" => {
-            of_default("the public address of the relay, as \"wss://…/relay\"; empty: none")
-        }
+        "serve.url" => format!(
+            "the address of the relay for Nostr clients, as \"wss://…/relay\"; empty: none can log in with its key, and \
+             nobody gets {} from it",
+            config::exposed::restricted_events()
+        ),
         "search.enabled" => of_default("the text index of the search; false: no index, no search"),
         "search.kinds" => of_default(
             "the kinds that people write to be read; \"all\", or a list such as [1, \"30000-30009\"]",

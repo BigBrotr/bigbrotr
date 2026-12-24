@@ -26,6 +26,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::RelayUrl;
@@ -40,6 +41,7 @@ use self::marks::Versioned;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
+use crate::party::Share;
 use crate::plan::{self, Path, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
@@ -68,6 +70,8 @@ const READ: &str = "read";
 /// The most bytes of one form field of the engine (`http_max_field_value_size`, its default): the text of a statement
 /// with parameters, and each parameter (docs/spec/api.md#query-core).
 const FIELD_BYTES: usize = 131_072;
+/// The query parameter of the `#p` that a filter has beside the keys of its party.
+const AND_P: &str = "and_p";
 /// `FINAL` merges only inside a partition, as every view of a body does.
 const FINAL: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 
@@ -302,6 +306,15 @@ struct Absent {
     before: Option<Look>,
 }
 
+/// The ids of a filter that no part of it has found: another part can have one, and an event that the reader does not get
+/// is among them, as an id that no event has.
+struct Unfound {
+    /// Their first 8 bytes in lower-case hex, as `id_index` has them.
+    ids: HashSet<String>,
+    /// The looks at the locators before the reads that did not find them.
+    looks: Vec<Look>,
+}
+
 /// The current version of a coordinate, its whole id as `idp` of its key range.
 #[derive(Clone, Debug)]
 struct Current {
@@ -469,7 +482,7 @@ impl Rows {
     /// The rows of `table` for `f`; `relay` are the addresses of its relay. A condition is written `column = value` for
     /// one value (`one_of`).
     fn of(table: Table, f: &Filter, relay: &[u32]) -> Rows {
-        let kinds = (!f.kinds.is_empty()).then(|| one_of("kind", &f.kinds));
+        let kinds = of_kinds("kind", f);
         let authors = |column: &str, bytes: usize| {
             let mut all: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..bytes])).collect();
             all.sort();
@@ -792,6 +805,10 @@ pub(crate) struct Reads<'q> {
     question: Option<Question>,
     /// Only what a relay serves (`served`).
     is_served: bool,
+    /// The part of the filter that is read now, by the party of its events.
+    share: Share,
+    /// The ids of a filter of a relay that no part has found yet.
+    unfound: Option<Unfound>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
     /// The end of the time of the budget.
@@ -895,6 +912,8 @@ impl<'q> Reads<'q> {
             current: None,
             question,
             is_served: false,
+            share: Share::Open,
+            unfound: None,
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
@@ -1060,11 +1079,11 @@ impl<'q> Reads<'q> {
             // `by_arrival` reads it
             Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
             None => {
-                let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
+                let paths = path.map_or_else(|| self.paths(f), |path| vec![path]);
                 match self.newest_first(f, page, paths, want, &mut take).await {
                     // More rows of one month hold the words than a request may read: such a word is soon met by time.
                     Err(ReadError::QueryTooBroad { .. })
-                        if f.search.is_some() && self.spent == 0 =>
+                        if f.search.is_some() && self.spent == 0 && self.share == Share::Open =>
                     {
                         self.first = None;
                         let paths = plan::paths_of_fields(f);
@@ -1076,6 +1095,17 @@ impl<'q> Reads<'q> {
             }
         }
         Ok(())
+    }
+
+    /// The paths of a walk of `f`. A party reads by its keys alone, and the words of a search on the bodies that they lead
+    /// to: the text index would read the events of others too.
+    fn paths(&self, f: &Filter) -> Vec<Path> {
+        if self.share == Share::Open {
+            return plan::paths(f);
+        }
+        let mut paths = plan::paths_of_fields(f);
+        paths.retain(|path| self.share.leads(path));
+        paths
     }
 
     /// Those of `paths` that read `f` now, and a look at each locator. A read of an incomplete locator lacks events and
@@ -1484,16 +1514,10 @@ impl<'q> Reads<'q> {
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
-        let before = self.q.look(Locator::IdIndex).await?;
-        let locs = self.locs(f).await?;
-        let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-        let missed = f
-            .ids
-            .iter()
-            .any(|i| !found.contains(hex::encode(&i.0[..8]).as_str()));
-        if missed {
-            self.q.missed(&before).await?;
-        }
+        let locs = match self.is_served {
+            true => self.served_locs(f).await?,
+            false => self.all_locs(f).await?,
+        };
         let mut rows: Vec<T> = self.bodies(f, page, &locs, &Member::Filter).await?;
         if !f.coordinates.is_empty() && !rows.is_empty() {
             // no key range of this path reads `coordinates`, and no column holds "current": the winners decide
@@ -1516,6 +1540,75 @@ impl<'q> Reads<'q> {
         let sql = id_index(&prefixes);
         self.estimate(&sql, f).await?;
         self.fetch(&sql, f).await
+    }
+
+    /// The same, when none of the ids can be missing from the locator alone.
+    async fn all_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
+        let before = self.q.look(Locator::IdIndex).await?;
+        let locs = self.locs(f).await?;
+        let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
+        let missed = f
+            .ids
+            .iter()
+            .any(|i| !found.contains(hex::encode(&i.0[..8]).as_str()));
+        if missed {
+            self.q.missed(&before).await?;
+        }
+        Ok(locs)
+    }
+
+    /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
+    /// is read for them, and `none_missed` judges them together with it.
+    async fn served_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
+        let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
+        let mut sql = id_index(&prefixes);
+        let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
+        let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
+        for condition in of_kinds("kind", f).into_iter().chain(authors) {
+            sql.push_str(&format!(" AND {condition}"));
+        }
+        if self.unfound.is_none() {
+            self.unfound = Some(Unfound {
+                ids: prefixes.into_iter().collect(),
+                looks: vec![self.q.look(Locator::IdIndex).await?],
+            });
+        }
+        if matches!(self.share, Share::Addressed { .. }) {
+            let look = self.q.look(Locator::Tags).await?;
+            let named = Rows::of(Table::Tags('p'), f, &[]);
+            let named = format!("{}{}", named.from, between(f.since.unwrap_or(0), f.until));
+            // the estimate of a statement does not count its sets
+            let rows = format!("SELECT DISTINCT created_at {named}");
+            let rows = self.estimate(&rows, f).await?;
+            if rows > SET {
+                return Err(self.over(Some(rows), fix(f)));
+            }
+            sql.push_str(&format!(
+                " AND (created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4)) IN \
+                 (SELECT created_at, kind, pk4, id4 {named})"
+            ));
+            self.unfound
+                .iter_mut()
+                .for_each(|u| u.looks.push(look.clone()));
+        }
+        self.estimate(&sql, f).await?;
+        let locs: Vec<Loc> = self.fetch(&sql, f).await?;
+        if let Some(unfound) = &mut self.unfound {
+            for loc in &locs {
+                unfound.ids.remove(&loc.idp);
+            }
+        }
+        Ok(locs)
+    }
+
+    /// `503 index-incomplete` when an id was found in no part of the filter, unless the locators show that no event has it.
+    async fn none_missed(&self) -> Result<(), ReadError> {
+        if let Some(unfound) = self.unfound.as_ref().filter(|u| !u.ids.is_empty()) {
+            for look in &unfound.looks {
+                self.q.missed(look).await?;
+            }
+        }
+        Ok(())
     }
 
     /// `coordinates`: the current version of each, then the bodies of these winners under the whole filter.
@@ -1623,7 +1716,7 @@ impl<'q> Reads<'q> {
         Ok(rows)
     }
 
-    /// The condition of the search of `f` on a body, after others; `found`: the index has found its id by the words. An id
+    /// The conditions on a body that are not of the fields of `f`: its search, its level and its party; `found`: the index has found its id by the words. An id
     /// fixes the content, so a body that the index has found is a match, but for a phrase, and as long as it is stored with
     /// its content: a row that a merge has not replaced yet is in the index too.
     fn words(&self, f: &Filter, found: bool) -> String {
@@ -1632,8 +1725,16 @@ impl<'q> Reads<'q> {
             return String::new();
         }
         let of = of.map(|q| q.conditions(found)).unwrap_or_default();
-        let all = std::iter::once("e.level = 'full'".to_owned()).chain(of);
-        all.map(|c| format!(" AND {c}")).collect()
+        let mut all = vec!["e.level = 'full'".to_owned()];
+        all.extend(of);
+        if let Share::Addressed { not_by, and_p } = &self.share {
+            let keys = not_by.keys().iter().map(|key| unhex(&key.0));
+            all.push(format!("e.pubkey NOT IN ({})", join(keys)));
+            if and_p.is_some() {
+                all.push(has_tag('p', AND_P, "e.tags"));
+            }
+        }
+        all.iter().map(|c| format!(" AND {c}")).collect()
     }
 
     /// The rows of `reads`, statements of `body_reads` for `room` that were counted, in page order: the first ones that
@@ -1801,6 +1902,14 @@ impl<'q> Reads<'q> {
                 query = query.param(&name, values);
             }
         }
+        if let Share::Addressed {
+            and_p: Some(values),
+            ..
+        } = &self.share
+            && uses(AND_P)
+        {
+            query = query.param(AND_P, values);
+        }
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
@@ -1962,6 +2071,15 @@ fn one_of<T: std::fmt::Display>(column: &str, values: &[T]) -> String {
     }
 }
 
+/// The condition of the kinds of `f` on `column`.
+fn of_kinds(column: &str, f: &Filter) -> Option<String> {
+    if f.without_restricted {
+        let kinds = join(RESTRICTED.iter().map(|kind| kind.0));
+        return Some(format!("{column} NOT IN ({kinds})"));
+    }
+    (!f.kinds.is_empty()).then(|| one_of(column, &f.kinds))
+}
+
 /// The conditions of `f` on a body of `events AS e`, and the position after `page`: exact, so a key range that holds
 /// more than the filter gives only its bodies.
 ///
@@ -1975,9 +2093,7 @@ fn exact(f: &Filter, page: Option<Key>) -> String {
     if !f.authors.is_empty() {
         c.push("has({authors:Array(String)}, lower(hex(e.pubkey)))".to_owned());
     }
-    if !f.kinds.is_empty() {
-        c.push(format!("e.kind IN ({})", join(&f.kinds)));
-    }
+    c.extend(of_kinds("e.kind", f));
     let window = window(f, "e.created_at");
     if let Some(w) = window.strip_prefix(" AND ") {
         c.push(w.to_owned());
@@ -1998,13 +2114,16 @@ fn exact(f: &Filter, page: Option<Key>) -> String {
 /// The condition of the tags of `f` on the tags of a body, `column`. NIP-01: a tag whose name is the letter and whose
 /// first value is one of the values; a tag with no value is no match, as the `tags` locator holds none.
 fn tagged(f: &Filter, column: &str) -> String {
-    let of = f.tags.keys().map(|letter| {
-        format!(
-            "arrayExists(t -> length(t) >= 2 AND t[1] = '{letter}' AND has({{{}:Array(String)}}, t[2]), {column})",
-            tag_param(*letter)
-        )
-    });
+    let of = f.tags.keys();
+    let of = of.map(|letter| has_tag(*letter, &tag_param(*letter), column));
     of.collect::<Vec<_>>().join(" AND ")
+}
+
+/// A tag `letter` whose value is one of the query parameter `values`.
+fn has_tag(letter: char, values: &str, column: &str) -> String {
+    format!(
+        "arrayExists(t -> length(t) >= 2 AND t[1] = '{letter}' AND has({{{values}:Array(String)}}, t[2]), {column})"
+    )
 }
 
 /// The second of now.

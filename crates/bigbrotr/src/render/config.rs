@@ -15,7 +15,7 @@ use super::inert::{inert, wide};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
-use crate::config::exposed::{ExposedDoc, MARKED};
+use crate::config::exposed::{ExposedDoc, MARKED, restricted_events};
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -352,6 +352,34 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
     }
 }
 
+/// Who reads what from the archive relay.
+fn relay_readers(x: &ExposedDoc) -> Vec<String> {
+    let has_url = x.relay_url.is_some();
+    let is_public = x.anonymous.is_some();
+    let mut lines = match (is_public, has_url) {
+        (true, _) => vec![
+            "to anyone, read-only:".to_owned(),
+            "only events that are stored full, each as its author signed it".to_owned(),
+        ],
+        (false, true) => vec![
+            "with a token, or after a login with a key of the tokens file".to_owned(),
+            "(NIP-42)".to_owned(),
+        ],
+        (false, false) => vec!["with a token only".to_owned()],
+    };
+    let of_a_party = restricted_events();
+    lines.push(if has_url {
+        format!("{of_a_party}: only to their author and to the keys that they name, after a login with that key")
+    } else {
+        let keys = match is_public {
+            true => "",
+            false => "no key of the tokens file opens the relay, and ",
+        };
+        format!("no url in [serve]: a Nostr client cannot log in with its key, so {keys}nobody gets {of_a_party}")
+    });
+    lines
+}
+
 fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
     let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
     let surfaces = match (on("web"), on("api")) {
@@ -360,15 +388,12 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         (false, true) => Some(("api", "the status and the configuration,")),
         (false, false) => None,
     };
-    let full = "only events that are stored full, each as its author signed it";
     let published = [("NIP-66", x.publishes_nip66), ("NIP-85", x.publishes_nip85)];
     let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
         let with = surfaces.map(|(label, _)| (label, vec!["with a token only".to_owned()]));
         let mut lines = Vec::from_iter(with);
         if on("relay") {
-            let who = "with a token, or by NIP-42 with a key of the tokens file";
-            let needs = "(NIP-42 needs [serve] url)";
-            lines.push(("relay", vec![who.to_owned(), needs.to_owned()]));
+            lines.push(("relay", relay_readers(x)));
         }
         let on = published.iter().filter(|(_, on)| *on);
         let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
@@ -444,7 +469,7 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         (
             "relay",
             match on("relay") {
-                true => vec!["to anyone, read-only:".to_owned(), full.to_owned()],
+                true => relay_readers(x),
                 false => vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
             },
         ),

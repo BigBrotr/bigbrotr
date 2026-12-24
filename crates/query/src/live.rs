@@ -8,6 +8,7 @@ use bigbrotr_core::{Event, EventId, Kind, PubKey};
 
 use crate::cursor::Key;
 use crate::filter::{EventSort, Filter, MAX_LIMIT};
+use crate::party::Party;
 use crate::plan::Plan;
 use crate::search::{Question, Words};
 use crate::{Budget, Query, ReadError, walk};
@@ -47,23 +48,29 @@ pub struct Arrivals {
     pub at: Position,
 }
 
-/// A filter whose events are taken as they arrive.
+/// A filter whose events are taken as they arrive, for the keys that were proven when it was made.
 #[derive(Debug)]
 pub struct Watch {
     filter: Filter,
+    party: Party,
     question: Option<Question>,
 }
 
 impl Watch {
     /// `Err`: the `search` of `filter` has no word.
-    pub fn new(filter: Filter) -> Result<Watch, ReadError> {
+    pub fn new(filter: Filter, party: Party) -> Result<Watch, ReadError> {
         let question = filter.search.as_deref().map(Question::parse).transpose()?;
-        Ok(Watch { filter, question })
+        Ok(Watch {
+            filter,
+            party,
+            question,
+        })
     }
 
     /// Whether a read of the filter would give `arrived`, whatever its `limit`.
     pub fn takes(&self, arrived: &Arrived) -> bool {
         self.filter.matches(&arrived.event)
+            && self.party.may_read(&arrived.event)
             && self.question.as_ref().is_none_or(|question| {
                 let words = arrived
                     .words

@@ -1,10 +1,12 @@
 $ bigbrotr config check -v
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 601a7ff8 · 2 keys set, every other one a default
+file        hash 32382dcc · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
-  relay         with a token, or by NIP-42 with a key of the tokens file
-                (NIP-42 needs [serve] url)
+  relay         with a token only
+                no url in [serve]: a Nostr client cannot log in with its key, so
+                no key of the tokens file opens the relay, and nobody gets
+                direct messages and private app data (kinds 4, 78, 1059, 30078)
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),

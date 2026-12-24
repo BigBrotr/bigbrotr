@@ -20,6 +20,9 @@ exposed
                 stored, with their marks
   relay         to anyone, read-only:
                 only events that are stored full, each as its author signed it
+                direct messages and private app data (kinds 4, 78, 1059, 30078):
+                only to their author and to the keys that they name, after a
+                login with that key
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d

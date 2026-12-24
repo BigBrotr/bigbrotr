@@ -241,12 +241,17 @@ pub(super) fn reason(problem: &Problem) -> Reason {
         );
     }
     let is_wait = prefix == "rate-limited";
+    // the estimate of the core counts rows of events that this reader does not get
+    let detail = match is(ProblemType::QueryTooBroad) {
+        true => "the filter reads more than one request may",
+        false => &doc.detail,
+    };
+    let mut text = format!("{prefix}: {detail}");
     let ways: Vec<String> = doc
         .fix
         .into_iter()
         .filter(|way| is_for_a_relay(way))
         .collect();
-    let mut text = format!("{prefix}: {}", doc.detail);
     if !is_wait && !ways.is_empty() {
         text.push_str("; ");
         text.push_str(&ways.join(", "));

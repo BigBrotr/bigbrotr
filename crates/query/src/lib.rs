@@ -14,6 +14,7 @@ mod installation;
 pub mod live;
 pub mod meta;
 pub mod missing;
+mod party;
 pub mod plan;
 mod presence;
 mod provenance;
@@ -55,9 +56,11 @@ pub use doors::{Rest, country_code};
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use installation::{Frame, Installation};
+pub use party::Party;
 pub use plan::{Path, Plan};
 
 use filter::invalid;
+use party::{Part, Share};
 use search::Question;
 
 // docs/spec/api.md#budget.
@@ -316,19 +319,22 @@ impl Query {
         Ok(doc)
     }
 
-    /// The events of `f` that a relay serves, after the cursor `after`, newest first: those stored `full` that no newer
-    /// version has replaced (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`; one with
-    /// more than one event has at most `bytes`.
+    /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no
+    /// newer version has replaced, and of the restricted kinds those of which it is a party
+    /// (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`; one with more than one event has
+    /// at most `bytes`.
     pub async fn served(
         &self,
         f: &Filter,
+        party: &Party,
         after: Option<&Cursor>,
         bytes: u64,
         budget: Budget,
     ) -> Result<Served, ReadError> {
         let (_, page, f) = &self.admit(f, after)?;
+        let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        let (events, next) = reads.served(f, *page, bytes).await?;
+        let (events, next) = reads.served(&parts, f.limit, *page, bytes).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),
@@ -336,22 +342,51 @@ impl Query {
     }
 
     /// The number of the events that `served` gives to its end; refused with `422 query-too-broad` when it cannot be
-    /// exact inside `budget`.
-    pub async fn served_count(&self, f: &Filter, budget: Budget) -> Result<u64, ReadError> {
+    /// exact inside the budget.
+    pub async fn served_count(
+        &self,
+        f: &Filter,
+        party: &Party,
+        budget: Budget,
+    ) -> Result<u64, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
-        self.reads_served(f, budget).await?.served_count(f).await
+        let parts = self.parts(f, party).await?;
+        self.reads_served(f, budget)
+            .await?
+            .served_count(&parts)
+            .await
     }
 
-    /// The `created_at` and the id of each of them, in no order, each once; more than `most` when there are more.
+    /// The `created_at` and the id of the same events, in no order; more than `most` when there are more.
     pub async fn served_ids(
         &self,
         f: &Filter,
+        party: &Party,
         most: usize,
         budget: Budget,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
+        let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        reads.served_ids(f, most).await
+        reads.served_ids(&parts, most).await
+    }
+
+    /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
+    async fn parts(&self, f: &Filter, party: &Party) -> Result<Vec<Part>, ReadError> {
+        let mut parts = party.parts(f);
+        if f.search.is_some() && parts.iter().any(|part| part.share != Share::Open) {
+            let index = self.text_index().await?;
+            let is_held = |kind: &u16| {
+                index
+                    .as_ref()
+                    .is_some_and(|i| i.kinds.contains(Kind(*kind)))
+            };
+            for part in parts.iter_mut().filter(|part| part.share != Share::Open) {
+                part.filter.kinds.retain(is_held);
+            }
+            parts.retain(|part| part.share == Share::Open || !part.filter.kinds.is_empty());
+        }
+        Ok(parts)
     }
 
     async fn reads_served(&self, f: &Filter, budget: Budget) -> Result<walk::Reads<'_>, ReadError> {
@@ -363,11 +398,13 @@ impl Query {
     /// Whether the installation stores no kind of `f` in full and signs no event of `f`, so that a relay has nothing to
     /// serve for it.
     pub async fn serves_none(&self, f: &Filter) -> Result<bool, ReadError> {
+        Ok(self.stores_none_whole(f) && self.signs_none(f).await?)
+    }
+
+    /// Whether the installation stores no kind of `f` in full, by its configuration alone.
+    pub fn stores_none_whole(&self, f: &Filter) -> bool {
         let is_full = |k: &u16| self.kinds.level(Kind(*k)) == Level::Full;
-        if f.kinds.is_empty() || f.kinds.iter().any(is_full) {
-            return Ok(false);
-        }
-        self.signs_none(f).await
+        !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
     }
 
     /// The key that signs the own events; `None` while there are none to serve.

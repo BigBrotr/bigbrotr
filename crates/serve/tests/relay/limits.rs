@@ -45,7 +45,7 @@ async fn places_of_an_address() {
     assert_eq!(full.status(), 503);
 
     let mut last = held.remove(0);
-    last.0.close(None).await.unwrap();
+    last.socket.close(None).await.unwrap();
     while last.heard().await.is_some() {}
     // the session ends behind its last byte
     let again = async {

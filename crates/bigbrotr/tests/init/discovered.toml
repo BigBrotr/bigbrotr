@@ -62,7 +62,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # allowed_origins = []
 # trusted_proxies = []
 # surfaces = ["web", "api", "relay"]
-# url = ""                           # the public address of the relay, as "wss://…/relay"; empty: none
+# url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]

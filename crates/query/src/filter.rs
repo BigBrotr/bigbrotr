@@ -101,6 +101,8 @@ pub struct Filter {
     pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
+    /// With no `kinds`: every kind but the restricted ones (`party`). No surface sets it.
+    pub without_restricted: bool,
     /// Single-letter tags only (`[A-Za-z]`, NIP-01), each to its values.
     pub tags: BTreeMap<char, Vec<String>>,
     /// `created_at`, seconds, inclusive.
@@ -399,6 +401,7 @@ impl Filter {
         };
         let mut tags = self.tags.iter();
         (self.kinds.is_empty() || self.kinds.contains(&event.kind.0))
+            && !(self.without_restricted && event.kind.is_restricted())
             && self.since.is_none_or(|since| since <= event.created_at)
             && self.until.is_none_or(|until| event.created_at <= until)
             && (self.ids.is_empty() || self.ids.contains(&event.id))

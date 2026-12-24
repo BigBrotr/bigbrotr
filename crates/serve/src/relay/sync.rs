@@ -140,18 +140,19 @@ async fn records(
 ) -> Result<Vec<(u64, bigbrotr_core::EventId)>, Ended> {
     reader.admit(std::iter::once(filter)).await?;
     let cap = reader.app.relay().limits.sessions.records;
-    let read = reader.ask(async |core, budget| core.served_ids(filter, cap, budget).await);
+    let read =
+        reader.ask(async |core, budget| core.served_ids(filter, &reader.party, cap, budget).await);
     let (ids, open) = read.await.map_err(|e| reason(&e))?;
     if ids.len() <= cap {
         return Ok(ids);
     }
     drop((ids, open));
-    let count = reader.ask(
-        async |core, budget| match core.served_count(filter, budget).await {
+    let count = reader.ask(async |core, budget| {
+        match core.served_count(filter, &reader.party, budget).await {
             Err(ReadError::QueryTooBroad { .. }) => Ok(None),
             count => count.map(Some),
-        },
-    );
+        }
+    });
     let (count, _) = count.await.map_err(|e| reason(&e))?;
     Err(match count {
         Some(count) => Refused::Records {

@@ -1,6 +1,6 @@
 //! The archive relay over a real WebSocket and the engines of compose.yaml (docs/spec/api.md#archive-relay): what a
 //! `REQ` gives (`req`), the limits and the document (`limits`), the proof of a key (`auth`), the events
-//! of the installation (`own`), what arrives (`tail`) and NIP-77 (`sync`).
+//! of the installation (`own`), those of a party (`party`), what arrives (`tail`) and NIP-77 (`sync`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -13,6 +13,7 @@ mod record;
 mod auth;
 mod limits;
 mod own;
+mod party;
 mod req;
 mod sync;
 mod tail;
@@ -52,7 +53,11 @@ async fn start(app: Arc<App>) -> SocketAddr {
 }
 
 /// A Nostr client on one connection.
-struct Client(WebSocketStream<TcpStream>);
+struct Client {
+    socket: WebSocketStream<TcpStream>,
+    /// The first message of the relay on it (NIP-42).
+    challenge: String,
+}
 
 impl Client {
     async fn open(addr: SocketAddr) -> Client {
@@ -80,7 +85,16 @@ impl Client {
             request.headers_mut().insert(name, value);
         }
         match client_async(request, stream).await {
-            Ok((socket, _)) => Ok(Client(socket)),
+            Ok((socket, _)) => {
+                let mut client = Client {
+                    socket,
+                    challenge: String::new(),
+                };
+                let hello = client.next().await;
+                assert_eq!(hello[0], "AUTH", "{hello}");
+                hello[1].as_str().unwrap().clone_into(&mut client.challenge);
+                Ok(client)
+            }
             Err(Error::Http(response)) => Err(response),
             Err(e) => panic!("{e}"),
         }
@@ -91,7 +105,7 @@ impl Client {
     }
 
     async fn say(&mut self, text: &str) {
-        self.0.send(Message::text(text)).await.unwrap();
+        self.socket.send(Message::text(text)).await.unwrap();
     }
 
     /// The next message, `None` when the relay has closed the connection.
@@ -102,7 +116,7 @@ impl Client {
 
     async fn text(&mut self) -> Option<String> {
         loop {
-            let message = tokio::time::timeout(COMES, self.0.next()).await;
+            let message = tokio::time::timeout(COMES, self.socket.next()).await;
             match message.unwrap_or_else(|_| panic!("no message came")) {
                 Some(Ok(Message::Text(text))) => return Some(text.to_string()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}

@@ -141,6 +141,11 @@ impl App {
         Ok(self.read.serves_none(filter).await?)
     }
 
+    /// Whether no kind of `filter` is stored in full: then nobody gets an event of it, with any key.
+    pub(crate) fn stores_none_whole(&self, filter: &Filter) -> bool {
+        self.read.stores_none_whole(filter)
+    }
+
     pub(crate) async fn arrivals_end(&self) -> Result<Position, Problem> {
         Ok(self.read.arrivals_end().await?)
     }

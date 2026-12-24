@@ -637,7 +637,7 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode). A block with the prefix 0 is refused, because each client could then name itself another address; so is a block whose address has bits after its prefix, and the error writes the block | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"`, at least one | which read surfaces serve opens; the page of the error types (`/docs/problems`) and the files of a page are in every serve, because each error leads there | v0.6 (`web`, `api`), v0.9 (`relay`) |
-| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`; empty: none. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`; empty: none. serve checks the `relay` tag of a NIP-42 answer against it. With no `url` no client can prove its key: nobody gets an event of the restricted kinds from the relay ([api.md#restricted-events](api.md#restricted-events)), and in `private` mode no key of the tokens file opens it; a token still does. The line `relay` of `config check` says so; census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 Release: per row
 
@@ -980,8 +980,10 @@ changes since the last bigbrotr config env
         bigbrotr prune --kinds 7
 exposed
   pages, api    with a token only
-  relay         with a token, or by NIP-42 with a key of the tokens file
-                (NIP-42 needs [serve] url)
+  relay         with a token only
+                no url in [serve]: a Nostr client cannot log in with its key, so
+                no key of the tokens file opens the relay, and nobody gets
+                direct messages and private app data (kinds 4, 78, 1059, 30078)
 apply       bigbrotr config env && docker compose up -d
             it restarts collect and census: live sockets close for a few
             seconds, and the gap is fetched again as req
@@ -1014,6 +1016,9 @@ exposed
                 stored, with their marks
   relay         to anyone, read-only:
                 only events that are stored full, each as its author signed it
+                direct messages and private app data (kinds 4, 78, 1059, 30078):
+                only to their author and to the keys that they name, after a
+                login with that key
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d
@@ -1026,7 +1031,7 @@ then        from another network:
 
 The issue that builds `prune --marked` ([#prune](#prune)) ends the line `events` with the way to take that content out: `To take their content out:` and the command. A screen names no command that its build does not have.
 
-The line `relay` says that the archive relay sends only events that are stored full, so a lowered event is never on it; without `"relay"` in `[serve] surfaces` it is `off: "relay" is not in [serve] surfaces`. In `private` mode it names the two ways in: a token, or NIP-42 with a key of the tokens file.
+The line `relay` says that the archive relay sends only events that are stored full, so a lowered event is never on it; without `"relay"` in `[serve] surfaces` it is `off: "relay" is not in [serve] surfaces`. In `private` mode it names the ways in: a token, and with a `[serve] url` a login with a key of the tokens file (NIP-42). It also says who gets the events of the restricted kinds ([api.md#restricted-events](api.md#restricted-events)): their parties, or with no `url` nobody.
 
 The lines `then` stand for a change from private to public, with the public name of `.env` while the profile `proxy` is on, one for each surface of the file.
 
@@ -1399,7 +1404,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # allowed_origins = []
 # trusted_proxies = []
 # surfaces = ["web", "api", "relay"]
-# url = ""                           # the public address of the relay, as "wss://…/relay"; empty: none
+# url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]

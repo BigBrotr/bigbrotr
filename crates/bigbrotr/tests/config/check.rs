@@ -3485,9 +3485,10 @@ const PUBLIC: &str = "access = \"public\"";
 #[test]
 fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
-    let only = "exposed\n  pages, api    with a token only\n  relay         with a token, or by NIP-42 with a key \
-                of the tokens file\n                (NIP-42 needs [serve] url)\n";
-    assert_eq!(exposed(&text), only);
+    let only = "exposed\n  pages, api    with a token only\n  relay         with a token only\n                no url in \
+                [serve]: a Nostr client cannot log in with its key, so\n                no key of the tokens file opens \
+                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059,\n";
+    assert!(exposed(&text).starts_with(only), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
     assert_eq!(json["exposed"]["anonymous"], Value::Null);
@@ -3577,6 +3578,34 @@ fn exposed_block_public() {
         exposed(&text).starts_with("exposed\n  one request "),
         "{text}"
     );
+    let none = "nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078)";
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(exposed(&text).as_str()).contains(none), "{text}");
+    let message = &doc.warnings[0].message;
+    assert!(
+        message.contains(none) && message.contains("cannot log in with its key"),
+        "{message}"
+    );
+
+    // With one, a key opens the relay in private mode, and these events in both.
+    let url = "url = \"wss://b.example.com/relay\"";
+    let party = "only to their author and to the keys that they name, after a login with that key";
+    for (case, access, who) in [
+        ("public-url", PUBLIC, "to anyone, read-only:"),
+        (
+            "private-url",
+            "",
+            "with a token, or after a login with a key of the tokens file (NIP-42)",
+        ),
+    ] {
+        let (_, text) = on_terminal(&serving(case, &format!("{access}\n{url}")), &[]);
+        let block = words(&exposed(&text));
+        assert!(block.contains(&format!("relay {who}")), "{block}");
+        assert!(
+            block.contains(party) && !block.contains("no url"),
+            "{block}"
+        );
+    }
 }
 
 /// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once

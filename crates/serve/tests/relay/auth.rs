@@ -1,7 +1,7 @@
 //! Who reads the relay of a `private` installation: a token at the upgrade, or a key proven by NIP-42.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::sign::{Signer, Template};
@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 
 use super::{Client, common, start};
 
-const URL: &str = "wss://observatory.example.org/relay";
+pub(crate) const URL: &str = "wss://observatory.example.org/relay";
 
-fn signer(secret: u8) -> Signer {
+pub(crate) fn signer(secret: u8) -> Signer {
     Signer::from_secret([secret; 32]).unwrap()
 }
 
@@ -38,16 +38,16 @@ pub(crate) async fn private(db: &TempDb, url: Option<&str>) -> Arc<App> {
     Arc::new(app.relaying(Settings { url }, Limits::START))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.unwrap().as_secs()
 }
 
-fn answer(challenge: &str, url: &str, signer: &Signer, at: u64) -> Event {
+pub(crate) fn answer(challenge: &str, url: &str, signer: &Signer, at: u64) -> Event {
     auth::event(challenge, &canonical(url).unwrap(), signer, at, [0; 32])
 }
 
-async fn prove(client: &mut Client, event: &Event) -> (bool, String) {
+pub(crate) async fn prove(client: &mut Client, event: &Event) -> (bool, String) {
     let event: Value = serde_json::from_slice(&event.to_json()).unwrap();
     client.send(&json!(["AUTH", event])).await;
     let ok = client.next().await;
@@ -66,12 +66,9 @@ async fn auth_nip42() {
     let app = private(&db, Some(URL)).await;
     let addr = start(Arc::clone(&app)).await;
     let mut client = Client::open(addr).await;
-    let hello = client.next().await;
-    assert_eq!(hello[0], "AUTH");
-    let challenge = hello[1].as_str().unwrap().to_owned();
+    let challenge = client.challenge.clone();
     assert_eq!(challenge.len(), 32);
-    let mut other = Client::open(addr).await;
-    let other_challenge = other.next().await[1].as_str().unwrap().to_owned();
+    let other_challenge = Client::open(addr).await.challenge;
     assert_ne!(challenge, other_challenge);
 
     let one = json!({ "kinds": [1], "limit": 1 });
@@ -153,7 +150,7 @@ async fn auth_nip42() {
     );
 }
 
-// Property: a token in the header of the upgrade reads with no challenge, under its own quota; a wrong one opens no
+// Property: a token in the header of the upgrade reads with no answer to the challenge, under its own quota; a wrong one opens no
 // connection; with no `url` a proven key is refused, and a token still reads; the cookie of a browser is no token here.
 // Source of truth: docs/spec/api.md#archive-relay (the row `AUTH`) and docs/spec/config.md#serve (`url`).
 #[tokio::test(flavor = "multi_thread")]
@@ -180,8 +177,7 @@ async fn a_token_at_the_upgrade() {
     let mut nobody = Client::with(addr, &[("cookie", "bigbrotr_session=x.1.0")])
         .await
         .unwrap();
-    let challenge = nobody.next().await[1].as_str().unwrap().to_owned();
-    let event = answer(&challenge, URL, &signer(1), now());
+    let event = answer(&nobody.challenge, URL, &signer(1), now());
     let (is_taken, text) = prove(&mut nobody, &event).await;
     assert!(!is_taken && text.starts_with("invalid: "), "{text}");
     let (_, refused) = nobody.req(&[one]).await;
@@ -189,4 +185,30 @@ async fn a_token_at_the_upgrade() {
         refused[2].as_str().unwrap().starts_with("auth-required: "),
         "{refused}"
     );
+}
+
+// Property: a connection to a private installation ends when nothing was proven in its time, and one with a token does
+// not; a client of a public installation that never answers the challenge is not cut for it. Source of truth:
+// docs/spec/api.md#archive-relay (the row `AUTH`): each connection that stays is older than the one that ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_challenge_without_an_answer() {
+    let db = crate::record::fixture::fixture().await;
+    let limits = Limits {
+        auth_time: Duration::from_secs(1),
+        ..Limits::START
+    };
+    let hurried = async |app: Arc<App>| {
+        let app = Arc::into_inner(app).unwrap();
+        start(Arc::new(app.relaying(Settings::default(), limits))).await
+    };
+    let public = hurried(common::app(&db).await).await;
+    let private = hurried(private(&db, None).await).await;
+    let mut anyone = Client::open(public).await;
+    let bearer = [("authorization", "Bearer bbt_b0b")];
+    let mut holder = Client::with(private, &bearer).await.unwrap();
+    let mut nobody = Client::open(private).await;
+    assert_eq!(nobody.heard().await, None);
+    for client in [&mut anyone, &mut holder] {
+        assert_eq!(client.req(&[json!({ "limit": 1 })]).await.1[0], "EOSE");
+    }
 }

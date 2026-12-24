@@ -2,6 +2,8 @@
 //! with the values of the file. The numbers and the paths are those of the code that enforces them.
 
 use bigbrotr_core::doc::RouteAccess;
+use bigbrotr_core::kinds::RESTRICTED;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::{ANONYMOUS_MEMORY, Budget};
 use bigbrotr_serve::http::Limits;
 use bigbrotr_serve::settings::Access;
@@ -17,6 +19,8 @@ pub(crate) struct ExposedDoc {
     pub(crate) access: String,
     /// `[serve] surfaces`.
     pub(crate) surfaces: Vec<String>,
+    /// `[serve] url`, the address of the archive relay; `null`: a Nostr client cannot log in with its key there.
+    pub(crate) relay_url: Option<String>,
     /// The paths that only a token with the scope `ops` opens, in both modes.
     pub(crate) needs_ops: Vec<String>,
     /// The limits of a reader without a token; `null` in `private` mode, in which nobody reads without one.
@@ -72,6 +76,15 @@ pub(crate) const MARKED: [&str; 2] = [
     "stored, with their marks",
 ];
 
+/// The events that the archive relay gives to a party of them alone (docs/spec/api.md#restricted-events), in words.
+pub(crate) fn restricted_events() -> String {
+    let kinds: Vec<String> = RESTRICTED.iter().map(|kind| kind.0.to_string()).collect();
+    format!(
+        "direct messages and private app data (kinds {})",
+        kinds.join(", ")
+    )
+}
+
 impl ExposedDoc {
     /// `profile`: the profile `proxy` is on; `domain`: the public name is set.
     pub(crate) fn of(config: &Config, profile: bool, domain: bool) -> ExposedDoc {
@@ -85,6 +98,7 @@ impl ExposedDoc {
                 .iter()
                 .map(|s| s.as_str().to_owned())
                 .collect(),
+            relay_url: serve.url.as_ref().map(RelayUrl::shown),
             needs_ops: paths
                 .filter(|(_, mark)| *mark == RouteAccess::Ops)
                 .map(|(path, _)| path)

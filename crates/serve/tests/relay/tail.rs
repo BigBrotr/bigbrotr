@@ -13,7 +13,7 @@ use crate::record::fixture::{Ev, insert_events, tag};
 use crate::record::{A1, ALL, INS, T0, acknowledge, arrive, database, rebuild, run};
 
 /// A number for an epoch of now: a tail starts at the end of the walk.
-fn epoch(after_ms: u64) -> u64 {
+pub(crate) fn epoch(after_ms: u64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     u64::try_from(now.as_millis()).unwrap() + after_ms
 }
@@ -152,6 +152,13 @@ async fn slow_consumer() {
     let db = database().await;
     let base = epoch(0);
     acknowledge(&db, &[base]).await;
+    // the bodies are there before the clients: the tail finds them at their arrival
+    let large = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
+         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
+    );
+    run(&db, &large).await;
     let addr = start(common::app(&db).await).await;
     // what the system holds for a client that does not read is no part of the limit
     let socket = TcpSocket::new_v4().unwrap();
@@ -164,14 +171,12 @@ async fn slow_consumer() {
         client.ask("REQ", &[json!({ "limit": 0 })]).await;
         assert_eq!(client.next().await, json!(["EOSE", "s"]));
     }
-    let large = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
-         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
-    );
-    run(&db, &large).await;
     arrive(&db, &(base + 10).to_string(), "1").await;
-    assert_eq!(next_of(&mut other, "s", EVENTS).await.len(), EVENTS);
+    for _ in 0..EVENTS {
+        next_of(&mut other, "s", 1).await;
+        // it reads nothing, and is there: a client that sends nothing either is closed as silent
+        slow.send(&json!(["CLOSE", "none"])).await;
+    }
 
     let (got, end) = slow.events("s").await;
     assert!(got.len() < EVENTS, "{}", got.len());

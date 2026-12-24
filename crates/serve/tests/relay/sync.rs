@@ -26,17 +26,41 @@ fn hashed(n: u64) -> EventId {
     EventId(Sha256::digest(n.to_be_bytes()).into())
 }
 
-/// Runs the reconciliation of `local` over `window` on the session `sub`: the ids that the relay has and `local` has
-/// not, and the other way round.
+/// Runs the reconciliation of `local` over `window`: the ids that the relay has and `local` has not, and the other way
+/// round.
 async fn synced(
     client: &mut Client,
+    window: Window,
+    local: Vec<(u64, EventId)>,
+) -> (Vec<EventId>, Vec<EventId>) {
+    reconciled(client, None, window, local).await
+}
+
+/// The ids of the set of `filter`, sorted.
+pub(crate) async fn set_of(client: &mut Client, filter: &Value) -> Vec<String> {
+    let ever = Window {
+        t_from: 0,
+        t_to: 4_000_000_000,
+    };
+    let (need, _) = reconciled(client, Some(filter), ever, Vec::new()).await;
+    need.iter().map(|id| hex::encode(id.0)).collect()
+}
+
+/// `filter`: in place of the one that the client of collect makes of the window.
+async fn reconciled(
+    client: &mut Client,
+    filter: Option<&Value>,
     window: Window,
     local: Vec<(u64, EventId)>,
 ) -> (Vec<EventId>, Vec<EventId>) {
     let mut sync = neg::Client::new(window, local, 4_096, 10_000).unwrap();
     let mut message = sync.open(None);
     loop {
-        client.say(&message.encode()).await;
+        let mut words: Value = serde_json::from_str(&message.encode()).unwrap();
+        if let (Some(filter), true) = (filter, words[0] == "NEG-OPEN") {
+            words[2] = filter.clone();
+        }
+        client.send(&words).await;
         let answer = client.next().await.to_string();
         let answer = RelayMsg::parse_neg(answer.as_bytes()).unwrap();
         match sync.on_msg(&answer) {

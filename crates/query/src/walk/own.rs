@@ -15,6 +15,7 @@ use super::{Item, Reads};
 use crate::cursor::Key;
 use crate::filter::{Filter, MAX_LIMIT, MAX_VALUES};
 use crate::live::signed;
+use crate::party::Share;
 use crate::{Query, ReadError};
 
 /// Whose own events a filter reads.
@@ -106,8 +107,12 @@ impl Query {
 }
 
 impl Reads<'_> {
+    /// The installation signs no event of a restricted kind, so a party has none of them.
     pub(super) async fn owned(&self, f: &Filter) -> Result<Option<Owned>, ReadError> {
-        self.q.owned(f).await
+        match self.share {
+            Share::Open => self.q.owned(f).await,
+            _ => Ok(None),
+        }
     }
 
     /// The own events of `f` after `page` that stand, newest first; more than `most` when there are more.

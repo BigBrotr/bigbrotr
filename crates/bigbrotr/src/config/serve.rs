@@ -145,10 +145,13 @@ impl File {
             && is_open
             && serve.url.is_none()
         {
-            let message = "the archive relay is public and has no url: this installation can collect from itself, and its \
-                           relay list does not name it; write url = \"wss://…/relay\" in [serve], or leave \"relay\" out \
-                           of surfaces";
-            self.warn("serve.access", "relay-url", message.into());
+            let message = format!(
+                "the archive relay is public and has no url: a Nostr client cannot log in with its key, so nobody gets {} \
+                 from it, this installation can collect from itself, and its relay list does not name it; write \
+                 url = \"wss://…/relay\" in [serve], or leave \"relay\" out of surfaces",
+                super::exposed::restricted_events()
+            );
+            self.warn("serve.access", "relay-url", message);
         }
     }
 

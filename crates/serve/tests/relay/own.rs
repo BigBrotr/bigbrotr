@@ -6,21 +6,24 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::sign::{Signer, Template};
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, Kind, Level};
 use bigbrotr_serve::http::App;
+use bigbrotr_serve::relay::{Limits, Settings};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
+use super::auth::URL;
 use super::{Client, common, start};
 use crate::record::fixture::quote;
 use crate::record::{ALL, INS, T0, database, rebuild, run};
 
 /// The key of the monitor, and the one of its write probe.
-const MONITOR: u8 = 0x5a;
+pub(crate) const MONITOR: u8 = 0x5a;
 const PROBE: u8 = 0x6b;
 
-fn signed(key: u8, kind: u16, at: u64, d: Option<&str>, tag: &str) -> Event {
+pub(crate) fn signed(key: u8, kind: u16, at: u64, d: Option<&str>, tag: &str) -> Event {
     let tags = d.map(|d| vec!["d".to_owned(), d.to_owned()]).into_iter();
     let tags = tags.chain([vec!["n".to_owned(), tag.to_owned()]]).collect();
     let event = Template {
@@ -32,12 +35,12 @@ fn signed(key: u8, kind: u16, at: u64, d: Option<&str>, tag: &str) -> Event {
     Signer::from_secret([key; 32]).unwrap().sign(event, [7; 32])
 }
 
-fn hex_id(event: &Event) -> String {
+pub(crate) fn hex_id(event: &Event) -> String {
     hex::encode(event.id.0)
 }
 
 /// Puts `event` among the own events, as the census does.
-async fn publish(db: &TempDb, event: &Event) {
+pub(crate) async fn publish(db: &TempDb, event: &Event) {
     let d = event
         .tags
         .iter()
@@ -57,7 +60,7 @@ async fn publish(db: &TempDb, event: &Event) {
 }
 
 /// Stores the copies of `events` that came back from relays.
-async fn store(db: &TempDb, events: &[&Event]) {
+pub(crate) async fn store(db: &TempDb, events: &[&Event]) {
     for e in events {
         let tags = e.tags.iter().map(|t| {
             let of: Vec<String> = t.iter().map(|v| quote(v)).collect();
@@ -81,23 +84,35 @@ async fn store(db: &TempDb, events: &[&Event]) {
     rebuild(db, &ALL).await;
 }
 
-/// The relay of an installation that stores `kinds`, whose census signs or not.
-async fn relay(db: &TempDb, kinds: KindPolicy, signs: bool) -> SocketAddr {
-    let core = async || {
-        let store = db.store_as(&db.reader().await).await;
+/// The relay at `URL` of a public installation that stores `kinds`, whose census signs or not.
+pub(crate) async fn relay(db: &TempDb, kinds: KindPolicy, signs: bool) -> SocketAddr {
+    relay_with(db, kinds, signs, Limits::START).await
+}
+
+pub(crate) async fn relay_with(
+    db: &TempDb,
+    kinds: KindPolicy,
+    signs: bool,
+    limits: Limits,
+) -> SocketAddr {
+    let core = async |user: String| {
+        let store = db.store_as(&user).await;
         let core = common::query_storing(db, store, kinds.clone()).await;
         match signs {
             true => core.with_own_events(),
             false => core,
         }
     };
-    let (operator, visitor) = (Box::pin(core()).await, Box::pin(core()).await);
+    let operator = Box::pin(core(db.reader().await)).await;
+    let visitor = Box::pin(core(common::visitor(db).await)).await;
     let installation = Box::pin(common::installation(&db.postgres_url())).await;
     let app = App::public(common::access(), operator, visitor, installation);
+    let url = Some(canonical(URL).unwrap());
+    let app = app.relaying(Settings { url }, limits);
     start(Arc::new(app.limited(common::HOUR))).await
 }
 
-fn full() -> KindPolicy {
+pub(crate) fn full() -> KindPolicy {
     KindPolicy::all(Level::Full)
 }
 

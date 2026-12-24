@@ -6,10 +6,12 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::http::App;
 use bigbrotr_store::testkit::TempDb;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
-use super::{Client, common, start};
-use crate::record::fixture::{A2, A3, Ev, TWIN1, TWIN2, bodies, fixture, id_of};
+use super::sync::set_of;
+use super::{Client, common, start, trust};
+use crate::record::fixture::{A2, A3, A4, Ev, TWIN1, TWIN2, bodies, fixture, id_of};
 use crate::record::{A1, T0, run};
 
 /// The fixture, with a row of `current` for the kind 0 of `A1`: `id_of(44)` replaces the older ones. Its other keys
@@ -194,6 +196,75 @@ async fn count_equals_req() {
     assert_eq!((counts[0], counts[5]), (61, 0));
 }
 
+/// 100 of the 180 filters over the kinds, authors, tags and times of the fixture.
+fn filters() -> Vec<Value> {
+    let kinds = [
+        json!({}),
+        json!({ "kinds": [0] }),
+        json!({ "kinds": [1] }),
+        json!({ "kinds": [7, 30023] }),
+        json!({ "kinds": [0, 1, 30023] }),
+    ];
+    let authors = [
+        json!({}),
+        json!({ "authors": [A1] }),
+        json!({ "authors": [A2, A3] }),
+        json!({ "authors": [A4] }),
+    ];
+    let tags = [
+        json!({}),
+        json!({ "#t": ["nostr", "bitcoin"] }),
+        json!({ "#e": [id_of(1), id_of(7), id_of(13), id_of(25)] }),
+    ];
+    let times = [
+        json!({}),
+        json!({ "since": T0 + 5 }),
+        json!({ "since": T0 + 2, "until": T0 + 12 }),
+    ];
+    let of = |n: usize| {
+        let parts = [
+            &kinds[n % 5],
+            &authors[n / 5 % 4],
+            &tags[n / 20 % 3],
+            &times[n / 60],
+        ];
+        let fields = parts
+            .into_iter()
+            .flat_map(|part| part.as_object().unwrap().clone());
+        Value::Object(fields.collect())
+    };
+    // 7 and 180 have no factor in common, so no filter comes twice
+    (0..100).map(|n| of(n * 7 % 180)).collect()
+}
+
+// Property (`relay::count_and_neg_equal_req`): on 100 filters `COUNT` is the number of events of a `REQ` read to its end,
+// and the ids of a NIP-77 session are its ids. Source of truth: the answers of `REQ`.
+#[tokio::test(flavor = "multi_thread")]
+async fn count_and_neg_equal_req() {
+    let db = world().await;
+    let addr = start(common::limited(&db, common::HOUR, trust()).await).await;
+    let filters = filters();
+    // each connection is inside the messages that a client may send at once
+    let clients = filters.chunks(13).enumerate().map(async |(n, filters)| {
+        let address = format!("203.0.113.{n}");
+        let from = [("x-forwarded-for", address.as_str())];
+        let mut client = Client::with(addr, &from).await.unwrap();
+        let mut found = 0;
+        for filter in filters {
+            let (mut ids, end) = client.req(&whole(std::slice::from_ref(filter))).await;
+            assert_eq!(end[2], json!(["finish"]), "{filter}");
+            let count = client.count(std::slice::from_ref(filter)).await;
+            assert_eq!(count[2], json!({ "count": ids.len() }), "{filter}");
+            ids.sort();
+            assert_eq!(set_of(&mut client, filter).await, ids, "{filter}");
+            found += usize::from(!ids.is_empty());
+        }
+        found
+    });
+    let found: usize = join_all(clients).await.into_iter().sum();
+    assert!(filters.len() == 100 && found > 50, "{found}");
+}
+
 fn whole(filters: &[Value]) -> Vec<Value> {
     let mut filters = filters.to_vec();
     for filter in &mut filters {
@@ -228,7 +299,7 @@ async fn refused_filters() {
         assert_eq!(broad[0], "CLOSED");
         let why = broad[2].as_str().unwrap();
         assert!(
-            why.starts_with("blocked: ") && why.contains("add authors"),
+            why.starts_with("blocked: ") && why.contains("add authors") && !why.contains("rows"),
             "{why}"
         );
         client.ask(verb, &[json!({ "since": 5, "until": 4 })]).await;

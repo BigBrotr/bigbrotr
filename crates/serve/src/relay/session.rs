@@ -10,8 +10,8 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
-use bigbrotr_query::Filter;
 use bigbrotr_query::live::{Arrived, Watch};
+use bigbrotr_query::{Filter, Party};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -43,8 +43,6 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(90);
 /// The time of a close, which the client may never read.
 const CLOSE_TIME: Duration = Duration::from_secs(2);
-/// A connection that has to prove a key and has not ends after this: a person may have to allow it (start value).
-const AUTH_TIME: Duration = Duration::from_secs(120);
 /// The most bytes of live events that still wait for a client when the next ones arrive (start value).
 const TAIL_ROOM: usize = 1 << 20;
 /// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
@@ -158,6 +156,8 @@ struct Job {
     /// Its number, by which its answers are known.
     of: u64,
     sub: String,
+    /// The keys that were proven when it was asked: a request is read for them from its start to its end.
+    party: Party,
     ask: Ask,
 }
 
@@ -238,14 +238,17 @@ impl Job {
 async fn counted(reader: &Reader, filters: &[Filter]) -> Result<(u64, Option<Open>), Reason> {
     reader.admit(filters.iter()).await?;
     if let [one] = filters {
-        let read = reader.ask(async |core, budget| core.served_count(one, budget).await);
+        let read =
+            reader.ask(async |core, budget| core.served_count(one, &reader.party, budget).await);
         return read.await.map_err(|e| reason(&e));
     }
     let mut ids = HashSet::new();
     let mut open = None;
     for filter in filters {
         drop(open.take());
-        let read = reader.ask(async |core, budget| core.served_ids(filter, COUNTED, budget).await);
+        let party = &reader.party;
+        let read =
+            reader.ask(async |core, budget| core.served_ids(filter, party, COUNTED, budget).await);
         let (more, place) = read.await.map_err(|e| reason(&e))?;
         open = place;
         ids.extend(more.into_iter().map(|(_, id)| id));
@@ -328,8 +331,9 @@ struct Session {
     tail: Option<Batches>,
     /// The sessions of NIP-77.
     syncs: Vec<Sync>,
-    /// What the client signs to prove a key; `None` where nobody has to.
-    challenge: Option<String>,
+    /// What the client signs to prove a key. Each connection gets it at its start; in `public` mode, and with a token, no
+    /// answer is asked for.
+    challenge: String,
     conn: u64,
     /// The reads that wait, and the one that runs or waits for its client.
     jobs: VecDeque<Job>,
@@ -348,13 +352,17 @@ where
         .max_frame_size(Some(MAX_MESSAGE));
     let mut socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
     let mut session = Session::new(reader, conn);
-    let auth_by = Instant::now() + AUTH_TIME;
+    let auth_by = Instant::now() + session.reader.app.relay().limits.auth_time;
     let mut ping = interval(PING_EVERY);
     let mut heard = Instant::now();
     let mut pace = Pace(heard);
     let goodbye = loop {
         session.start_next();
         let takes_input = session.out.bytes <= INPUT_ROOM;
+        if !takes_input {
+            // what the client says now waits in its socket, so this time is no silence of the client
+            heard = Instant::now();
+        }
         let event = tokio::select! {
             // The sender lives as long as the app, so an error is a stop too.
             _ = stop.wait_for(|stop| *stop) => break Some((CloseCode::Away, "serve stops")),
@@ -375,7 +383,7 @@ where
             }
             _ = ping.tick() => {
                 session.end_syncs();
-                if takes_input && heard.elapsed() > SILENCE {
+                if heard.elapsed() > SILENCE {
                     break None;
                 }
                 session.out.put(Item { message: Message::Ping(Vec::new().into()), of: 0, live: 0, _open: None });
@@ -474,12 +482,9 @@ async fn arrived(tail: &mut Option<Batches>) -> Option<Arc<Batch>> {
 
 impl Session {
     fn new(reader: Reader, conn: u64) -> Session {
-        let is_nobody = reader.ticket.is_none() && !reader.app.is_public();
-        let challenge = is_nobody.then(auth::challenge);
+        let challenge = auth::challenge();
         let mut out = Out::default();
-        if let Some(challenge) = &challenge {
-            out.push(0, frame::auth(challenge));
-        }
+        out.push(0, frame::auth(&challenge));
         Session {
             most_subs: reader.app.relay().limits.subscriptions,
             reader,
@@ -503,7 +508,11 @@ impl Session {
         }
         if let Some(job) = self.jobs.pop_front() {
             self.of_running = Some(job.of);
-            self.running = Some(Box::pin(job.step(self.reader.clone())));
+            let reader = Reader {
+                party: job.party.clone(),
+                ..self.reader.clone()
+            };
+            self.running = Some(Box::pin(job.step(reader)));
         }
     }
 
@@ -584,8 +593,10 @@ impl Session {
             Ok(Frame::Close { sub }) => self.close(&sub),
             Ok(Frame::Req { sub, filters }) => {
                 self.close(&sub);
-                if let Some(of) = self.admit(&sub) {
-                    match filters.iter().cloned().map(Watch::new).collect() {
+                if let Some(of) = self.admit(&sub, &filters) {
+                    let party = &self.reader.party;
+                    let watch = |filter: &Filter| Watch::new(filter.clone(), party.clone());
+                    match filters.iter().map(watch).collect() {
                         Ok(watches) => self.subs.push(Sub {
                             name: sub.clone(),
                             of,
@@ -603,24 +614,23 @@ impl Session {
                     }
                     let app = &self.reader.app;
                     self.tail.get_or_insert_with(|| app.relay().tail.join(app));
-                    let ask = Ask::Req(History::new(filters));
-                    self.jobs.push_back(Job { of, sub, ask });
+                    self.ask(of, sub, Ask::Req(History::new(filters)));
                 }
             }
             Ok(Frame::Count { sub, filters }) => {
-                if let Some(of) = self.admit(&sub) {
-                    let ask = Ask::Count(filters);
-                    self.jobs.push_back(Job { of, sub, ask });
+                if let Some(of) = self.admit(&sub, &filters) {
+                    self.ask(of, sub, Ask::Count(filters));
                 }
             }
             Ok(Frame::Auth(event)) => {
                 let now_s = u64::try_from(now_ms() / 1_000).unwrap_or(0);
-                let challenge = self.challenge.as_deref();
-                let proved = auth::proved(&self.reader.app, challenge, &event, now_s);
-                let why = proved.as_ref().err().copied().unwrap_or_default();
+                let proved = auth::proved(&self.reader.app, &self.challenge, &event, now_s);
+                let added = proved
+                    .map_err(str::to_owned)
+                    .and_then(|key| auth::add(&mut self.reader, key));
+                let why = added.as_ref().err().map_or("", String::as_str);
                 self.out
-                    .push(0, ok(&hex::encode(event.id.0), proved.is_ok(), why));
-                self.reader.ticket = proved.ok().or(self.reader.ticket.take());
+                    .push(0, ok(&hex::encode(event.id.0), added.is_ok(), why));
             }
             Ok(Frame::NegOpen { sub, filter, text }) => {
                 self.end_sync(&sub);
@@ -633,13 +643,15 @@ impl Session {
         }
     }
 
+    /// Nobody reads here before a key is proven. In `public` mode a client may leave the challenge without an answer.
     fn waits_for_auth(&self) -> bool {
-        self.challenge.is_some() && self.reader.ticket.is_none()
+        self.reader.ticket.is_none() && !self.reader.app.is_public()
     }
 
     /// Takes the places of a new session before anything is read for it.
     fn open_sync(&mut self, sub: &str, filter: Box<Filter>, text: Vec<u8>) -> Result<(), String> {
-        self.reader.is_known().map_err(|why| why.text)?;
+        let may_ask = self.reader.may_ask(std::slice::from_ref(&filter));
+        may_ask.map_err(|why| why.text)?;
         let app = Arc::clone(&self.reader.app);
         let relay = app.relay();
         let most = relay.limits.sessions_per_address;
@@ -650,11 +662,8 @@ impl Session {
         let seat = relay.syncs.seat(self.conn).map_err(|e| e.to_string())?;
         let of = self.number();
         self.syncs.push(Sync::new(sub.to_owned(), of, place));
-        self.jobs.push_back(Job {
-            of,
-            sub: sub.to_owned(),
-            ask: Ask::Sync(Some(Box::new(sync::Message::Open { seat, filter, text }))),
-        });
+        let ask = Ask::Sync(Some(Box::new(sync::Message::Open { seat, filter, text })));
+        self.ask(of, sub.to_owned(), ask);
         Ok(())
     }
 
@@ -666,8 +675,7 @@ impl Session {
             Some((Some(rest), sync)) => {
                 sync.of = of;
                 let ask = Ask::Sync(Some(Box::new(sync::Message::Next { rest, text })));
-                self.jobs.push_back(Job { of, sub, ask });
-                return;
+                return self.ask(of, sub, ask);
             }
             Some((None, _)) => "invalid: a message came before the answer to the last one",
             None => "closed: this connection has no such session",
@@ -692,20 +700,29 @@ impl Session {
         }
     }
 
+    fn ask(&mut self, of: u64, sub: String, ask: Ask) {
+        self.jobs.push_back(Job {
+            of,
+            sub,
+            party: self.reader.party.clone(),
+            ask,
+        });
+    }
+
     fn number(&mut self) -> u64 {
         self.asked += 1;
         self.asked
     }
 
-    /// The number of a new read for `sub`; `None` when the connection has too many, or has to prove a key first.
-    fn admit(&mut self, sub: &str) -> Option<u64> {
+    /// The number of a new read of `filters` for `sub`; `None` when the connection has too many, or has to prove a key first.
+    fn admit(&mut self, sub: &str, filters: &[Filter]) -> Option<u64> {
         let counts = |job: &&Job| matches!(job.ask, Ask::Count(_));
         let open = self.subs.len() + self.jobs.iter().filter(counts).count() + 1;
         let most = self.most_subs;
         let refused = if open > most {
             Reason::new(&format!("blocked: {open} subscriptions, limit {most}"))
         } else {
-            match self.reader.is_known() {
+            match self.reader.may_ask(filters) {
                 Ok(()) => return Some(self.number()),
                 Err(why) => why,
             }

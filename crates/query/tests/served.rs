@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::EventBody;
-use bigbrotr_query::{Budget, Query};
+use bigbrotr_query::{Budget, Party, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
 use common::{
@@ -53,7 +53,10 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
     let f = filter(&with_limit(json, limit));
     let (mut ids, mut after) = (Vec::new(), None);
     loop {
-        let page = q.served(&f, after.as_ref(), 1 << 20, ANSWER).await.unwrap();
+        let page = q
+            .served(&f, &Party::default(), after.as_ref(), 1 << 20, ANSWER)
+            .await
+            .unwrap();
         assert!(page.events.len() <= usize::from(limit), "{json}");
         for e in page.events {
             let event: EventBody = serde_json::from_str(&e.json).unwrap();
@@ -75,7 +78,7 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
 /// The ids of the set of `json`, in the order of a page.
 async fn set(q: &Query, json: &str, budget: Budget) -> Vec<String> {
     let mut ids = q
-        .served_ids(&filter(json), 1_000, budget)
+        .served_ids(&filter(json), &Party::default(), 1_000, budget)
         .await
         .unwrap_or_else(|e| panic!("{json}: {e}"));
     ids.sort_by_key(|(at, id)| (Reverse(*at), id.0));
@@ -144,7 +147,10 @@ async fn one_set() {
         for (json, want) in &cases {
             assert_eq!(&pages(&q, json, 7).await, want, "{json}");
             assert_eq!(&set(&q, json, ANSWER).await, want, "{json}");
-            let n = q.served_count(&filter(json), ANSWER).await.unwrap();
+            let n = q
+                .served_count(&filter(json), &Party::default(), ANSWER)
+                .await
+                .unwrap();
             assert_eq!(n, u64::try_from(want.len()).unwrap(), "{json}");
         }
     }
@@ -169,12 +175,22 @@ async fn a_set_by_a_walk() {
     let small = budget(250_000);
     assert_eq!(set(&q, &json, small).await, whole);
     assert_eq!(set(&q, &json, ANSWER).await, whole);
-    assert_eq!(q.served_count(&filter(&json), small).await.unwrap(), 90);
+    assert_eq!(
+        q.served_count(&filter(&json), &Party::default(), small)
+            .await
+            .unwrap(),
+        90
+    );
     for budget in [small, ANSWER] {
-        let cut = q.served_ids(&filter(&json), 20, budget).await.unwrap();
+        let cut = q
+            .served_ids(&filter(&json), &Party::default(), 20, budget)
+            .await
+            .unwrap();
         assert!((21..=90).contains(&cut.len()), "{}", cut.len());
     }
-    let e = q.served_count(&filter(r#"{"kinds": [1]}"#), small).await;
+    let e = q
+        .served_count(&filter(r#"{"kinds": [1]}"#), &Party::default(), small)
+        .await;
     let (_, fix) = too_broad(&e.unwrap_err());
     assert!(fix.iter().any(|f| f == "add authors"), "{fix:?}");
 }
