@@ -3487,7 +3487,7 @@ fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
     let only = "exposed\n  pages, api    with a token only\n  relay         with a token only\n                no url in \
                 [serve]: a Nostr client cannot log in with its key, so\n                no key of the tokens file opens \
-                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059,\n";
+                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059, 30078)\n";
     assert!(exposed(&text).starts_with(only), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
