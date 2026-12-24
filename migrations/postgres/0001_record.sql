@@ -48,8 +48,8 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
   rows     bigint NOT NULL,
   chain_ms integer NOT NULL
 );
-CREATE INDEX batch_w ON batch (writer, w);      -- W of a lane, which each answer reads: with the key alone it reads every epoch since the start
-CREATE INDEX batch_ins ON batch (writer, ins);  -- the last insert day of a writer, for the closure of the days
+CREATE INDEX batch_w ON batch (writer, w);      -- for W of a lane, which each answer reads: without it, a read of every epoch since the start
+CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a writer, which maintain reads to know whether a day is closed
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
