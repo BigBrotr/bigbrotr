@@ -1296,8 +1296,13 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
   detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
+  record_bad boolean NOT NULL DEFAULT false, -- set in its place when the partition of the record is damaged too: a new
+                                         -- copy would be damaged as this one
   ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
                                          -- piece that passed fails
+  restored    text,                      -- which files were restored by which engine (deploy.md#proof-ways); null before
+                                         -- a proof that passed by a restore, and after a failed one
+  restored_at timestamptz,               -- when
   PRIMARY KEY (tbl, partition)
 );
 
@@ -1477,7 +1482,7 @@ Rules:
 - **`installation`.** The id of this record, a random UUID: `migrate` writes it once, `restore` replaces it, and nothing else reads or writes it but the commands that write to the backup target ([deploy.md#target-owner](deploy.md#target-owner)).
 - **`restore`.** `restore` writes one `job` row `restore`, `done`, with `args.id` = the backup: `migrate` reads it ([deploy.md#upgrade](deploy.md#upgrade)).
 - **`disk_day`.** maintain writes one row at its first tick of each UTC day and removes those more than 14 days older: the source of the growth of the last 7 days ([flow.md#growth](flow.md#growth)).
-- **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition with no row is proven first, then the one whose `proven_at` is oldest. `ok_backup` keeps the newest backup on which a proof of the partition passed, also after a failed proof of a newer piece: expiry keeps that backup until a newer piece is proven ([deploy.md#backup](deploy.md#backup)), and `status` and `doctor` show the oldest of them as the last proven one. A failed proof of the piece that passed, whose copy at the target went bad since, makes it NULL. A failed proof sets `chain_bad`; the next backup starts a new base for each such partition and ends every mark, also that of a PostgreSQL file and of a partition that left the record, and the fix text of the alert says that `bigbrotr backup run` does this now. `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
+- **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition with no row is proven first, then the one whose `proven_at` is oldest. `ok_backup` keeps the newest backup on which a proof of the partition passed, also after a failed proof of a newer piece: expiry keeps that backup until a newer piece is proven ([deploy.md#backup](deploy.md#backup)), and `status` and `doctor` show the oldest of them as the last proven one. A failed proof of the piece that passed, whose copy at the target went bad since, makes it NULL. A failed proof sets `chain_bad`; the next backup starts a new base for each such partition and ends every mark, also that of a PostgreSQL file and of a partition that left the record, and the fix text of the alert says that `bigbrotr backup run` does this now. When the same partition of the record is damaged on the data disk too, the row gets `record_bad` in its place, which ends with a proof that finds the record whole, or with a backup that does not name the partition ([deploy.md#record-bad](deploy.md#record-bad)). `restored` and `restored_at` say which files the last restore that passed brought back, by which engine, and when: with the same files and the same engine the next proof reads them alone ([deploy.md#proof-ways](deploy.md#proof-ways)). `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
 
 The end-of-epoch transaction, as PostgreSQL logs it:
 

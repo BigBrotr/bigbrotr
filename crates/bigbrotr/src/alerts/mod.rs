@@ -104,6 +104,8 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
+    /// The partitions of the record that a verify found damaged on the data disk of this host.
+    pub(crate) record_bad: u64,
     /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
     pub(crate) late_proof: Option<String>,
 }
@@ -546,7 +548,8 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupVerifyFailed",
         severity: Severity::Warn,
-        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ",
+        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ, and the \
+               partition of the record is whole",
         condition: |i| {
             let n = i.backup.as_ref()?.chain_bad.filter(|n| *n > 0)?;
             Some(format!("the backup chain of {n} partitions is marked bad"))
@@ -563,16 +566,29 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RecordPartBroken",
         severity: Severity::Critical,
-        when: "`system.detached_parts` holds a broken or unexpected part of a record table",
+        when: "`system.detached_parts` holds a broken or unexpected part of a record table, or a step of `bigbrotr backup \
+               verify` found a damaged one on the data disk",
         condition: |i| {
-            let n = i.record_parts_broken.filter(|n| *n > 0)?;
-            Some(format!("{n} broken or unexpected parts of record tables"))
+            let damaged = i.backup.as_ref().map_or(0, |b| b.record_bad);
+            let facts = [
+                (
+                    i.record_parts_broken?,
+                    "broken or unexpected parts of record tables",
+                ),
+                (
+                    damaged,
+                    "partitions of the record with damaged files on the data disk",
+                ),
+            ];
+            let facts = facts.iter().filter(|(n, _)| *n > 0);
+            let facts: Vec<String> = facts.map(|(n, what)| format!("{n} {what}")).collect();
+            (!facts.is_empty()).then(|| facts.join(", "))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         read: |i, _| i.record_parts_broken.is_some(),
-        says: "the engine set record rows aside; a record row cannot be rebuilt",
+        says: "record rows are damaged on the data disk, or the engine set them aside; a record row cannot be rebuilt",
         fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
               a new data folder",
     },

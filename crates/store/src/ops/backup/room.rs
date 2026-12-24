@@ -82,6 +82,8 @@ mod tests {
             partition: "202603".to_owned(),
             rows: 1,
             bytes: 1,
+            content: String::new(),
+            compacted_ms: None,
             piece: piece_path("events", "202603", by),
             chain: Vec::new(),
         };

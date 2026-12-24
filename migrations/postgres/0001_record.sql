@@ -260,8 +260,13 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
   detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
+  record_bad boolean NOT NULL DEFAULT false, -- set in its place when the partition of the record is damaged too: a new
+                                         -- copy would be damaged as this one
   ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
                                          -- piece that passed fails
+  restored    text,                      -- which files were restored by which engine (deploy.md#proof-ways); null before
+                                         -- a proof that passed by a restore, and after a failed one
+  restored_at timestamptz,               -- when
   PRIMARY KEY (tbl, partition)
 );
 

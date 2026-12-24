@@ -96,6 +96,14 @@
       "title": "Target",
       "description": "The target without credentials or query.",
       "type": "string"
+    },
+    "unreadable": {
+      "title": "Unreadable",
+      "description": "The backups at the target whose `BACKUP.json` does not read, newest first. Until one is as old as the backups that expiry removes, no piece of its time or older goes: no one knows which of them it names.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Unreadable"
+      }
     }
   },
   "required": [
@@ -112,6 +120,7 @@
     "pieces_shared",
     "bytes_written",
     "expiry_after",
+    "unreadable",
     "room",
     "elapsed_s"
   ],
@@ -122,7 +131,7 @@
       "properties": {
         "backups": {
           "title": "Backups",
-          "description": "Complete backups outside the kept set.",
+          "description": "Backups outside the kept set.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -260,6 +269,29 @@
         "used_bytes",
         "free_bytes",
         "in_30_days_bytes"
+      ]
+    },
+    "Unreadable": {
+      "description": "One backup whose `BACKUP.json` this build does not read: damaged, changed by hand, or of another build.",
+      "type": "object",
+      "properties": {
+        "bigbrotr": {
+          "title": "Bigbrotr",
+          "description": "The version that wrote it, as the file says; null when it says none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "title": "ID",
+          "description": "The name of its folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "bigbrotr"
       ]
     }
   }

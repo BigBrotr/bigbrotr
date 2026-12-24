@@ -247,7 +247,7 @@ fn run() -> Value {
             { "table": "samples", "partitions": 2, "bases": ["202705"], "increments": ["202704"] }
         ],
         "config": ["bigbrotr.toml", ".env"], "pieces": 31, "pieces_shared": 4,
-        "bytes_written": 612_004_118, "elapsed_s": 22,
+        "bytes_written": 612_004_118, "elapsed_s": 22, "unreadable": [],
         "room": { "used_bytes": 96_612_004_118_u64, "free_bytes": 903_387_995_882_u64,
                   "in_30_days_bytes": 114_900_000_000_u64 }
     })
@@ -278,6 +278,8 @@ fn largest_run() -> Value {
             "tables": [ { "table": TABLE, "partitions": MOST, "bases": months, "increments": months } ],
             "config": ["c".repeat(100), "bigbrotr.toml", ".env", "more"], "pieces": MOST, "pieces_shared": MOST,
             "bytes_written": MOST, "elapsed_s": 999_999,
+            "unreadable": [ { "id": "2027-05-15T0911Z", "bigbrotr": null },
+                            { "id": "2027-05-14T0911Z", "bigbrotr": "9".repeat(100) } ],
             "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX }
         }),
     )
@@ -287,15 +289,24 @@ fn largest_run() -> Value {
 fn verified() -> Value {
     json!({
         "format": "bigbrotr.backup.verify/1", "ok": true, "backup": "2027-05-16T0911Z",
-        "partitions": [ proof("events", "202611", 74_118_904, 10_000) ], "no_room": [],
+        "partitions": [ proof("events", "202611", 74_118_904, 10_000), read_alone("events", "202403", 61_004_117),
+                        read_alone("events", "202404", 60_971_230) ], "no_room": [],
         "postgres": [ { "table": "relay", "rows": 21_604, "loaded": 21_604, "ok": true, "detail": null },
                       { "table": "cursor", "rows": 3_604, "loaded": 3_604, "ok": true, "detail": null } ],
         "config_missing": [], "unwritten": null, "cycle": 3, "cycle_done": 42, "cycle_total": 112
     })
 }
 
+fn read_alone(table: &str, partition: &str, rows: u64) -> Value {
+    with(
+        proof(table, partition, rows, 0),
+        json!({ "way": "read", "restored": null, "bytes": 0 }),
+    )
+}
+
 fn proof(table: &str, partition: &str, rows: u64, sampled: u64) -> Value {
-    json!({ "table": table, "partition": partition, "piece": "2027-04-01T0910Z", "chain": 15, "rows": rows,
+    json!({ "table": table, "partition": partition, "piece": "2027-04-01T0910Z", "chain": 15, "way": "restore",
+            "rows": rows,
             "restored": rows, "bytes": 26_400_000_000_u64, "sampled": sampled, "ok": true, "detail": null })
 }
 

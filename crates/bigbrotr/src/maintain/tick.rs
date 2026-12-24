@@ -412,6 +412,7 @@ impl Maintain<'_> {
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
+            record_bad: facts.record_bad,
             late_proof: facts
                 .cycle
                 .and_then(|cycle| verify::late(&cycle, unix_ms(now))),

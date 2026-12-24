@@ -850,7 +850,7 @@ async fn rows_written_during_the_backup() {
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Counted("sessions"), plant),
+        Hooks::awaiting(Point::Listed("sessions"), plant),
     )
     .await
     .unwrap();

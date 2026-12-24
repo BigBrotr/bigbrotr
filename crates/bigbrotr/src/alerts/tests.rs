@@ -250,6 +250,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(26 * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -258,6 +259,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(26 * 3_600_000 + 1),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -297,6 +299,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(0),
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -305,6 +308,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(1),
+                record_bad: 0,
                 late_proof: None,
             })
         },

@@ -27,7 +27,7 @@ use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::piece::{Bring, Pieces};
 use super::backup::target::{BACKUP_TRIES, Target, failed, safe_segment};
 use super::backup::verify::{NO_DROP_LIMIT, PgFile, copy_files};
-use super::backup::{LOCK_WAIT, Lock, named, readable};
+use super::backup::{Backups, LOCK_WAIT, Lock};
 use super::bulk::Ids;
 use super::progress::{self, Bar};
 use super::prune::kept;
@@ -295,8 +295,8 @@ async fn plan_of(
     id: &str,
     from: Option<&str>,
 ) -> Result<PlanDoc, Error> {
-    let all = backups(target, id).await?;
-    let m = named(&all, id, target)?;
+    let found = backups(target).await?;
+    let m = found.named(id, target)?;
     m.same_schema_files()?;
     // No lock is held here, so a mark can be of a restore that runs now.
     let runs = lock::held(store.postgres(), &Key::BACKUP).await?;
@@ -306,7 +306,7 @@ async fn plan_of(
         store,
         target,
         &Source {
-            all: &all,
+            all: &found.all,
             there: &there,
             m,
         },
@@ -315,17 +315,11 @@ async fn plan_of(
     .await
 }
 
-/// The backups at `target` that this build reads, newest last. One whose manifest does not read is left out with a
-/// warning, but for the one that `id` names: that is the error.
-async fn backups(target: &Target, id: &str) -> Result<Vec<Manifest>, Error> {
-    let (all, mut bad) = readable(target).await?;
-    if let Some(e) = bad.remove(id) {
-        return Err(e);
-    }
-    for e in bad.values() {
-        tracing::warn!(error = %e, "a backup is left out");
-    }
-    Ok(all)
+/// The backups at `target`, with a warning for each one that does not read: no month of it can stand in for a damaged one.
+async fn backups(target: &Target) -> Result<Backups, Error> {
+    let found = Backups::read(target).await?;
+    found.warn();
+    Ok(found)
 }
 
 /// What a restore takes the record from: the backup `m`, the older ones among `all` for a month that is damaged in it,
@@ -360,8 +354,8 @@ async fn whole_run(
     begin: Begin<'_>,
     stop: impl Future<Output = ()>,
 ) -> Result<RestoreDoc, Error> {
-    let all = backups(target, r.id).await?;
-    let m = named(&all, r.id, target)?;
+    let found = backups(target).await?;
+    let m = found.named(r.id, target)?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
     m.same_schema_files()?;
@@ -372,7 +366,7 @@ async fn whole_run(
         target.write_collection(store.clickhouse()).await?;
         let there = Pieces::read(target).await?;
         let of = Source {
-            all: &all,
+            all: &found.all,
             there: &there,
             m,
         };

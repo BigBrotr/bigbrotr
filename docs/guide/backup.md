@@ -21,7 +21,7 @@ BACKUP            TAG        WRITTEN  CHECK
 It reads the target alone, so it says the same on any machine. `proven`: every part passed its last proof. `proven in part`:
 some did, and nothing is known against the others. `damaged`: a part failed its proof, or a file of it is gone.
 `not proven yet`: no part has a proof. `unreadable`: its `BACKUP.json` is damaged, or of another version, and only the others
-can be restored. Under the one to take is the command that restores it: mostly the newest, also with a damaged month,
+can be restored. The daily backups go on, and `doctor` warns of it. Under the one to take is the command that restores it: mostly the newest, also with a damaged month,
 because a restore takes that month from an older backup.
 
 A backup is complete by itself for a restore, but it copies only what changed: the months that are the same are shared with
@@ -35,9 +35,10 @@ the backups before it. So a daily backup is small, and the first is as large as 
 | the relays, their checks and their history | the lookup tables: they are built again after a restore |
 | `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
 
-**The key.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
-not this host, and that only you can read. Not to the disk of the backups: who takes that disk then has both. Here a USB
-stick, which you then take away:
+**The keys.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
+not this host, and that only you can read. Not to the disk of the backups: who takes that disk then has both. Copy
+`secrets/probe_key` too when you made one for the write probe, and the file of `key_file` when you set it. Here a USB stick,
+which you then take away:
 
 <!-- test: run:install -->
 ```sh
@@ -65,10 +66,15 @@ last proven one while the proof of a newer one is late.
 ./bigbrotr backup verify
 ```
 
-It reads every file of some parts of the newest backup against its checksum, restores them into an empty place, compares
-every row count and checks ids and signatures. The daily run does the same, so that every part has its turn once in 30 days.
-`--all` proves the whole backup now. A proof needs room on the disk for the part: `./bigbrotr status backup` names a part
-that waits for it.
+It reads every file of some parts of the newest backup against its checksum, and restores the parts that it has not
+restored before into an empty place, where it compares every row count and checks ids and signatures. The daily run does the
+same, so that every part has its turn once in 30 days. `--all` restores the whole backup now, one part after the other. A
+restore needs room on the disk for the part: `./bigbrotr status backup` names a part that waits for it.
 
 A failed proof names the part and the file that is damaged. The next backup, or `./bigbrotr backup run` now, writes that part
 new and whole. Your data is not touched. What a restore does with a damaged part: [Restore](restore.md#damaged).
+
+The proof also looks at your data. When it says `the data disk of this host is damaged`, that disk loses data, and a new
+backup copies the damage. Delete nothing, and change the disk. The last good copy of that month stays at the target:
+`./bigbrotr backup list` shows the backups, and a [restore](restore.md#new-host) of one that has the month whole brings it
+back on another disk.

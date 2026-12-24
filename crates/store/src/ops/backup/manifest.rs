@@ -219,6 +219,12 @@ pub struct TableEntry {
     /// The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of
     /// its `BACKUP`, base files included): the room that `backup verify` needs for it.
     pub bytes: u64,
+    // docs/spec/deploy.md#backup-changed.
+    /// What the parts of the piece hold: BLAKE3, hex, of the hash that ClickHouse gives for the files of each part, in
+    /// their order. A partition with the same is not copied again.
+    pub content: String,
+    /// When maintain compacted the partition last, as known before the copy, in Unix milliseconds; null when it never did.
+    pub compacted_ms: Option<i64>,
     /// The piece that holds the partition.
     pub piece: String,
     /// The pieces that the piece stands on, the oldest first.
@@ -268,19 +274,18 @@ pub enum Choice {
 }
 
 /// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
-/// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
-/// `changed`: a part of it was written at or after the start minute of that manifest. `leaves_chain`: a failed proof
-/// marked its chain, a file of the chain is not at the target (`Pieces::missing`), or maintain compacted it since that
-/// minute, which takes pruned and lowered rows off the disk: an increment would keep them at the target with the old
-/// pieces.
-pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, leaves_chain: bool) -> Choice {
+/// an interrupted backup leaves a piece that ClickHouse refuses as a base. `same`: the partition holds what that piece
+/// holds (`TableEntry::content`). `leaves_chain`: a proof of its chain failed, a file of the chain is not at the target
+/// (`Pieces::missing`), or maintain compacted it after that copy (`TableEntry::compacted_ms`), which takes pruned and
+/// lowered rows off the disk: an increment would keep them at the target with the old pieces.
+pub fn choose(last: Option<&TableEntry>, same: bool, leaves_chain: bool) -> Choice {
     let Some(last) = last else {
         return Choice::Base;
     };
     if leaves_chain {
         return Choice::Base;
     }
-    if !changed && last.rows == rows {
+    if same {
         return Choice::Same;
     }
     // The pieces a restore reads now: the chain and the piece. At MAX_CHAIN the next copy is a base.
@@ -382,6 +387,8 @@ pub(super) mod tests {
             partition: "202705".into(),
             rows,
             bytes: 0,
+            content: String::new(),
+            compacted_ms: None,
             piece: piece.into(),
             chain: chain.iter().map(|s| (*s).to_owned()).collect(),
         }
@@ -509,26 +516,25 @@ pub(super) mod tests {
     #[test]
     fn choose_follows_the_base_rules() {
         let last = entry("p/b", &["p/a"], 10);
-        assert_eq!(choose(None, 10, false, false), Choice::Base);
-        assert_eq!(choose(Some(&last), 10, false, true), Choice::Base);
-        assert_eq!(choose(Some(&last), 10, false, false), Choice::Same);
+        assert_eq!(choose(None, false, false), Choice::Base);
+        assert_eq!(choose(Some(&last), true, true), Choice::Base);
+        assert_eq!(choose(Some(&last), true, false), Choice::Same);
         let inc = Choice::Increment {
             base: "p/b".into(),
             chain: vec!["p/a".into(), "p/b".into()],
         };
-        assert_eq!(choose(Some(&last), 10, true, false), inc);
-        assert_eq!(choose(Some(&last), 11, false, false), inc);
+        assert_eq!(choose(Some(&last), false, false), inc);
         let names: Vec<String> = (0..28).map(|i| format!("p/{i}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         // 28 under the piece: 29 pieces, the increment makes 30.
         assert!(matches!(
-            choose(Some(&entry("p/x", &refs, 1)), 2, true, false),
+            choose(Some(&entry("p/x", &refs, 1)), false, false),
             Choice::Increment { chain, .. } if chain.len() == 29
         ));
         let names: Vec<String> = (0..29).map(|i| format!("p/{i}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         assert_eq!(
-            choose(Some(&entry("p/x", &refs, 1)), 2, true, false),
+            choose(Some(&entry("p/x", &refs, 1)), false, false),
             Choice::Base
         );
     }
