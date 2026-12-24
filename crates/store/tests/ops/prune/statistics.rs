@@ -235,6 +235,51 @@ async fn the_newest_copy_counts() {
     assert_eq!(doctor(&db).await.0, 0);
 }
 
+// Property (race): a month that a removal takes while a backup copies the record leaves that backup, which then holds its
+// row of `prune_log` and the copy of its statistics, so a restore of it loses none. Source of truth: `keep` of 2024-11 at a
+// point of the run that the test holds, the rows of `prune_stats` after it, and ClickHouse's RESTORE of the two pieces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_beside_a_removal_holds_the_copy() {
+    use super::super::backup::{clean, manifest, plan, restored_of, start, target};
+    use bigbrotr_store::ops::backup::{Point, run_with};
+
+    let (db, _, _) = setup().await;
+    let kind_day = TABLES.iter().find(|t| t.table == "kind_day").unwrap();
+    rows(&db, kind_day).await;
+    built(&db, "kind_day", DONE, 3).await;
+    let target = target(&db).await;
+    let other = another_store(&db).await;
+    let removal = Hooks::awaiting(Point::Listed("sightings"), async {
+        prune::keep(db.store(), month("2024-11")).await.unwrap();
+    });
+    let doc = run_with(&other, &target, plan(start()), removal)
+        .await
+        .unwrap();
+    let backup = manifest(&target, &doc.id).await;
+    let of = |table: &str| -> Vec<(&str, &str)> {
+        (backup.tables.iter())
+            .filter(|t| t.table == table)
+            .map(|t| (t.partition.as_str(), t.piece.as_str()))
+            .collect()
+    };
+    assert!(of("events").iter().all(|(month, _)| *month != "202411"));
+    let [("all", log)] = of("prune_log")[..] else {
+        panic!("{backup:?}")
+    };
+    assert!(restored_of(&db, "prune_log", log, "r_log").await > 0);
+    let [("202411", copy)] = of("prune_stats")[..] else {
+        panic!("{:?}", of("prune_stats"))
+    };
+    let sql = "SELECT count() FROM prune_stats";
+    let copied: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    assert!(copied > 1);
+    assert_eq!(
+        restored_of(&db, "prune_stats", copy, "r_stats").await,
+        copied
+    );
+    clean(&target).await;
+}
+
 /// The lock of the day job, as `crates/jobs` takes it.
 const DAY_PASS: &str = "SELECT pg_advisory_lock(hashtext('day_pass')::bigint)";
 const DAY_DONE: &str = "SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)";
