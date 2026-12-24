@@ -837,13 +837,13 @@ impl chain::Clock for Turns {
     }
 }
 
-/// The instants at which something was counted, in Unix ms: `new` at each look takes those counted since the look
-/// before. The time of `Turns` stands still from one look of `Paused::drive` to the next, so each instant is exact.
+/// The instants at which something was counted, in Unix ms: `look` takes those counted since the look before. The time of
+/// `Turns` stands still from one look of `Paused::drive` to the next, so each instant is exact.
 #[derive(Default)]
 struct Stamps(Mutex<Vec<i64>>);
 
 impl Stamps {
-    fn new(&self, counted: usize, at_ms: i64) {
+    fn look(&self, counted: usize, at_ms: i64) {
         self.0.lock().unwrap().resize(counted, at_ms);
     }
 
@@ -948,7 +948,7 @@ async fn seeds_paced() {
             let c = n.counters(0);
             (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
         });
-        upgrades.new(upgraded, paused.turns.ms());
+        upgrades.look(upgraded, paused.turns.ms());
         upgraded == eoses && sleeping + upgraded >= SEEDS
     });
     let tester = Tester::new(&net);
@@ -1058,7 +1058,7 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let starts = Stamps::default();
     let drive = paused.drive(|sleeping, wait| {
         let counted = [0, 1].map(|i| net.counters(i));
-        starts.new(
+        starts.look(
             counted.iter().map(|c| c.upgrades.len()).sum(),
             paused.turns.ms(),
         );
@@ -1181,8 +1181,8 @@ async fn no_socket_waits_for_room() {
     let (starts, reqs) = (Stamps::default(), Stamps::default());
     let drive = paused.drive(|sleeping, _| {
         let (one, at_ms) = (net.counters(0), paused.turns.ms() - T0);
-        starts.new(one.upgrades.len(), at_ms);
-        reqs.new(one.requests.len(), at_ms);
+        starts.look(one.upgrades.len(), at_ms);
+        reqs.look(one.requests.len(), at_ms);
         let answered = |i: usize| {
             let c = net.counters(i);
             (usize::try_from(c.eoses).unwrap() == c.requests.len()).then_some(c.eoses)
