@@ -147,10 +147,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
-    Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
-    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop,
-    Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    Imported, IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse,
+    NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.

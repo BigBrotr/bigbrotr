@@ -119,6 +119,14 @@
     "events_today": 401220,
     "events_yesterday": 1104871
   },
+  "imported": {
+    "import_id": 3,
+    "source": "export:Alice archive",
+    "started_ms": 1810090443000,
+    "ended_ms": 1810094043000,
+    "events": 2143008,
+    "ok": true
+  },
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,

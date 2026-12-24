@@ -521,12 +521,108 @@ async fn an_installation_with_no_collect() {
     assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     let text = stdout(&run(&["status", "relays"]));
-    let head = "answer\tThis installation only measures relays: every kind is skip, so collect does not run. Nothing to \
-                do.\nwaiting\tpaused.example.net\t";
+    let head = "answer\tCollect does not run: the file names no relay, or stores no kind. Nothing to do.\n\
+                waiting\tpaused.example.net\t";
     assert!(text.starts_with(head), "{text}");
     let text = stdout(&run(&["status"]));
     assert!(!text.contains("collect\t"), "{text}");
     std::fs::remove_file(&path).unwrap();
+}
+
+// Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
+// and `status` shows the last one with what it stored; the same rows under a file that names a relay are a collect that
+// is down. Source of truth: docs/spec/cli.md#status, docs/spec/config.md#which-relays, and the 500 events and 1 line that
+// is no event in the file made here.
+#[tokio::test]
+async fn installation_that_only_imports() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    let (ch, pg) = (common::role::clickhouse_admin_url(&db), db.postgres_url());
+    row::upsert(db.postgres(), &unread_row(now, None))
+        .await
+        .unwrap();
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    db.postgres()
+        .execute("DELETE FROM alert_state WHERE alert = 'BackupLate'", &[])
+        .await
+        .unwrap();
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("only_imports_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let file = |name: &str, relays: &str| {
+        let path = home.join(name);
+        let text = format!(
+            "[collect]\nrelays = [{relays}]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (none, one) = (
+        file("none.toml", ""),
+        file("one.toml", "\"wss://relay.example.com\""),
+    );
+    let run = |config: &str, args: &[&str]| {
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ];
+        command(config, args, &env)
+            .current_dir(&home)
+            .output()
+            .unwrap()
+    };
+    let document = |config: &str| -> Value {
+        let doc: Value =
+            serde_json::from_str(&stdout(&run(config, &["status", "--json"]))).unwrap();
+        let schema = stdout(&bigbrotr(&["schema", "json", "status"], &[]));
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
+        doc
+    };
+    let first = document(&none);
+    assert_eq!(first["verdict"]["state"], "ok", "{first:#}");
+    assert_eq!(
+        (&first["collects"], &first["imported"]),
+        (&json!(false), &Value::Null)
+    );
+
+    let mut lines: Vec<String> = common::role::recent(500)
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    lines.push("no event".to_owned());
+    std::fs::write(home.join("mine.jsonl"), lines.join("\n")).unwrap();
+    let out = run(&none, &["import", "mine.jsonl", "--source", "mine"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+
+    let doc = document(&none);
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc:#}");
+    let i = &doc["imported"];
+    assert_eq!(
+        (&i["import_id"], &i["source"], &i["events"], &i["ok"]),
+        (&json!(1), &json!("jsonl:mine"), &json!(500), &json!(false)),
+        "{i:#}"
+    );
+    assert!(i["ended_ms"].as_i64() >= i["started_ms"].as_i64(), "{i:#}");
+    let text = stdout(&run(&none, &["status"]));
+    assert!(
+        text.contains(
+            "\nimport\trun 1 of jsonl:mine\t500 new events\trows were left out warning:\t"
+        ),
+        "{text}"
+    );
+    for word in ["\ncollect\t", "nothing yet", "first start"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    let doc = document(&one);
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
+        (&json!("fail"), &json!("RoleDown")),
+        "{doc:#}"
+    );
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 // Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that

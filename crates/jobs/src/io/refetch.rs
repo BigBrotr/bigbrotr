@@ -250,7 +250,7 @@ impl RefetchCmd {
             }
             plans.push(KindPlan {
                 kind: target.kind.0,
-                level: name(target.level),
+                level: target.level.as_str(),
                 events: Some(events),
                 no_holder: Some(events.saturating_sub(held)),
             });
@@ -313,7 +313,7 @@ impl RefetchCmd {
                 format!(
                     "collect does not run with kind {} at {}{} yet",
                     target.kind.0,
-                    name(target.level),
+                    target.level.as_str(),
                     match target.content_max {
                         Some(most) => format!(" up to {} bytes of content", thousands(most.into())),
                         None => String::new(),
@@ -353,7 +353,7 @@ impl RefetchCmd {
             let target = read_job(&job, &args)?.0;
             let plan = KindPlan {
                 kind: target.kind.0,
-                level: name(target.level),
+                level: target.level.as_str(),
                 events: None,
                 no_holder: None,
             };
@@ -374,7 +374,7 @@ impl RefetchCmd {
 impl Args {
     fn level(&self) -> Result<Level, crate::Error> {
         let levels = [Level::Full, Level::Lean, Level::Meta];
-        let level = levels.into_iter().find(|l| name(*l) == self.level);
+        let level = levels.into_iter().find(|l| l.as_str() == self.level);
         level.ok_or_else(|| {
             let no_level = format!("{:?} is no level", self.level);
             crate::Error::Json(serde::de::Error::custom(no_level))
@@ -401,16 +401,6 @@ fn refused(reason: String, fix: impl Into<String>) -> Error {
     Error::Refused {
         reason,
         fix: fix.into(),
-    }
-}
-
-/// The name of `level` in the file.
-fn name(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean",
-        Level::Meta => "meta",
-        Level::Skip => "skip",
     }
 }
 
@@ -488,7 +478,7 @@ async fn queue(session: &Session, targets: &[Target], since: u64) -> Result<(), 
         .iter()
         .map(|t| {
             serde_json::to_string(&Args {
-                level: name(t.level).to_owned(),
+                level: t.level.as_str().to_owned(),
                 content_max: t.content_max,
                 since,
             })
@@ -747,7 +737,7 @@ async fn end(
         not_served,
         left: rows
             .iter()
-            .map(|(l, n, _)| (name(level(*l)).to_owned(), *n))
+            .map(|(l, n, _)| (level(*l).as_str().to_owned(), *n))
             .collect(),
     })
 }

@@ -1,0 +1,24 @@
+# The cargo-fuzz project of jobs: outside the workspace, built with the nightly toolchain only
+# (docs/spec/code.md#fuzz). One target per parser of the bytes of a foreign folder.
+[package]
+name = "bigbrotr-jobs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the build flags of cargo-fuzz never reach the product workspace.
+[workspace]
+
+[dependencies]
+bigbrotr-jobs = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "parquet_pages"
+path = "fuzz_targets/parquet_pages.rs"
+test = false
+doc = false
+bench = false
