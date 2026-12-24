@@ -431,12 +431,12 @@ async fn analytics_routes_equal_query() {
         relay: Some(relay(1)),
         kinds: vec![1],
         author_share: 0.95,
-        relay_share: 0.02,
+        relay_share: 0.05,
         as_of: None,
     };
     let doc = stats::selective_absence(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/selective-absence?month=2026-11&relay=wss://r1.example&kinds=1\
-                  &author_share=0.95&relay_share=0.02";
+                  &author_share=0.95&relay_share=0.05";
     same(addr, target, doc, "\"authors_standing_out\":1").await;
     let doc = stats::selective_absence(q, &SelectiveAbsenceAsk::default(), page, ANSWER).await;
     same(addr, "/v1/stats/selective-absence", doc, "r2.example").await;
