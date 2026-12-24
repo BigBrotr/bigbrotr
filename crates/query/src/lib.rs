@@ -28,8 +28,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventBody, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
-    NamesRelays, Page, ProblemField, Sought, Source,
+    CountBasis, CountDoc, CountFormat, EventBody, EventsDoc, EventsFormat, GroupBy, Missing,
+    MissingWord, NamesRelays, Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
@@ -295,16 +295,18 @@ impl Query {
     }
 
     /// The events of `f` that a relay serves, after the cursor `after`, newest first: those stored `full` that no newer
-    /// version has replaced (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`.
+    /// version has replaced (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`; one with
+    /// more than one event has at most `bytes`.
     pub async fn served(
         &self,
         f: &Filter,
         after: Option<&Cursor>,
+        bytes: u64,
         budget: Budget,
     ) -> Result<Served, ReadError> {
         let (_, page, f) = &self.admit(f, after)?;
         let reads = self.reads_served(f, budget).await?;
-        let (events, next) = reads.served(f, *page).await?;
+        let (events, next) = reads.served(f, *page, bytes).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),

@@ -4,6 +4,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::http::{HeaderMap, HeaderValue, header};
+use bigbrotr_core::PubKey;
 
 use crate::http::Problem;
 use crate::tokens::{Scope, Token};
@@ -23,6 +24,15 @@ pub struct Access {
 struct Known {
     token: Token,
     print: blake3::Hash,
+}
+
+/// The token that a connection of the archive relay showed, or whose key it proved, to look it up again at each read.
+/// No `Debug`: it stands for the secret.
+#[derive(Clone)]
+pub(crate) struct Ticket {
+    print: blake3::Hash,
+    /// The key that opened it, which the line must still name.
+    key: Option<PubKey>,
 }
 
 /// The token of a request, without its secret.
@@ -82,6 +92,38 @@ impl Access {
             (Some(_), Some(_)) => Err(Problem::token_required()),
             (None, _) => Ok(cookies(headers).find_map(|c| self.session(c, now_s))),
         }
+    }
+
+    /// The bearer token of an upgrade that `holder` has admitted. A cookie is none: it is for the pages.
+    pub(crate) fn ticket(&self, headers: &HeaderMap) -> Option<Ticket> {
+        let secret = headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .find_map(bearer);
+        secret.map(|secret| Ticket {
+            print: blake3::hash(secret),
+            key: None,
+        })
+    }
+
+    /// The token whose line names `key`.
+    pub(crate) fn ticket_of(&self, key: &PubKey) -> Option<Ticket> {
+        let known = self.known();
+        let of = known.iter().find(|k| k.token.key.as_ref() == Some(key));
+        of.map(|k| Ticket {
+            print: k.print,
+            key: Some(*key),
+        })
+    }
+
+    /// The token of `ticket` as it stands now; `None` once its line is gone or has another secret.
+    pub(crate) fn renewed(&self, ticket: &Ticket) -> Option<Holder> {
+        let known = self.known();
+        let is_held = |k: &&Known| {
+            k.print == ticket.print && (ticket.key.is_none() || k.token.key == ticket.key)
+        };
+        let mut held = known.iter().filter(is_held);
+        held.next().map(|k| Holder::of(&k.token))
     }
 
     /// The token with `secret`. Each token is compared, by hashes of one length whose `==` takes constant time: the

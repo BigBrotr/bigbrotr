@@ -123,6 +123,24 @@ pub struct Filter {
     pub limit: u16,
 }
 
+/// The fields that a surface takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    /// With the extensions of this core.
+    All,
+    /// Those of NIP-01 and NIP-50.
+    Nostr,
+}
+
+impl Fields {
+    fn has(self, key: &str) -> bool {
+        const NOSTR: [&str; 7] = [
+            "ids", "authors", "kinds", "since", "until", "limit", "search",
+        ];
+        self == Fields::All || NOSTR.contains(&key) || tag_letter(key).is_some()
+    }
+}
+
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
     /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`,
@@ -132,6 +150,16 @@ impl Filter {
     /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
     /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
     pub fn parse(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::All)
+    }
+
+    /// The filter of a message of a Nostr client (NIP-01, NIP-50): the extensions of this core are unknown fields, and a
+    /// `limit` over the largest page is the largest page, as the NIP-11 document says it (`max_limit`).
+    pub fn parse_nostr(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::Nostr)
+    }
+
+    fn read(json: &[u8], now_ms: i64, fields: Fields) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
             Err(e) => {
@@ -154,6 +182,12 @@ impl Filter {
             let reason = match seen.get(key.as_str()) {
                 Some(true) => continue,
                 Some(false) => Some("given twice".to_owned()),
+                None if !fields.has(key) => Some("no field of a Nostr filter".to_owned()),
+                None if fields == Fields::Nostr && key == "limit" => {
+                    let largest = u64::from(MAX_LIMIT);
+                    let cut = value.as_u64().map(|n| n.min(largest).into());
+                    filter.set(key, cut.as_ref().unwrap_or(value), now_ms).err()
+                }
                 None => filter.set(key, value, now_ms).err(),
             };
             seen.insert(key, reason.is_some());

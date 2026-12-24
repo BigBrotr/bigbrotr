@@ -471,3 +471,38 @@ fn bounds_of_the_arrival() {
     let by_created_at = parsed(&json!({ "arrived_since": "now", "arrived_until": "2026-11" }));
     assert_eq!(judged(&by_created_at), ["arrived_since", "arrived_until"]);
 }
+
+// Property: a filter of a Nostr client takes the fields of NIP-01 and NIP-50 and no extension of the core, and a limit
+// over the largest page is the largest page; what is no number is refused as by `parse`. Source of truth: NIP-01 (the
+// fields of a filter), NIP-50 (`search`), NIP-11 (`max_limit`: "the relay server will clamp each filter's `limit` value
+// to this number").
+#[test]
+fn nostr_filters() {
+    let limit = |json: &str| Filter::parse_nostr(json.as_bytes(), 0).map(|f| f.limit);
+    for (json, want) in [
+        ("{}", 100),
+        (r#"{"limit": 0}"#, 0),
+        (r#"{"limit": 500}"#, 500),
+        (r#"{"limit": 501}"#, 500),
+        (r#"{"limit": 18446744073709551615}"#, 500),
+        (
+            r##"{"kinds": [1], "#e": ["x"], "since": 1, "until": 2, "search": "word"}"##,
+            100,
+        ),
+    ] {
+        assert_eq!(limit(json).unwrap(), want, "{json}");
+    }
+    for json in [
+        r#"{"limit": -1}"#,
+        r#"{"limit": "5"}"#,
+        r#"{"kinds": []}"#,
+        r#"{"relay": "wss://relay.example.org"}"#,
+        r#"{"sort": "arrived_ms"}"#,
+        r#"{"month": "2026-03"}"#,
+        r#"{"arrived_since": 1}"#,
+        r##"{"#ee": ["x"]}"##,
+        "[]",
+    ] {
+        assert!(limit(json).is_err(), "{json}");
+    }
+}

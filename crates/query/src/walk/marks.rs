@@ -89,9 +89,9 @@ impl<'b> Versioned<'b> {
     /// Whether `winners` holds another version that comes before this one.
     fn is_replaced(&self, winners: &Winners) -> bool {
         let key = (self.kind, self.pubkey.to_owned(), hash(self.d.as_bytes()));
-        winners
-            .get(&key)
-            .is_some_and(|(at, id)| (*at, Reverse(id.as_str())) > (self.created_at, Reverse(self.id)))
+        winners.get(&key).is_some_and(|(at, id)| {
+            (*at, Reverse(id.as_str())) > (self.created_at, Reverse(self.id))
+        })
     }
 }
 
@@ -160,7 +160,10 @@ impl Of<'_> {
             deletion_requested: requests.map(is_deleted),
             expired: Some(b.expiration().is_some_and(|at| at <= now)),
             vanish_requested: requests.map(|r| is_after(at(r, "v", &bytes(&b.pubkey)))),
-            replaced: self.version.as_ref().is_some_and(|v| v.is_replaced(winners)),
+            replaced: self
+                .version
+                .as_ref()
+                .is_some_and(|v| v.is_replaced(winners)),
         }
     }
 }

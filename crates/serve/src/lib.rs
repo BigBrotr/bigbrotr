@@ -1,11 +1,12 @@
 //! The serve role (docs/spec/api.md, docs/spec/web.md): the read surfaces over HTTP, all of them on the query core.
 //!
 //! The binary joins `ServeCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). `http` is the
-//! router, its shared rules and the listener; `web` holds the pages; `settings` are the values of `[serve]`
-//! and `tokens` the file of the tokens.
+//! router, its shared rules and the listener; `web` holds the pages; `relay` is the archive relay; `settings` are the
+//! values of `[serve]` and `tokens` the file of the tokens.
 
 pub mod access;
 pub mod http;
+pub mod relay;
 pub mod settings;
 pub mod tokens;
 pub mod web;
@@ -21,7 +22,7 @@ use settings::Surface;
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
 #[derive(clap::Subcommand, Debug)]
 pub enum ServeCmd {
-    /// HTTP API and web interface
+    /// HTTP API, web interface and archive relay
     Serve,
 }
 
@@ -44,6 +45,11 @@ fn mounted(surfaces: &[Surface]) -> (Option<Routes>, Pages) {
         web::pages()
     } else {
         web::base()
+    };
+    let pages = if on(Surface::Relay) {
+        relay::mount(pages)
+    } else {
+        pages
     };
     if on(Surface::Api) {
         (Some(http::api()), web::with_api(pages))

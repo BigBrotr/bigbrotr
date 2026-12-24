@@ -1,0 +1,131 @@
+//! The NIP-11 document: what a client learns before it asks, from the limits and the surfaces in force.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use axum::response::{IntoResponse, Response};
+use bigbrotr_core::doc::AccessMode;
+use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
+use serde::Serialize;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+
+use super::frame::{MAX_MESSAGE, MAX_SUB};
+use crate::http::{App, Problem};
+
+const TYPE: &str = "application/nostr+json";
+const SOFTWARE: &str = "https://github.com/BigBrotr/bigbrotr";
+/// What the document says for this long: it reads the engines, and everybody may ask for it.
+const LIFE: Duration = Duration::from_secs(10);
+
+#[derive(Serialize)]
+struct Document<'a> {
+    name: &'a str,
+    description: &'static str,
+    software: &'static str,
+    version: &'a str,
+    /// The operator: a key, or another way to reach them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pubkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact: Option<&'a str>,
+    supported_nips: Vec<u16>,
+    limitation: Limitation,
+}
+
+#[derive(Serialize)]
+struct Limitation {
+    max_message_length: usize,
+    max_subscriptions: usize,
+    max_subid_length: usize,
+    max_limit: u16,
+    default_limit: u16,
+    auth_required: bool,
+    restricted_writes: bool,
+}
+
+/// The document as it was last written.
+#[derive(Default)]
+pub(super) struct Kept(Mutex<Option<(Instant, Arc<str>)>>);
+
+/// Whether a request asks for the document and not for a page.
+pub(super) fn is_asked(headers: &HeaderMap) -> bool {
+    let mut lines = headers.get_all(header::ACCEPT).iter();
+    lines.any(|v| v.to_str().is_ok_and(|v| v.contains(TYPE)))
+}
+
+/// The three headers with which NIP-11 opens the document to the page of any origin.
+pub(super) fn share(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    let open: [(HeaderName, &'static str); 3] = [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (header::ACCESS_CONTROL_ALLOW_HEADERS, "*"),
+        (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS"),
+    ];
+    for (name, value) in open {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+pub(super) async fn document(app: &App) -> Result<Response, Problem> {
+    let mut kept = app.relay().document.0.lock().await;
+    let text = match &*kept {
+        Some((at, text)) if at.elapsed() < LIFE => Arc::clone(text),
+        _ => {
+            let text: Arc<str> = write(app).await?.into();
+            *kept = Some((Instant::now(), Arc::clone(&text)));
+            text
+        }
+    };
+    Ok(([(header::CONTENT_TYPE, TYPE)], text.to_string()).into_response())
+}
+
+async fn write(app: &App) -> Result<String, Problem> {
+    let has_search = app.has_search().await?;
+    let about = &app.installation.about;
+    // `[identity] contact` is a key or another URI (docs/spec/config.md#identity)
+    let contact = about.contact.as_deref();
+    let key = contact.and_then(|c| match nip19::decode(c) {
+        Ok(Input::Author(key)) => Some(hex::encode(key.0)),
+        _ => None,
+    });
+    let supported_nips = [
+        (1, true),
+        (11, true),
+        (42, true),
+        (45, true),
+        (50, has_search),
+        (67, true),
+        (77, true),
+    ];
+    let document = Document {
+        name: app.installation.name().unwrap_or("bigbrotr archive"),
+        description: if has_search {
+            "Read-only archive of a BigBrotr installation. Events are served unchanged and verifiable. search: newest \
+             first."
+        } else {
+            "Read-only archive of a BigBrotr installation. Events are served unchanged and verifiable."
+        },
+        software: SOFTWARE,
+        version: &about.software.version,
+        contact: contact.filter(|_| key.is_none()),
+        pubkey: key,
+        supported_nips: supported_nips
+            .into_iter()
+            .filter_map(|(nip, is_served)| is_served.then_some(nip))
+            .collect(),
+        limitation: Limitation {
+            max_message_length: MAX_MESSAGE,
+            max_subscriptions: app.relay().limits.subscriptions,
+            max_subid_length: MAX_SUB,
+            max_limit: MAX_LIMIT,
+            default_limit: DEFAULT_LIMIT,
+            auth_required: about.access_mode == AccessMode::Private,
+            restricted_writes: true,
+        },
+    };
+    serde_json::to_string(&document).map_err(|_| Problem::internal())
+}

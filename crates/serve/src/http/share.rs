@@ -108,7 +108,7 @@ impl Window {
 
 /// A quota as the RateLimit headers tell it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Standing {
+pub(crate) struct Standing {
     /// What it counts: `rows` or `logins`.
     pub(super) unit: &'static str,
     pub(super) limit: u64,
@@ -409,7 +409,7 @@ impl Shares {
 
 /// One of the requests at once of an address, until its client has the whole answer or is gone: serve holds an answer
 /// that nobody reads in its memory.
-pub(super) struct Open {
+pub(crate) struct Open {
     shares: Arc<Shares>,
     payers: Vec<Payer>,
 }

@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use bigbrotr_query::{Budget, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
-use common::{A1, ANSWER, T0, anonymous, bodies, budget, filter, query, run, too_broad, with_limit};
+use common::{
+    A1, ANSWER, T0, anonymous, bodies, budget, filter, query, run, too_broad, with_limit,
+};
 
 /// The rows of `current` for the events of `rows`: the newest version of each coordinate, the lowest id of one second.
 async fn winners(db: &TempDb, rows: &[Ev]) {
@@ -50,7 +52,7 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
     let f = filter(&with_limit(json, limit));
     let (mut ids, mut after) = (Vec::new(), None);
     loop {
-        let page = q.served(&f, after.as_ref(), ANSWER).await.unwrap();
+        let page = q.served(&f, after.as_ref(), 1 << 20, ANSWER).await.unwrap();
         assert!(page.events.len() <= usize::from(limit), "{json}");
         for e in page.events {
             assert_eq!(e.content.as_deref(), Some("text"), "{json}");
@@ -90,7 +92,10 @@ async fn one_set() {
     rows.sort_by(|a, b| (b.created_at, &a.id).cmp(&(a.created_at, &b.id)));
     let served = |of: &dyn Fn(&Ev) -> bool| -> Vec<String> {
         let is_served = |e: &&Ev| e.level == "full" && stands(e, &known) && of(e);
-        rows.iter().filter(is_served).map(|e| e.id.clone()).collect()
+        rows.iter()
+            .filter(is_served)
+            .map(|e| e.id.clone())
+            .collect()
     };
     let has = |e: &Ev, name: &str, value: &str| {
         let is = |t: &Vec<String>| t[0] == name && t.get(1).is_some_and(|v| v == value);
@@ -107,13 +112,25 @@ async fn one_set() {
     let cases: [(&str, Vec<String>); 10] = [
         ("{}", served(&|_| true)),
         (r#"{"kinds": [0]}"#, served(&|e| e.kind == 0)),
-        (r#"{"kinds": [30023, 7]}"#, served(&|e| [30023, 7].contains(&e.kind))),
+        (
+            r#"{"kinds": [30023, 7]}"#,
+            served(&|e| [30023, 7].contains(&e.kind)),
+        ),
         (r#"{"kinds": [1]}"#, served(&|e| e.kind == 1)),
         (r#"{"kinds": [9]}"#, Vec::new()),
-        (&by, served(&|e| [A1, A2].contains(&e.pubkey) && e.kind != 7)),
+        (
+            &by,
+            served(&|e| [A1, A2].contains(&e.pubkey) && e.kind != 7),
+        ),
         (&author, served(&|e| e.pubkey == A3)),
-        (&window, served(&|e| (T0..=until).contains(&e.created_at) && of_t(e))),
-        (&few, served(&|e| [id_of(6), TWIN1.to_owned()].contains(&e.id))),
+        (
+            &window,
+            served(&|e| (T0..=until).contains(&e.created_at) && of_t(e)),
+        ),
+        (
+            &few,
+            served(&|e| [id_of(6), TWIN1.to_owned()].contains(&e.id)),
+        ),
         (&one, Vec::new()),
     ];
     assert!(cases[1].1.len() > 4 && cases[0].1.len() < rows.len() - 10);

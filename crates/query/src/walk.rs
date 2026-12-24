@@ -790,6 +790,8 @@ pub(crate) struct Reads<'q> {
     question: Option<Question>,
     /// Only what a relay serves (`served`).
     is_served: bool,
+    /// The most bytes of the events of a page.
+    page_bytes: u64,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -891,6 +893,7 @@ impl<'q> Reads<'q> {
             current: None,
             question,
             is_served: false,
+            page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -1587,7 +1590,7 @@ impl<'q> Reads<'q> {
 
     /// The bytes that the page has left.
     fn room(&self) -> u64 {
-        PAGE_BYTES.saturating_sub(self.held)
+        self.page_bytes.saturating_sub(self.held)
     }
 
     /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, up to the

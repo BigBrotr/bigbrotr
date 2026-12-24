@@ -52,16 +52,19 @@ impl Access {
 pub enum Surface {
     Web,
     Api,
+    /// The archive relay.
+    Relay,
 }
 
 impl Surface {
     /// Every surface of this release: the default.
-    pub const ALL: [Surface; 2] = [Surface::Web, Surface::Api];
+    pub const ALL: [Surface; 3] = [Surface::Web, Surface::Api, Surface::Relay];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Surface::Web => "web",
             Surface::Api => "api",
+            Surface::Relay => "relay",
         }
     }
 }

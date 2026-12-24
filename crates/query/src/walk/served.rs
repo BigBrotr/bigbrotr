@@ -19,7 +19,8 @@ use crate::slice::Slicer;
 
 /// The value of the first `d` tag of an addressable event `e`, as `marks` reads it. The other kinds have the `d` of a
 /// replaceable one, and no row of `current` when they have no versions.
-const D: &str = "if(e.kind >= 30000 AND e.kind < 40000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')";
+const D: &str =
+    "if(e.kind >= 30000 AND e.kind < 40000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')";
 
 /// The key of an event, and what says which version it is.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
@@ -68,12 +69,15 @@ impl Item for Record {
 
 impl Reads<'_> {
     /// The events of the page of `f` after `page`, newest first, and the position after them; `None` when `f` has no more.
+    /// They have at most `bytes`, or are one event.
     pub(crate) async fn served(
         mut self,
         f: &Filter,
         page: Option<Key>,
+        bytes: u64,
     ) -> Result<(Vec<EventBody>, Option<Key>), ReadError> {
         self.is_served = true;
+        self.page_bytes = bytes;
         let (mut rows, mut next) = self.bodies_of_page(f, page, None).await?;
         let limit = usize::from(f.limit);
         if rows.len() > limit {
@@ -138,7 +142,9 @@ impl Reads<'_> {
         // the version that stands is as new as the one that it replaced
         let current = format!("FROM bigbrotr.current WHERE 1{key}");
         let has_versions = |kind: &u16| Kind(*kind).has_versions();
-        let mut costs = vec![format!("SELECT created_at FROM bigbrotr.events WHERE 1{key}{range}")];
+        let mut costs = vec![format!(
+            "SELECT created_at FROM bigbrotr.events WHERE 1{key}{range}"
+        )];
         let mut from = "FROM bigbrotr.events AS e FINAL".to_owned();
         let mut stands = "";
         if f.kinds.is_empty() || f.kinds.iter().any(has_versions) {
@@ -161,7 +167,9 @@ impl Reads<'_> {
         for sql in &costs {
             rows.push(self.estimated(sql, f).await?);
         }
-        let is_held = rows.get(1).is_none_or(|rows| rows.is_some_and(|n| n <= SET));
+        let is_held = rows
+            .get(1)
+            .is_none_or(|rows| rows.is_some_and(|n| n <= SET));
         let Some(cost) = sum(&rows).filter(|n| is_held && self.has_room(*n)) else {
             return Ok(None);
         };
@@ -169,7 +177,9 @@ impl Reads<'_> {
             return Ok(None);
         }
         self.spent += cost;
-        let key = key.replace(" AND kind", " AND e.kind").replace(" AND pubkey", " AND e.pubkey");
+        let key = key
+            .replace(" AND kind", " AND e.kind")
+            .replace(" AND pubkey", " AND e.pubkey");
         let range = range.replace("created_at", "e.created_at");
         let tags = if f.tags.is_empty() {
             String::new()

@@ -30,6 +30,7 @@ pub(crate) use caller::Unread;
 pub use caller::{App, Caller};
 pub(crate) use client::Client;
 pub use client::Trust;
+pub(crate) use conn::Peer;
 pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;
@@ -39,6 +40,7 @@ pub use relay_path::link;
 pub(crate) use routes::Listed;
 pub use routes::{Mounted, Pages, Routes};
 pub use share::Limits;
+pub(crate) use share::Open;
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.
 /// With no `api`, no path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not

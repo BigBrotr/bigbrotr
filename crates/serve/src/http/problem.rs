@@ -115,6 +115,22 @@ impl Problem {
         problem
     }
 
+    /// `429` for one more connection to the archive relay than the `most` of an address.
+    pub(crate) fn connections_of_address(most: usize, retry_after_s: u32) -> Problem {
+        let detail =
+            format!("this address has {most} connections to the relay, the most of one address");
+        let fix = &["close a connection", "wait for Retry-After"];
+        let mut problem = Problem::new(
+            ProblemType::RateLimited,
+            "Too many connections",
+            &detail,
+            fix,
+        )
+        .again_in(retry_after_s);
+        problem.doc.quota = Some(Quota::Address);
+        problem
+    }
+
     /// `503 busy`: the queue of the class of the caller is full.
     pub fn busy() -> Problem {
         Problem::new(
@@ -143,7 +159,7 @@ impl Problem {
 
     /// An error of HTTP itself, which no type of docs/spec/api.md#errors names: RFC 9457 gives it `about:blank`, a type
     /// that says no more than the status.
-    pub(super) fn http(status: StatusCode, detail: &str) -> Problem {
+    pub(crate) fn http(status: StatusCode, detail: &str) -> Problem {
         let mut problem = Problem::new(
             ProblemType::Internal,
             status.canonical_reason().unwrap_or_default(),
@@ -173,7 +189,7 @@ impl Problem {
     }
 
     /// The document of this problem as the answer to the request `request_id`.
-    pub(super) fn doc(&self, request_id: &str) -> ProblemDoc {
+    pub(crate) fn doc(&self, request_id: &str) -> ProblemDoc {
         ProblemDoc {
             request_id: Some(request_id.to_owned()),
             ..(*self.doc).clone()

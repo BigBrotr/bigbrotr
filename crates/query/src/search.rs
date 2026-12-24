@@ -154,6 +154,12 @@ impl Query {
         }
     }
 
+    /// Whether the installation has a search, also while its index is built.
+    pub async fn has_search(&self) -> Result<bool, ReadError> {
+        let index = self.text_index().await?;
+        Ok(index.is_some_and(|i| i.state != SearchSurface::Disabled))
+    }
+
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.
     pub(crate) async fn text_index(&self) -> Result<Option<TextIndex>, ReadError> {
         let roles = self.coordination.lock().await.role_statuses().await?;
