@@ -12,7 +12,9 @@ use bigbrotr_core::url::RelayUrl;
 
 use super::ask::{Filter, Range};
 use super::deletions::within_budget;
-use super::frame::{Frame, Reads, Start, Tables, canonical, kept_months, of_months, runs};
+use super::frame::{
+    Frame, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
+};
 use super::overlap::{End, of_not_stored, pairs};
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -22,7 +24,7 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["relay_day", "relay_kind_month"],
     daily: &["coverage_month"],
     monthly: &["overlap", "relay_span", "seen_only_here"],
-    by_run: false,
+    by_run: None,
     sightings: true,
 };
 
@@ -98,20 +100,21 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         missing.0.push(("seen_on_no_other".to_owned(), word));
         None
     } else {
-        let mut runs = runs(r, "seen_only_here", frame.months).await?;
+        let mut runs = runs(r, ("seen_only_here", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         let mut rows = no_other(r, Some(*id), &runs).await?;
         rows.retain(|row| row.events() > 0);
         let of = rows.iter().map(|row| (row.month, row.as_of)).collect();
         kept.extend(frame.kept("seen_only_here", &of));
-        let (items, slot) = with_coverage(r, rows, frame.day).await?;
-        denominator = slot;
+        let (items, coverage) = with_coverage(r, rows, frame.day).await?;
+        denominator = coverage.slot;
+        missing.0.extend(coverage.missing("seen_on_no_other"));
         frame.known(q, items, ("seen_on_no_other", &[]), &mut missing)
     };
     // the last read, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
-        let mut runs = runs(r, "overlap", frame.months).await?;
+        let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         pairs(r, Some(&relay), &runs, None, End::NONE).await
     })
@@ -246,20 +249,20 @@ pub(super) async fn no_other(
     Ok(rows.into_iter().map(row).collect())
 }
 
-/// `rows` with the denominators of each month, and those of the last one for the `cite` line.
+/// `rows` with the denominators of each month, and these denominators.
 async fn with_coverage(
     r: Reads<'_>,
     rows: Vec<NoOther>,
     day: u16,
-) -> Result<(Vec<SeenOnNoOther>, Denominator<'static>), ReadError> {
+) -> Result<(Vec<SeenOnNoOther>, PageCoverage<MonthCoverage>), ReadError> {
     let last = rows.last().map(|row| row.month);
     let months = rows.iter().map(|row| row.month).collect();
-    let (coverage, slot) = of_months(r, months, last, day).await?;
+    let coverage = of_months(r, months, last, day).await?;
     let items = rows.iter().filter_map(|row| {
         let month = month_name(row.month);
-        row.object(coverage.iter().find(|c| c.month == month))
+        row.object(coverage.months.iter().find(|c| c.month == month))
     });
-    Ok((items.collect(), slot))
+    Ok((items.collect(), coverage))
 }
 
 /// The condition for the rows of one relay, none for every relay.

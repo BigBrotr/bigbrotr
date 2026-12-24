@@ -98,6 +98,7 @@ impl Args {
             users: &users,
             config_out: &facts.restored,
             lock_wait: LOCK_WAIT,
+            s3_tries: BACKUP_TRIES,
             sample: SAMPLE,
         };
         run_until(store, &target, &r, begin, interrupt::ctrl_c())
@@ -111,10 +112,11 @@ pub fn target(facts: &Facts, from: Option<&str>) -> Result<Target, Error> {
     facts.target_from(from).map_err(own)
 }
 
-/// A refusal of a part that `backup` shares, as one of the restore: a person sees which command it stopped.
+/// An error of a part that `backup` shares, as one of the restore: a person sees which command it stopped.
 fn own(e: Error) -> Error {
     match e {
         Error::BackupRefused { reason, fix } => Error::RestoreRefused { reason, fix },
+        Error::BackupFailed { detail, fix } => Error::RestoreFailed { detail, fix },
         e => e,
     }
 }
@@ -159,6 +161,8 @@ pub struct Restore<'a> {
     /// Where the `bigbrotr.toml` of the backup goes: `bigbrotr.toml.restored` of the install folder.
     pub config_out: &'a Path,
     pub lock_wait: Duration,
+    /// How often a `RESTORE` asks an S3 target that does not answer: `BACKUP_TRIES`, and fewer in a test.
+    pub s3_tries: u32,
     pub sample: u64,
 }
 
@@ -278,13 +282,22 @@ pub async fn plan(
     id: &str,
     from: Option<&str>,
 ) -> Result<PlanDoc, Error> {
+    plan_of(store, target, id, from).await.map_err(own)
+}
+
+async fn plan_of(
+    store: &Store,
+    target: &Target,
+    id: &str,
+    from: Option<&str>,
+) -> Result<PlanDoc, Error> {
     let all = backups(target, id).await?;
     let m = named(&all, id, target)?;
-    m.same_schema_files().map_err(own)?;
+    m.same_schema_files()?;
     // No lock is held here, so a mark can be of a restore that runs now.
     let runs = lock::held(store.postgres(), &Key::BACKUP).await?;
     empty(store, m, runs, from).await?;
-    let there = Pieces::read(target).await.map_err(own)?;
+    let there = Pieces::read(target).await?;
     PlanDoc::of(
         store,
         target,
@@ -301,7 +314,7 @@ pub async fn plan(
 /// The backups at `target` that this build reads, newest last. One whose manifest does not read is left out with a
 /// warning, but for the one that `id` names: that is the error.
 async fn backups(target: &Target, id: &str) -> Result<Vec<Manifest>, Error> {
-    let (all, mut bad) = readable(target).await.map_err(own)?;
+    let (all, mut bad) = readable(target).await?;
     if let Some(e) = bad.remove(id) {
         return Err(e);
     }
@@ -333,18 +346,27 @@ pub async fn run_until(
     begin: Begin<'_>,
     stop: impl Future<Output = ()>,
 ) -> Result<RestoreDoc, Error> {
+    whole_run(store, target, r, begin, stop).await.map_err(own)
+}
+
+async fn whole_run(
+    store: &Store,
+    target: &Target,
+    r: &Restore<'_>,
+    begin: Begin<'_>,
+    stop: impl Future<Output = ()>,
+) -> Result<RestoreDoc, Error> {
     let all = backups(target, r.id).await?;
     let m = named(&all, r.id, target)?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
-    m.same_schema_files().map_err(own)?;
+    m.same_schema_files()?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
     let work = async {
         // Under the lock (`Target::write_collection`).
-        let collection = target.write_collection(store.clickhouse()).await;
-        collection.map_err(own)?;
-        let there = Pieces::read(target).await.map_err(own)?;
+        target.write_collection(store.clickhouse()).await?;
+        let there = Pieces::read(target).await?;
         let of = Source {
             all: &all,
             there: &there,
@@ -508,10 +530,10 @@ async fn restore(
             },
             UserError::Engine(e) => e,
         })?;
-    let mut record = Record::of(store, target, of).await?;
+    let mut record = Record::of(store, target, of, r).await?;
     mark(lock.pg(), &m.id).await?;
     let first = async {
-        record.whole(r.from).await?;
+        record.whole().await?;
         load_postgres(store, lock.pg(), target, of, r.from).await
     };
     let loaded = match first.await {
@@ -594,7 +616,7 @@ async fn write_config(
         let reason = format!("{} cannot be written: {e}", out.display());
         // Space can come back by itself: exit 1. A folder of another user cannot: exit 2 (docs/spec/cli.md#exit-codes).
         if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
-            Error::BackupFailed {
+            Error::RestoreFailed {
                 detail: format!("{reason}; nothing was restored"),
                 fix: "free space in its folder, then run restore again".to_owned(),
             }
@@ -890,6 +912,7 @@ struct Record<'a> {
     store: &'a Store,
     target: &'a Target,
     of: &'a Source<'a>,
+    r: &'a Restore<'a>,
     database: String,
     ids: Ids,
     /// The entries of the manifest by table, in the order of the backup.
@@ -905,6 +928,7 @@ impl<'a> Record<'a> {
         store: &'a Store,
         target: &'a Target,
         of: &'a Source<'a>,
+        r: &'a Restore<'a>,
     ) -> Result<Record<'a>, Error> {
         let database: String = store
             .clickhouse()
@@ -930,6 +954,7 @@ impl<'a> Record<'a> {
             store,
             target,
             of,
+            r,
             ids: Ids::new(&database),
             database,
             done: tables
@@ -949,7 +974,7 @@ impl<'a> Record<'a> {
 
     /// The tables with no month, each proven, and the ledger in its place. A damaged one is the end of the restore:
     /// without a registry or a configuration log the rest is no record.
-    async fn whole(&mut self, from: Option<&str>) -> Result<(), Error> {
+    async fn whole(&mut self) -> Result<(), Error> {
         for i in 0..self.tables.len() {
             let (table, entries) = &self.tables[i];
             let Some(&e) = entries.iter().find(|e| e.partition == WHOLE) else {
@@ -958,7 +983,8 @@ impl<'a> Record<'a> {
             let table = *table;
             if let Some(bad) = self.prove(self.of.m, e).await? {
                 let of = (self.of.all, self.of.there);
-                return Err(hopeless(self.target, of, (self.of.m, from), (table, &bad)).await?);
+                let m = (self.of.m, self.r.from);
+                return Err(hopeless(self.target, of, m, (table, &bad)).await?);
             }
             self.back(i, e);
         }
@@ -1025,23 +1051,23 @@ impl<'a> Record<'a> {
             LEDGER => (LEDGER_RESTORED, true),
             table => (table, false),
         };
-        let (left, fix) = if e.partition == WHOLE {
-            (
-                "nothing of the backup stays in the engines",
-                "bigbrotr backup list: it reads the target; when it answers, run the restore again",
-            )
+        let again = command(&self.of.m.id, self.r.from);
+        let (left, again) = if e.partition == WHOLE {
+            let left = "nothing of the backup stays in the engines";
+            (left.to_owned(), again)
         } else {
-            ("the restore stopped, and it does not continue", AGAIN)
+            (stopped(&self.of.m.id), format!("{AGAIN}: {again}"))
         };
+        let fix = format!("bigbrotr backup list: it reads the target; when it answers, {again}");
         let bring = Bring {
             ch,
             ids: &self.ids,
             kind: "restore",
             target: self.target,
             m,
-            tries: BACKUP_TRIES,
-            left,
-            fix,
+            tries: self.r.s3_tries,
+            left: &left,
+            fix: &fix,
         };
         let brought = bring.prove(e, &self.database, into, make).await?;
         if brought.bad.is_some() && !make {

@@ -11,6 +11,7 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
     plan(Input {
         env: DotEnv::parse(env.to_owned()).ok().unwrap(),
         toml: Toml::of(&checked).unwrap(),
+        made: Vec::new(),
         admin: String::new(),
         npub: None,
         notify: false,

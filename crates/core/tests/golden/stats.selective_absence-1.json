@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.selective_absence/1",
-  "meaning": "\"Author-selective absence\": events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+  "meaning": "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
   "params": {
     "author_share": 0.9,
     "relay_share": 0.1

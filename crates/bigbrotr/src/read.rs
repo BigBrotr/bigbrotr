@@ -1,37 +1,130 @@
-//! The read commands of the query core: `author`, `coverage`, `query` and `stats`
+//! The read commands of the query core: `author`, `coverage`, `query`, `kinds` and `stats`
 //! (docs/spec/cli.md#author-coverage-query, #stats), and `meta` (#short-commands). Each refuses what no retry can change
-//! before it reaches an engine; this build answers `query` and `meta` alone.
+//! before it reaches an engine.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
     Sought,
 };
-use bigbrotr_core::nip19::{Bad, Input, decode};
+use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
-use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_query::stats::{
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk,
+    OverlapAsk, Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
+};
+use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::page::Page;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
+use schemars::JsonSchema;
 
-use crate::cli::read::{AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
-use crate::cli::{Class, Failure, Global, Out, relay_url};
+use crate::cli::read::{
+    self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
+};
+use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::{Date, now_ms};
 use crate::login::User;
 use crate::render;
 
-pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
-    author_reference(&args.author)?;
-    Err(Failure::unbuilt("author"))
+/// The items of a page with no `--limit`, as in the API.
+const PAGE: u16 = 100;
+
+/// `author`: `bigbrotr.author/1`.
+pub(crate) fn author(args: &AuthorArgs, global: &Global, out: &Out) -> u8 {
+    let key = match author_reference(&args.author) {
+        Ok(key) => key,
+        Err(failure) => return failure.print(out),
+    };
+    let npub = encode(&Input::Author(key));
+    on_core("author", global, out, async |core| {
+        let doc = core.author(&key, Budget::OPERATOR).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        Ok(out.document(&doc, |style| render::author::author(&doc, &npub, style)))
+    })
 }
 
-pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
+/// `coverage`: the pages of `bigbrotr.coverage/1`.
+pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
+    let (by, filter) = match covered(args) {
+        Ok(asked) => asked,
+        Err(failure) => return failure.print(out),
+    };
+    on_core("coverage", global, out, async |core| {
+        out.pages(
+            &args.page,
+            async |after| {
+                let limit = args.page.limit.unwrap_or(PAGE);
+                core.coverage(by, &filter, limit, after, Budget::OPERATOR)
+                    .await
+                    .map_err(|e| Failure::read(&e))
+            },
+            |doc| doc.page.next.as_ref(),
+            render::coverage::coverage,
+        )
+        .await
+    })
+}
+
+fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
     range_in_order(&args.range)?;
-    args.relay.as_deref().map(relay_url).transpose()?;
-    Err(Failure::unbuilt("coverage"))
+    let relay = args.relay.as_deref().map(relay_url).transpose()?;
+    let (since, until) = ends(&args.range);
+    let second = |ms: i64| u64::try_from(ms / 1_000).unwrap_or(0);
+    let filter = CoverageFilter {
+        relay,
+        network: args
+            .network
+            .iter()
+            .map(|n| crate::relay::network(*n))
+            .collect(),
+        state: args
+            .state
+            .iter()
+            .map(|s| crate::relay::relay_state(*s))
+            .collect(),
+        method: args.method.map(Into::into),
+        status: args.status,
+        since: since.map(|day| second(day.first().start_ms())),
+        // the last second of the day
+        until: until.map(|day| second(day.last().start_ms()) + 86_399),
+    };
+    let by = match args.by {
+        cli::read::By::Relay => By::Relay,
+        cli::read::By::Month => By::Month,
+    };
+    Ok((by, filter))
+}
+
+/// The ends of a range, `--month` as both.
+fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
+    match range.month {
+        Some(month) => (
+            Some(DayOrMonth::Month(month)),
+            Some(DayOrMonth::Month(month)),
+        ),
+        None => (range.since, range.until),
+    }
+}
+
+/// Runs `ask` on the query core, as `reader` when the URL names no user.
+fn on_core(
+    command: &str,
+    global: &Global,
+    out: &Out,
+    ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
+    // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
+    let without = format!("{command} does not run");
+    let (config, _) = match crate::checked_file(global, out, &without) {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    with_core(&config, out, ask)
 }
 
 /// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
@@ -41,12 +134,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         Ok(filter) => filter,
         Err(failure) => return failure.print(out),
     };
-    // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let (config, _) = match crate::checked_file(global, out, "query does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
-    with_core(&config, out, async |core| {
+    on_core("query", global, out, async |core| {
         if args.count {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
@@ -161,6 +249,10 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
         Some(json) => Filter::parse(json.as_bytes(), now_ms),
         None => Filter::of_parameters(&args.fields.parameters(), now_ms),
     }
+    .and_then(|filter| match &args.with {
+        Some(names) => filter.with(names),
+        None => Ok(filter),
+    })
     .map_err(|e| Failure::read(&e))?;
     if let Some(sort) = args.sort {
         filter.sort = sort.into();
@@ -175,27 +267,337 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
     Ok(filter)
 }
 
-pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
+/// `kinds`: `bigbrotr.kinds/1` from the build and the configuration, no engine.
+pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
+    let (config, _) = match crate::checked_file(global, out, "kinds does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    let ask = KindsAsk {
+        kinds: args.kinds.kinds.clone(),
+        families: args.families.family.clone(),
+    };
+    match bigbrotr_query::kinds(&ask, config.kinds.policy(), now_ms()) {
+        Ok(doc) => out.document(&doc, |style| render::kinds::kinds(&doc, style)),
+        Err(e) => Failure::read(&e).print(out),
+    }
+}
+
+/// `stats`: `bigbrotr.stats/1`, every question with its answer now; `stats <question>`: the pages of the document of the
+/// question, or its one document.
+pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
+    let Some(cmd) = &args.question else {
+        return stats_index(global, out);
+    };
+    let ask = match question(cmd) {
+        Ok(ask) => ask,
+        Err(failure) => return failure.print(out),
+    };
+    let is_csv = cmd.file().map_or(Ok(false), |file| file.is_csv(out.json()));
+    let is_csv = match is_csv {
+        Ok(is_csv) => is_csv,
+        Err(failure) => return failure.print(out),
+    };
+    let budget = Budget::OPERATOR;
+    on_core("stats", global, out, async |core| match &ask {
+        Ask::Events(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::events(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Replication(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::replication(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Authors(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::authors(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::AuthorVolume(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::author_volume(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Cited(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::cited(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Delay(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::delay(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Deletions(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::deletions(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Overlap(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::overlap(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Summary(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::summary(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Relay(ask) => {
+            let doc = stats::relay(&core, ask, budget).await;
+            let doc = doc.map_err(|e| Failure::read(&e))?;
+            if !out.style().tty {
+                under(out, &doc, &mut Vec::new());
+            }
+            Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
+        }
+    })
+}
+
+/// `stats` with no question.
+fn stats_index(global: &Global, out: &Out) -> u8 {
+    on_core("stats", global, out, async |core| {
+        let doc = stats::index(&core, Budget::OPERATOR).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        if !out.style().tty && !out.style().quiet && !out.json() {
+            for line in render::stats::no_answer(&doc) {
+                out.line(&line);
+            }
+        }
+        Ok(out.document(&doc, |style| render::stats::index(&doc, style)))
+    })
+}
+
+/// A question as the query core takes it.
+enum Ask<'a> {
+    Events(EventsAsk, &'a Page),
+    Replication(ReplicationAsk, &'a Page),
+    Authors(AuthorsAsk, &'a Page),
+    AuthorVolume(AuthorVolumeAsk, &'a Page),
+    Cited(CitedAsk, &'a Page),
+    Delay(DelayAsk, &'a Page),
+    Deletions(DeletionsAsk, &'a Page),
+    Overlap(OverlapAsk, &'a Page),
+    Summary(SummaryAsk, &'a Page),
+    Relay(RelayAsk),
+}
+
+/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr, each line
+/// once.
+async fn answer<D: render::stats::Paged + JsonSchema>(
+    out: &Out,
+    page: &Page,
+    is_csv: bool,
+    read: impl AsyncFn(Paging<'_>) -> Result<D, ReadError>,
+) -> Result<u8, Failure> {
+    let limit = page.limit.unwrap_or(PAGE);
+    let mut said = Vec::new();
+    let read = async |after: Option<&str>| {
+        let doc = read(Paging { limit, after }).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        if is_csv || !out.style().tty {
+            under(out, &doc, &mut said);
+        }
+        Ok(doc)
+    };
+    if is_csv {
+        return out.csv(page, read, |doc| doc.next()).await;
+    }
+    out.pages(page, read, |doc| doc.next(), render::stats::answer)
+        .await
+}
+
+/// The lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
+fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
+    let style = out.style();
+    if out.json() || style.quiet {
+        return;
+    }
+    for line in render::stats::notes(doc, style) {
+        if !said.contains(&line) {
+            out.line(&line);
+            said.push(line);
+        }
+    }
+}
+
+/// The question of `cmd`, or the refusal of what no retry can change.
+fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
     if let Some(range) = range {
         range_in_order(range)?;
     }
     kept_per_insert_day(question, as_of, &command)?;
-    let relays = match cmd {
-        StatsCmd::Relay { url, .. } => [Some(url), None, None],
+    let (since, until) = range.map_or((None, None), ends);
+    let when = |end: Option<DayOrMonth>, field: &str| {
+        end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
+            .transpose()
+    };
+    let range = stats::Range {
+        since: when(since, "since")?,
+        until: when(until, "until")?,
+    };
+    let as_of = as_of
+        .map(|day| stats::day_number(day).map_err(|e| out_of_range(e, day, "as_of")))
+        .transpose()?;
+    let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
+    Ok(match cmd {
+        StatsCmd::Cited {
+            reference, page, ..
+        } => {
+            let reference = (*reference).into();
+            Ask::Cited(CitedAsk { reference, as_of }, page)
+        }
+        StatsCmd::Events {
+            kinds,
+            groups,
+            period,
+            page,
+            ..
+        } => {
+            let (groups, sort) = grouped(kinds, groups);
+            let period = period.map(Into::into);
+            Ask::Events(
+                EventsAsk {
+                    range,
+                    groups,
+                    sort,
+                    period,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Replication {
+            kinds,
+            count_by,
+            page,
+            ..
+        } => {
+            let kinds = kinds.kinds.clone();
+            let count_by = (*count_by).into();
+            Ask::Replication(
+                ReplicationAsk {
+                    range,
+                    kinds,
+                    count_by,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Authors { period, page, .. } => {
+            let period = period.map(Into::into);
+            Ask::Authors(
+                AuthorsAsk {
+                    range,
+                    period,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::AuthorVolume {
+            kinds,
+            groups,
+            page,
+            ..
+        } => {
+            let (groups, sort) = grouped(kinds, groups);
+            Ask::AuthorVolume(
+                AuthorVolumeAsk {
+                    range,
+                    groups,
+                    sort,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Delay { kinds, page, .. } => {
+            let kinds = kinds.kinds.clone();
+            Ask::Delay(
+                DelayAsk {
+                    range,
+                    kinds,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Deletions { page, .. } => Ask::Deletions(DeletionsAsk { range, as_of }, page),
         StatsCmd::Overlap {
             relay,
             relay_a,
             relay_b,
+            group_containment,
+            group_min_shared,
+            page,
             ..
-        } => [relay.as_ref(), relay_a.as_ref(), relay_b.as_ref()],
-        _ => [None; 3],
+        } => {
+            let start = OverlapAsk::default();
+            let ask = OverlapAsk {
+                range,
+                relay: url(relay)?,
+                pair: url(relay_a)?.zip(url(relay_b)?),
+                group_containment: group_containment.unwrap_or(start.group_containment),
+                group_min_shared: group_min_shared.unwrap_or(start.group_min_shared),
+                as_of,
+            };
+            Ask::Overlap(ask, page)
+        }
+        StatsCmd::Summary { name, page, .. } => {
+            let names = name.clone();
+            Ask::Summary(
+                SummaryAsk {
+                    names,
+                    range,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Relay { url, .. } => {
+            let url = relay_url(url)?;
+            Ask::Relay(RelayAsk { url, range, as_of })
+        }
+    })
+}
+
+/// The groups and the order that the flags of a question by kind ask for.
+fn grouped(kinds: &args::Kinds, groups: &args::KindGroups) -> (GroupsAsk, Sort) {
+    let ask = GroupsAsk {
+        by: groups.by.map(Into::into).unwrap_or_default(),
+        kinds: kinds.kinds.clone(),
+        families: groups.families.family.clone(),
     };
-    for url in relays.into_iter().flatten() {
-        relay_url(url)?;
-    }
-    Err(Failure::unbuilt(&command))
+    let sort = match groups.sort {
+        None | Some(args::Sort::Start) => Sort::Start,
+        Some(args::Sort::Events) => Sort::Events,
+    };
+    (ask, sort)
+}
+
+/// A day that the statistics cannot hold.
+fn out_of_range(reason: String, day: impl std::fmt::Display, field: &str) -> Failure {
+    invalid_filter(
+        (field, reason),
+        format!("{day} is out of the range of the statistics"),
+        "a day of the statistics is from 1970-01-01 to 2149-06-06".into(),
+        "give a day in this range".into(),
+    )
 }
 
 /// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
@@ -321,6 +723,7 @@ fn kept_per_insert_day(
     let (ask, instead) = match question {
         Question::Authors => (ask, Instead::Recipe(12)),
         Question::Overlap => (ask, Instead::Recipe(13)),
+        Question::AuthorVolume => (ask, Instead::Methods("/docs/methods#author-volume-month")),
         _ => (
             format!("{ask} --count-by seen_at_any_time --as-of {day}"),
             Instead::Methods("/docs/methods#replication-month"),

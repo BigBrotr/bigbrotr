@@ -1,0 +1,13 @@
+$ bigbrotr coverage --by month --month 2026-11
+MONTH    RELAYS  COVERED     PARTIAL  REFUSED  PAUSED  NOT ASKED  EVENTS
+2026-11   1,482  1,294 87 %       92       40      12         44  58.2 M
+
+covered: sessions cover at least 90 % of the month for every kind not skipped,
+and the relay could have held the month's events
+partial: sessions cover a part of it
+refused: no covering session; a session over the month ended refused_auth,
+refused_size or refused_age
+paused: no covering session; a session over the month stopped at a host pause
+not asked: no session over the month yet; a count that needs these relays is
+unknown, not zero
+complete to insert day 2026-12-09

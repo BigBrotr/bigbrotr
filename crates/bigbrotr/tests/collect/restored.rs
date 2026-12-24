@@ -126,6 +126,7 @@ async fn damaged_month_is_asked_again() {
         users: &[],
         config_out: &out,
         lock_wait: Duration::from_secs(5),
+        s3_tries: 12,
         sample: 100,
     };
     let doc = restore::run(b.store(), &target, &r).await.unwrap();

@@ -126,6 +126,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(super::golden_texts::references());
     all.extend(super::migrate::tests::references());
     all.extend(super::ops::tests::references());
+    all.extend(super::read_texts::references());
     all.extend(crate::cli::help::tests::references());
     all.extend(crate::config::check_tests::references());
     all.extend(crate::config::edit_tests::references());
@@ -514,7 +515,97 @@ const SILENT: &[(&str, &str, &str)] = &[
         "the frame of the JSON: a text has its command, the exit code and the next command in their place",
         "/format /ok /as_of_ms /plan /links /items/*/links /missing /items/*/missing",
     ),
+    (
+        "",
+        "the frame of a statistics answer is one for all: the line `cite` has its cut and its parameters, and \
+         `stats/rebuilding` and `stats/not-stored` its months with no number and its next page",
+        "/cut /params /rebuilding /kept /not_recorded /not_stored /next",
+    ),
     ("bigbrotr.backups/1", "the list has one page", "/next"),
+    (
+        "bigbrotr.author/1",
+        "the counts and the ranking run of v0.10",
+        "/counts /follows_change/since /rank/score /rank/run/converged /rank/run/dangling /rank/run/edges \
+         /rank/run/listed /rank/run/nodes /rank/run/passes /rank/run/seeds /rank/run/seeds_hash",
+    ),
+    (
+        "bigbrotr.author/1",
+        "a relay without a marker is for reads too, and `--json` says since when each relay is declared and found",
+        "/relay_list/*/marker /relay_list/*/declared_since /found_on/*/first_insert_day",
+    ),
+    (
+        "bigbrotr.author/1",
+        "the line has the time of the profile, `query` its event",
+        "/profile/id",
+    ),
+    (
+        "bigbrotr.events/1",
+        "a line has the start of the content: `-q` prints the id, `event` the rest and the marks",
+        "/items/*/event/id /items/*/event/pubkey /items/*/event/sig /items/*/event/tags /items/*/marks",
+    ),
+    (
+        "bigbrotr.events/1",
+        "the column has the number of the relays, `event --relays` each one",
+        "/items/*/relays",
+    ),
+    (
+        "bigbrotr.stats/1",
+        "what a question takes: its `--help` says it, and the lines under the table which one has no answer",
+        "/items/*/as_of /items/*/available /items/*/axis /items/*/counts /items/*/denominator /items/*/params \
+         /items/*/periods /items/*/views",
+    ),
+    (
+        "bigbrotr.stats/1",
+        "the page draws the last periods, `stats summary` prints them",
+        "/items/*/now/series",
+    ),
+    (
+        "bigbrotr.stats.author_volume/1",
+        "a row has the group that `--by` asks for, and the citation the oldest day of the rows",
+        "/items/*/family /items/*/nip /items/*/as_of",
+    ),
+    (
+        "bigbrotr.stats.author_volume/1",
+        "the line has the authors of each bucket",
+        "/items/*/buckets/*/events",
+    ),
+    (
+        "bigbrotr.stats.cited/1",
+        "a row names the event and has the start of its content, `event` the rest and the marks",
+        "/items/*/event/created_at /items/*/event/id /items/*/event/sig /items/*/event/tags /items/*/level \
+         /items/*/marks",
+    ),
+    (
+        "bigbrotr.stats.delay/1",
+        "the parser takes only the edges of the buckets, and the text has them as spans",
+        "/items/*/buckets/*/from_s /items/*/buckets/*/to_s /items/*/p50_s /items/*/p95_s",
+    ),
+    (
+        "bigbrotr.stats.events/1",
+        "a row has the group that `--by` asks for",
+        "/items/*/family /items/*/nip",
+    ),
+    (
+        "bigbrotr.stats.overlap/1",
+        "the citation has the oldest day of the rows, `/docs/methods#overlap` the rule of a group",
+        "/groups/group_containment /groups/group_min_shared /items/*/as_of /items/*/form",
+    ),
+    (
+        "bigbrotr.stats.relay/1",
+        "the citation has the oldest day of the rows, and the row the relays that cover the month",
+        "/overlap/*/as_of /overlap/*/form /seen_on_no_other/*/as_of /seen_on_no_other/*/weighted_share",
+    ),
+    ("bigbrotr.stats.relay/1", "of v0.10", "/reach"),
+    (
+        "bigbrotr.stats.replication/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
+        "bigbrotr.stats.summary/1",
+        "the column CHANGE is the change against it",
+        "/items/*/compared",
+    ),
     (
         "bigbrotr.backup.verify/1",
         "a step that ended is past its stop",
@@ -887,6 +978,11 @@ fn stands_in(value: &Value, text: &str) -> bool {
         _ => return false,
     };
     let ends = |c: char| !c.is_alphanumeric();
+    if word.contains(' ') {
+        // A sentence goes over lines.
+        let joined: Vec<&str> = text.split_whitespace().collect();
+        return joined.join(" ").contains(&word);
+    }
     text.split_whitespace()
         .any(|w| w.trim_matches(ends) == word)
 }

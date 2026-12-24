@@ -1,0 +1,6 @@
+$ bigbrotr coverage
+RELAY                                                 METHOD  COVERED  REFUSED
+wss://relay.nostr.bg                                  req      84.7 %        0
+  2024-01-01 to 2026-12-01 ok, 2023-07-01 to 2024-01-01 interrupted
+wss://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…  neg           —        3
+complete to insert day 2026-12-09

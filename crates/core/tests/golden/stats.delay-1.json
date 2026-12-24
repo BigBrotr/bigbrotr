@@ -1,31 +1,72 @@
 {
   "format": "bigbrotr.stats.delay/1",
-  "meaning": "Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
+  "meaning": "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
   "params": {},
+  "not_recorded": [],
   "items": [
     {
       "month": "2026-11",
       "kind": 1,
-      "from_s": null,
-      "to_s": 0,
-      "late": "no",
-      "events": 18204
-    },
-    {
-      "month": "2026-11",
-      "kind": 1,
-      "from_s": 0,
-      "to_s": 1,
-      "late": "no",
-      "events": 2210417
-    },
-    {
-      "month": "2026-11",
-      "kind": 1,
-      "from_s": 1,
-      "to_s": 2,
-      "late": "no",
-      "events": 1904332
+      "events": 9918932,
+      "events_live": 5989067,
+      "p50_s": {
+        "from_s": 1,
+        "to_s": 2
+      },
+      "p95_s": {
+        "from_s": 4096,
+        "to_s": 8192
+      },
+      "buckets": [
+        {
+          "from_s": null,
+          "to_s": 0,
+          "late": "no",
+          "events": 18204
+        },
+        {
+          "from_s": 0,
+          "to_s": 1,
+          "late": "no",
+          "events": 2210417
+        },
+        {
+          "from_s": 1,
+          "to_s": 2,
+          "late": "no",
+          "events": 1904332
+        },
+        {
+          "from_s": 2,
+          "to_s": 4,
+          "late": "no",
+          "events": 1102008
+        },
+        {
+          "from_s": 4,
+          "to_s": 8,
+          "late": "no",
+          "events": 320114
+        },
+        {
+          "from_s": 4096,
+          "to_s": 8192,
+          "late": "sync",
+          "events": 402118
+        },
+        {
+          "from_s": 8192,
+          "to_s": 16384,
+          "late": "unclassified",
+          "events": 9870
+        },
+        {
+          "from_s": 8192,
+          "to_s": 16384,
+          "late": "backdated",
+          "events": 22004
+        }
+      ]
     }
   ],
   "missing": {},
@@ -47,6 +88,6 @@
     "software": "0.5.0"
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
-  "next": "eyJrIjpb…",
+  "next": null,
   "plan": "stats.delay"
 }

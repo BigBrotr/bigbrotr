@@ -65,6 +65,7 @@ same result without questions:
 next:
   docker compose up -d
   ./bigbrotr status
+  ./bigbrotr open
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:

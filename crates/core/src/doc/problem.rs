@@ -174,6 +174,9 @@ problem_types! {
     StatusRow = "status-row", 500,
         "A status row cannot be read.",
         "Read the logs of the role that writes it.";
+    ServeUnavailable = "serve-unavailable", 503,
+        "serve does not answer where the login link would lead, or another program has its port.",
+        "Start it: `docker compose up -d serve`.";
     RelayUnreachable = "relay-unreachable", 503,
         "The relay gave no answer to measure.",
         "Try again later.";
@@ -225,6 +228,9 @@ problem_types! {
     BackupFailed = "backup-failed", 503,
         "A backup did not complete.",
         "Run `bigbrotr backup run` again.";
+    RestoreFailed = "restore-failed", 503,
+        "A restore did not complete.",
+        "Do what `fix` names.";
     ReleaseUnavailable = "release-unavailable", 503,
         "GitHub did not give the list of the releases or a file of one.",
         "Try again later.";

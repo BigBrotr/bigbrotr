@@ -5,11 +5,13 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Document, every_key_required, schema_of};
 use bigbrotr_core::unix_ms;
+use bigbrotr_store::applied;
+use bigbrotr_store::coordination::Coordination;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Query;
+use crate::{Query, ReadError};
 
 pub const DOCUMENT: Document = Document {
     name: "config",
@@ -42,7 +44,8 @@ pub struct Loaded {
     /// Every key, in the order of the documentation.
     pub values: Vec<KeyValue>,
     pub memory: MemorySplit,
-    pub collect: CollectPlan,
+    /// `null` on a serve that has no seed list: the plan is an estimate of its rates.
+    pub collect: Option<CollectPlan>,
     pub disk: DiskPlan,
     pub traffic: TrafficPlan,
     pub filters: FilterPlan,
@@ -62,9 +65,8 @@ pub struct KeyValue {
 }
 
 // docs/spec/config.md#reload.
-/// The hash of what each role loaded at its start, 64 hex digits; `null` for a role whose status row holds none: no
-/// role writes it yet.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+/// The hash of what each role loaded at its start, 64 hex digits; `null` for a role that does not run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct RoleHashes {
     /// The hash that `collect` loaded.
@@ -128,6 +130,8 @@ pub struct CollectPlan {
     pub message_pool_bytes: u64,
     /// The events a day the dedupe map is sized for, from the seed list (estimate).
     pub events_per_day: u64,
+    /// Expected live bytes of a month (estimate).
+    pub live_month_bytes: u64,
     /// The memory of the map that knows the events seen before, in bytes.
     pub dedupe_map_bytes: u64,
     /// The memory for everything else, in bytes.
@@ -171,15 +175,13 @@ pub enum Threshold {
 }
 
 // docs/spec/config.md#resources.
-/// The network limits and the expected live traffic.
+/// The network limits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TrafficPlan {
     /// The history and audit ceiling; `null`: no limit.
     pub bandwidth_bytes_per_s: Option<u64>,
     /// `null`: no limit.
     pub transfer_per_month_bytes: Option<u64>,
-    /// Expected live bytes of a month (estimate).
-    pub live_month_bytes: u64,
 }
 
 // docs/spec/config.md#filters.
@@ -202,14 +204,34 @@ pub struct FilterPlan {
 }
 
 impl Query {
-    /// `bigbrotr.config/1` (docs/spec/api.md#res-status) of a serve that `loaded` the file, at `now`. It reads no
-    /// engine, so it answers with ClickHouse down.
-    pub fn config(loaded: &Loaded, now: SystemTime) -> ConfigDoc {
+    /// `bigbrotr.config/1` (docs/spec/api.md#res-status) of a serve that `loaded` the file, at `now`. It reads the rows of
+    /// the roles in PostgreSQL alone, so it answers with ClickHouse down.
+    pub async fn config(
+        c: &mut Coordination,
+        loaded: &Loaded,
+        now: SystemTime,
+    ) -> Result<ConfigDoc, ReadError> {
+        let rows = c.snapshot(0).await?;
+        let as_of_ms = unix_ms(now);
+        let runs = applied::Loaded::of(rows.governor.as_ref(), &rows.roles, as_of_ms);
+        Ok(ConfigDoc::of(loaded, runs, as_of_ms))
+    }
+}
+
+impl ConfigDoc {
+    /// The document of what serve `loaded`, and of what the rows of the roles say (`runs`).
+    pub fn of(loaded: &Loaded, runs: applied::Loaded<'_>, as_of_ms: i64) -> ConfigDoc {
+        let hash = |of: Option<&str>| of.filter(|h| !h.is_empty()).map(str::to_owned);
         ConfigDoc {
             format: ConfigFormat::V1,
             loaded: loaded.clone(),
-            config_loaded: RoleHashes::default(),
-            as_of_ms: unix_ms(now),
+            config_loaded: RoleHashes {
+                collect: hash(runs.collect),
+                census: hash(runs.census),
+                serve: hash(runs.serve),
+                maintain: hash(runs.maintain),
+            },
+            as_of_ms,
         }
     }
 }

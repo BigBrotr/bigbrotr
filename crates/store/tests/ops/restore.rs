@@ -2,6 +2,7 @@
 //! of the backup is A, the empty pair is B. The truths: the rows written into A here, the manifests at the target,
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
+use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,10 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
 
-use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::backup::{
+    DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
+    target_url,
+};
 use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::canon_loader;
@@ -213,6 +217,7 @@ fn plan_of<'a>(
         users,
         config_out,
         lock_wait: Duration::from_secs(5),
+        s3_tries: 12,
         sample: SAMPLE,
     }
 }
@@ -1126,7 +1131,7 @@ async fn unwritable_config_stops_before_the_engines() {
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
         assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
-        let (Error::RestoreRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+        let (Error::RestoreRefused { fix, .. } | Error::RestoreFailed { fix, .. }) = &e else {
             panic!("{toml:?}: {e}")
         };
         assert!(fix.contains(says), "{toml:?}: {fix}");
@@ -1280,7 +1285,7 @@ pub(crate) async fn command(
         Err(e) => {
             let fix = match &e {
                 Error::RestoreRefused { fix, .. }
-                | Error::BackupFailed { fix, .. }
+                | Error::RestoreFailed { fix, .. }
                 | Error::Interrupted { fix, .. }
                 | Error::BackupNotFound { fix, .. } => fix.clone(),
                 _ => String::new(),
@@ -2264,6 +2269,66 @@ async fn interrupted_restore_says_what_it_left() {
         e.exit_code() == 2 && e.to_string().starts_with(&stopped),
         "{e}"
     );
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a restore ends
+// the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
+// address that refuses the connection once the plan is there: exit 1, and the error is one of the restore: it names the
+// partition, the answer, that nothing of the backup stays, the command that reads the target and the one that restores,
+// with no byte of the secret. It ends at the first table with no month, so the same command then restores all. Source of
+// truth: the address set here, where nothing listens, and the rows of A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_goes_away_ends_the_restore() {
+    let a = TempDb::new().await;
+    let own = OwnCollection::new(&a);
+    let target = own.target(&a, SECRET).await;
+    super::backup::insert(&a, DEC, 5, 0).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = Restore {
+        s3_tries: 4,
+        ..plan_of(&backup.id, &secrets, &users, &toml)
+    };
+
+    // The plan comes after the write of the collection and before the first `RESTORE`.
+    let mut away = |_: &Plan| {
+        let set = own.set("url = 'http://127.0.0.1:1/bigbrotr-test/'");
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set));
+    };
+    let e = restore::run_until(b.store(), &target, &r, &mut away, pending())
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let Error::RestoreFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    for part in [
+        "the restore of ",
+        "Connection refused",
+        "nothing of the backup stays in the engines",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let again = format!("bigbrotr restore {}", backup.id);
+    assert!(
+        fix.contains("bigbrotr backup list") && fix.contains(&again),
+        "{fix}"
+    );
+    assert!(!format!("{e:?}").contains(SECRET), "{e:?}");
+
+    let doc = restore::run(b.store(), &target, &r).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    let count = "SELECT count() FROM events";
+    let count = b.clickhouse().query(count).fetch_one::<u64>().await;
+    assert_eq!(count.unwrap(), 5);
     clean(&target).await;
 }
 

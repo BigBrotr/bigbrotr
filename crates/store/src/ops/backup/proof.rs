@@ -379,7 +379,7 @@ mod tests {
                 chain,
             };
             let mut m = manifest(id, None, vec![entry]);
-            m.files = there.clone().into_files();
+            m.files = there.clone().written();
             let json = serde_json::to_vec(&m).unwrap();
             let file = format!("backups/{id}/BACKUP.json");
             target.put(&file, json).await.unwrap();

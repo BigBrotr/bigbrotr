@@ -52,6 +52,7 @@ pub enum Question {
     Events,
     Replication(CountBy),
     Authors,
+    AuthorVolume,
     Cited,
     /// v0.5.
     Delay,
@@ -66,6 +67,8 @@ pub enum Question {
     SelectiveAbsence,
     RelayReach,
     Zaps,
+    /// The headline numbers over time: no question of the statistics index.
+    Summary,
 }
 
 impl Question {
@@ -75,6 +78,7 @@ impl Question {
             Question::Events => "events",
             Question::Replication(_) => "replication",
             Question::Authors => "authors",
+            Question::AuthorVolume => "author-volume",
             Question::Cited => "cited",
             Question::Delay => "delay",
             Question::Deletions => "deletions",
@@ -87,6 +91,7 @@ impl Question {
             Question::SelectiveAbsence => "selective-absence",
             Question::RelayReach => "relay-reach",
             Question::Zaps => "zaps",
+            Question::Summary => "summary",
         }
     }
 
@@ -98,6 +103,7 @@ impl Question {
         match self {
             Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,
             Question::Authors
+            | Question::AuthorVolume
             | Question::Overlap
             | Question::DeletionCompliance
             | Question::NoHolderLeft
@@ -110,7 +116,8 @@ impl Question {
             | Question::Relay
             | Question::ArrivalSpread
             | Question::SpotChecks
-            | Question::Zaps => true,
+            | Question::Zaps
+            | Question::Summary => true,
         }
     }
 }

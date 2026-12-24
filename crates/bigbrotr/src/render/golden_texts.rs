@@ -1558,6 +1558,7 @@ fn pruned_marked(to: &str) -> PruneDoc {
             until_ms: 1_813_482_660_000,
             partitions: 126,
             unproven: 114,
+            damaged: 0,
         }),
         kinds: Vec::new(),
         events: Some(1_204_772),
