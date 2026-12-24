@@ -30,6 +30,33 @@ fn headlines_of_the_job() {
     assert_eq!(written, BTreeSet::from(Headline::ALL.map(Headline::as_str)));
 }
 
+// Property: a reader can ask each view that a question names: it is there, and stands with its parameters when it takes
+// some. Source of truth: `bb.help` of the schema.
+#[tokio::test]
+async fn views_are_there() {
+    let db = database().await;
+    let help = "SELECT view, ifNull(parameters, '') FROM bb.help";
+    let help: Vec<(String, String)> = db.clickhouse().query(help).fetch_all().await.unwrap();
+    let help: BTreeSet<String> = help
+        .into_iter()
+        .map(|(view, parameters)| {
+            let names: Vec<&str> = parameters
+                .split(", ")
+                .filter_map(|p| p.split_once(' ').map(|(name, _)| name))
+                .collect();
+            match names.as_slice() {
+                [] => view,
+                names => format!("{view}({})", names.join(", ")),
+            }
+        })
+        .collect();
+    for item in index(&query(&db).await).await["items"].as_array().unwrap() {
+        for view in item["views"].as_array().unwrap() {
+            assert!(help.contains(view.as_str().unwrap()), "{view}: {help:?}");
+        }
+    }
+}
+
 async fn index(q: &Query) -> Value {
     doc_of(stats::index(q, ANSWER).await)
 }
@@ -41,11 +68,12 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 7] = [
+const ALONE: [&str; 8] = [
     "events",
     "replication",
     "authors",
     "author-volume",
+    "cited",
     "delay",
     "deletions",
     "overlap",

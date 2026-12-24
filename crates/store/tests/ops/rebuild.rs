@@ -822,19 +822,15 @@ async fn rebuild_as_the_sql_users() {
     record(&db).await;
     let tbl = Locator::ByTime;
     let rows = actual(&db, tbl).await;
-    let census = with_go_ahead(&db, &lock, async {
-        rebuild::run(&db.store_as("census").await, tbl, ROOM, &mut |_| {}).await
-    })
-    .await;
+    let store = db.store_as("census").await;
+    let census = with_go_ahead(&db, &lock, rebuild::run(&store, tbl, ROOM, &mut |_| {})).await;
     lock_free(&db, tbl).await;
     let census = census.unwrap_err().to_string();
     assert!(census.contains("ACCESS_DENIED"), "{census}");
     assert_eq!(states(&db, tbl).await, (None, None));
     assert_eq!(actual(&db, tbl).await, rows);
-    let collect = with_go_ahead(&db, &lock, async {
-        rebuild::run(&db.store_as("collect").await, tbl, ROOM, &mut |_| {}).await
-    })
-    .await;
+    let store = db.store_as("collect").await;
+    let collect = with_go_ahead(&db, &lock, rebuild::run(&store, tbl, ROOM, &mut |_| {})).await;
     lock_free(&db, tbl).await;
     let collect = collect.unwrap_err().to_string();
     assert!(collect.contains("ACCESS_DENIED"), "{collect}");

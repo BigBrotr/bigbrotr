@@ -6,7 +6,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Error;
@@ -1063,7 +1063,7 @@ async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value
 }
 
 // Property: `add_asked` adds what a process asked of its relays to the row of each one: on two relays of one host, 3
-// requests and one refusal of each of the 5 answers each give each row these counts, and `host` gives their sums over
+// requests and one refusal of each of the 8 answers each give each row these counts, and `host` gives their sums over
 // the host. Counts of a relay with no registry row write nothing, nor do those beside them; two processes that count on
 // one row at once lose nothing; a user that may not write gets the error of PostgreSQL. Source of truth: the counts
 // that the test made, and the rows by SQL.
@@ -1082,7 +1082,9 @@ async fn request_and_refusal_counts() {
         (Refusal::Http(402), "402"),
         (Refusal::Http(503), "503"),
         (Refusal::ClosedRateLimited, "rate-limited"),
-        (Refusal::Notice, "notice"),
+        (Refusal::Notice(RateWord::Rate), "notice_rate"),
+        (Refusal::Notice(RateWord::Limit), "notice_limit"),
+        (Refusal::Notice(RateWord::Slow), "notice_slow"),
     ];
     let asks = Asks::default();
     for relay in [a, b] {
@@ -1103,7 +1105,7 @@ async fn request_and_refusal_counts() {
     assert_eq!(day_counts(&db, a).await, (day, 3, each.clone()));
     assert_eq!(day_counts(&db, b).await, (day, 3, each.clone()));
     let sums = c.host(host, at).await.unwrap();
-    assert_eq!((sums.requests_day, sums.refusals_day), (6, 12));
+    assert_eq!((sums.requests_day, sums.refusals_day), (6, 16));
 
     // A relay id above the key range, and one with no registry row.
     for gone in [RelayId(u32::MAX), RelayId(1_000_000)] {
@@ -1135,7 +1137,7 @@ async fn request_and_refusal_counts() {
     let mut after = each;
     after["rate-limited"] = json!(21);
     assert_eq!(day_counts(&db, a).await, (day, 23, after));
-    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 32);
+    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 36);
 }
 
 // Property: a count goes to the day of its own time, and a count of a day before the row's day adds to the row's day:

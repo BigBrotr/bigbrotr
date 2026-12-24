@@ -15,7 +15,7 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 14] = [
+const DAILY: [&str; 15] = [
     "kind_day",
     "seen_day",
     "relay_day",
@@ -30,6 +30,7 @@ const DAILY: [&str; 14] = [
     "relay_span",
     "delay_first",
     "headline_log",
+    "cited_day",
 ];
 const MONTHLY: [&str; 5] = [
     "author_volume_month",
@@ -173,8 +174,18 @@ async fn statistics(db: &TempDb) {
             format!("('day', 20785, 3, {D}), ('month', 20758, 5, {D})"),
         ),
         (
+            // the event 1, and one that is not stored
+            "cited_day (ins, ref, target, authors, replies, quotes, reactions, reposts, zaps)",
+            format!(
+                "({D}, 'any', unhex('{stored}'), 4, 3, 0, 2, 0, 0), ({D}, 'any', unhex('{other}'), 6, 0, 0, 6, 0, 0), \
+                 ({D}, 'reply', unhex('{stored}'), 3, 3, 0, 2, 0, 0)",
+                stored = id(1),
+                other = id(99)
+            ),
+        ),
+        (
             "author_dist (metric, b, authors, as_of)",
-            "('gift_wrap_keys', 0, 41, 20787), ('events', 0, 6, 20787)".to_owned(),
+            "('one_time_keys', 0, 41, 20787), ('events', 0, 6, 20787)".to_owned(),
         ),
         (
             "overlap (r1, month, r2, n, as_of)",

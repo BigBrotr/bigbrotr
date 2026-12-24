@@ -1,0 +1,67 @@
+{
+  "format": "bigbrotr.stats.cited/1",
+  "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+  "params": {
+    "reference": "any"
+  },
+  "items": [
+    {
+      "id": "c25bcd7780c43aaa36749ec7cc2e8d835c8d45adfb488639bdf2c57e7ff7ea93",
+      "authors": 412,
+      "replies": 96,
+      "quotes": 14,
+      "reactions": 301,
+      "reposts": 58,
+      "zaps": 3,
+      "event": {
+        "id": "c25bcd7780c43aaa36749ec7cc2e8d835c8d45adfb488639bdf2c57e7ff7ea93",
+        "pubkey": "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
+        "created_at": 1796724012,
+        "kind": 1,
+        "tags": [],
+        "content": "gm. backfill of 2023 done on my box",
+        "sig": "a8d53343ff5c50c67a9be64afbdf892857aa14cf9a5eccaba865f9d0b0f3e0e87253947858ee48be75873d4203a08e85c70733bd5f719a051ee37e3ec832277b"
+      },
+      "level": "full",
+      "marks": {
+        "deletion_requested": false,
+        "expired": false,
+        "vanish_requested": false,
+        "replaced": false
+      }
+    },
+    {
+      "id": "5c83da77af1dec6d7289834998ad7aafbd9e2191396d75ec3cc27f5a77226f36",
+      "authors": 288,
+      "replies": 0,
+      "quotes": 2,
+      "reactions": 284,
+      "reposts": 9,
+      "zaps": 1,
+      "event": null,
+      "level": null,
+      "marks": null
+    }
+  ],
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.4.0"
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · cited reference any · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats cited --reference any --as-of 2026-12-09",
+  "next": null,
+  "plan": "stats.cited"
+}

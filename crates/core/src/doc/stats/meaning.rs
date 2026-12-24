@@ -2,8 +2,8 @@
 //! numbers count, its sentence, the value of `meaning` of its document (what is counted, on which axis and among what),
 //! and, for a question of this build, what a reader can ask of it and which number stands for it.
 
-use super::Period;
 use super::headline::Headline;
+use super::{Axis, Period};
 use crate::doc::{CountBy, Question};
 
 // The tokens of docs/spec/web.md#stats-index.
@@ -51,13 +51,16 @@ pub struct StatsQuestion {
     pub built: Option<Built>,
 }
 
-/// What a reader can ask of a question of this build. Its items are on the axis `created_at`.
+/// What a reader can ask of a question of this build.
 #[derive(Clone, Copy, Debug)]
 pub struct Built {
     pub question: Question,
-    /// The periods of an item.
+    /// Whose day an item is about.
+    pub axis: Axis,
+    /// The periods of an item; none for the answer of one insert day.
     pub periods: &'static [Period],
-    /// The parameters of this question. `since`, `until`, `month`, `as_of`, `limit` and `cursor` go with every one.
+    /// The parameters of this question. `as_of`, `limit` and `cursor` go with every one,
+    /// and `since`, `until` and `month` with every one that has periods.
     pub params: &'static [Param],
     /// What its counts are read against; `None` for a question that counts what was seen.
     pub denominator: Option<&'static str>,
@@ -164,6 +167,7 @@ meanings! {
         "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.",
         Some(Built {
             question: Question::Events,
+            axis: Axis::CreatedAt,
             periods: &[Period::Day, Period::Month],
             params: &[BY, any("family"), any("kinds"), words("period", "day", &["day", "month"]), SORT],
             denominator: PER_MONTH,
@@ -175,6 +179,7 @@ meanings! {
         "Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.",
         Some(Built {
             question: Question::Replication(CountBy::SeenAtAnyTime),
+            axis: Axis::CreatedAt,
             periods: &[Period::Month],
             params: &[words("count_by", "seen_at_any_time", &["seen_at_any_time", "content_groups"]), any("kinds")],
             denominator: Some("relays_covered of relays_collected, per month and kind"),
@@ -183,9 +188,10 @@ meanings! {
             headline: Some((Headline::OneRelayShare, &[("kinds", "1")])),
         });
     AuthorsMeaning = "authors", Keys, Published,
-        "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.",
+        "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
         Some(Built {
             question: Question::Authors,
+            axis: Axis::CreatedAt,
             periods: &[Period::Day, Period::Week, Period::Month],
             params: &[words("period", "day", &["day", "week", "month"])],
             denominator: PER_MONTH,
@@ -194,9 +200,10 @@ meanings! {
             headline: Some((Headline::AuthorsMonth, &[("period", "month")])),
         });
     AuthorVolumeMeaning = "author_volume", Keys, Published,
-        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out.",
+        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out.",
         Some(Built {
             question: Question::AuthorVolume,
+            axis: Axis::CreatedAt,
             periods: &[Period::Month],
             params: &[BY, any("family"), any("kinds"), SORT],
             denominator: PER_MONTH,
@@ -204,10 +211,23 @@ meanings! {
             field: Some("authors"),
             headline: Some((Headline::AuthorsNoteMonth, &[("kinds", "1")])),
         });
+    CitedMeaning = "cited", Protocol, Published,
+        "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+        Some(Built {
+            question: Question::Cited,
+            axis: Axis::InsertDay,
+            periods: &[],
+            params: &[words("reference", "any", &["any", "reply", "quote", "reaction", "repost", "zap"])],
+            denominator: None,
+            views: &["bb.cited_day"],
+            field: None,
+            headline: None,
+        });
     DelayMeaning = "delay", Speed, Published,
         "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
         Some(Built {
             question: Question::Delay,
+            axis: Axis::CreatedAt,
             periods: &[Period::Month],
             params: &[any("kinds")],
             denominator: Some("events_live of events, per month and kind"),
@@ -219,6 +239,7 @@ meanings! {
         "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
         Some(Built {
             question: Question::Deletions,
+            axis: Axis::CreatedAt,
             periods: &[Period::Month],
             params: &[],
             denominator: None,
@@ -230,6 +251,7 @@ meanings! {
         "Pairs of relays by month of created_at, by the published events that this installation saw on both.",
         Some(Built {
             question: Question::Overlap,
+            axis: Axis::CreatedAt,
             periods: &[Period::Month],
             params: &[any("relay"), any("relay_a"), any("relay_b"), Param { name: "group_containment", default: Some(Value::Share(GROUP_CONTAINMENT)), values: None }, Param { name: "group_min_shared", default: Some(Value::Count(GROUP_MIN_SHARED)), values: None }],
             denominator: None,
@@ -241,10 +263,11 @@ meanings! {
         "One relay, by the published events that this installation saw on it.",
         Some(Built {
             question: Question::Relay,
+            axis: Axis::CreatedAt,
             periods: &[Period::Day, Period::Month],
             params: &[any("relay")],
             denominator: None,
-            views: &["bb.relay_day", "bb.relay_kind_month", "bb.seen_on_no_other", "bb.overlap", "bb.coverage_month"],
+            views: &["bb.relay_day(relay)", "bb.relay_kind_month(relay)", "bb.seen_on_no_other", "bb.overlap", "bb.coverage_month"],
             field: None,
             headline: None,
         });

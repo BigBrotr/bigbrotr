@@ -53,11 +53,13 @@ pub struct IndexItem {
     pub links: QuestionLinks,
 }
 
-/// The time by which the items of a question are put in periods.
+/// The time by which the items of a question are put in periods. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
     CreatedAt,
+    /// The day on which this installation wrote the event; the answer is of one day, that of `as_of`.
+    InsertDay,
 }
 
 /// Whether an answer at an earlier insert day can be asked. A closed list.

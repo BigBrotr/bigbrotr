@@ -79,7 +79,7 @@ pub(crate) async fn closed(db: &TempDb, day: u64) {
         &format!(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
              SELECT arrayJoin(['active_authors', 'author_dist', 'author_kind', 'author_relay', 'coverage_month', \
-               'author_volume_month', 'coverage_span', 'current', 'delay_first', 'deletion', 'kind_day', 'overlap', \
+               'author_volume_month', 'author_cohort', 'cited_day', 'coverage_span', 'current', 'delay_first', 'deletion', 'kind_day', 'overlap', \
                'relay_day', 'relay_declared', \
                'relay_kind_month', 'relay_list', 'relay_span', 'replication', 'replication_month', 'seen_day', \
                'seen_only_here', 'write_relay_span']), {day}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"

@@ -184,6 +184,7 @@ async fn fields_per_installation() {
     // the last day of the table that is most behind; the job of a month holds nothing back
     for table in [
         "active_authors",
+        "cited_day",
         "coverage_month",
         "current",
         "delay_first",
@@ -281,7 +282,7 @@ async fn monitor_only_not_collected() {
     assert_eq!(doc["missing"], words);
     let authors = stats::authors(&q, &AuthorsAsk::default(), page, ANSWER).await;
     let authors = serde_json::to_value(authors.unwrap()).unwrap();
-    let words = json!({"gift_wrap_keys": "not_collected", "items": "not_collected"});
+    let words = json!({"one_time_keys": "not_collected", "items": "not_collected"});
     assert_eq!(authors["missing"], words, "{authors}");
 
     let words = |part, word, here| {
