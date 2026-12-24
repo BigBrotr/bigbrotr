@@ -1015,7 +1015,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS author_dist (
-  metric  LowCardinality(String) COMMENT 'What b measures, such as events, kinds, lifetime or seen_on_relays.',
+  metric  LowCardinality(String) COMMENT 'What b measures, such as events, seen_on_relays or followers.',
   b       UInt32                 COMMENT 'The value of the metric, or its bucket.',
   authors UInt64                 COMMENT 'Keys with this value: authors, but the keys of the row one_time_keys, and edges in the rows of mutual.',
   as_of   UInt16                 COMMENT 'Insert day of the run.'
@@ -2432,8 +2432,9 @@ SELECT t.facet AS facet, t.month AS month, t.kind AS kind, nullIf(t.value, '') A
        if(t.facet = 'size', bitXor(t.high, bitShiftRight(t.high, 1)), NULL) AS content_bytes_min,
        if(t.facet = 'size', t.high, NULL) AS content_bytes_max,
        if(t.value = '', NULL, t.n) AS events, t.n AS uses, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT facet, month, kind, value, sum(events) AS n,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(toUInt8OrZero(value), 64))) AS high
+FROM (SELECT facet, month, kind, value, sum(events) AS n, least(toUInt8OrZero(value), 64) AS bits,
+             -- 0 apart: a shift by 64 gives 0, but every bit in some rows once the engine has compiled the expression
+             if(bits = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - bits))) AS high
       FROM bigbrotr.facet_month FINAL WHERE ins <= done
       GROUP BY facet, month, kind, value) AS t
 COMMENT 'The events of each month of created_at and kind by a property of the event itself. Compare a facet of tags with the events at the levels lean and full, and one of content with those at full: the rows of the facet level.';
@@ -2522,25 +2523,26 @@ GROUP BY t.class, t.month, t.key
 COMMENT 'What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.';
 
 CREATE OR REPLACE VIEW bb.author_dist (
-  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row.',
+  metric       String           COMMENT 'What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key.',
   value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys.',
   value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and one_time_keys.',
   insert_month Nullable(Date)   COMMENT 'Metric first_ins: the month of the insert day, as its first day; else NULL.',
-  authors      UInt64           COMMENT 'Authors; keys in the row one_time_keys.',
+  authors      UInt64           COMMENT 'Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual.',
   as_of        Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
 ) AS
+WITH ['events', 'lifetime', 'followers', 'follows', 'muted_by', 'reports_recd'] AS by_bits     -- b: the bits of the number
 SELECT toString(t.metric) AS metric,
        multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL,
-               t.metric IN ('events', 'lifetime'), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
-       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL, t.metric IN ('events', 'lifetime'), t.high,
-               t.b = if(t.metric = 'kinds', 50, 100), NULL, toUInt64(t.b)) AS value_max,
+               has(by_bits, t.metric), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
+       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL, has(by_bits, t.metric), t.high,
+               (t.metric, t.b) IN (('kinds', 50), ('seen_on_relays', 100)), NULL, toUInt64(t.b)) AS value_max,
        if(t.metric = 'first_ins', toDateOrNull(toString(t.b * 100 + 1)), NULL) AS insert_month,
        t.n AS authors, toDate(t.run) AS as_of
 FROM (SELECT metric, b, sum(authors) AS n, max(as_of) AS run,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64))) AS high
+             if(b = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64)))) AS high   -- as in bb.facet_month
       FROM bigbrotr.author_dist
       GROUP BY metric, b) AS t
-COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.';
+COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.';
 
 CREATE OR REPLACE VIEW bb.holder_month (
   month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -4133,7 +4135,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'ms: some thousand rows',
    'SELECT month, key, authors FROM bb.author_cohort WHERE class = ''flow'' ORDER BY month DESC, key LIMIT 48'),
   ('bb.author_dist', 'statistics', NULL,
-   'How many authors are there in all, and how many events, kinds and relays does each have?',
+   'How many authors are there in all, and how many events, kinds, relays, followers and follows does each have?',
    'ms: some hundred rows',
    'SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = ''events'' ORDER BY value_min'),
   ('bb.holder_month', 'statistics', NULL,

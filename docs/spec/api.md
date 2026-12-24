@@ -1978,6 +1978,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Zap receipt amounts (unverified) | `bb.zap_month`, `bb.zap_signer_month` | under 1 s | v0.10 |
 | Who followed a key, from when to when; who mutes it in public | `bb.follow_span`; `bb.mutes` | seconds for `bb.follow_span`, which reads every row: one key in ms is `bigbrotr.list_span` by `kind` and `target`; ms for `bb.mutes` | v0.10 |
 | How many notes and replies a key signed, how many reactions and reports it got (no one-time key) | `bb.author_counts` | seconds: it reads every row. One key in ms: `bigbrotr.author_counts` by `pubkey` | v0.10 |
+| How large the follow graph is, with no seeds: the followers and the follows of its keys, the follows with and without the follow back, the age of the lists; by how many lists a key is muted, and how many reports name it | `bb.author_dist` (`metric`) | ms | v0.10 |
 | Which keys are closest to the seeds of this installation, with their followers and counts; every run, with its seeds and its graph | `bb.rank` (`position`); `bb.rank_runs` | under 1 s | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
