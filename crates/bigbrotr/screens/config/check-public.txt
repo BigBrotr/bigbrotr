@@ -1,11 +1,12 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. The files that config env made of it are
 old.
-file        hash 1a12bd5e · 3 keys set, every other one a default
+file        hash af065d76 · 4 keys set, every other one a default
             bigbrotr config check -v has them all
 changes since the last bigbrotr config env
   serve.access                private → public            bigbrotr.toml:6
-      anyone who reaches the port reads the pages and /v1 with no token
+      anyone who reaches the port reads the pages, /v1 and the archive relay
+      with no token
 exposed
   pages, api    to anyone, read-only: the record as it is stored
                 with a token only: the status and configuration pages,
@@ -17,13 +18,15 @@ exposed
                 8 requests at once and 64 waiting (then 503)
   events        marked deleted, vanished or expired: served as they are
                 stored, with their marks
-  relay         off: "relay" is not in [serve] surfaces
+  relay         to anyone, read-only:
+                only events that are stored full, each as its author signed it
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d
 then        from another network:
               curl -sI https://bigbrotr.example.org/          → 200
               curl -s  https://bigbrotr.example.org/v1/status → 401
+              curl -s  https://bigbrotr.example.org/relay     → 426
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
@@ -54,3 +57,4 @@ files       generated files stale
   memory        11GB                                      bigbrotr.toml:4
 [serve]
   access        public                                    bigbrotr.toml:6
+  url           wss://bigbrotr.example.org/relay          bigbrotr.toml:7

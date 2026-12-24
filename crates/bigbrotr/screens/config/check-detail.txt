@@ -3,6 +3,7 @@ $ bigbrotr config check -v
 file        hash ad9bec97 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
+  relay         with a token, or by NIP-42 with a key of the tokens file
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
