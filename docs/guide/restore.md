@@ -13,29 +13,27 @@ one backup target damage the backups of each other. This holds for a trial of a 
 
 You need the backup target and the copy of `identity_key`. Mount the disk of the backup, or have the key of the object
 store at hand. Take the image of the version that made the backup: another version can refuse it, names the right one, and
-writes nothing. Then write a new installation that names the target:
+writes nothing. Then make the folder, with the key in its place. `init --restore` asks nothing, because the backup has the
+answers:
 
 <!-- test: run:restore -->
 ```sh
-mkdir bigbrotr && cd bigbrotr
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --backup file:///mnt/usb/bigbrotr-backups
+mkdir -p bigbrotr/secrets && cd bigbrotr
 install -m 600 /mnt/stick/identity_key secrets/identity_key
+docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
 When you are root on this host, type `chown -R 65532:65532 .` now, and [the same for each file](setup.md#root) that you
 add to `secrets/`.
 
-The answers do not matter: the backup has the real `bigbrotr.toml`. For an object store, write
-`secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on another disk, add
-`--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`.
+For an object store, write `secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on
+another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`.
 
-Start only the two databases, and choose a backup:
+Choose a backup. `./bigbrotr` starts the two databases for it, and nothing else:
 
 <!-- test: run:restore -->
 ```sh
-./bigbrotr config env
-docker compose up -d --wait clickhouse postgres
 ./bigbrotr backup list
 ```
 
@@ -48,13 +46,13 @@ Then restore, by the id of the list or by a tag. The dry run shows the plan. The
 ./bigbrotr restore before-change
 ```
 
-A large record takes hours, and a restore that is stopped starts again at zero: run it in `tmux`. At its end it prints the
-last steps. When this host has less memory than the old one, change `memory` in `bigbrotr.toml` after the first of them:
+A large record takes hours, and a restore that is stopped starts again at zero: run it in `tmux`. At its end the
+`bigbrotr.toml` of the backup is in its place. When this host has less memory than the old one, change `memory` in it now,
+then `./bigbrotr config env`. Start everything, and prove it:
 
 <!-- test: run:restore -->
 ```sh
-mv bigbrotr.toml.restored bigbrotr.toml
-./bigbrotr config env && docker compose up -d
+docker compose up -d
 ./bigbrotr doctor
 ```
 

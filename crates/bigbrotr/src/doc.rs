@@ -423,8 +423,8 @@ pub(crate) struct EstimateDoc {
     pub(crate) memory_need_bytes: u64,
     /// An upper bound for relays that are not on the seed list.
     pub(crate) events_per_day: u64,
-    /// The `# date:` of the seed list.
-    pub(crate) seeds_date: String,
+    /// The `# date:` of the seed list; `null`: this build has none, and the file names its relays.
+    pub(crate) seeds_date: Option<String>,
     /// Why the bytes of an event, of the disk and of the guard are `null`: the line of the header that is missing or
     /// wrong.
     pub(crate) bytes_unknown: Option<String>,

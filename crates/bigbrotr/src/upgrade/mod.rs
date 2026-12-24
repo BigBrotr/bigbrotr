@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_jobs::io::in_cli_service;
+use bigbrotr_store::Error;
 use bigbrotr_store::ops::backup::{BackupCmd, Report as BackupReport, RunDoc};
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
-use bigbrotr_store::{Error, StoreCmd};
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use rustix::fs::{Access, access};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -32,13 +32,19 @@ use crate::{deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
 const SUMS: &str = "SHA256SUMS";
-/// The commands after the exchange of the file, which the new binary runs.
+/// The commands after the exchange of the file, which the new binary runs. `./bigbrotr` runs the first one itself.
 pub(crate) const STEPS: [&str; 4] = [
     "bigbrotr config env",
     "bigbrotr migrate --dry-run",
     "docker compose up -d",
     "bigbrotr doctor",
 ];
+
+/// What the person runs of `STEPS`.
+fn steps() -> Vec<String> {
+    let mine = usize::from(crate::caller::is_wrapper());
+    STEPS[mine..].iter().map(|s| (*s).to_owned()).collect()
+}
 
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
@@ -262,10 +268,10 @@ fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
         tag: Some(tag),
         facts: Facts::default(),
     };
-    let run = StoreCmd::Ops(OpsCmd::Backup(run));
     crate::with_store(User::Admin, out, async |store| {
-        match run.run(&store).await {
-            Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),
+        let begin = &mut |plan: &Plan| crate::begins(plan, out);
+        match OpsCmd::Backup(run).run_with(&store, begin).await {
+            Ok(OpsReport::Backup(BackupReport::Run(doc))) => Ok(doc),
             Ok(_) => Err(Failure::internal(
                 "the backup gave another report".into(),
                 "a backup run ends with its own document".into(),
@@ -388,7 +394,7 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
         images: images.collect(),
         kept: Some(here.kept()),
         wrote: Some(COMPOSE.to_owned()),
-        next: STEPS.map(str::to_owned).to_vec(),
+        next: steps(),
         to: Some(build.name),
         ..document(here)
     };

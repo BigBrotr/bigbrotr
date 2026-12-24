@@ -399,11 +399,18 @@ async fn reads_no_relay() {
     };
     let home = read("/").await;
     for says in [
-        "holds imported events and reads no relay",
+        "holds imported data and asks no relay",
         "kind 1 (short text note) 3",
+        "bb.event",
     ] {
         assert!(home.contains(says), "{says}: {home}");
     }
+    // the file does not say which relay had it, so "no relay had it" is not known
+    let event = read(&format!("/events/{}", recorded::id(1))).await;
+    assert!(
+        event.contains("This installation saw it on no relay up to this instant."),
+        "{event}"
+    );
     let list = read("/events").await;
     assert!(
         list.contains("nothing collected yet") && list.contains("3 events"),

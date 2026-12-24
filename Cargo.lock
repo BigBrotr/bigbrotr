@@ -437,6 +437,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "nostr",
+ "postgres-protocol",
  "prometheus-client",
  "proptest",
  "regex",

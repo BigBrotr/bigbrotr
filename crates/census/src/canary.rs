@@ -446,6 +446,8 @@ pub struct Canary<R> {
     fresh: Fresh<R>,
     /// The relays of the last probe, for the log.
     pool: Vec<RelayUrl>,
+    /// `[collect] relays` is empty: no relay may be asked, and the census makes no round.
+    off: bool,
 }
 
 impl<R: Resolve + Sync> Canary<R> {
@@ -455,7 +457,18 @@ impl<R: Resolve + Sync> Canary<R> {
             pools: Pools::new(listed, seeds),
             fresh,
             pool: Vec::new(),
+            off: false,
         }
+    }
+
+    /// With `off` the census makes no round: a probe is a connection to a relay (docs/spec/census.md#scope).
+    #[must_use]
+    pub fn off(self, off: bool) -> Canary<R> {
+        Canary { off, ..self }
+    }
+
+    pub(crate) fn is_off(&self) -> bool {
+        self.off
     }
 
     /// The relays of the last probe; before the first one, those of `[census] canary`.

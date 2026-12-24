@@ -200,10 +200,15 @@ impl Config {
         }
     }
 
-    /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
-    /// `relays` (docs/spec/config.md#questions).
+    /// `relays` names a relay and some kind is stored. With every kind `skip` the census measures the relays alone
+    /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
+    /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.kept().next().is_some()
+    }
+
+    fn names_relays(&self) -> bool {
+        !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
 }
 
@@ -293,7 +298,7 @@ pub(crate) struct FromKeys {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
-    /// `Config::collects`: `false` in a file where no kind is stored.
+    /// `Config::collects`.
     pub(crate) collects: bool,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
@@ -323,7 +328,7 @@ pub(crate) struct Derived {
     /// `None`: no history, or a listed relay is not on the seed list.
     pub(crate) history_download: Option<HistoryDownload>,
     /// The `# date:` of the seed list the estimates read.
-    pub(crate) seeds_date: String,
+    pub(crate) seeds_date: Option<String>,
 }
 
 impl Deref for Derived {
@@ -455,7 +460,7 @@ pub(crate) struct Finding {
     /// The column in the line, counted from 1; null when the finding has no place in the file.
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
-    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `since-future`,
+    /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
@@ -801,22 +806,27 @@ impl File {
         if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
-        let why = match seeds {
-            Some(Ok(seeds)) => {
+        let seeds = seeds.unwrap_or_else(|| match config.relays {
+            Relays::Listed(_) => Ok(Seeds::none()),
+            Relays::Discovered => Err(format!(
+                "this build ships no seed list (config/seeds.txt) and {} names none, and \"discovered\" starts from it",
+                seeds::ENV
+            )),
+        });
+        match seeds {
+            Ok(seeds) => {
                 let derived = Derived::of(config, config.memory?, self.today, &seeds);
                 self.phase_two(config, &derived, &seeds);
-                return Some(derived);
+                Some(derived)
             }
-            Some(Err(why)) => why,
-            None => format!(
-                "this build ships no seed list (config/seeds.txt) and {} names none",
-                seeds::ENV
-            ),
-        };
-        if self.service != Some(Service::Serve) {
-            self.no_seeds(why);
+            Err(why) => {
+                // `config env` has read the list for the roles that need it; serve shows no plan of collect without one.
+                if self.service != Some(Service::Serve) {
+                    self.no_seeds(why);
+                }
+                None
+            }
         }
-        None
     }
 
     /// Whether every key of `paths` is read here: a check across keys runs only then.
@@ -895,8 +905,7 @@ impl File {
             self.at("collect.relays"),
             NO_SEEDS,
             format!(
-                "{why}; the memory need and the estimates read its header: set {} to a \
-                 seed list file",
+                "{why}: set {} to a seed list file, or name your own relays",
                 seeds::ENV
             ),
         );
@@ -1138,17 +1147,6 @@ impl File {
                 return None;
             }
         };
-        if relays && list.is_empty() {
-            self.error_at(
-                key,
-                at,
-                "empty-relays",
-                "relays = []: the list is empty, so nothing is collected; write at least one relay URL, or remove \
-                 the line for \"discovered\""
-                    .into(),
-            );
-            return None;
-        }
         let mut out: Vec<RelayUrl> = Vec::new();
         let mut first: HashMap<RelayUrl, usize> = HashMap::new();
         let mut failed = false;
@@ -1323,7 +1321,7 @@ impl File {
     /// A level: `"full"`, `"lean"`, `"meta"` or `"skip"`. `shown` is the key as the message writes it.
     fn level(&mut self, key: &str, shown: &str, item: &Item<'_>) -> Option<Level> {
         let level = match item.get_ref() {
-            DeValue::String(s) => kinds::parse_level(s),
+            DeValue::String(s) => Level::named(s),
             _ => None,
         };
         if level.is_none() {

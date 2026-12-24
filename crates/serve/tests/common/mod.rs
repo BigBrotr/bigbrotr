@@ -234,7 +234,7 @@ fn loaded() -> Loaded {
             discovered: true,
             relays: 20,
             need_bytes: 10_000_000_000,
-            seeds_date: "2026-12-01".to_owned(),
+            seeds_date: Some("2026-12-01".to_owned()),
             sockets: 40,
             live: 20,
             history_pool: 20,

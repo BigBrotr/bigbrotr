@@ -87,7 +87,7 @@ async fn box_takes_what_people_paste() {
         (
             "nowhere.example",
             404,
-            "No relay of this installation has this address",
+            "no relay that this installation knows, and no other name of one",
         ),
         ("wss://127.0.0.1", 404, "No relay can have this address"),
         ("name@example.org", 200, "A NIP-05 name is not resolved"),

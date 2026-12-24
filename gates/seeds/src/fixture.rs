@@ -524,7 +524,7 @@ pub async fn run() -> Result<String, String> {
 
     let now = 1_800_000_000;
     let staging =
-        "/work/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
+        "/data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
     let (text, summary) = build::build(ch, (f, t), staging, now).await?;
     check_list(&text, &served, &events, (f, t), now, staging)?;
 
