@@ -317,17 +317,7 @@ fn spec_examples_validate() {
         read += 1;
     }
     assert!(read > 20, "{read}");
-    // The routes of the specification that this build does not have yet.
-    let later: Vec<&str> = later.iter().map(String::as_str).collect();
-    assert_eq!(
-        later,
-        [
-            "/v1/kinds",
-            "/v1/stats",
-            "/v1/stats/delay",
-            "/v1/stats/summary"
-        ]
-    );
+    assert!(later.is_empty(), "no route of this build: {later:?}");
 }
 
 // Property: `/docs` has an entry for each operation of `/openapi.json`, with its parameters and the fields of its

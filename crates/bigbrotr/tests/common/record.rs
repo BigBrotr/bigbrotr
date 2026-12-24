@@ -71,6 +71,23 @@ pub(crate) async fn ch(db: &TempDb, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
+/// The day job has closed the insert day `day` for every table that the query core reads.
+#[allow(dead_code)]
+pub(crate) async fn closed(db: &TempDb, day: u64) {
+    ch(
+        db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT arrayJoin(['active_authors', 'author_dist', 'author_kind', 'author_relay', 'coverage_month', \
+               'author_volume_month', 'author_cohort', 'cited_day', 'coverage_span', 'current', 'delay_first', 'deletion', 'kind_day', 'overlap', \
+               'relay_day', 'relay_declared', \
+               'relay_kind_month', 'relay_list', 'relay_span', 'replication', 'replication_month', 'seen_day', \
+               'seen_only_here', 'write_relay_span']), {day}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
+    )
+    .await;
+}
+
 /// One relay of the registry, on the host `host`, whose name is the host of its URL.
 #[derive(Clone, Debug)]
 pub(crate) struct R {
