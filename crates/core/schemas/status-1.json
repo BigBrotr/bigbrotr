@@ -962,6 +962,7 @@
         },
         "import_id": {
           "title": "Import ID",
+          "description": "The number of the import: each of its sightings has it.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,

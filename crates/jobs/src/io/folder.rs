@@ -175,7 +175,7 @@ pub struct Removed {
     pub last_ms: i64,
 }
 
-/// What went.
+/// What went. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -189,7 +189,7 @@ pub enum Gone {
     Content,
 }
 
-/// What named the rows. An author and an event that went are not named.
+/// What named the rows. An author and an event that went are not named. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]

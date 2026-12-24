@@ -286,12 +286,12 @@ impl Source {
                 levels.join(dump.levels(policy, max_event_size).await?);
                 continue;
             }
-            // The size of a content decides only against one limit.
-            let sql = format!(
-                "SELECT toUInt16(kind) AS k, if(bytes > {limit}, {limit} + 1, least(bytes, 1)) AS b, count() FROM rows \
-                 WHERE kind >= 0 AND bytes <= {max_event_size} GROUP BY k, b",
-                limit = u64::from(limit.unwrap_or(u32::MAX - 1)),
-            );
+            let sql = include_str!("sql/levels.sql")
+                .replace(
+                    "{{limit}}",
+                    &u64::from(limit.unwrap_or(u32::MAX - 1)).to_string(),
+                )
+                .replace("{{max}}", &max_event_size.to_string());
             let loaded = self.load(job, file, &CONTENTS, "import.levels").await?;
             for (kind, bytes, n) in loaded.rows::<(u16, u64, u64)>(&sql).await? {
                 levels.add(

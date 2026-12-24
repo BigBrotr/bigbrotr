@@ -1,4 +1,4 @@
-  -- the rows of the table `request`, which `requests::Asked` fills
+  -- the rows of the table `request`, which `requests::Session` fills
   own AS (
     SELECT e.kind AS k1, e.pubkey AS k2, e.created_at AS k3, e.id AS k4, e.*
     FROM events AS e FINAL

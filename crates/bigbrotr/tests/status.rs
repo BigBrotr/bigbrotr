@@ -598,13 +598,15 @@ async fn installation_that_only_imports() {
     let i = &doc["imported"];
     assert_eq!(
         (&i["import_id"], &i["source"], &i["events"], &i["ok"]),
-        (&json!(1), &json!("mine"), &json!(500), &json!(false)),
+        (&json!(1), &json!("jsonl:mine"), &json!(500), &json!(false)),
         "{i:#}"
     );
     assert!(i["ended_ms"].as_i64() >= i["started_ms"].as_i64(), "{i:#}");
     let text = stdout(&run(&none, &["status"]));
     assert!(
-        text.contains("\nimport\trun 1 of mine\t500 new events\trows were left out warning:\t"),
+        text.contains(
+            "\nimport\trun 1 of jsonl:mine\t500 new events\trows were left out warning:\t"
+        ),
         "{text}"
     );
     for word in ["\ncollect\t", "nothing yet", "first start"] {

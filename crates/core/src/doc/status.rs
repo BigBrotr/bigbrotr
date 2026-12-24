@@ -255,6 +255,7 @@ pub struct Seen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Imported {
+    /// The number of the import: each of its sightings has it.
     pub import_id: u16,
     /// The name of its source, as `imports.source` has it: a text that the source can give.
     pub source: String,

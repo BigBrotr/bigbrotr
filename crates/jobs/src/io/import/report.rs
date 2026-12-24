@@ -151,8 +151,9 @@ impl Levels {
     }
 }
 
-/// What a folder holds and no import takes: its coverage, its checks and its counts are not those of this installation
-/// (docs/spec/data.md#import). `duckdb -init views.sql`, started in the folder, reads it.
+// docs/spec/data.md#import.
+/// What a folder holds and no import takes: its coverage, its checks and its counts are not those of this installation.
+/// `duckdb -init views.sql`, started in the folder, reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Stays {
     /// The rows of each table that has one, by its name in the folder; the statistics files are not among them.

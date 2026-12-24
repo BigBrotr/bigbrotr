@@ -100,13 +100,10 @@ impl Session {
         self.execute(job, &sql, &params).await
     }
 
-    /// Makes `request` once every file has added its own: each request once, and none that is a row of `events`. The
-    /// rows of `named` come in the order of the key, so no group waits for another one.
+    /// Makes the table `request` once every file has added its own.
     pub(super) async fn end(&self, job: Job<'_>) -> Result<(), Error> {
-        let sql = "CREATE TEMPORARY TABLE request ENGINE = MergeTree ORDER BY (k1, k2, k3, k4) AS \
-                   SELECT k1, k2, k3, k4, max(weight) AS weight, max(level) AS level FROM named \
-                   GROUP BY k1, k2, k3, k4 HAVING NOT max(inside) SETTINGS optimize_aggregation_in_order = 1";
-        self.execute(job, sql, &[]).await
+        self.execute(job, include_str!("sql/requests_once.sql"), &[])
+            .await
     }
 }
 
