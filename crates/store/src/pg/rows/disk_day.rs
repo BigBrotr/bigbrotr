@@ -96,7 +96,7 @@ pub fn growth(readings: &[Reading], now: SystemTime) -> Option<u64> {
 }
 
 impl Coordination {
-    /// maintain gives the bytes of the active parts of every ClickHouse table (`disk::partitions`) at `at`: the first
+    /// maintain gives the bytes of the active parts of the ClickHouse tables (`disk::table_bytes`) at `at`: the first
     /// tick of a UTC day writes them, a later one writes nothing. `true` for the call that wrote them.
     pub async fn put_disk_day(&self, at: SystemTime, bytes: u64) -> Result<bool, Error> {
         self.run(Again::Always, |c| async move {

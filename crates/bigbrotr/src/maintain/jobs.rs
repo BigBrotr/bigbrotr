@@ -11,10 +11,10 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, TextIndex,
+    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, SpaceWait,
+    TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_jobs::Error;
 use bigbrotr_jobs::graph::{self, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
@@ -22,6 +22,7 @@ use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
+use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk, Turns};
@@ -233,6 +234,8 @@ struct Last {
     again_at_ms: Option<i64>,
     /// The wrong rows that a scrub found.
     bad: Option<u64>,
+    /// What did not start for want of space.
+    no_room: Option<NoRoom>,
 }
 
 impl Last {
@@ -242,6 +245,7 @@ impl Last {
             started_ms: row["started_ms"].as_i64()?,
             again_at_ms: None,
             bad: row["bad"].as_u64(),
+            no_room: None,
         })
     }
 }
@@ -285,6 +289,8 @@ enum End {
     Scrubbed(u64),
     /// Work is left: the job is due again after this many ms.
     Again(i64),
+    /// The disk has no room for a run of the job: it is due again in an hour.
+    NoRoom(NoRoom),
 }
 
 impl Ran {
@@ -292,11 +298,11 @@ impl Ran {
     fn row(self) -> Value {
         let bad = match self.end {
             End::Scrubbed(bad) => Some(bad),
-            End::Done | End::Again(_) => None,
+            End::Done | End::Again(_) | End::NoRoom(_) => None,
         };
         json!({
             "started_ms": self.started_ms,
-            "done": !matches!(self.end, End::Again(_)),
+            "done": !matches!(self.end, End::Again(_) | End::NoRoom(_)),
             "bad": bad,
         })
     }
@@ -485,6 +491,7 @@ impl Jobs {
                     started_ms,
                     again_at_ms: None,
                     bad: None,
+                    no_room: None,
                 };
                 self.last.insert(job.name, done);
             }
@@ -494,6 +501,17 @@ impl Jobs {
     /// `maintain.migration` of `bigbrotr.status/1` as `start` last read it; `None` before the first read.
     pub(crate) fn migration(&self) -> Option<Option<&HeavyMigration>> {
         self.rewrites.as_ref().map(|r| r.first.as_ref())
+    }
+
+    /// `maintain.waits_for_space` of `bigbrotr.status/1`. A restart forgets it, and tries the run again at once.
+    pub(crate) fn waits_for_space(&self) -> Option<SpaceWait> {
+        let runs = |name: &str| self.running.iter().any(|r| r.job.name == name);
+        let no_room = |(name, last): (&&str, &Last)| last.no_room.filter(|_| !runs(name));
+        self.last.iter().find_map(no_room).map(|n| SpaceWait {
+            table: n.table.to_owned(),
+            need_bytes: n.need,
+            missing_free_bytes: n.missing,
+        })
     }
 
     /// Whether the file has `[rank] seeds`.
@@ -625,11 +643,16 @@ impl Jobs {
             started_ms: ran.started_ms,
             again_at_ms: match ran.end {
                 End::Again(wait) => Some(now_ms.saturating_add(wait)),
+                End::NoRoom(_) => Some(now_ms.saturating_add(AGAIN_MS)),
                 End::Done | End::Scrubbed(_) => None,
             },
             bad: match ran.end {
                 End::Scrubbed(bad) => Some(bad),
-                End::Done | End::Again(_) => None,
+                End::Done | End::Again(_) | End::NoRoom(_) => None,
+            },
+            no_room: match ran.end {
+                End::NoRoom(no_room) => Some(no_room),
+                End::Done | End::Again(_) | End::Scrubbed(_) => None,
             },
         };
         self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
@@ -740,6 +763,7 @@ impl Jobs {
                 started_ms: unix_ms(now),
                 again_at_ms: None,
                 bad: None,
+                no_room: None,
             };
             self.last.insert(job.name, checked);
         }
@@ -1272,7 +1296,11 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    let mut no_room = None;
     for f in &report.failed {
+        if let Error::NoRoom(n) = f.error {
+            no_room = Some(n);
+        }
         tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
     }
     for t in &report.ended {
@@ -1282,10 +1310,10 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
             "a statistics table is rebuilt"
         );
     }
-    Ok(if report.failed.is_empty() {
-        End::Done
-    } else {
-        End::Again(AGAIN_MS)
+    Ok(match no_room {
+        Some(no_room) => End::NoRoom(no_room),
+        None if report.failed.is_empty() => End::Done,
+        None => End::Again(AGAIN_MS),
     })
 }
 
@@ -1295,7 +1323,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
 async fn months(with: &With) -> Result<End, Error> {
     let (job, k) = (with.in_turns(), with.k());
     let session = with.session().await?;
-    let (mut more, mut busy, mut failed) = (false, false, None);
+    let (mut more, mut busy, mut no_room, mut failed) = (false, false, None, None);
     let mut fail = |table: &str, e: Error| {
         tracing::warn!(table, error = %e, "a monthly run of a statistics table failed");
         failed.get_or_insert(e);
@@ -1333,14 +1361,21 @@ async fn months(with: &With) -> Result<End, Error> {
                 );
             }
             Ok(None) => busy = true,
+            Err(Error::NoRoom(n)) => {
+                tracing::warn!("{}", Error::NoRoom(n));
+                no_room = Some(n);
+            }
             Err(e) => fail(table.name, e),
         }
     }
-    match failed {
-        Some(e) => Err(e),
-        None if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
-        None if busy => Ok(End::Again(TAKEN_MS)),
-        None => Ok(End::Done),
+    match (failed, no_room) {
+        // Both come again in an hour, and `status` names the wait.
+        (Some(_), Some(no_room)) => Ok(End::NoRoom(no_room)),
+        (Some(e), None) => Err(e),
+        _ if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
+        (None, Some(no_room)) => Ok(End::NoRoom(no_room)),
+        (None, None) if busy => Ok(End::Again(TAKEN_MS)),
+        (None, None) => Ok(End::Done),
     }
 }
 
