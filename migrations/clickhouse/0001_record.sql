@@ -442,24 +442,51 @@ PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The first and the last time that collect read each address, by its sessions and by the connections that it tried; an
--- open session has no end here before it ends. The row that a restore writes for a lost month is no read.
--- The two views write it at each insert, with the rights of no user, so no writer has INSERT on it; a repair computes
--- it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+-- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
+-- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
+-- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
+-- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
-  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4)
+  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4),
+  live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
+  history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
 SETTINGS storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
-SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM sessions
-WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
+       maxIf((id, status != 'open'), method = 'live') AS live, maxIf((id, status != 'open'), method != 'live') AS history
+FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(at) AS first_at, max(at) AS last_at FROM checks
 WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
+
+-- The windows that the history sessions covered, by the UTC day on which they ended: a count takes the days that
+-- coverage_span has not closed yet from here, so it reads no session. Written and computed again as collect_span.
+CREATE TABLE IF NOT EXISTS session_span (
+  day    UInt16                                         CODEC(LZ4),
+  relay  UInt32                                         CODEC(LZ4), -- the address asked, as sessions.relay
+  access Enum8('anon' = 1, 'auth' = 2)                  CODEC(LZ4),
+  method Enum8('live' = 1, 'req' = 2, 'neg' = 3)        CODEC(LZ4),
+  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for
+  spans  SimpleAggregateFunction(groupUniqArrayArray,
+           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt64))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS session_span_of_sessions TO session_span SQL SECURITY NONE AS
+WITH if(JSONHas(filter, 'kept'),
+        arrayFilter(k -> k.1 <= k.2, arrayZip(arrayPushFront(arrayMap(k -> k.2 + 1,
+                                                JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept), 0),
+                                              arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
+        JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
+SELECT toUInt16(toDate(ended, 'UTC')) AS day, relay, access, method,
+       groupUniqArray((t_from, t_to, skipped, found)) AS spans
+FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
+GROUP BY day, relay, access, method;
 
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
@@ -1470,8 +1497,9 @@ GRANT SELECT, INSERT ON * TO collect;
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
 
--- Its two views alone write collect_span.
+-- Their views alone write these two.
 REVOKE INSERT ON collect_span FROM collect;
+REVOKE INSERT ON session_span FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;
