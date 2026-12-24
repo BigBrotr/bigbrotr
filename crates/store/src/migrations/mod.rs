@@ -524,7 +524,7 @@ pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Resul
     Ok(())
 }
 
-/// The kinds that a reader without a token does not get, as the row policies name them.
+/// The kinds of a row policy (docs/spec/security.md#public-mode).
 fn restricted_kinds() -> String {
     RESTRICTED.map(|kind| kind.0.to_string()).join(", ")
 }

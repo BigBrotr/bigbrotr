@@ -356,7 +356,10 @@ const NO_NAME: [&str; 13] = [
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
 const OPEN: [(&str, &str); 15] = [
-    ("author_counts", "counts of kinds 1, 7 and 1984"),
+    (
+        "author_counts",
+        "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
+    ),
     ("checks", "the id of a probe event of this installation"),
     ("deletion", "the targets that a public kind 5 or 62 names"),
     ("rank", "the ranking over kind 3"),

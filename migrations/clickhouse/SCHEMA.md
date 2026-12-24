@@ -91,7 +91,7 @@ SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
 ## bb.author_day

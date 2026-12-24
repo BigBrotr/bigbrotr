@@ -1343,6 +1343,8 @@ async fn an_unread_answer_is_open() {
     let refused = get(addr, "/v1/probe").await;
     assert_eq!(refused.status, 429, "{}", refused.text());
     assert!(refused.text().contains("at once"), "{}", refused.text());
+    // the rows that are left would say how many the last read took, with those of the events that are hidden
+    assert_eq!(refused.header("ratelimit"), None);
     drop(client);
     while get(addr, "/v1/probe").await.status != 200 {}
 }
