@@ -388,12 +388,10 @@ def push_run(commit):
 
 def proved_tree():
     """A green train run of ci.yml has the tree of dev now (the rule of its job changed), so dev is green whatever an
-    older push run says; also True when gh does not say the tree of dev. A run that is green by the baseline ended red."""
-    tree = lambda path: run("gh", "api", "repos/{owner}/{repo}/" + path, "--jq", ".tree.sha // .commit.tree.sha", check=False).stdout.strip()
-    mine = tree("commits/dev")
-    runs = mine and gh_json("run", "list", "--workflow", "ci.yml", "--event", "workflow_dispatch", "--status", "success", "--limit", "20",
-                            "--json", "headSha,headBranch") or []
-    return not mine or any(tree("git/commits/" + r["headSha"]) == mine for r in runs if r["headBranch"].startswith("train/"))
+    older push run says; also True when gh does not answer: no baseline. A run that is green by the baseline ended red."""
+    trees = gh_json("api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=20",
+                    "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | .head_commit.tree_id]')
+    return trees is None or git("rev-parse", "origin/dev^{tree}", cwd=".") in trees
 
 def hosted_red(issues, trusted):
     """(the open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that is red (red_jobs) in the newest push run
@@ -1150,11 +1148,11 @@ if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusi
 # [the lines of the failed steps of each of its attempts]}}; the attempts of a run have the same jobs. A run of the
 # list with "headSha" is the push run of that commit; "status" says when it still runs
 dev = json.loads(os.environ.get("FAKE_DEV", "{}"))
-if a[:1] == ["api"] and "/commits/" in a[1]:  # the tree of a commit: "trees" of FAKE_DEV
-    print(dict({"dev": "tree-of-dev"}, **dev.get("trees", {})).get(a[1].rpartition("/")[2], ""))
-if a[:2] == ["run", "list"] and "workflow_dispatch" in a and "success" in a:  # the green train runs, newest first
-    print(json.dumps(dev.get("trains", [])))
-elif a[:2] == ["run", "list"]:
+if a[:1] == ["api"] and "/runs?" in a[1]:  # the trees of the green train runs, newest first; "trees" null: an HTTP error, its body on stdout
+    trees = dev.get("trees", [])
+    print(json.dumps({"message": "Server Error"} if trees is None else trees))
+    trees is None and sys.exit(1)
+if a[:2] == ["run", "list"]:
     print(json.dumps([r for r in dev.get("list", []) if "--commit" not in a or r.get("headSha") == a[a.index("--commit") + 1]]))
 if a[:2] == ["run", "view"] and a[-1] == "jobs":
     print(json.dumps({"jobs": dev["jobs"][a[2]]}))
@@ -1816,12 +1814,12 @@ def self_test():
         before = len(calls())
         assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901) and calls()[before:] == [
             "run list --workflow ci.yml --branch dev --event push --status completed --limit 20 --json databaseId,conclusion",
-            "run view 900 --json jobs", "run view 901 --json jobs", "api repos/{owner}/{repo}/commits/dev --jq .tree.sha // .commit.tree.sha",
-            "run list --workflow ci.yml --event workflow_dispatch --status success --limit 20 --json headSha,headBranch"], calls()[before:]
-        said = json.loads(os.environ["FAKE_DEV"])
-        for trees, branch, want in (({"abc": "tree-of-dev"}, "train/x-1", None), ({"abc": "older"}, "train/x-1", (34, 901)), ({"abc": "tree-of-dev"}, "other", (34, 901)), ({"dev": ""}, "train/x-1", None)):
-            os.environ["FAKE_DEV"] = json.dumps(dict(said, trees=trees, trains=[{"headSha": "abc", "headBranch": branch}]))
-            assert hosted_red([ci(34, "tests")], {"o"}) == want, "the red push run of an older dev excuses nothing once a green train run has the tree of dev: %s %s" % (trees, branch)
+            "run view 900 --json jobs", "run view 901 --json jobs", made := [c for c in calls()[before:] if c.startswith("api ")][0]], calls()[before:]
+        assert "event=workflow_dispatch&status=success" in made, made
+        said, mine = json.loads(os.environ["FAKE_DEV"]), git("rev-parse", "origin/dev^{tree}", cwd=work)
+        for trees, want in ((["older", mine], None), (["older"], (34, 901)), ([], (34, 901)), (None, None)):
+            os.environ["FAKE_DEV"] = json.dumps(dict(said, trees=trees))
+            assert hosted_red([ci(34, "tests")], {"o"}) == want, "the red push run of an older dev excuses nothing once a green train run has the tree of dev, or when gh fails: %s" % trees
         said["jobs"]["900"] = []  # a run that was replaced while it waited has no job
         os.environ["FAKE_DEV"] = json.dumps(said)
         assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901), "a replaced run is passed over"
