@@ -2233,19 +2233,10 @@ async fn interrupted_restore_says_what_it_left() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
 
-    // The stop comes once PostgreSQL holds the mark, with rows of the backup in the same transaction.
+    // The stop comes once a table with no month is back: `relays` is restored before the PostgreSQL files.
     let stop = async {
-        loop {
-            let there: bool = c
-                .postgres()
-                .query_one("SELECT to_regclass('restore_mark') IS NOT NULL", &[])
-                .await
-                .unwrap()
-                .get(0);
-            if there {
-                return;
-            }
-        }
+        let rows = "SELECT sum(total_rows) FROM system.tables WHERE database = currentDatabase() AND name = 'relays'";
+        while c.clickhouse().query(rows).fetch_one::<u64>().await.unwrap() == 0 {}
     };
     let e = restore::run_until(c.store(), &target, &r, &mut |_| {}, stop)
         .await
