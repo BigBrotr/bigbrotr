@@ -1,10 +1,10 @@
-//! The one subscriber of a test binary: it keeps the `warn` and `error` events of each thread apart, each with its
-//! fields as text. An actor test runs on one thread, so the lines of its thread are every line of its actor, and no
+//! The one subscriber of a test binary: it keeps the `warn` and `error` events and the `INTERRUPTED` ones of each
+//! thread apart, each with its fields as text. An actor test runs on one thread, so the lines of its thread are every line of its actor, and no
 //! line of a parallel test. `Lines::everything` also keeps the text of every event and span, of any level.
 //!
 //! Why not a subscriber per test (`tracing::subscriber::set_default`): tracing-core 0.1.36 keeps one interest per
 //! callsite for the whole process, and with one subscriber alive it asks only the thread that is first at the
-//! callsite. A parallel test with no subscriber was first at the `warn!` of the actor in 3 of 640 runs under
+//! callsite. A parallel test with no subscriber was first at the line of the actor in 3 of 640 runs under
 //! load, and the test that read the lines then got none. The global default answers for every thread, and
 //! `common::actor` installs it before it spawns an actor, so no thread reaches a callsite of the actor before it.
 
@@ -20,6 +20,9 @@ use std::sync::Once;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
+
+/// The event of a live session that breaks off, at `debug`.
+const INTERRUPTED: &str = "live session interrupted";
 
 /// One event: its level, its message and its other fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,12 +97,12 @@ impl Subscriber for Capture {
 
     fn event(&self, event: &Event<'_>) {
         everything(|fields| event.record(fields));
-        // More verbose levels are greater: `LINES` holds WARN and ERROR only.
-        if *event.metadata().level() > Level::WARN {
-            return;
-        }
         let mut fields = Fields::default();
         event.record(&mut fields);
+        // More verbose levels are greater.
+        if *event.metadata().level() > Level::WARN && fields.message != INTERRUPTED {
+            return;
+        }
         let line = Line {
             level: *event.metadata().level(),
             message: fields.message,

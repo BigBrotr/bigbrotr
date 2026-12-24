@@ -1125,7 +1125,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let found = match coordination.url_host(url, at).await {
             Ok(found) => found,
             Err(e) => {
-                tracing::warn!(relay = r.id.0, error = %e, "the budget of a redirect is not read: the check waits");
+                tracing::warn!(relay_id = r.id.0, error = %e, "the budget of a redirect is not read: the check waits");
                 return Ok(Err(Held::Late));
             }
         };
@@ -1170,7 +1170,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             return Ok(Err(Held::Late));
         }
         Ok(coordination.count_url(url, at).await.map(|_| unit).map_err(|e| {
-            tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
+            tracing::warn!(relay_id = r.id.0, error = %e, "a connection is not counted: the check waits");
             Held::Late
         }))
     }
@@ -1253,7 +1253,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     ) -> Option<Got> {
         let none = |why: &'static str| {
             tracing::debug!(
-                relay = r.id.0,
+                relay_id = r.id.0,
                 why,
                 "a relay has no NIP-11 row in this check"
             );
@@ -1374,7 +1374,7 @@ impl<R: Resolve + Sync> Net<R> {
             Ok((RelayLookup::NoRow, host)) => (None, host),
             Ok((RelayLookup::Row(row), host)) => (Some(row), host),
             Err(e) => {
-                tracing::warn!(relay = r.id.0, error = %e, "the budget of a host is not read: the check waits");
+                tracing::warn!(relay_id = r.id.0, error = %e, "the budget of a host is not read: the check waits");
                 return Err(Held::Late);
             }
         };
@@ -1389,7 +1389,7 @@ impl<R: Resolve + Sync> Net<R> {
             return Err(Held::Late);
         }
         if let Err(e) = coordination.count_connection(r.id, at).await {
-            tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
+            tracing::warn!(relay_id = r.id.0, error = %e, "a connection is not counted: the check waits");
             return Err(Held::Late);
         }
         let host_sockets = u16::try_from(host.sockets)
@@ -1407,7 +1407,7 @@ impl<R: Resolve + Sync> Net<R> {
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
         let (at, until) = (system_time(at_ms), system_time(pause.until_ms));
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
-            tracing::warn!(relay = relay.0, error = %e, "the pause of a host is not written");
+            tracing::warn!(relay_id = relay.0, error = %e, "the pause of a host is not written");
         }
         self.asks.refusal(relay, at_ms, refusal);
     }

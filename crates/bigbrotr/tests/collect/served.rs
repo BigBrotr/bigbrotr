@@ -76,9 +76,9 @@ fn fallen(samples: &HashMap<String, f64>, then: &HashMap<String, f64>) -> Vec<St
         .collect()
 }
 
-const LIVE_LAG: &str = "bb_bigbrotr_live_lag_seconds";
-const ADMITTED_NEW: &str = "bb_bigbrotr_admitted_total{result=\"new\"}";
-const ADMITTED_KNOWN: &str = "bb_bigbrotr_admitted_total{result=\"known\"}";
+const LIVE_LAG: &str = "bb_collect_live_lag_seconds";
+const ADMITTED_NEW: &str = "bb_collect_admitted_total{result=\"new\"}";
+const ADMITTED_KNOWN: &str = "bb_collect_admitted_total{result=\"known\"}";
 const CONNECTIONS: &str = "bb_net_connections_opened_total";
 const EVENTS_ROWS: &str = "bb_store_epoch_rows_total{table=\"events\"}";
 const SIGHTINGS_ROWS: &str = "bb_store_epoch_rows_total{table=\"sightings\"}";

@@ -11,6 +11,7 @@ use crate::machine::Disk;
 use crate::render::form::{
     DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
 };
+use crate::render::host as render;
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -33,6 +34,12 @@ pub(super) fn head(host: &Host<'_>, session: bool) -> String {
     let mut s = Screen::new(&TERMINAL, FACTS);
     facts(&mut s, host);
     if session {
+        for slow in host.speed.judge(None).1 {
+            s.text(
+                &format!("{} ", Mark::Attention.show(&TERMINAL)),
+                &slow.sentence(),
+            );
+        }
         s.line("Four questions. Enter keeps the default. Every answer has a flag.");
         s.line("The machine facts are shown to check the answers, never to choose them.");
         s.line("To try it small first, answer 2 with 20 relays, then 7d.");
@@ -52,6 +59,23 @@ fn facts(s: &mut Screen<'_>, host: &Host<'_>) {
     );
     s.row("this machine", &[vec![cores_text(host.cores), memory]]);
     s.row("data folder", &[data(host)]);
+    let (probe, _) = host.speed.judge(None);
+    let speeds: Vec<Vec<String>> = render::speeds(&probe)
+        .into_iter()
+        .map(|s| vec![s])
+        .collect();
+    s.row("speed", &speeds);
+    let all = u64::try_from(host.seeds.lines.len()).unwrap_or(u64::MAX);
+    let carries = super::carries(host).map(|c| {
+        let relays = if c.relays == all {
+            format!("the whole seed list, {} relays", thousands(all))
+        } else {
+            format!("the best {} relays of the seed list", thousands(c.relays))
+        };
+        format!("{relays}, with {} of memory", size::text(c.memory_bytes))
+    });
+    let none = || "no relays that are supported".to_owned();
+    s.row("carries", &[vec![carries.unwrap_or_else(none)]]);
     let seeds = host.seeds;
     s.row(
         "network rate",
@@ -260,7 +284,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             gb1(need)
         )
     };
-    let available = format!("{} GB available", gb1(doc.machine.memory_available_bytes));
+    let available = format!("{} GB available", gb1(host.memory.available));
     row("memory", &[vec![memory, available]]);
 
     let mut setup = vec![format!(
@@ -295,6 +319,11 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let ok = style.ok();
     let sep = if style.tty { " " } else { "\t" };
     let row = |s: &mut Screen<'_>, did: &str, name: &str, facts: &[Vec<String>]| {
+        let did = if style.tty {
+            format!("{did:<5}")
+        } else {
+            did.to_owned()
+        };
         s.row(&format!("{ok}{sep}{did}{sep}{name}"), facts);
     };
     let one = |text: String| vec![text];
@@ -378,7 +407,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         .collect();
     if !made.is_empty() {
         let folder = host.data.trim_start_matches("./");
-        row(&mut s, "made ", &format!("{}/", inert(folder)), &[made]);
+        row(&mut s, "made", &format!("{}/", inert(folder)), &[made]);
     }
     for folder in &doc.not_mounted {
         let head = format!("{} ", style.attention());

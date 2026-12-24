@@ -16,6 +16,7 @@ pub(crate) mod coverage;
 pub(crate) mod doctor;
 pub(crate) mod event;
 pub(crate) mod form;
+pub(crate) mod host;
 pub(crate) mod inert;
 pub(crate) mod kinds;
 pub(crate) mod mark;
