@@ -17,8 +17,8 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Event, Kind, PubKey};
 use bigbrotr_replay::{Handle, Hostile, Server};
 use bigbrotr_store::Store;
-use bigbrotr_store::pg::rows::own_events::OwnEvent;
 use bigbrotr_store::pg::rows::own_events::Publication::{self, Nip66, Nip85};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent};
 use bigbrotr_store::testkit::Manual;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
@@ -168,11 +168,11 @@ struct Heard {
 }
 
 /// A publish relay with the host name `host` that the test plays: `answer` gives the `OK` of the event with this number
-/// over all its connections, from 0 on; `None`: it says nothing.
+/// over all its connections, from 0 on, and this `created_at`; `None`: it says nothing.
 async fn plays(
     w: &World,
     host: &str,
-    answer: fn(usize) -> Option<(bool, &'static str)>,
+    answer: fn(usize, i64) -> Option<(bool, &'static str)>,
 ) -> (RelayUrl, Arc<Heard>) {
     w.hosts.set(host, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -187,7 +187,8 @@ async fn plays(
             tokio::spawn(async move {
                 while let Some(Ok(Message::Text(text))) = ws.next().await {
                     let event: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    let said = answer(counts.events.fetch_add(1, SeqCst));
+                    let made = event[1]["created_at"].as_i64().unwrap();
+                    let said = answer(counts.events.fetch_add(1, SeqCst), made);
                     if let Some((accepted, message)) = said {
                         let ok = serde_json::json!(["OK", event[1]["id"], accepted, message]);
                         ws.send(Message::text(ok.to_string())).await.unwrap();
@@ -612,7 +613,7 @@ async fn a_rest_for_each_publication() {
     let w = World::new().await;
     let store = w.db.store_as("census").await;
     // By number: the first report; the two ranks; a report in their rest; the ranks again; then a relay that is slow.
-    let (out, heard) = plays(&w, "ranks.test", |n| match n {
+    let (out, heard) = plays(&w, "ranks.test", |n, _| match n {
         0 | 3 => Some((true, "")),
         6 => Some((false, "rate-limited: slow down")),
         _ => Some((false, "blocked: no ranks here")),
@@ -731,7 +732,7 @@ async fn no_send_until_on() {
 async fn every_answer_ends_its_try() {
     let w = World::new().await;
     let store = w.db.store_as("census").await;
-    let (out, heard) = plays(&w, "nul.test", |_| Some((true, "stored\0here"))).await;
+    let (out, heard) = plays(&w, "nul.test", |_, _| Some((true, "stored\0here"))).await;
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
     let clock = Manual::new(T0);
     let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
@@ -764,7 +765,7 @@ async fn every_answer_ends_its_try() {
 async fn slow_relay_gets_a_batch_a_minute() {
     let w = World::new().await;
     let store = w.db.store_as("census").await;
-    let (out, heard) = plays(&w, "slow.test", |n| match n % 3 {
+    let (out, heard) = plays(&w, "slow.test", |n, _| match n % 3 {
         2 => Some((false, "rate-limited: slow down")),
         _ => Some((true, "")),
     })
@@ -800,7 +801,7 @@ async fn slow_relay_gets_a_batch_a_minute() {
 async fn silent_connection_is_left() {
     let w = World::new().await;
     let store = w.db.store_as("census").await;
-    let (out, heard) = plays(&w, "silent.test", |n| (n > 0).then_some((true, ""))).await;
+    let (out, heard) = plays(&w, "silent.test", |n, _| (n > 0).then_some((true, ""))).await;
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
     let to = [out.as_str().to_owned()];
     assert!(store.put_own_event(&rank("a"), &to).await.unwrap());
@@ -827,7 +828,7 @@ async fn silent_connection_is_left() {
 async fn connections_of_the_others_stay() {
     let w = World::new().await;
     let store = w.db.store_as("census").await;
-    let (out, heard) = plays(&w, "shared.test", |_| Some((true, ""))).await;
+    let (out, heard) = plays(&w, "shared.test", |_, _| Some((true, ""))).await;
     let relay = w.relay(out.as_str(), 0, T0 - MIN).await;
     w.db.postgres()
         .execute(
@@ -846,4 +847,222 @@ async fn connections_of_the_others_stay() {
     until("the event is sent", async || sends(&w).await[0].2).await;
     assert_eq!(heard.connections.load(SeqCst), 1);
     run.abort();
+}
+
+/// `n` assertions of the ranking, one a second up to `last_s`, put with their sends to `relays` as maintain puts them.
+/// Their bytes, the newest first.
+async fn put_ranks(w: &World, n: i64, last_s: i64, relays: &[&RelayUrl]) -> Vec<Vec<u8>> {
+    let events: Vec<OwnEvent> = (0..n)
+        .map(|i| {
+            let d = format!("{last_s}-{i:05}");
+            let template = Template {
+                created_at: (last_s - i).cast_unsigned(),
+                kind: Kind(30_382),
+                tags: vec![vec!["d".to_owned(), d.clone()]],
+                content: String::new(),
+            };
+            own::signed(Nip85, &signer(9), template, format!("30382:{d}"), None)
+        })
+        .collect();
+    let relays: Vec<String> = relays.iter().map(|r| r.as_str().to_owned()).collect();
+    let put = own_events::put_all(w.db.postgres(), &events, &relays).await;
+    assert_eq!(put.unwrap(), u64::try_from(events.len()).unwrap());
+    events.into_iter().map(|e| e.event).collect()
+}
+
+// own_events::nip85_push_exact_bytes, own_events::nip85_send_never_gives_up. Property: each assertion reaches each listed
+// relay once, with the stored bytes, the newest first; a relay that refuses one gets the same bytes at the next step,
+// and still 40,000 s after the first try, when a 30166 of that age has given up. Source of truth:
+// docs/spec/nip66.md#own-events ("Delivery"); what the replay relays received and the rows of the sends.
+#[tokio::test]
+async fn nip85_push_exact_bytes() {
+    let w = World::new().await;
+    let net = Server::spawn(replay(1, vec![Hostile::RefuseWrites("blocked: not here")]))
+        .await
+        .unwrap();
+    let takes = publish_relay(&w, &net, 0, "out.test");
+    let refuses = publish_relay(&w, &net, 1, "refuses.test");
+    let made = T0 / 1_000;
+    let bytes = put_ranks(&w, 3, made, &[&takes, &refuses]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip85], &[&takes]).await;
+    until("the assertions are sent", async || {
+        sends(&w).await.iter().filter(|s| s.2).count() == 3
+    })
+    .await;
+    assert_eq!(received(&net, 0), bytes);
+    run.abort();
+
+    let store = w.db.store_as("census").await;
+    put(&store, 30_166, "wss://a/", made, &[&refuses]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip66, Nip85], &[&refuses]).await;
+    rests_until(&clock, T0 + MIN).await;
+    assert_eq!(received(&net, 0), bytes, "a second time");
+    let tries = async || -> Vec<i16> {
+        let all = sends(&w).await;
+        all.iter().filter(|s| !s.2).map(|s| s.0).collect()
+    };
+    // By address: the 30166, then the three assertions.
+    assert_eq!(tries().await, [1, 1, 1, 1]);
+    clock.set(T0 + MIN);
+    rests_until(&clock, T0 + 5 * MIN).await;
+    assert_eq!(tries().await, [2, 2, 2, 2]);
+    clock.set(T0 + 40_000_000);
+    until("the assertions are tried again", async || {
+        tries().await == [2, 3, 3, 3]
+    })
+    .await;
+    run.abort();
+}
+
+// own_events::nip85_refusing_relay_bound. Property: after ten answers in a row that refuse, a relay gets one assertion
+// in 30 minutes, so 48 in a day, while a report of the monitor goes out at its time on the same line; the first one that
+// it takes ends that, and the others follow at once. An answer that asks to slow down is none of the ten: after it the
+// steps of a send hold. Source of truth: `DECISIONS.md` ("A relay that refuses every NIP-85 own event"); the events that
+// the relays of the test counted.
+#[tokio::test]
+async fn nip85_refusing_relay_bound() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let (out, heard) = plays(&w, "refuses.test", |n, made| match n {
+        _ if made == T0 / 1_000 + 9 => Some((true, "")),
+        0..20 => Some((false, "blocked: no ranks here")),
+        _ => Some((true, "")),
+    })
+    .await;
+    put_ranks(&w, 40, T0 / 1_000, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip66, Nip85], &[&out]).await;
+    let events = || heard.events.load(SeqCst);
+    rests_until(&clock, T0 + 10_000).await;
+    // Some more can be on their way when the tenth answer comes.
+    let first = events();
+    assert!((10..15).contains(&first), "{first}");
+    put(&store, 30_166, "wss://a/", T0 / 1_000 + 9, &[&out]).await;
+    clock.set(T0 + 10_000);
+    until("the report is sent", async || events() == first + 1).await;
+    // Its answers to these are the last ones that refuse: the next one ends the bound.
+    let left = 20 - first - 1;
+    for n in 1..=left {
+        let now = T0 + i64::try_from(n).unwrap() * 30 * MIN;
+        clock.set(now - 10_000);
+        rests_until(&clock, now).await;
+        assert_eq!(events(), first + n, "a try before half hour {n}");
+        clock.set(now);
+        until(
+            &format!("the try of half hour {n}, after {first}"),
+            async || events() > first + n,
+        )
+        .await;
+        rests_until(&clock, now + 10_000).await;
+        assert_eq!(events(), first + n + 1, "half hour {n}");
+    }
+    clock.set(T0 + 24 * HOUR);
+    until("the assertions are sent", async || {
+        sends(&w).await.iter().all(|s| s.2)
+    })
+    .await;
+    run.abort();
+
+    let (slow, heard) = plays(&w, "slow.test", |n, _| match n {
+        0..9 => Some((false, "blocked: not this one")),
+        _ => Some((false, "rate-limited: later")),
+    })
+    .await;
+    put_ranks(&w, 40, T0 / 1_000 + 100, &[&slow]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip85], &[&slow]).await;
+    let mut before = 9;
+    for minute in [1, 5, 30] {
+        rests_until(&clock, T0 + minute * MIN).await;
+        let more = heard.events.load(SeqCst) - before;
+        assert!((1..5).contains(&more), "minute {minute}: {more}");
+        before += more;
+        clock.set(T0 + minute * MIN);
+    }
+    run.abort();
+}
+
+// own_events::nip85_age_limit_relay. Property: a relay that takes no old assertion, with 2,000 of them due, gets ten,
+// then one in 30 minutes; a new assertion reaches it at the next of these times, and ends the bound: ten more come, and
+// one in 30 minutes again. So a day has at most 48 of the bound and ten after each of 48 ends, 528. Source of truth:
+// docs/spec/nip66.md#own-events; the events that the relay of the test counted.
+#[tokio::test]
+async fn nip85_age_limit_relay() {
+    let w = World::new().await;
+    // It takes what this test signs later than `T0`.
+    let (out, heard) = plays(&w, "young.test", |_, made| match made > T0 / 1_000 {
+        true => Some((true, "")),
+        false => Some((false, "invalid: created_at too early")),
+    })
+    .await;
+    put_ranks(&w, 2_000, T0 / 1_000, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip85], &[&out]).await;
+    // Some more can be on their way when the tenth answer comes.
+    let ten = 10..15;
+    let mut before = 0;
+    for half_hour in 0..5 {
+        let now = T0 + half_hour * 30 * MIN;
+        if half_hour == 3 {
+            put_ranks(&w, 1, now / 1_000, &[&out]).await;
+        }
+        clock.set(now);
+        rests_until(&clock, now + 30 * MIN).await;
+        let more = heard.events.load(SeqCst) - before;
+        before += more;
+        match half_hour {
+            0 => assert!(ten.contains(&more), "{more}"),
+            3 => assert!(ten.contains(&(more - 1)), "{more}"),
+            _ => assert_eq!(more, 1, "half hour {half_hour}"),
+        }
+    }
+    let taken = sends(&w).await.iter().filter(|s| s.2).count();
+    assert_eq!(taken, 1);
+    run.abort();
+}
+
+// own_events::nip85_empty_list_pushes_nothing. Property: with the publication on and no relay no send of an assertion
+// waits, and no connection opens; a relay that the file lists for the first time gets every stored assertion, once, but
+// not the last word of an ended view, which goes to the relays of its time; one that took them gets none again after it
+// was off the list. Source of truth: docs/spec/nip85.md#serve ("Pushed"); the rows of the sends and the events that the
+// replay relays received.
+#[tokio::test]
+async fn nip85_empty_list_pushes_nothing() {
+    let w = World::new().await;
+    let net = Server::spawn(replay(2, Vec::new())).await.unwrap();
+    let earlier = publish_relay(&w, &net, 0, "earlier.test");
+    let now = publish_relay(&w, &net, 1, "now.test");
+    let bytes = put_ranks(&w, 3, T0 / 1_000, &[&earlier]).await;
+    let word = Template {
+        created_at: 1,
+        kind: Kind(0),
+        tags: Vec::new(),
+        content: String::new(),
+    };
+    let life = Some(T0 / 1_000 + 1_000_000);
+    let word = own::signed(Nip85, &signer(8), word, "0:".to_owned(), life);
+    let to = [earlier.as_str().to_owned()];
+    let put = own_events::put(w.db.postgres(), &word, &to).await;
+    assert!(put.unwrap());
+
+    let store = w.db.store_as("census").await;
+    let clock = Manual::new(T0);
+    let route = own::ranks(&store, &[]).await;
+    assert_eq!((route.publication, route.relays.len()), (Nip85, 0));
+    assert_eq!(sends(&w).await, []);
+    for _ in 0..2 {
+        let route = own::ranks(&store, std::slice::from_ref(&now)).await;
+        let run = deliver(&w, &clock, &[route.publication], &[&now]).await;
+        until("the assertions are sent", async || {
+            sends(&w).await.iter().filter(|s| s.2).count() == 3
+        })
+        .await;
+        run.abort();
+        own::ranks(&store, &[]).await;
+        assert_eq!(sends(&w).await.len(), 3);
+    }
+    assert_eq!(received(&net, 1), bytes);
+    assert_eq!(net.counters(0).upgrades.len(), 0);
 }

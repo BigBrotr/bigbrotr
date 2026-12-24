@@ -60,6 +60,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
+    let ranks = ranks(&config);
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let places = places(&config);
@@ -120,7 +121,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let guard = config.guard(engines, tor);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .with_probe(probe)
-                .with_publication(monitor);
+                .with_publication(monitor)
+                .with_ranks(ranks);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
@@ -180,6 +182,12 @@ fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
     };
     keys.take(file)
         .map(|signer| Monitor::new(signer, publish(config)))
+}
+
+/// The relays of the NIP-85 publication; `None`: it is off. maintain signs it, and its key is not here.
+fn ranks(config: &Config) -> Option<Vec<RelayUrl>> {
+    let publish = &config.rank.publish;
+    publish.enabled.then(|| publish.relays.clone())
 }
 
 /// What the file gives the events. The limits of each relay, the editions and the vantage come with the rounds.

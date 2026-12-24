@@ -671,6 +671,9 @@ async fn stretch<R: Resolve + Sync>(
                 monitor.claim(net.probe_key(), store, clock).await;
                 routes.push(monitor.route());
             }
+            if let Some(relays) = &net.ranks {
+                routes.push(own::ranks(store, relays).await);
+            }
             own::deliver(net, store, clock, &routes).await;
         });
         tokio::pin!(read, pass);

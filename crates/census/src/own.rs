@@ -54,6 +54,11 @@ const STEPS_MS: [i64; 4] = [60_000, 240_000, 1_500_000, 1_800_000];
 const LATE_MS: i64 = 60_000;
 /// The relays whose rows are read at once for their 30166.
 const PART: usize = 50;
+/// After this many answers in a row that refuse a NIP-85 event for good, a relay gets the newest due one alone, once in
+/// `REFUSES_MS`, until it takes one: a floor set of 80,000 events that a relay refuses would else fill its cap for ever
+/// (start values, `DECISIONS.md`, "A relay that refuses every NIP-85 own event").
+const REFUSALS: usize = 10;
+const REFUSES_MS: i64 = 1_800_000;
 /// The NIP-11 document of a publish relay that the census does not measure is read once a day, and after a `GET` that
 /// gave none an hour later (start values).
 const LIMITS_MS: [i64; 2] = [86_400_000, 3_600_000];
@@ -76,18 +81,9 @@ pub fn signed(
     life_s: Option<i64>,
 ) -> OwnEvent {
     let event = signer.sign(event, rand::random());
-    // The times and the kinds of this installation are far below the bounds of the columns.
     let created_at = i64::try_from(event.created_at).unwrap_or(i64::MAX);
-    OwnEvent {
-        publication,
-        pubkey: event.pubkey.0,
-        addr,
-        id: event.id.0,
-        kind: i32::from(event.kind.0),
-        created_at,
-        send_until: life_s.map(|s| system_time(created_at.saturating_add(s).saturating_mul(1_000))),
-        event: event.to_json(),
-    }
+    let until = life_s.map(|s| system_time(created_at.saturating_add(s).saturating_mul(1_000)));
+    OwnEvent::of(publication, &event, addr, until)
 }
 
 /// The address `kind:d` of a replaceable or an addressable event (docs/spec/data.md#postgresql, `own_events.addr`).
@@ -364,12 +360,17 @@ impl Monitor {
     }
 }
 
-/// Removes the expired 30166 events of every key, also while nothing is published (docs/spec/nip66.md#expiration).
+/// Removes the expired 30166 events of every key (docs/spec/nip66.md#expiration) and what the ended views of NIP-85 had
+/// to say, once it is said (docs/spec/nip85.md#signing), also while nothing is published.
 pub(crate) async fn expire(store: &Store, now_ms: i64) {
     let before = now_ms.div_euclid(1_000).saturating_sub(LIFE_S);
     let expired = store.expire_own_events(i32::from(REPORT.0), before);
     if let Err(e) = expired.await {
         tracing::warn!(error = %e, "the expired own events are not removed: the next round removes them");
+    }
+    let ended = store.forget_ended_views(system_time(now_ms));
+    if let Err(e) = ended.await {
+        tracing::warn!(error = %e, "the last events of ended views are not removed: the next round removes them");
     }
 }
 
@@ -402,6 +403,26 @@ async fn declared<R: Resolve + Sync>(
                 ));
             }
         }
+    }
+}
+
+/// The route of the NIP-85 assertions, which maintain signs, to `relays`: a relay that the file lists now gets every
+/// stored one, and one that it lists no more gets none of those that wait.
+pub async fn ranks(store: &Store, relays: &[RelayUrl]) -> Route {
+    let publication = Publication::Nip85;
+    match store
+        .route_own_events(publication, &urls(relays.iter()))
+        .await
+    {
+        Ok((0, 0)) => {}
+        Ok((new, gone)) => tracing::info!(new, gone, "the assertions go to the relays of the file"),
+        Err(e) => {
+            tracing::warn!(error = %e, "the assertions go to the relays of the last file: the next start reads this one")
+        }
+    }
+    Route {
+        publication,
+        relays: relays.to_vec(),
     }
 }
 
@@ -463,6 +484,47 @@ impl Rest {
     }
 }
 
+/// One publication on the line of a relay.
+struct Lane {
+    publication: Publication,
+    rest: Rest,
+    /// The answers since the last taken event that refuse one for good.
+    refusals: usize,
+}
+
+impl Lane {
+    fn new(publication: Publication) -> Lane {
+        Lane {
+            publication,
+            rest: Rest::NONE,
+            refusals: 0,
+        }
+    }
+
+    /// Counts `answer`; `taken`: whether the relay has the event, `None` when that is not written.
+    fn hears(&mut self, answer: &Answer, taken: Option<bool>) {
+        match answer {
+            _ if taken == Some(true) => self.refusals = 0,
+            Answer::Ok {
+                accepted: false,
+                message,
+            } => {
+                let later = matches!(
+                    Closed::parse(message),
+                    Closed::RateLimited | Closed::AuthRequired
+                );
+                self.refusals += usize::from(!later);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the relay refuses the publication (`REFUSALS`).
+    fn refused(&self) -> bool {
+        self.publication == Publication::Nip85 && self.refusals >= REFUSALS
+    }
+}
+
 /// Why there is no connection to the relay.
 enum Shut {
     /// None was made: the host is paused or its hour is full, until this time.
@@ -477,17 +539,18 @@ impl<R: Resolve + Sync> Line<'_, R> {
     /// of any, and from the first step again once it takes an event: one that is down costs its host no more than a few
     /// connections an hour. One that answers a batch and takes nothing of it rests for that publication alone, whose new
     /// events wait for the same step.
+    ///
+    /// A relay that refuses the assertions of NIP-85, one after the other, gets one of them in `REFUSES_MS`.
     async fn run(&self, publications: &[Publication]) {
         let mut open: Option<Opened> = None;
         let mut relay = Rest::NONE;
-        let mut each: Vec<(Publication, Rest)> =
-            publications.iter().map(|p| (*p, Rest::NONE)).collect();
+        let mut each: Vec<Lane> = publications.iter().map(|p| Lane::new(*p)).collect();
         loop {
             let now = self.clock.now_ms();
             let mut batch = None;
-            for (i, (publication, rest)) in each.iter().enumerate() {
-                if now >= relay.until_ms.max(rest.until_ms) {
-                    let due = self.due(*publication, now).await;
+            for (i, lane) in each.iter().enumerate() {
+                if now >= relay.until_ms.max(lane.rest.until_ms) {
+                    let due = self.due(lane, now).await;
                     if !due.is_empty() {
                         batch = Some((i, due));
                         break;
@@ -495,7 +558,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 }
             }
             let Some((i, due)) = batch else {
-                let rests = each.iter().map(|(_, rest)| rest.until_ms).min();
+                let rests = each.iter().map(|lane| lane.rest.until_ms).min();
                 let rests = rests.unwrap_or(i64::MIN).max(relay.until_ms);
                 let wait = self.clock.until(rests.max(now.saturating_add(POLL_MS)));
                 match &mut open {
@@ -507,7 +570,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 }
                 continue;
             };
-            let rest = &mut each[i].1;
+            let lane = &mut each[i];
             let line = match open.take() {
                 Some(line) => Ok(line),
                 None => self.open().await,
@@ -531,10 +594,15 @@ impl<R: Resolve + Sync> Line<'_, R> {
                         answers += usize::from(written.is_some());
                         taken += usize::from(written == Some(true));
                         heard |= matches!(answer, Answer::Ok { .. });
+                        lane.hears(&answer, written);
                         last = Some(answer);
+                        if lane.refused() {
+                            break;
+                        }
                     }
-                    // A connection that gave no `OK` can be dead with no word of it.
-                    if batch.stays() && heard {
+                    // A connection that gave no `OK` can be dead with no word of it, and on one that a refusal left in
+                    // the middle of a batch the answers of that batch still come.
+                    if batch.stays() && heard && !(lane.refused() && answers < sends.len()) {
                         open = Some(line);
                     }
                     let mut slower = false;
@@ -544,25 +612,29 @@ impl<R: Resolve + Sync> Line<'_, R> {
                             if Closed::parse(message) == Closed::RateLimited);
                     }
                     if taken > 0 {
-                        (relay.vain, rest.vain) = (0, 0);
+                        (relay.vain, lane.rest.vain) = (0, 0);
                     }
                     let now = self.clock.now_ms();
-                    if slower || !heard || answers < sends.len() {
+                    let refused = lane.refused();
+                    if slower || !heard || (answers < sends.len() && !refused) {
                         relay.grow(now);
                     } else if taken == 0 {
-                        rest.grow(now);
+                        lane.rest.grow(now);
+                    }
+                    if refused {
+                        lane.rest.until_ms = now.saturating_add(REFUSES_MS);
                     }
                 }
             }
         }
     }
 
-    /// The due sends of `publication` with their events as they go out.
-    async fn due(&self, publication: Publication, now_ms: i64) -> Vec<(Send, Outgoing)> {
-        let now = system_time(now_ms);
+    /// The next due sends of `lane` with their events as they go out.
+    async fn due(&self, lane: &Lane, now_ms: i64) -> Vec<(Send, Outgoing)> {
+        let (now, most) = (system_time(now_ms), if lane.refused() { 1 } else { BATCH });
         let due = self
             .store
-            .due_sends(now, self.url.as_str(), publication, BATCH);
+            .due_sends(now, self.url.as_str(), lane.publication, most);
         match due.await {
             // Each row is an event that this installation signed.
             Ok(due) => due

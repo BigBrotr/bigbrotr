@@ -124,6 +124,8 @@ pub struct Net<R> {
     pub(crate) coordination: Coordination,
     probe: Option<Signer>,
     pub(crate) monitor: Option<Monitor>,
+    /// The relays of the assertions that maintain signs; `None`: that publication is off.
+    pub(crate) ranks: Option<Vec<RelayUrl>>,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
     /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
     /// tests move forward (docs/spec/census.md#alias-retest).
@@ -207,6 +209,7 @@ impl<R> Net<R> {
             coordination,
             probe: None,
             monitor: None,
+            ranks: None,
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             tor: Semaphore::new(TOR_PARALLEL),
@@ -225,6 +228,12 @@ impl<R> Net<R> {
     /// The dialer of a run that publishes with `monitor`; `None`: it signs nothing and sends no own event.
     pub fn with_publication(mut self, monitor: Option<Monitor>) -> Net<R> {
         self.monitor = monitor;
+        self
+    }
+
+    /// The dialer of a run that sends the NIP-85 assertions of maintain to `relays`; `None`: it sends none.
+    pub fn with_ranks(mut self, relays: Option<Vec<RelayUrl>>) -> Net<R> {
+        self.ranks = relays;
         self
     }
 
