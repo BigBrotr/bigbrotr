@@ -9,6 +9,8 @@
 # The build stage: the toolchain of rust-toolchain.toml (deploy::image_toolchain_is_pinned holds the two equal),
 # pinned by digest, with musl-dev and gcc in it (the C parts of ring and secp256k1-sys), so no package is fetched;
 # the versions of Cargo.lock (--locked). No test feature: the release dial guard (docs/spec/collect.md#dial-guard).
+# It builds for the machine that it runs on, x86_64 or aarch64 (docs/spec/deploy.md#platforms): the base has both, and
+# musl is the default of its toolchain on each. An image of the other machine is built on that machine, not here.
 # The trust roots of wss are compiled in (webpki-roots), so the image needs no certificate store, and no shell or
 # libc: the binary is all it holds.
 FROM rust:1.100.1-alpine@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b AS build
@@ -37,8 +39,9 @@ ARG FEATURES=
 ARG PROFILE=release
 RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
     if [ "$BIGBROTR_RELEASE" = yes ]; then unset BIGBROTR_BUILD_COMMIT; fi \
-    && CARGO_HOME=/cargo cargo build --profile "$PROFILE" --locked --target x86_64-unknown-linux-musl -p bigbrotr --features "$FEATURES" \
-    && cp "target/x86_64-unknown-linux-musl/$PROFILE/bigbrotr" /bigbrotr
+    && target=$(rustc -vV | sed -n 's/^host: //p') \
+    && CARGO_HOME=/cargo cargo build --profile "$PROFILE" --locked --target "$target" -p bigbrotr --features "$FEATURES" \
+    && cp "target/$target/$PROFILE/bigbrotr" /bigbrotr
 
 FROM scratch AS binary
 COPY --from=build /bigbrotr /bigbrotr
