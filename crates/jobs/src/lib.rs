@@ -74,6 +74,7 @@ pub enum Error {
     Waits {
         table: String,
     },
+    NoRoom(NoRoom),
     /// The name is of no statistics table.
     NoTable {
         name: String,
@@ -89,6 +90,16 @@ pub enum Error {
     /// No counter byte gives a service key of the view: no input is known for it.
     NoServiceKey,
     Store(bigbrotr_store::Error),
+}
+
+/// A run that did not start: the disk has no room for its working table, and nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoRoom {
+    pub table: &'static str,
+    /// The bytes that the working table takes at most.
+    pub need: u64,
+    /// The free space that is missing: with it, the run leaves the disk above the history guard.
+    pub missing: u64,
 }
 
 impl std::fmt::Display for Error {
@@ -109,6 +120,19 @@ impl std::fmt::Display for Error {
                 write!(
                     f,
                     "a table that {table} reads is failed, rebuilt or worked on now"
+                )
+            }
+            Error::NoRoom(NoRoom {
+                table,
+                need,
+                missing,
+            }) => {
+                let megabytes = |bytes: &u64| bytes.div_ceil(1_000_000);
+                write!(
+                    f,
+                    "{table} waits for {} MB of free space, {} MB more than the disk has above the history guard",
+                    megabytes(need),
+                    megabytes(missing)
                 )
             }
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
@@ -138,6 +162,7 @@ impl std::error::Error for Error {
             | Error::NoSql { .. }
             | Error::NotBuilt { .. }
             | Error::Waits { .. }
+            | Error::NoRoom(_)
             | Error::NoTable { .. }
             | Error::GraphChanged
             | Error::NoServiceKey

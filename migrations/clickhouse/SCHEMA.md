@@ -1965,7 +1965,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
-| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types. |
+| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender, which an anonymous zap does not have. A receipt has a row under each that it names: never add two types. |
 | target | String | The key or the event id, lower-case hex. |
 | receipts | UInt64 | Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below. |
 | msat | UInt64 | The sum of the amounts that they state, millisatoshi. |
@@ -1983,7 +1983,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 
 Statistics view.
 
-The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
+The zap receipts by the key that signed them, each one in one row and in one count: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
 
 Answers: Which servers signed the zap receipts of a month?
 
@@ -1998,4 +1998,10 @@ SELECT signer, receipts FROM bb.zap_signer_month WHERE month = '2026-11-01' ORDE
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
 | signer | String | The key that signed the receipts, lower-case hex. |
 | receipts | UInt64 | Receipts of the signer that count, as in bb.zap_month. |
+| invalid | UInt64 | Receipts with no valid amount or with a request that does not match, also those that name no key. |
+| repeated | UInt64 | Receipts of an invoice that counted before. |
+| implausible | UInt64 | Receipts above 1,000,000 sats. |
+| self_count | UInt64 | Receipts whose stated sender is the receiver. |
+| receiver_signed_count | UInt64 | Receipts that the receiver signed: signer is the receiver. |
+| unknown | UInt64 | Receipts stored with no tags (level meta): what they state is not known. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |

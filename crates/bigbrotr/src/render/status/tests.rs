@@ -1233,6 +1233,31 @@ fn text_index_on_the_maintain_line() {
     );
 }
 
+// Property: a run that the disk has no room for is a fact of the line of maintain, with its table, the space that it needs
+// and what is missing; with no such run the line is as it was. A name with control characters prints inert. Source of
+// truth: the line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn a_wait_for_space_on_the_maintain_line() {
+    let with = |wait: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["waits_for_space"] = wait;
+        status(&serde_json::from_value(doc).unwrap(), &TTY)
+    };
+    let of = |table: &str| json!({ "table": table, "need_bytes": 3_670_000_000_u64, "missing_free_bytes": 410_000_000_u64 });
+    let text = with(of("author_dist"));
+    for fact in [
+        "author_dist waits for 3.7 GB of free space",
+        "needs 0.4 GB more free space",
+    ] {
+        assert!(text.contains(fact), "{text}");
+    }
+    assert!(!with(of("a\u{1b}[31m")).contains("\u{1b}[31m"));
+    assert_eq!(
+        with(json!(null)),
+        status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
+    );
+}
+
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
 // one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
 // clock").
