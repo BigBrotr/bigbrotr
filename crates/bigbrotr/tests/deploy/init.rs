@@ -398,6 +398,7 @@ fn as_root() {
         "census",
         "maintain",
         "serve",
+        "reader",
         "proxy",
         "cli",
     ] {
@@ -406,7 +407,11 @@ fn as_root() {
 
     // The commands that write into the folder, as root.
     machine.done("0:0", &["sh", "-c", "echo '# mine' >> .env"]);
-    let made = ["secrets/ch_reader_public", "secrets/serve_cookie_key"];
+    let made = [
+        "secrets/ch_reader_public",
+        "secrets/pg_reader",
+        "secrets/serve_cookie_key",
+    ];
     machine.done("0:0", &[&["rm"][..], &made].concat());
     let env = [BIN, "-c", "bigbrotr.toml", "config", "env"];
     assert!(machine.done("0:0", &env).contains("wrote\t.env\n"));

@@ -17,7 +17,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.9 GB
+  → 1,812 relays · memory need 11GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -38,7 +38,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 11GB)                 [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -62,7 +62,7 @@ summary
 ✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 13570b34
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules

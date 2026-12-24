@@ -42,12 +42,13 @@ pub(super) struct Install {
 }
 
 /// The secret files that Compose gives to a service and `config env` does not read.
-const OTHERS: [&str; 6] = [
+const OTHERS: [&str; 7] = [
     "ch_collect",
     "ch_census",
     "ch_reader",
     "pg_bigbrotr",
     "ch_reader_public",
+    "pg_reader",
     "serve_cookie_key",
 ];
 
@@ -64,8 +65,8 @@ impl Install {
         install.set_env("");
         install.secret("ch_admin", "a password of the admin");
         install.secret("serve_tokens", "ops bbt_0b5ec4e7 unlimited ops");
-        for (name, digit) in OTHERS.iter().zip(["1", "2", "3", "4", "5", "6"]) {
-            install.secret(name, &digit.repeat(64));
+        for (name, digit) in OTHERS.iter().zip(1..) {
+            install.secret(name, &digit.to_string().repeat(64));
         }
         install
     }
@@ -225,14 +226,21 @@ fn names(doc: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The path of the file of `service` in `deploy/roles/`: the name holds the first 16 hex digits of the SHA-256 over its
-/// `text` and what else it is given (docs/spec/config.md#reload, "The hash of a role").
-fn role_path(service: &str, text: &str, given: &[(&str, &str)]) -> String {
+/// The hash of a role: the SHA-256 over the `text` of its file and what else it is given (docs/spec/config.md#reload,
+/// "The hash of a role").
+fn role_hash(text: &str, given: &[(&str, &str)]) -> String {
     let given = given
         .iter()
         .map(|(name, value)| format!("\0{name}\0{value}"));
-    let hash = sha256(&(text.to_owned() + &given.collect::<String>()));
-    format!("deploy/roles/{service}.{}.toml", &hash[..16])
+    sha256(&(text.to_owned() + &given.collect::<String>()))
+}
+
+/// The path of the file of `service` in `deploy/roles/`: the name holds the first 16 hex digits of the hash.
+fn role_path(service: &str, text: &str, given: &[(&str, &str)]) -> String {
+    format!(
+        "deploy/roles/{service}.{}.toml",
+        &role_hash(text, given)[..16]
+    )
 }
 
 // Property: `memory = "11GB"`, a `file://` target and both alert files give these files, with the limits of the shares
@@ -262,10 +270,10 @@ fn config_env_golden() {
     assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
     assert_eq!(doc["project"], "bigbrotr");
     let wrote = names(&doc, "files");
-    let last = wrote.iter().rev().take(2).collect::<Vec<_>>();
+    let last = wrote.iter().rev().take(4).collect::<Vec<_>>();
     assert_eq!(
         last,
-        [".env", "deploy/compose.yaml"],
+        [".env", "bigbrotr", "deploy/made", "deploy/compose.yaml"],
         "the block comes last"
     );
 
@@ -296,14 +304,18 @@ fn config_env_golden() {
         ("secret", "notify_url"),
         ("secret", "heartbeat_url"),
     ];
-    let [migrate, collect, census, maintain, serve] = [
+    let roles = [
         ("migrate", machine.clone(), &[target][..]),
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{memory}"), &of_maintain),
         ("serve", format!("{relays}{machine}"), &[]),
-    ]
-    .map(|(service, text, given)| {
+    ];
+    let hashes = roles.each_ref();
+    let hashes =
+        hashes.map(|(service, text, given)| format!("{service}:{}", role_hash(text, given)));
+    let hashes = hashes.join(" ");
+    let [migrate, collect, census, maintain, serve] = roles.map(|(service, text, given)| {
         let path = role_path(service, &text, given);
         assert_eq!(install.read(&path), text, "{service}");
         path
@@ -360,6 +372,11 @@ services:
   serve:
     volumes:
       - {{<<: *file, source: ./{serve}}}
+  reader:
+    environment:
+      BIGBROTR_BACKUP_URL: "file://{backups}"
+      BIGBROTR_INSTANCE: "attic"
+      BIGBROTR_ROLES: "{hashes}"
   cli:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
@@ -683,7 +700,8 @@ fn config_env_touches_only_its_block() {
             assert_eq!(after.get(path), Some(was), "{}", path.display());
         }
         for path in after.keys().filter(|p| !before.contains_key(*p)) {
-            let made = path.starts_with("deploy") || path.starts_with("data");
+            let folder = path.starts_with("deploy") || path.starts_with("data");
+            let made = folder || path == Path::new("bigbrotr");
             assert!(made, "{} is new", path.display());
         }
         let (mode, bytes) = &after[Path::new("env-of-mine")];
@@ -1195,17 +1213,21 @@ fn proxy_files() {
     assert_eq!(install.read("local/caddy/tls.caddy"), "tls internal\n");
 }
 
-// Property: in a folder that has neither `ch_reader_public` nor `serve_cookie_key`, as an upgrade can find it, config
-// check says that the generated files are stale and writes nothing; config env writes both, each 64 hex digits of its own
-// and mode 0600, makes the folder of Caddy for the operator, and leaves every other secret as it was; a second run
+// Property: in a folder that has no `ch_reader_public`, `pg_reader` and `serve_cookie_key`, as an upgrade can find it,
+// config check says that the generated files are stale and writes nothing; config env writes them, each 64 hex digits of
+// its own and mode 0600, makes the folder of Caddy for the operator, and leaves every other secret as it was; a second run
 // changes nothing. Source of truth: docs/spec/deploy.md#secrets; the owner and the mode as the kernel gives them.
 #[test]
-fn upgrade_writes_serve_secrets() {
+fn upgrade_writes_the_new_secrets() {
     let install = Install::new();
     install.set_env("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN=nostr.example.org\n");
     install.config_env();
     fs::remove_dir(install.path("data/caddy")).unwrap();
-    let new = ["secrets/ch_reader_public", "secrets/serve_cookie_key"];
+    let new = [
+        "secrets/ch_reader_public",
+        "secrets/pg_reader",
+        "secrets/serve_cookie_key",
+    ];
     for name in new {
         fs::remove_file(install.path(name)).unwrap();
     }
@@ -1231,7 +1253,7 @@ fn upgrade_writes_serve_secrets() {
         assert!(hex.len() == 64 && hex.bytes().all(|b| b"0123456789abcdef".contains(&b)));
         assert!(!doc.to_string().contains(hex));
     }
-    assert_ne!(lines[0], lines[1]);
+    assert_eq!(lines.iter().collect::<BTreeSet<_>>().len(), new.len());
     let caddy = fs::metadata(install.path("data/caddy")).unwrap();
     assert_eq!((caddy.uid(), caddy.mode() & 0o777), (install.uid(), 0o700));
     after.remove(Path::new("data/caddy"));
@@ -1598,7 +1620,10 @@ fn writes_identity_npub() {
     let (code, text) = install.run(&["key", "import", "identity", "registered", "--json"]);
     assert_eq!(code, 0, "{text}");
     let doc: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(names(&doc, "generated"), [".env"]);
+    assert_eq!(
+        names(&doc, "generated"),
+        ["deploy/made", "bigbrotr", ".env"]
+    );
     assert_eq!(block(), named());
     assert_ne!(block(), first);
     assert!(!stale());
@@ -1666,6 +1691,8 @@ impl Install {
 #[test]
 fn a_removed_part_leaves_nothing() {
     let install = Install::new();
+    // `deploy/made` names it, so it is there from the first run on.
+    install.write("compose.yaml", &release_compose());
     install.config_env();
     let generated = |tree: Tree| -> Tree {
         // Nothing deletes a file of deploy/roles/ (docs/spec/config.md#reload, "The files stay").

@@ -138,6 +138,18 @@ impl Release {
     /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles;
     /// `more`: what the test adds to the operator's own Compose file, a service of its own or keys of one that is there.
     pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
+        let args = ["--yes", "--force", "--memory", "7GB", "--since", "7d"];
+        Release::made(&[&args[..], flags].concat(), relays, more, None)
+    }
+
+    /// `init --restore TARGET` on a new host, with the kept identity key in `secrets/`.
+    pub(super) fn for_a_restore(target: &str, identity: &Path) -> Release {
+        let args = ["--restore", target, "--force", "--memory", "7GB"];
+        Release::made(&args, &[], &json!({}), Some(identity))
+    }
+
+    /// `init ARGS` in the container of the install command.
+    fn made(args: &[&str], relays: &[String], more: &Value, identity: Option<&Path>) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
         // `init` names the project of Compose after the folder.
@@ -166,6 +178,10 @@ impl Release {
             release.overrides(relays, more),
         )
         .unwrap();
+        if let Some(key) = identity {
+            fs::create_dir(release.dir.join("secrets")).unwrap();
+            fs::copy(key, release.dir.join("secrets/identity_key")).unwrap();
+        }
         let own = fs::metadata(&release.dir).unwrap();
         assert_ne!(own.uid(), 0, "the operator of these tests is not root");
         let mut run = Command::new("docker");
@@ -187,10 +203,8 @@ impl Release {
         }
         run.args(["--entrypoint", BIN]).arg(image);
         let out = run
-            .args([
-                "init", "--yes", "--force", "--memory", "7GB", "--since", "7d",
-            ])
-            .args(flags)
+            .arg("init")
+            .args(args)
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -225,7 +239,9 @@ impl Release {
             let name = engine.split(['/', ':']).next().unwrap();
             services[name] = service;
         }
-        for name in ["migrate", "collect", "census", "maintain", "serve", "cli"] {
+        for name in [
+            "migrate", "collect", "census", "maintain", "serve", "reader", "cli",
+        ] {
             let mut role = json!({
                 "volumes": volumes, "environment": {"BIGBROTR_SEEDS": SEEDS}, "extra_hosts": relays,
             });
@@ -614,7 +630,8 @@ fn secrets_readable_under_compose() {
     let user = format!("{}:{}", own.uid(), own.gid());
 
     cases.run("each_role_has_its_own_secrets", || {
-        for (role, secrets) in ROLES {
+        let reader = ("reader", &["ch_reader", "pg_reader"][..]);
+        for (role, secrets) in ROLES.into_iter().chain([reader]) {
             let of = release.inspect(role);
             let mounted: BTreeSet<String> = of["Mounts"]
                 .as_array()
@@ -657,6 +674,7 @@ fn secrets_readable_under_compose() {
             "collect",
             "census",
             "maintain",
+            "reader",
             "serve",
             "prometheus",
         ] {
@@ -687,7 +705,11 @@ fn secrets_readable_under_compose() {
             if service != "migrate" {
                 assert_ne!(host["Memory"], json!(0), "{service}");
             }
-            if ["migrate", "collect", "census", "maintain", "serve"].contains(&service) {
+            if [
+                "migrate", "collect", "census", "maintain", "serve", "reader",
+            ]
+            .contains(&service)
+            {
                 assert_eq!(host["ReadonlyRootfs"], json!(true), "{service}");
                 assert_eq!(host["CapDrop"], json!(["ALL"]), "{service}");
                 assert_eq!(host["Tmpfs"], json!({"/tmp": "size=64m"}), "{service}");
@@ -745,10 +767,9 @@ fn secrets_readable_under_compose() {
         let file = release.dir.join("secrets/ch_reader");
         let away = release.dir.join("secrets/away");
         fs::rename(&file, &away).unwrap();
-        let out = release
-            .command("./bigbrotr", &["relay", "list"])
-            .output()
-            .unwrap();
+        // With `-c` in a container of its own, which reads the folder: the service `reader` has the file that it started with.
+        let own = ["-c", "/etc/bigbrotr/bigbrotr.toml", "relay", "list"];
+        let out = release.command("./bigbrotr", &own).output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         let status = release.command("./bigbrotr", &["status"]).output().unwrap();
         fs::rename(&away, &file).unwrap();
@@ -847,7 +868,13 @@ fn next_block_works_as_pasted() {
         )
     };
     let shown: Vec<String> = next.into_iter().map(paste).collect();
-    assert!(shown[1].starts_with("verdict\t"), "{}", shown[1]);
+    // The second command runs in the second after the first one: nothing is wrong, and nothing is unknown.
+    let verdict = shown[1].lines().next().unwrap().split('\t').nth(1);
+    assert!(
+        ["starting", "ok", "warn"].map(Some).contains(&verdict),
+        "{}",
+        shown[1]
+    );
     assert!(shown[2].starts_with("on this machine:  http://127.0.0.1:"));
     let running = release.compose(&["ps", "--services", "--status", "running"]);
     let running = text(&running, "ps");
@@ -859,6 +886,7 @@ fn next_block_works_as_pasted() {
             "collect",
             "maintain",
             "postgres",
+            "reader",
             "serve"
         ])
     );

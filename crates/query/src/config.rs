@@ -112,8 +112,8 @@ pub struct CollectPlan {
     // docs/spec/config.md#shares.
     /// The memory that gives every relay a live socket and the full history pool.
     pub need_bytes: u64,
-    /// The `# date:` of the seed list whose rates the estimates read.
-    pub seeds_date: String,
+    /// The `# date:` of the seed list whose rates the estimates read; `null`: this build has none.
+    pub seeds_date: Option<String>,
     /// `live` + `history_pool`.
     pub sockets: u64,
     /// The connections for live subscriptions.

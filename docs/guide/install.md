@@ -53,9 +53,9 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-In the first seconds it can say `unknown`, or end with `collect has written no status row yet`: type it again. The first
-line is the verdict. `ok · first start` is right for the first hour. Any other verdict has its reason, and under it the
-command that repairs it. When a step before this one ends with an error: [When something goes wrong](problems.md).
+In the first half minute it says `starting`: type it again. The first line is the verdict. `ok · first start` is right
+for the first hour. Any other verdict has its reason, and under it the command that repairs it. When a step before this
+one ends with an error: [When something goes wrong](problems.md).
 
 The commands of this guide start with `./bigbrotr`, in this folder. To type `bigbrotr` in any folder, make a link:
 `sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr`.
@@ -70,7 +70,7 @@ A file is generated or yours, never both.
 | `.env` | facts of this machine: the data folder, the user, the ports, the backup target | your lines; never the marked block |
 | `secrets/` | the passwords of the databases, the keys and the tokens of the pages, one file each | only to add a file ([Set up](setup.md)) |
 | `compose.yaml` | the services of this release | never |
-| `deploy/` | written by `config env` | never |
+| `deploy/`, `bigbrotr` | written by `config env`; `bigbrotr` is the command of this installation | never |
 | `data/` | the two databases | never |
 | `local/` | your own alert rules for Prometheus (`local/observe/rules/`) and lines for Caddy (`local/caddy/`); no command writes here | yes |
 | `compose.override.yaml` | your own changes of a service, when you make them | yes |
@@ -82,10 +82,11 @@ check it you need the [GitHub CLI](https://cli.github.com) 2.68 or newer, logged
 say `Verification succeeded!`. That image brings `compose.yaml`, which names every other image by its digest, so there is
 nothing else to check. An error means: do not start it.
 
-**Two installations on one host** need two names, other ports and another network. Give the second folder another name than
-the first: Docker knows an installation by it. Before the first start, change three lines of its `.env`, for example to
-`BIGBROTR_SQL_PORT=8124`, `BIGBROTR_HTTP_PORT=7071` and `BIGBROTR_EDGE_SUBNET=172.31.254.0/28`, then
-`./bigbrotr config env`. Only one of the two can have the profile `proxy`.
+**Two installations on one host** need two names, other ports and another network. Give the second folder another name
+than the first: Docker knows an installation by it, and `./bigbrotr` refuses a folder with the name of another one.
+Before the first start, change three lines of its `.env`, for example to `BIGBROTR_SQL_PORT=8124`,
+`BIGBROTR_HTTP_PORT=7071` and `BIGBROTR_EDGE_SUBNET=172.31.254.0/28`, then `./bigbrotr config env`. Only one of the two
+can have the profile `proxy`.
 
 Next: [First answers](answers.md), then [Set up backup and alerts](setup.md). An installation with no backup target and no
 alerts works, and nobody hears it when it stops.

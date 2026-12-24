@@ -18,7 +18,7 @@ use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::estimate::Estimate;
 use crate::config::kinds::{self, Left, SearchKinds, level_name};
-use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
+use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since, size};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
@@ -29,15 +29,9 @@ const COMMENT: usize = 37;
 const ENV_COMMENT: usize = 44;
 const SECRET: u32 = 0o600;
 const PUBLIC: u32 = 0o644;
-const PROGRAM: u32 = 0o755;
 
 /// What a run that could not end leaves.
 const TAKEN: &str = "what this run made is taken away again";
-
-/// The wrapper (docs/spec/deploy.md#static-binary).
-const WRAPPER: &str = "#!/bin/sh\n\
-                       cd \"$(dirname \"$(readlink -f \"$0\")\")\" || exit 1\n\
-                       exec docker compose --progress quiet run --rm cli \"$@\"\n";
 
 /// The keys of each table in the order of the file (docs/spec/config.md#example-default). `[collect.kinds]` has its own
 /// lines.
@@ -97,6 +91,8 @@ pub(super) struct Files {
     pub(super) toml: String,
     pub(super) env: String,
     pub(super) readme: String,
+    /// The folder waits for a restore: `secrets/` can be there, with the files of the old host.
+    pub(super) restores: bool,
 }
 
 /// The files of `answers` on `host`, with the backup target `backup` as the user wrote it.
@@ -110,6 +106,7 @@ pub(super) fn plan(
         toml: toml(answers, draft, host),
         env: dot_env(host, backup)?,
         readme: readme(host),
+        restores: false,
     })
 }
 
@@ -275,7 +272,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 let share = host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                 format!(
                     "the best {n} of seeds.txt ({}), in coverage order: {} of events",
-                    host.seeds.date,
+                    host.seeds.date.as_deref().unwrap_or_default(),
                     super::share_text(share)
                 )
             }
@@ -639,7 +636,16 @@ pub(super) fn secrets() -> impl Iterator<Item = String> {
         .into_iter()
         .chain(USERS)
         .map(|user| format!("ch_{user}"))
-        .chain(["pg_bigbrotr", TOKENS, "serve_cookie_key", IDENTITY].map(str::to_owned))
+        .chain(
+            [
+                "pg_bigbrotr",
+                "pg_reader",
+                TOKENS,
+                "serve_cookie_key",
+                IDENTITY,
+            ]
+            .map(str::to_owned),
+        )
 }
 
 pub(super) const IDENTITY: &str = "identity_key";
@@ -682,6 +688,35 @@ pub(super) fn never_overwrites(found: &[String]) -> Failure {
     )
 }
 
+/// The first line of the `bigbrotr.toml` that `init --restore` writes: `bigbrotr restore` puts the file of the backup in
+/// its place, and until then the wrapper starts the engines for the commands of a restore.
+pub(crate) const PLACEHOLDER: &str =
+    "# placeholder of bigbrotr init --restore: bigbrotr restore puts the file of the backup here";
+
+/// A valid file with the memory that the engines have for the restore. Its one relay is no relay, so an installation
+/// that starts before its restore stays empty, which a restore needs.
+pub(super) fn placeholder(memory: u64) -> String {
+    format!(
+        "{PLACEHOLDER}\n[collect]\nrelays = [\"wss://relay.example.com\"]\n\n[resources]\nmemory = \"{}\"\n",
+        size::text(memory)
+    )
+}
+
+/// The files of `secrets/` that a person put there for a restore, the kept keys and the backup credentials. `None`:
+/// it holds a file that `init` makes, so the folder has an installation.
+pub(super) fn kept() -> Option<Vec<String>> {
+    let Ok(files) = fs::read_dir("secrets") else {
+        return Some(Vec::new());
+    };
+    let mut kept: Vec<String> = files
+        .flatten()
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    let made = |name: &String| name != IDENTITY && secrets().any(|own| own == *name);
+    (!kept.iter().any(made)).then_some(kept)
+}
+
 /// The bytes of the `compose.yaml` of the release, which the image holds at `path`.
 pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
     let version = env!("CARGO_PKG_VERSION");
@@ -704,6 +739,8 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
 /// What the writer made, for the summary.
 pub(super) struct Installed {
     pub(super) hash: String,
+    /// The secret files that it made, by their names.
+    pub(super) secrets: Vec<String>,
     pub(super) deployed: env::Written,
 }
 
@@ -730,10 +767,11 @@ fn install(
     compose: &[u8],
     toml: &env::Toml,
 ) -> Result<Installed, Failure> {
-    made.folder(Path::new("secrets"), 0o700)?;
-    for name in secrets() {
-        made.file(&Path::new("secrets").join(&name), &secret(&name)?, SECRET)?;
+    // Only a folder for a restore has files of its own there.
+    if !files.restores {
+        made.folder(Path::new("secrets"), 0o700)?;
     }
+    let secrets = make_secrets(made)?;
     made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
     // The list of relays can hold a secret path, for which its owner is the only reader.
     let mode = match &toml.config.relays {
@@ -741,17 +779,18 @@ fn install(
         _ => PUBLIC,
     };
     made.file(Path::new("bigbrotr.toml"), files.toml.as_bytes(), mode)?;
-    made.file(Path::new("bigbrotr"), WRAPPER.as_bytes(), PROGRAM)?;
     made.file(Path::new("README"), files.readme.as_bytes(), PUBLIC)?;
     made.file(Path::new(".env"), files.env.as_bytes(), PUBLIC)?;
-    // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
+    // `config env` makes them; it is the last step, so what is not there now is of this run.
     made.tree(Path::new("deploy"));
+    made.tree(Path::new("bigbrotr"));
     let deployed = env::write(env::Run::First, || Ok(toml.clone())).map_err(|mut f| {
         f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
         f
     })?;
     Ok(Installed {
         hash: toml.hash(),
+        secrets,
         deployed,
     })
 }
@@ -851,7 +890,7 @@ impl Made {
             .and_then(|()| file.sync_all())
     }
 
-    /// A folder that a later step makes with all that is in it, when it is not there yet.
+    /// A file, or a folder with all that is in it, that a later step makes, when it is not there yet.
     fn tree(&mut self, path: &Path) {
         if fs::symlink_metadata(path).is_err() {
             self.trees.push(path.to_owned());
@@ -860,7 +899,7 @@ impl Made {
 
     fn undo(self) {
         for tree in self.trees {
-            let _ = fs::remove_dir_all(tree);
+            let _ = fs::remove_file(&tree).or_else(|_| fs::remove_dir_all(&tree));
         }
         for path in self.paths.into_iter().rev() {
             let Ok(place) = self.owner.place(&path) else {

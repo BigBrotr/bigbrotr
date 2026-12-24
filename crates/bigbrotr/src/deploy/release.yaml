@@ -49,7 +49,7 @@ services:
   migrate:                          # v0.1
     <<: *bb
     command: migrate
-    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr]   # creates missing users, sets every password
+    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
     restart: "no"
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
   # join: deploy/collect.yaml
@@ -70,9 +70,23 @@ services:
     security_opt: ["no-new-privileges:true"]
     healthcheck: {test: ["CMD", "nc", "-z", "127.0.0.1", "9050"], interval: 5s, retries: 30}   # that of the image needs its entrypoint
     restart: unless-stopped
+  reader:                           # v0.3: stays up, so that ./bigbrotr has the answer of a read at once; it can only read
+    <<: *bb
+    hostname: reader
+    command: wait
+    mem_limit: 256m                 # for all reads that run at one time; six at once took 49 MB (measured)
+    secrets: [ch_reader, pg_reader]
+    volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
+    environment:
+      <<: *bbenv
+      BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
+      BIGBROTR_CONFIG: /etc/bigbrotr/install/bigbrotr.toml       # the copy that the last config env made
+      BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"
+    labels: {bigbrotr.made: "${BIGBROTR_GENERATED:-}"}           # ./bigbrotr uses it only while this is the last config env
   cli:                              # v0.3
     <<: *bb
-    profiles: [cli]                 # only for: docker compose run --rm cli ...
+    profiles: [cli]                 # only for: docker compose run --rm cli ..., a container for each command that writes
+    init: true                      # Ctrl-C ends a question: the kernel gives the first process of a container no default for a signal
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
@@ -108,5 +122,6 @@ secrets:
   ch_reader: {file: ./secrets/ch_reader}
   ch_reader_public: {file: ./secrets/ch_reader_public}
   pg_bigbrotr: {file: ./secrets/pg_bigbrotr}
+  pg_reader: {file: ./secrets/pg_reader}
   serve_tokens: {file: ./secrets/serve_tokens}
   serve_cookie_key: {file: ./secrets/serve_cookie_key}
