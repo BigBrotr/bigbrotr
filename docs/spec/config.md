@@ -606,7 +606,7 @@ A service gets the memory that its work needs first. What `memory` has beyond th
 |---|---|---|---|
 | `clickhouse` | 1.25 GiB | the server, inserts, merges, the reads of a page | the events and the text index ([What the index costs](#search-cost)): from the rest |
 | `collect` | 786 MB: 64 MiB of messages, 0.5 GB of work, 0.2 GB of pools, 40 sockets | the sockets, the messages, the dedupe map, the lists of history | 464 KiB a socket: from the rest |
-| `postgres` | 256 MiB | 1/8 shared buffers, 29 connections at rest at 2 to 4 MiB each, a health check of 4.5 MiB, sorts, autovacuum and a backup: 183 MiB with all of them at once | the rows of `wanted`, which have a bound ([flow.md#wanted-share](flow.md#wanted-share)) |
+| `postgres` | 256 MiB | 1/8 shared buffers, 29 connections at rest at 2 to 4 MiB each, a health check of 4.5 MiB, sorts, autovacuum and a backup: 187 MiB with all of them at once | the rows of `wanted`, which have a bound ([flow.md#wanted-share](flow.md#wanted-share)) |
 | `serve` | 256 MiB; 128 MiB without `"relay"` in `[serve] surfaces` | the answers on their way to a reader; 128 MiB for the NIP-77 sessions of the archive relay | the records that open sessions hold, which have a bound ([api.md#relay](api.md#archive-relay)) |
 | `census` | 128 MiB | a round of checks, the addresses that it hears | the relays, a little |
 | `maintain` | 64 MiB | its jobs: their data stays in the engines | the ranking (point 3) |
@@ -642,7 +642,7 @@ The parts at the default keys:
 | maintain | 7 | 9 | 12 | 7 | 2 |
 | serve | 12 | 9 | 10 | 8 | 4 |
 
-PostgreSQL has 29 connections at rest: collect 9, census 8, serve 7, maintain 5. These cases had 99 MiB of shared buffers, which count here; the part has 32. With the settings of the part ([deploy.md#sizing](deploy.md#sizing)) and `wanted` at its bound, 29 connections that had each read every table held 142 MiB; writes, two vacuums, a backup and 24 large sorts at the same time made it 183, so the part has 40 % more than that. With a limit of 110 MiB and 100 relays the kernel killed its first backend after 2 minutes and 19 in 11 minutes; each kill ends the connections of every role.
+PostgreSQL has 29 connections at rest: collect 9, census 8, serve 7, maintain 5. These cases had 99 MiB of shared buffers, which count here; the part has 32. With the settings of the part ([deploy.md#sizing](deploy.md#sizing)) and `wanted` at its bound, in a container of 256 MiB, 29 connections that had each read every table held 143 MiB; writes, two vacuums, a backup and 24 large sorts at the same time made it 187 (130 anonymous, 39 shared, 17 kernel), and the kernel killed nothing. The rest is file pages, which it takes back when it needs them. With a limit of 110 MiB and 100 relays the kernel killed its first backend after 2 minutes and 19 in 11 minutes; each kill ends the connections of every role.
 
 The PostgreSQL part also gives the bound on `wanted`, the ids that wait for a body: 1,491,308 rows at the default part, 5,000,000 from `postgres = "900MB"` on ([flow.md#wanted-share](flow.md#wanted-share)).
 
