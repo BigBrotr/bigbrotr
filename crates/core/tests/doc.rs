@@ -400,7 +400,7 @@ fn v04_documents() -> Vec<&'static str> {
             ["events", "count", "author", "coverage"].contains(n) || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 18, "{names:?}");
+    assert_eq!(names.len(), 19, "{names:?}");
     names
 }
 
@@ -608,7 +608,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, keys, "{}", doc.name);
     }
-    assert_eq!(questions, 14);
+    assert_eq!(questions, 15);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();

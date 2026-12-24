@@ -28,7 +28,8 @@ pub struct AuthorDoc {
     pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
     pub follows: Option<u64>,
-    /// Every stored event of the key is of a kind that a fresh key signs (445, 1059): no author, and in no author statistic.
+    /// Every stored event of the key is of a kind that a fresh key signs (445, 1059): no author, and in no author
+    /// statistic.
     pub one_time_key: bool,
     /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.
     pub last: String,

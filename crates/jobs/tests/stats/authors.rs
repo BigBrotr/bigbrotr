@@ -120,10 +120,10 @@ async fn author_day_equals_direct() {
 
 // Property: a key whose every stored event is a gift wrap, and one with a group message only, are the keys of the read of
 // one-time keys and no authors: they are in no row of `author_day`, `active_authors`, `author_relay` or the new authors; a
-// key with both kinds and a note is an author counted by its note only. Source of truth: docs/spec/statistics.md#claim-tests, the two reads of its section
-// #author-kind, and the rows written here.
+// key with both kinds and a note is an author counted by its note only. Source of truth:
+// docs/spec/statistics.md#claim-tests, the two reads of its section #author-kind, and the rows written here.
 #[tokio::test]
-async fn authors_exclude_gift_wrap_keys() {
+async fn authors_exclude_one_time_keys() {
     let rig = Rig::new().await;
     let [wrap, both, group] = [hex32(1, 1), hex32(2, 2), hex32(3, 3)];
     let old = T - 40 * DAY;

@@ -295,6 +295,7 @@ impl Line {
                 (Mark::Encrypted, Mark::Encrypted)
                     | (Mark::Restricted, Mark::Restricted)
                     | (Mark::Text, Mark::Text)
+                    | (Mark::OneTimeKey, Mark::OneTimeKey)
             ) {
                 return true;
             }

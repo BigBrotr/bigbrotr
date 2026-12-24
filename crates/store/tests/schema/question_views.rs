@@ -220,11 +220,11 @@ async fn v04_question_views_exact() {
             r"events 2 3 \N 1 2026-11-04",
             r"events 9223372036854775808 18446744073709551615 \N 1 2026-11-04",
             r"first_ins \N \N 2026-11-01 7 2026-11-04",
-            r"one_time_keys \N \N \N 10 2026-11-04",
             r"kinds 1 1 \N 5 2026-11-04",
             r"kinds 50 \N \N 1 2026-11-04",
             r"lifetime 0 0 \N 5 2026-11-04",
             r"lifetime 9223372036854775808 18446744073709551615 \N 1 2026-11-04",
+            r"one_time_keys \N \N \N 10 2026-11-04",
             r"seen_on_relays 50 50 \N 2 2026-11-04",
             r"seen_on_relays 100 \N \N 1 2026-11-04",
         ]

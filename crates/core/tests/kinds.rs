@@ -142,13 +142,7 @@ fn one_list() {
         );
     }
 
-    let sets = [
-        &ENCRYPTED[..],
-        &RESTRICTED[..],
-        &READABLE[..],
-        &ONE_TIME_KEY[..],
-    ]
-    .map(numbers);
+    let sets = [&ENCRYPTED[..], &RESTRICTED[..], &READABLE[..]].map(numbers);
     let mut read = 0;
     for file in code() {
         let text = std::fs::read_to_string(&file).unwrap();

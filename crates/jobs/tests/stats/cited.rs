@@ -223,7 +223,10 @@ async fn one_place_for_an_event() {
     let like = format!("{}{}", &own[..8], &hex32(2, 2)[..56]);
     let mut events = vec![Ev::new(1, &own, T, &first, D)];
     let cites: [(&str, &[&str]); 3] = [
-        (&first, &[&own, &like, &hex32(3, 3), &hex32(4, 4), &hex32(5, 5)]),
+        (
+            &first,
+            &[&own, &like, &hex32(3, 3), &hex32(4, 4), &hex32(5, 5)],
+        ),
         (&second, &[&hex32(3, 3), &hex32(4, 4)]),
         (&third, &[&hex32(3, 3)]),
     ];

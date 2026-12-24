@@ -68,7 +68,8 @@ pub async fn cited(
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
     let sql = format!(
-        "SELECT lower(hex(target)), authors, (replies, quotes, reactions, reposts, zaps) FROM bigbrotr.cited_day FINAL \
+        "SELECT lower(hex(target)) AS id, authors, (replies, quotes, reactions, reposts, zaps) AS counts \
+         FROM bigbrotr.cited_day FINAL \
          WHERE ins = {} AND ref = '{word}' ORDER BY authors DESC, target LIMIT {} OFFSET {before}",
         frame.day,
         frame.limit + 1,
