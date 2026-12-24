@@ -626,16 +626,21 @@ pub struct Raises {
 
 const REBUILD_OF_DELETION: &str = "rebuild:deletion";
 
-/// Whether a refetch of a kind that `deletion` reads the tags of has ended since the last rebuild of that table began:
-/// the table can lack tags that it brought, so its kind is not in `Raises::in_deletion`
+/// Whether a refetch of one of `kinds`, whose tags `table` reads, has ended since the last rebuild of that table began:
+/// the table can lack tags that it brought. For `deletion` its kind is then not in `Raises::in_deletion`
 /// (docs/spec/statistics.md#level-raise, rule 5).
-pub async fn lacks_refetched(c: &impl GenericClient) -> Result<bool, Error> {
-    let at = "read the refetches that deletion lacks";
+pub async fn lacks_refetched(
+    c: &impl GenericClient,
+    table: &str,
+    kinds: &[u16],
+) -> Result<bool, Error> {
+    let at = "read the refetches that a table lacks";
+    let refetches: Vec<String> = kinds.iter().map(|kind| format!("refetch:{kind}")).collect();
     let row = c
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name IN ('refetch:5', 'refetch:62') AND state = 'done' \
+            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name = ANY($2) AND state = 'done' \
                AND NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'done' AND started > r.ended))",
-            &[&REBUILD_OF_DELETION],
+            &[&format!("rebuild:{table}"), &refetches],
         )
         .await
         .map_err(pg_error(at))?;

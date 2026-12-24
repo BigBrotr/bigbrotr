@@ -1128,7 +1128,7 @@ fn the_next_two_jobs_of_maintain() {
             .to_owned()
     };
     let six = [
-        ("day_checks", 3),
+        ("statistics", 3),
         ("relay_map", 130),
         ("backup", 130),
         ("backup_verify", 160),

@@ -1,8 +1,9 @@
 //! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
-//! nothing. The two invariants that read the record come from `invariant_day` for the checked days and are read on
-//! the record for the days after them; `--full` reads every day again. Without `--full` each read has a bound, and
-//! over it `doctor` reads a part and names it (docs/spec/cli.md#doctor-bound).
+//! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and
+//! are read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every
+//! day. Without `--full` each read has a bound, and over it `doctor` reads a part and names it
+//! (docs/spec/cli.md#doctor-bound).
 
 mod backup;
 mod day;
@@ -18,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days, Limits};
-pub use day::{Day, check_day, closed_days, is_closed, last_closed};
+pub use day::{Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 
@@ -32,6 +33,7 @@ use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::Again;
 use crate::pg::lock;
+use crate::pg::rows::batch;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
@@ -64,11 +66,15 @@ pub struct DoctorDoc {
     /// `events_without_sighting` counts none of them. Absent when there is none, and while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events_kept_by_prune: Option<u64>,
-    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were read
-    /// on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
+    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on
+    /// the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
     /// record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
+    /// The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent
+    /// when there is none, and with `--full`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invariants_not_checked: Option<NotChecked>,
     /// The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks
     /// all. Absent when it checked all of them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +107,15 @@ pub struct DoctorDoc {
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
+}
+
+/// Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotChecked {
+    /// The first of the days.
+    pub from: String,
+    /// The last of the days.
+    pub to: String,
 }
 
 // docs/spec/config.md#reload.
@@ -421,6 +436,8 @@ struct Record {
     /// The events that a prune kept with no sighting (`prune::kept`).
     kept: u64,
     checked_to: Option<Day>,
+    /// The closed days with no stored check, oldest first.
+    not_checked: Vec<Day>,
     /// Per check of `CHECKS`, the stored days with a count above 0.
     stored_days: [Vec<Day>; 2],
     /// The epochs that a stopped collect cut after their bodies.
@@ -460,8 +477,13 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             Limits::bounded(memory, rows, WHOLE_S)
         };
         let data = data(store, limits).await?;
-        let (invariants, checked_to, stored_days, found) =
-            invariants(store, (wait, sample), today, full, limits).await?;
+        let days = checked_days(store, today, full).await?;
+        let (invariants, stored_days, found) =
+            invariants(store, (wait, sample), &days, limits).await?;
+        let (checked_to, not_checked) = match days {
+            Checked::Every => (None, Vec::new()),
+            Checked::Open { stored, left, .. } => (stored, left),
+        };
         let kept = kept::count(store).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
@@ -474,6 +496,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             part: found.part,
             kept,
             checked_to,
+            not_checked,
             stored_days,
             cuts: found.cuts,
             detached,
@@ -633,6 +656,23 @@ impl DoctorDoc {
             for cut in &r.cuts {
                 findings.push(cut.finding());
             }
+            // The last closed day waits some minutes for the day job each night, which is no fault.
+            if let [first, .., last] = r.not_checked[..] {
+                findings.push(Finding {
+                    key: "invariants_not_checked".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "the closed insert days {} to {} are not checked: the day job of maintain has not reached them, \
+                         so the two invariants of the events and the sightings do not cover them",
+                        day::date(first),
+                        day::date(last)
+                    ),
+                    fix: vec![
+                        "docker compose logs maintain --tail 50".to_owned(),
+                        "bigbrotr doctor --full".to_owned(),
+                    ],
+                });
+            }
             if let Some((d, at)) = &r.unclean {
                 // `collect-unclean-stop` (docs/spec/cli.md#doctor): every later day stays open, so no check of them is
                 // stored (docs/spec/statistics.md#clean-stop).
@@ -703,6 +743,13 @@ impl DoctorDoc {
                 .unwrap_or(u32::MAX)
         };
         let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
+        let invariants_not_checked = record.as_ref().and_then(|r| {
+            let (first, last) = r.not_checked.first().zip(r.not_checked.last())?;
+            Some(NotChecked {
+                from: day::date(*first),
+                to: day::date(*last),
+            })
+        });
         let (data, invariants, part, kept, invariants_checked_to, detached_parts, parts) =
             match record {
                 Some(r) => (
@@ -727,6 +774,7 @@ impl DoctorDoc {
             invariants,
             events_kept_by_prune: kept,
             invariants_checked_to,
+            invariants_not_checked,
             invariants_part: part,
             detached_parts,
             parts,
@@ -1011,7 +1059,41 @@ async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     })
 }
 
-/// What the two record checks found on the insert days that no stored check covers.
+/// The insert days that the two record checks of a run cover.
+enum Checked {
+    /// `--full`: every day, read on the record.
+    Every,
+    /// The stored days up to `stored`, and the open days, after `closed`, read on the record. `left`: the closed days
+    /// that neither covers, because the day job has not reached them.
+    Open {
+        stored: Option<Day>,
+        closed: Day,
+        left: Vec<Day>,
+    },
+}
+
+async fn checked_days(store: &Store, today: Day, full: bool) -> Result<Checked, Error> {
+    if full {
+        return Ok(Checked::Every);
+    }
+    let closed = day::last_closed(store, today).await?;
+    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
+    // ahead, could hide rows that the day still gets.
+    let pg = store.postgres();
+    let stored = invariant_day::last_whole(pg, closed).await?;
+    let first = match stored {
+        Some(last) => Some(last + 1),
+        None => batch::first_day(pg).await?,
+    };
+    let left = first.map_or_else(Vec::new, |first| (first..=closed).collect());
+    Ok(Checked::Open {
+        stored,
+        closed,
+        left,
+    })
+}
+
+/// What the two record checks found on the insert days that a run reads on the record.
 struct Found {
     /// `sightings_without_event`, `events_without_sighting`.
     counts: [u64; 2],
@@ -1019,41 +1101,35 @@ struct Found {
     part: Option<InvariantsPart>,
 }
 
-/// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and what the
-/// days after them gave; each read of the record has `limits`. `Error::EpochInFlight` when an epoch of collect is still
-/// in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
+/// The six invariants, the two that read the record on the days `checked`; per check the stored days above 0, and what the
+/// days that the run read gave; each read of the record has `limits`. `Error::EpochInFlight` when an epoch of collect is
+/// still in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
     (wait, sample): (Duration, Duration),
-    today: Day,
-    full: bool,
+    checked: &Checked,
     limits: Limits,
-) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Found), Error> {
+) -> Result<(Invariants, [Vec<Day>; 2], Found), Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
-    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
-    // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
-    // reads no stored check.
-    let checked_to = match invariant_day::last_whole(pg, Day::MAX).await? {
-        Some(_) if !full => {
-            invariant_day::last_whole(pg, day::last_closed(store, today).await?).await?
-        }
-        _ => None,
+    let (stored, closed) = match checked {
+        Checked::Every => (None, None),
+        Checked::Open { stored, closed, .. } => (*stored, Some(*closed)),
     };
-    let stored = match checked_to {
+    let stored = match stored {
         Some(d) => day::stored(pg, d).await?,
         None => Default::default(),
     };
-    let found = match every_key(store, wait, checked_to, full, limits).await {
-        Err(e) if !full && day::over(&e) => {
-            let found = open::sample(store, checked_to, limits.memory, sample).await?;
+    let found = match (every_key(store, wait, closed, limits).await, closed) {
+        (Err(e), Some(closed)) if day::over(&e) => {
+            let found = open::sample(store, closed, limits.memory, sample).await?;
             Found {
                 counts: found.counts,
                 cuts: found.cuts,
                 part: Some(found.part),
             }
         }
-        read => read?,
+        (read, _) => read?,
     };
     let sightings_without_event = stored[0].0 + found.counts[0];
     let events_without_sighting = stored[1].0 + found.counts[1];
@@ -1116,7 +1192,7 @@ async fn invariants(
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
     let [(_, sightings_days), (_, events_days)] = stored;
-    Ok((invariants, checked_to, [sightings_days, events_days], found))
+    Ok((invariants, [sightings_days, events_days], found))
 }
 
 /// The highest number of an import, with or without the read of every sighting.
@@ -1132,18 +1208,18 @@ async fn import_max(
         .map_err(ch_error("read the highest import"))
 }
 
-/// The two record checks on every key of the insert days after `after`, or of the whole record with `full`.
+/// The two record checks on every key of the insert days after `after`; `None`: of the whole record (`--full`).
 async fn every_key(
     store: &Store,
     wait: Duration,
     after: Option<Day>,
-    full: bool,
     limits: Limits,
 ) -> Result<Found, Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
-    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
-    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
+    // `--full` reads every day, one `created_at` partition at a time; else the open days as one range. Each check reads
+    // them in parts of the keys that fit its memory limit (`day::parts`).
+    let full = after.is_none();
     let days = Days {
         after,
         to: None,

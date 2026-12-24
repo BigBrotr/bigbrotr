@@ -33,21 +33,19 @@ pub(crate) async fn listed(db: &TempDb) {
         "wss://not.collected.example".to_owned(),
         format!("wss://nwc.example/{SECRET}"),
     ];
-    let of = |url: &str, marker| format!("(unhex('{AUTHOR}'), '{url}', '{marker}')");
-    let mut list: Vec<String> = writes.iter().map(|url| of(url, "")).collect();
-    list.push(of("wss://r3.example", "read"));
-    let spans = writes.iter().map(String::as_str).chain([""]).map(|url| {
+    let of_both = writes.iter().map(|url| (url.as_str(), ""));
+    let list = of_both.chain([("wss://r3.example", "read"), ("", "")]);
+    let list = list.map(|(url, marker)| {
         let since = MADE - 86_400;
         format!(
-            "(unhex('{AUTHOR}'), '{url}', {since}, 18446744073709551615, unhex('{}'), 1)",
+            "(unhex('{AUTHOR}'), '{url}', '{marker}', {since}, unhex('{}'), 18446744073709551615, 1)",
             id(LIST)
         )
     });
-    let spans: Vec<String> = spans.collect();
+    let list: Vec<String> = list.collect();
     let key = &AUTHOR[..16];
     for sql in [
-        format!("INSERT INTO relay_list VALUES {}", list.join(", ")),
-        format!("INSERT INTO write_relay_span VALUES {}", spans.join(", ")),
+        format!("INSERT INTO write_relay_span VALUES {}", list.join(", ")),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{key}'), 1, {D}, 1200), (unhex('{key}'), 4, {D}, 7)"
         ),
@@ -58,7 +56,7 @@ pub(crate) async fn listed(db: &TempDb) {
         ),
         format!(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-             SELECT arrayJoin(['author_relay', 'relay_declared', 'relay_list', 'write_relay_span']), {D}, 1, \
+             SELECT arrayJoin(['author_relay', 'relay_declared', 'write_relay_span']), {D}, 1, \
                     max(version), [], 'ok', now64(3) FROM relay_canon"
         ),
     ] {

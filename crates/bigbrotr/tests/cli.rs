@@ -1690,7 +1690,8 @@ async fn missing_grant_names_the_grant_and_migrate() {
 /// with no sighting is an invariant of `doctor/1` above 0, and its id is not the hash of its fields, a wrong row of
 /// `scrub/1`; each prints its document with `--json` and words, never a symbol, into a pipe. Source of truth:
 /// docs/spec/cli.md#exit-codes (3: "doctor with an invariant above 0", "scrub with wrong rows") and #output (a pipe:
-/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to.
+/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to. Its insert day is tomorrow,
+/// which is open for `doctor` also when the day ends in the test.
 #[tokio::test]
 async fn doctor_and_scrub_exit_0_then_3() {
     let db = TempDb::new().await;
@@ -1726,7 +1727,7 @@ async fn doctor_and_scrub_exit_0_then_3() {
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
@@ -1785,12 +1786,13 @@ async fn reconcile_and_the_engines_that_answer() {
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
     assert_eq!(doc["title"], "ClickHouse does not answer", "{doc}");
 
-    // `doctor` reads the journal only beside a body with no sighting.
+    // `doctor` reads the journal only beside a body with no sighting, of an open day: tomorrow is one also when the day
+    // ends in the test.
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await

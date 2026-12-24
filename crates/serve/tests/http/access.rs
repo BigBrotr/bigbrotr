@@ -388,11 +388,9 @@ async fn paid_relays() -> TempDb {
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + r)), {INS}, 1"
         ),
         format!(
-            "INSERT INTO relay_list VALUES (unhex('{author}'), '{one}', ''), (unhex('{author}'), '{two}', 'read')"
-        ),
-        format!(
             "INSERT INTO write_relay_span \
-             SELECT unhex('{author}'), arrayJoin(['', '{one}']), {AT}, 18446744073709551615, unhex('{list}'), 1"
+             SELECT unhex('{author}'), l.1, l.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
+             FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS l)"
         ),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
@@ -440,7 +438,6 @@ async fn paid_relays() -> TempDb {
         "relay_day",
         "relay_declared",
         "relay_kind_month",
-        "relay_list",
         "relay_span",
         "replication",
         "replication_month",
