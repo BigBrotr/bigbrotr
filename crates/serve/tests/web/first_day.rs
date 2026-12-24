@@ -2,14 +2,19 @@
 //! checked some relays, and what each page says of it, over a socket.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::unix_ms;
-use bigbrotr_serve::{http, web};
+use bigbrotr_serve::http::{self, App};
+use bigbrotr_serve::web;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::common::{OPS, app, asked, get, start, tick};
+use crate::common::{
+    HOUR, OPS, access, app, asked, get, installation, query, start, tick, visitor,
+};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{self, AUTHOR, D};
 use crate::status::{ROLES, collect};
@@ -202,7 +207,8 @@ async fn author_of_today_has_a_name() {
         // r3 is a read relay
         "Declares 2 write relays r1.example · waits.example How many",
         "7 events seen",
-        "Not here: the kinds of its events, the relays that had its events (not yet: after the next closed day). They",
+        "Not here: the kinds of its events, the relays that had its events, its followers and other counts, \
+         the followers that it gained and lost (not yet: after the next closed day). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -332,4 +338,35 @@ async fn nothing_is_no_zero() {
     let text = words(&tags(page.text()));
     assert!(text.contains("kind 1 (short text note) 3"), "{text}");
     assert!(!text.contains("No event is stored yet"), "{text}");
+}
+
+// Property: the first page of a new installation in public mode answers a visitor, who reads as `reader_public` with its
+// profile: before collect has written anything, and after its first row, while maintain has yet to repair the locators,
+// whose days it marks at its first start. Source of truth: a record as `migrate` and the first tick of maintain leave it.
+#[tokio::test]
+async fn visitor_of_a_new_installation() {
+    let db = TempDb::new().await;
+    let operator = query(&db, &db.reader().await).await;
+    let anonymous = query(&db, &visitor(&db).await).await;
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about).limited(HOUR);
+    let pages = web::with_api(web::pages());
+    let addr = start(Arc::new(app), http::api(), pages).await;
+    for path in ["/", "/events", "/coverage", "/about"] {
+        let page = get(addr, path).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.text());
+    }
+    governor::upsert(db.postgres(), &tick()).await.unwrap();
+    for locator in [
+        Locator::IdIndex,
+        Locator::Tags,
+        Locator::ByTime,
+        Locator::ByAuthor,
+    ] {
+        marked_day::mark(db.postgres(), locator, D.into(), SystemTime::now())
+            .await
+            .unwrap();
+    }
+    let home = get(addr, "/").await;
+    assert_eq!(home.status, 200, "{}", home.text());
 }

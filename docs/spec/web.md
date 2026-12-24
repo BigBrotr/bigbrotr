@@ -157,7 +157,7 @@ Where the values come from. Tiles 1 to 3, the line of the last complete day and 
   |---|---|
   | Events stored, with the new events a second while collect runs | `seen.events`, `seen.since_ms`, `roles.collect.ingest.events_per_s` |
   | Relays up, now, as tile 3 | `/v1/relays/counts?by=health` |
-  | The largest kinds, five of them, each with its events | a count of every kind while at most 500,000 rows are stored (start value); above that the primary index of `events`, whose key starts with the kind: right to about 1 in 100, and the line says "about" |
+  | The largest kinds, five of them, each with its events | a count of every kind while at most 500,000 rows are stored (start value), in `events` itself: on the first day the lookup tables still wait for maintain ([api.md#read-paths](api.md#read-paths)), and the home has its numbers; above that the primary index of `events`, whose key starts with the kind: right to about 1 in 100, and the line says "about" |
   | The past: how many relays are done, which is that nothing is left to ask them: a relay can have refused a part, so the page never says that it gave everything | `roles.collect.relays.history_done`, `history` |
 
   With no event the notice is "No event is stored yet", there is no zero, and the place Events of the bar is closed. An installation that holds imports only says "This installation holds imported events and reads no relay", with its largest kinds. The page copies no block of `/status`: an operator has the link in the context line.
@@ -452,7 +452,7 @@ Release: v0.6; the matches of a search and the progress of its index v0.9.
 <a id="author"></a>
 ### Author page
 
-For one pubkey, the page answers the three questions of an author about their own key: where are my events and since when, are my deletions followed, what is kept of me. It answers first, in three lines under the title, then shows the latest events, then gives the detail. A block with nothing to show is not drawn: one line at the end names those blocks, with the reason ("Not here: the kinds of its events, the relays that had its events (not yet: after the next closed day). They are counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC."). The name, the profile and the relay list are the current ones at the time of the request ([api.md#res-author](api.md#res-author)), so an author of today has them. The page may be read by anyone, so it never says "your events".
+For one pubkey, the page answers the three questions of an author about their own key: where are my events and since when, are my deletions followed, what is kept of me. It answers first, in three lines under the title, then shows the latest events, then gives the detail. A block with nothing to show is not drawn: one line at the end names those blocks, with the reason ("Not here: the kinds of its events, the relays that had its events, its followers and other counts, the followers that it gained and lost (not yet: after the next closed day). They are counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC."). The name, the profile and the relay list are the current ones at the time of the request ([api.md#res-author](api.md#res-author)), so an author of today has them. The page may be read by anyone, so it never says "your events".
 
 ```text
 http://localhost:7070/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6

@@ -483,7 +483,7 @@ impl Rows {
                 let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
                 // prefixes, as a locator holds them: with whole keys the text of the read of 500 bodies is near `FIELD_BYTES`
                 let (pk, id) = (Some("substring(pubkey, 1, 8)"), "substring(id, 1, 8)");
-                let key = Some(key.join(" AND "));
+                let key = (!key.is_empty()).then(|| key.join(" AND "));
                 ("events", key, tags, pk, id, 8, in_order, None)
             }
             Table::ByAuthor => {

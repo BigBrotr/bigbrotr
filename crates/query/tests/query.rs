@@ -141,6 +141,8 @@ async fn relay_doors_equal_lookup() {
         missing: ["events_30d", "days", "seen_on_no_other"]
             .map(|field| (field, MissingWord::NotYet))
             .to_vec(),
+        // the census runs, and has ended no day
+        no_reach: Some(MissingWord::NotYet),
         ..Collections::default()
     };
     for u in &urls {
