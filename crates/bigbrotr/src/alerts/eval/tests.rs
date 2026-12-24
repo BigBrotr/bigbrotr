@@ -891,17 +891,33 @@ fn an_engine_that_starts_again() {
     assert_eq!(firing(&e.next), ["PostgresRestarts"]);
     assert_eq!(e.verdict.state, VerdictState::Fail);
     let change = &e.changes[0];
-    assert_eq!(change.row.value.as_deref(), Some("postgres: 2 restarts in 10 min"));
-    assert!(change.rule.fix.contains("postgres in [resources.memory_parts]"));
+    assert_eq!(
+        change.row.value.as_deref(),
+        Some("postgres: 2 restarts in 10 min")
+    );
+    assert!(
+        change
+            .rule
+            .fix
+            .contains("postgres in [resources.memory_parts]")
+    );
     assert_eq!(
         change.rule.commands(),
-        ["docker compose logs postgres --tail 50", "bigbrotr config env && docker compose up -d"]
+        [
+            "docker compose logs postgres --tail 50",
+            "bigbrotr config env && docker compose up -d"
+        ]
     );
     // Not read, and then a maintain of its own start that knows no earlier one: the alert goes on.
     e = tick(&e.next, second + MIN, None, Some(START));
     assert_eq!(firing(&e.next), ["PostgresRestarts"]);
     let stored = row(&e.next, "PostgresRestarts").clone();
-    let new = tick(&Previous::restore(vec![stored]), second + MIN, Some(second), Some(START));
+    let new = tick(
+        &Previous::restore(vec![stored]),
+        second + MIN,
+        Some(second),
+        Some(START),
+    );
     assert_eq!(firing(&new.next), ["PostgresRestarts"]);
     // The first of the two is more than 10 min old.
     e = tick(&e.next, first + 10 * MIN, Some(second), Some(START));

@@ -142,6 +142,12 @@ impl Release {
         Release::made(&[&args[..], flags].concat(), relays, more, None)
     }
 
+    /// `beside_services` with the memory that `init` proposes for the answers.
+    pub(super) fn proposed(flags: &[&str], relays: &[String]) -> Release {
+        let args = ["--yes", "--force", "--since", "7d"];
+        Release::made(&[&args[..], flags].concat(), relays, &json!({}), None)
+    }
+
     /// `init --restore TARGET` on a new host, with the kept identity key in `secrets/`.
     pub(super) fn for_a_restore(target: &str, identity: &Path) -> Release {
         let args = ["--restore", target, "--force", "--memory", "7GB"];
