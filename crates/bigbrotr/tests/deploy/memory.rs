@@ -29,6 +29,8 @@ const SERVICES: [&str; 7] = [
 const HISTORY: usize = 5_000;
 /// The relays of one address: below the 30 new live sockets that it has in an hour (docs/spec/collect.md#limits).
 const PER_ADDRESS: usize = 25;
+/// The events of the first import.
+const IMPORTED: usize = 150_000;
 /// The most until every relay is live and the history is stored: a hosted run stops a test at 240 s, with no word.
 const READY: Duration = Duration::from_secs(150);
 /// How long the stack works after that.
@@ -116,6 +118,39 @@ fn runs_in_what_init_proposes(net: &Handle, relays: &[String], urls: &[String], 
     }
 }
 
+/// The first import into a new stack of `init --yes` for one relay, while the stack reads the history of that relay:
+/// every event of the file is stored, and no service runs out of memory or starts again.
+fn imports_in_what_init_proposes(url: &str, relays: &[String]) {
+    // A time that no event of the relay has. Four threads sign, each the events of seconds of its own.
+    const FROM: u64 = 1_750_000_000;
+    let release = Release::proposed(&["--relay", url], relays);
+    let part = IMPORTED / 4;
+    let lines = |i: usize| -> Vec<u8> {
+        let from = FROM + u64::try_from(i * part).unwrap();
+        let events = synthetic_at(part, from).into_iter();
+        events
+            .flat_map(|e| [e.to_json(), vec![b'\n']].concat())
+            .collect()
+    };
+    let file: Vec<Vec<u8>> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|i| s.spawn(move || lines(i))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    fs::write(release.dir.join("events.jsonl"), file.concat()).unwrap();
+    release.up();
+
+    let groups = SERVICES.map(|service| (service, cgroup(&release, service)));
+    release.bigbrotr(&["import", "events.jsonl", "--source", "test"]);
+    for (service, group) in &groups {
+        assert_eq!(oom_kills(group), Some(0), "{service}");
+        assert_eq!(release.inspect(service)["RestartCount"], 0, "{service}");
+    }
+    let stored = release.admin(&format!(
+        "SELECT uniqExact(id) FROM bb.event WHERE created_at BETWEEN {FROM} AND {FROM} + {IMPORTED}"
+    ));
+    assert_eq!(stored.trim(), IMPORTED.to_string());
+}
+
 async fn beside(relays: usize, want: &'static str) {
     let hosts = Hosts::new(relays.div_ceil(PER_ADDRESS));
     let (net, urls) = replay_on(&hosts.addresses, relays, recent(HISTORY), Vec::new()).await;
@@ -136,6 +171,21 @@ async fn memory_of_the_answers_for_one_relay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_of_the_answers_for_100_relays() {
     beside(100, "4GB").await;
+}
+
+/// Property (#2774): `imports_in_what_init_proposes`. Source of truth: `oom_kill` of each cgroup, and the events of the
+/// file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_of_the_first_import() {
+    let hosts = Hosts::new(1);
+    let (net, urls) = replay_on(&hosts.addresses, 1, recent(HISTORY), Vec::new()).await;
+    let names = hosts.relays(1);
+    tokio::task::spawn_blocking(move || {
+        imports_in_what_init_proposes(&urls[0], &names);
+        drop(net);
+    })
+    .await
+    .unwrap();
 }
 
 /// The answer of PostgreSQL to `sql`, one value; `None` while it takes no session.

@@ -896,7 +896,8 @@ fn server_memory_is_shared() {
 }
 
 /// With the 128 MiB that serve has for its sessions by default, two sessions at the cap that read at one moment are both
-/// open and a third has no room; so are 16 of 190,000 records, one after another. Source of truth:
+/// open and a third has no room; so are 16 of 190,000 records, one after another, and of 16 that read at one moment four
+/// have that room. With the 850 MB of the text 16 at the cap read at one moment. Source of truth:
 /// docs/spec/api.md#sync-memory.
 #[test]
 fn server_memory_of_the_default_part() {
@@ -908,6 +909,11 @@ fn server_memory_of_the_default_part() {
         let mut seat = server.seat(conn).unwrap();
         (seat.room(), seat)
     };
+    let at_one_moment: Vec<_> = (0..16).map(&seat).collect();
+    let rooms: Vec<usize> = at_one_moment.iter().map(|(room, _)| *room).collect();
+    assert_eq!(rooms.iter().filter(|room| **room >= 190_000).count(), 4);
+    assert_eq!(rooms[4], 169_430);
+    drop(at_one_moment);
     let two = [seat(1), seat(2)];
     let two = two.map(|(room, seat)| {
         assert_eq!(room, 1_000_000);
@@ -923,6 +929,19 @@ fn server_memory_of_the_default_part() {
         })
         .collect();
     assert_eq!(held.len(), 16);
+
+    let large = ServerSet::new(Caps {
+        in_memory: (850_000_000 - (128 << 20)) / RECORD,
+        ..Caps::START
+    });
+    let seats: Vec<_> = (0..16)
+        .map(|conn| {
+            let mut seat = large.seat(conn).unwrap();
+            assert_eq!(seat.room(), 1_000_000, "{conn}");
+            seat
+        })
+        .collect();
+    assert_eq!(seats.len(), 16);
 }
 
 /// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.
