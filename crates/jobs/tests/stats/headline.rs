@@ -123,6 +123,17 @@ fn second_cut() -> Vec<String> {
     rows
 }
 
+/// The rows of D + 1 of the names that `first_cut` has: no run of the month end is done.
+fn before_the_months() -> Vec<String> {
+    let mut rows = second_cut();
+    rows.retain(|row| {
+        let name = row.split(' ').nth(1).unwrap();
+        let named = format!(" {name} ");
+        first_cut("").iter().any(|r| r.contains(&named))
+    });
+    rows
+}
+
 /// The rows of `day` in the log.
 async fn log_of(rig: &Rig, day: &str) -> Vec<String> {
     let mut rows = rig.read(LOG).await;
@@ -145,9 +156,9 @@ async fn quiet(rig: &Rig, day: i32) {
 }
 
 // Property: after the job of a day each headline has a row for its last ended period and the one before, with the value
-// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names of
-// a table of the month end before its first run; two rows of a period are its revision by a late event. Source of truth:
-// the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
+// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names
+// of a table of the month end before its first run; two rows of a period are its revision by a late event. Source of
+// truth: the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
 #[tokio::test]
 async fn rows_of_a_closed_day() {
     let rig = rig().await;
@@ -160,9 +171,9 @@ async fn rows_of_a_closed_day() {
     assert_eq!(log_of(&rig, "2026-12-10").await, second_cut());
 }
 
-// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and a
-// run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
-// while no table is past the day, and none after it. Two late days in one run have each the values of their own cut.
+// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and
+// a run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
+// while no table is past the day, and none after it. The rows that a run writes late have the values of their own cut.
 // Source of truth: the rows as stored, with their time, and the two cuts counted by hand.
 #[tokio::test]
 async fn written_once() {
@@ -185,14 +196,7 @@ async fn written_once() {
     let report = job(&rig, D + 1).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(log_of(&rig, "2026-12-09").await, first_cut("2026-12-09"));
-    let mut before_the_months = second_cut();
-    before_the_months.retain(|row| {
-        let name = row.split(' ').nth(1).unwrap();
-        first_cut("")
-            .iter()
-            .any(|r| r.contains(&format!(" {name} ")))
-    });
-    assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months);
+    assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months());
     quiet(&rig, D + 1).await;
 
     // A stop between the insert and the mark.
@@ -206,8 +210,8 @@ async fn written_once() {
 
 // Property: a rebuild of a table and a removal of a whole month leave each row of the log as it was. After the removal
 // the totals of authors are of all time while `author_kind` counts the month, and from the oldest month that it counts
-// once a rebuild has lost it. Source of truth: the rows as stored, with their time, and docs/spec/statistics.md#rebuild,
-// step 5.
+// once a rebuild has lost it. Source of truth: the rows as stored, with their time, and
+// docs/spec/statistics.md#rebuild, step 5.
 #[tokio::test]
 async fn not_rebuilt() {
     let rig = rig().await;
@@ -294,6 +298,18 @@ async fn no_table_no_row() {
         .await;
     rig.checkpoint("holder_month", D, "ok").await;
     let report = job(&rig, D + 1).await;
-    assert_eq!(report.days.len(), 2);
+    let days: Vec<_> = report.days.iter().map(|done| done.days).collect();
+    assert_eq!(days, [(D, D + 1)]);
     assert_eq!(rig.read(LOG).await, [first, second].concat());
+}
+
+// Property: a pass over two days that wait shows the second one, so the log has the rows of that day and none of the
+// first. Source of truth: the second cut counted by hand.
+#[tokio::test]
+async fn a_pass_shows_its_last_day() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    job(&rig, D + 1).await;
+    assert_eq!(rig.read(LOG).await, before_the_months());
+    quiet(&rig, D + 1).await;
 }

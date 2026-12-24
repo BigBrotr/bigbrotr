@@ -13,7 +13,8 @@ use crate::deletions::{Audit, Check, Gone, relays, say};
 use crate::monthly::{TABLE, rig as step_rig};
 use crate::overlap::{MONTH, START, run};
 use crate::rebuild::{asked, prune_before, rows};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::run::{apart, sent, slice};
 
 /// The test table, read as one of these tables: a run is due by their five inputs.
 const STEP: Table = Table {
@@ -39,7 +40,7 @@ async fn due(rig: &Rig, day: i32) -> Vec<u32> {
 
 async fn step(rig: &Rig, month: u32) {
     let session = Session::open(rig.job()).await.unwrap();
-    let ran = monthly::run(rig.job(), &session, STEP, month, ONE).await;
+    let ran = rig::month(rig.job(), &session, STEP, month, ONE).await;
     assert!(matches!(ran.unwrap(), Some(Run::Done { .. })));
 }
 
@@ -185,9 +186,9 @@ async fn answered() -> Rig {
     rig
 }
 
-// Property: slices of seven events, which cut the days of an author, give the rows of one slice in each of the four
-// tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one slice, whose cells
-// are counted by hand here, and which each table's own test compares with a direct query.
+// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in
+// each of the four tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one
+// slice, whose cells are counted by hand here, and which each table's own test compares with a direct query.
 #[tokio::test]
 async fn slices_sum() {
     let rig = answered().await;
@@ -200,9 +201,77 @@ async fn slices_sum() {
     let told = "SELECT relay, sum(told), sum(still_served), sum(still_announced), sum(removed) FROM deletion_compliance GROUP BY relay ORDER BY relay";
     assert_eq!(rig.read(told).await, ["11 1 0 1 0", "12 1 0 0 1"]);
     for table in &TABLES[..3] {
-        run(&rig, table, MONTH, 7).await.unwrap();
+        run(&rig, table, MONTH, 8 * 7).await.unwrap();
     }
     assert_eq!(rows_of(&rig).await, one);
+}
+
+// Property: the due tables of a month run together, from one read of its events: `month_events` alone reads `sightings`
+// over the month, once per slice, and the slices do not overlap; `month_bodies` alone reads `events` over it, once.
+// `deletion_compliance` reads the sightings and the bodies of the requests that it found by their keys, and no other
+// table reads either. Every table has one `as_of` and the rows that a run of it alone gives. Source of truth:
+// `system.query_log`, and the runs of one table.
+#[tokio::test]
+async fn one_read_for_all() {
+    let rig = Rig::new().await;
+    crate::overlap::monthly_rows(&rig).await;
+    answers(&rig).await;
+    rig.run(D + 2).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let all: Vec<&str> = monthly::tables().unwrap().map(|t| t.name).to_vec();
+    let every = async || {
+        let mut found = BTreeMap::new();
+        for table in &all {
+            found.insert(*table, rows(&rig, table).await);
+        }
+        found
+    };
+    let mut months = Vec::new();
+    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        let ran = monthly::run(rig.job(), &session, &tables, month, 8 * 7)
+            .await
+            .unwrap();
+        assert!(ran.failed.is_empty() && ran.busy.is_empty(), "{ran:?}");
+        assert!(
+            ran.done
+                .iter()
+                .all(|(_, run)| *run == Run::Done { as_of: D + 2 })
+        );
+        months.push((month, ran.done.len()));
+    }
+    assert_eq!(months, [(202_610, all.len()), (MONTH, all.len())]);
+    let together = every().await;
+    assert!(TABLES.iter().all(|table| !together[table].is_empty()));
+
+    let slices = sent(&rig, "month_events", 4).await;
+    let slices: Vec<_> = slices.iter().map(|sent| slice(&sent.query)).collect();
+    apart(&slices);
+    let kinds: Vec<String> = all
+        .iter()
+        .chain(&["month_bodies", "month_events"])
+        .map(|k| format!("'{k}'"))
+        .collect();
+    let of = async |table: &str| -> Vec<String> {
+        let sql = format!(
+            "SELECT DISTINCT extract(query_id, '^bulk:[^:]+:(.+)[.][0-9a-f]{{16}}$') AS k FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND k IN ({}) \
+               AND has(tables, concat(current_database, '.{table}')) ORDER BY k",
+            kinds.join(", ")
+        );
+        rig.db.query_log(&sql, 2).await
+    };
+    let read = [("sightings", "month_events"), ("events", "month_bodies")];
+    for (table, by) in read {
+        assert_eq!(of(table).await, ["deletion_compliance", by], "{table}");
+    }
+    assert_eq!(sent(&rig, "month_bodies", 2).await.len(), months.len());
+
+    for table in &all {
+        for month in [202_610, MONTH] {
+            run(&rig, table, month, ONE).await.unwrap();
+        }
+    }
+    assert_eq!(every().await, together);
 }
 
 // Property: a reload of the relay map rebuilds the four tables, both of one step in one run, and each month that ended

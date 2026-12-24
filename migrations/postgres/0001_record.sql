@@ -221,7 +221,7 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
   name       text,                       -- 'sightings_without_event', 'events_without_sighting'
   value      bigint NOT NULL,            -- rows that break it; 0: it holds
   checked_at timestamptz NOT NULL,
-  ms         integer NOT NULL,           -- time the check took
+  ms         integer NOT NULL,           -- time of the pass that counted it, per day of the pass
   PRIMARY KEY (ins, name)
 );
 

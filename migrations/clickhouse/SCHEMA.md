@@ -654,7 +654,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 
 Statistics view.
 
-Which list of an author named which key, and from when to when. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
+Which author followed which key, from when to when: one row per unbroken run of lists that name the key. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
 
 Answers: Who followed a key, and from when to when?
 
@@ -666,12 +666,12 @@ SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911
 
 | Column | Type | Comment |
 |---|---|---|
-| followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of the list itself, one per list, also of an empty one. |
-| follower | String | The author of the list, lower-case hex. |
-| t_from | UInt64 | created_at of the list, Unix seconds. |
-| t_to | Nullable(UInt64) | created_at of the next list of the follower; NULL: this is the newest. |
-| list_id | String | Id of the list, a kind 3 event, lower-case hex. |
-| insert_day | Date | The UTC day the list entered. |
+| followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of a list itself, one per list, also of an empty one. |
+| follower | String | The author of the lists, lower-case hex. |
+| t_from | UInt64 | created_at of the first list of the span, Unix seconds. |
+| t_to | Nullable(UInt64) | created_at of the first list after it that does not name the key; NULL: the newest list names it. |
+| list_id | String | Id of the first list of the span, a kind 3 event, lower-case hex. |
+| insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at meta, so its follows are not known. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
@@ -679,7 +679,7 @@ SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911
 
 Statistics view.
 
-The current follows: one row per valid key in the current kind 3 of each author, no self-follow.
+The current follows: one row per valid key in the newest kind 3 of each author, no self-follow.
 
 Answers: Who follows whom now?
 

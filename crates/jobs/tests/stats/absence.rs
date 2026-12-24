@@ -176,17 +176,24 @@ async fn selective_absence_equals_direct() {
     events.push(by(5, 2_017, 1).tag(&["e", &id(2_017)]));
     events.push(by(62, 2_019, 2).tag(&["relay", "wss://r20.example"]));
     rig.write(&events).await;
+    // An event with no body: it has no author, so no relay was expected to hold it.
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT {START} + 9, unhex('{}'), arrayJoin([20, 21, 22, 23, 24]), 'live', 0, toDateTime64({SEEN}, 3, 'UTC'), {D}, 1",
+        hex32(0xe3, 1)
+    ))
+    .await;
 
     let mut lists: Vec<(u16, Vec<u32>)> = cases.iter().map(|c| (c.0, c.3.clone())).collect();
     lists.extend([1, 2, 3, 2_030, 30_023].map(|who| (who, r_and(20))));
     for (who, on) in lists {
         let known = u8::from(who != 2_020);
         let mut rows = vec![format!(
-            "(unhex('{}'), '', 0, 18446744073709551615, repeat('l', 32), {known})",
+            "(unhex('{}'), '', '', 0, repeat('l', 32), 18446744073709551615, {known})",
             author(who)
         )];
         rows.extend(on.iter().map(|relay| {
-            format!("(unhex('{}'), 'wss://r{relay}.example', 0, 18446744073709551615, repeat('l', 32), 1)", author(who))
+            format!("(unhex('{}'), 'wss://r{relay}.example', '', 0, repeat('l', 32), 18446744073709551615, 1)", author(who))
         }));
         rig.ch(&format!(
             "INSERT INTO write_relay_span VALUES {}",

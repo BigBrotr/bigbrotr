@@ -3,8 +3,10 @@
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::day::{self, Report};
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::stats::monthly::{self, Run, Table};
+use bigbrotr_jobs::stats::run::{Job, Limits, Session};
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live};
@@ -21,7 +23,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 29] = [
+pub(crate) const TABLES: [&str; 26] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -35,14 +37,9 @@ pub(crate) const TABLES: [&str; 29] = [
     "active_authors",
     "current",
     "deletion",
-    "follows",
-    "relay_list",
-    "relay_list_stats",
+    "list_span",
     "write_relay_span",
-    "follow_span",
-    "mutes",
     "author_relay",
-    "relay_declared",
     "arrival_spread",
     "relay_removal_month",
     "delay_first",
@@ -51,6 +48,8 @@ pub(crate) const TABLES: [&str; 29] = [
     "facet_month",
     "facet_day",
     "author_counts",
+    "relay_list_stats",
+    "relay_declared",
 ];
 
 pub(crate) const A: &str = "wss://a.example";
@@ -165,6 +164,14 @@ impl Rig {
         out
     }
 
+    /// The `batch` row of an epoch of `rows` rows on the insert day `ins`: a pass is cut by these numbers.
+    pub(crate) async fn epoch(&self, ins: i32, rows: i64) {
+        self.pg(&format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, {rows}, 1)"
+        ))
+        .await;
+    }
+
     /// A statement of the test itself in ClickHouse.
     pub(crate) async fn ch(&self, sql: &str) {
         if let Err(e) = self.db.clickhouse().query_raw(sql).execute().await {
@@ -220,15 +227,24 @@ impl Rig {
             .collect()
     }
 
-    /// Runs the job at 00:15 UTC after the insert day `day`, with slices of `k` rows. It works on a day exactly when
-    /// `day::due` says so.
-    pub(crate) async fn run_k(&self, day: i32, k: u64) -> Report {
-        let due = day::due(self.job(), after(day)).await.unwrap();
-        let run = Box::pin(day::run(self.job(), after(day), k));
-        let report = self.beside_collect(run).await.unwrap();
-        let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
-        assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
-        report
+    /// Runs the job at 00:15 UTC after the insert day `day`, within `limits`, until no day waits or a step fails;
+    /// returns what all the runs did. A run works on a day exactly when `day::due` says so.
+    pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
+        let limits = limits.into();
+        let mut all = Report::default();
+        loop {
+            let due = day::due(self.job(), after(day)).await.unwrap();
+            let run = Box::pin(day::run(self.job(), after(day), limits));
+            let report = self.beside_collect(run).await.unwrap();
+            let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
+            assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
+            all.closed = report.closed;
+            all.days.extend(report.days);
+            all.failed.extend(report.failed);
+            if !report.waits || !all.failed.is_empty() {
+                return all;
+            }
+        }
     }
 
     /// Runs the job up to the insert day `day`, and no step of it fails.
@@ -255,6 +271,21 @@ impl Rig {
             .await;
         }
     }
+}
+
+/// Runs `month` of `table` alone, with slices of `k` events. `None`: another session holds the table.
+pub(crate) async fn month(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+    month: u32,
+    k: u64,
+) -> Result<Option<Run>, Error> {
+    let ran = monthly::run(job, session, &[table], month, k).await?;
+    if let Some((_, error)) = ran.failed.into_iter().next() {
+        return Err(error);
+    }
+    Ok(ran.done.first().map(|&(_, run)| run))
 }
 
 /// 00:15 UTC on the day after the insert day `day`.
