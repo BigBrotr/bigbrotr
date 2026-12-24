@@ -54,6 +54,7 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
+            a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ! the disk of ./data is too slow: 59 synced writes a second, and BigBrotr needs
   200. It is an HDD or as slow as one: an HDD is not supported, and a disk this

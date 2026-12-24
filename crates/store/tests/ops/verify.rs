@@ -1070,8 +1070,9 @@ async fn role_user_cannot_verify() {
 // target and never its URL, `last_ok_ms` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
 // backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
-// not at the target is a problem `backup.files`, a target of another installation a warning `backup.installation`. A target that cannot be read is a
-// problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
+// not at the target is a problem `backup.files`, a target that this installation may not write to a warning
+// `backup.installation`. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
+// Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
 // passes. The next `backup run` writes a new base for that partition and clears the mark; the next step proves the new
@@ -1115,9 +1116,12 @@ async fn doctor_reports_the_cycle() {
                 super::schema_errors(schema, schema, &value, "doctor"),
                 Vec::<String>::new()
             );
+            // A test names its target after its database. The path of a file in a piece has that name too, as the folder
+            // of the tables.
+            let shown = super::json(&report).replace(&format!("/data/{}/", db.name()), "/data/");
             assert!(
-                !super::json(&report).contains(db.name()),
-                "the URL of the target is never shown"
+                !shown.contains(db.name()),
+                "the URL of the target is never shown: {shown}"
             );
             (report.exit_code(), doc)
         }
