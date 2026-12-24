@@ -1,7 +1,7 @@
 //! The documents of `bigbrotr status collect`, `status history` and `status disk` (docs/spec/cli.md#status, "Parts";
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
-use bigbrotr_core::doc::{CollectStatus, Lag, Memory, every_key_required};
+use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
 use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
@@ -20,6 +20,8 @@ pub(crate) struct CollectDoc {
     pub(crate) format: CollectFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
+    pub(crate) verdict: Verdict,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
@@ -64,6 +66,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) format: HistoryFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
+    pub(crate) verdict: Verdict,
     /// The time of the values, in Unix milliseconds: the last tick of the governor.
     pub(crate) governor_tick_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
@@ -169,8 +173,12 @@ pub(crate) struct DiskDoc {
     /// The version of the binary, which the page of the documentation follows.
     pub(crate) bigbrotr: String,
     pub(crate) as_of_ms: i64,
-    /// The time of the free space and the sizes: the tick of the governor that wrote the row, of collect or of a job.
+    /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
+    pub(crate) verdict: Verdict,
+    /// The time of the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// The time of the free space: that of this read, or of that tick where the data folder is not mounted.
+    pub(crate) free_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
     pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
@@ -261,6 +269,7 @@ impl Parts for View {
             format: CollectFormat::V1,
             ok: true,
             as_of_ms: self.doc.as_of_ms,
+            verdict: self.doc.verdict.clone(),
             governor_tick_ms: self.governor.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
@@ -315,6 +324,7 @@ impl Parts for View {
             format: HistoryFormat::V1,
             ok: true,
             as_of_ms: self.doc.as_of_ms,
+            verdict: self.doc.verdict.clone(),
             governor_tick_ms: g.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
@@ -339,7 +349,7 @@ impl Parts for View {
             delayed_inserts: g.delayed,
             wanted: g.wanted,
             wanted_max: g.wanted_max,
-            disk_free_bytes: g.disk_free,
+            disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
             cold_quota_bytes: self.limits.cold_quota,
@@ -357,7 +367,9 @@ impl Parts for View {
             ok: true,
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
+            verdict: self.doc.verdict.clone(),
             governor_tick_ms: g.at_ms,
+            free_ms: g.disk_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             used_bytes: disk.used_bytes,

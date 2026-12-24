@@ -99,7 +99,13 @@ pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Fai
 }
 
 /// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
+///
+/// Refused before the first file on a record that this release cannot use: after an upgrade the roles of the release
+/// before still run then, and go on.
 pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
+    if let Some(why) = crate::refused_record(out) {
+        return Err(Failure::store(&why));
+    }
     let written = write(&global.config)?;
     let doc = ConfigEnvDoc {
         format: ConfigEnvFormat::V1,
@@ -205,6 +211,16 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
     Some((files, now))
 }
 
+/// The file of `path` as the roles have it: in its install folder the copy that the last `config env` wrote, so an edited
+/// file with an error in it hides nothing of the installation, else the file itself. `None`: it has an error.
+pub(crate) fn applied_file(path: &Path) -> Option<Checked> {
+    let edited = checked(path);
+    let copy = (env::is_install_folder() && env::is_own_file(&edited.text))
+        .then(|| last_file(crate::config::seeds::Seeds::load()).ok());
+    let file = copy.flatten().unwrap_or(edited);
+    file.config().is_some().then_some(file)
+}
+
 /// The copy of `bigbrotr.toml` that the last `config env` wrote for the backup (docs/spec/deploy.md#install-files): the
 /// file that the installation runs on once its `docker compose up -d` has ended.
 pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked, String> {
@@ -221,10 +237,11 @@ pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked,
 /// folder, and this is not the service `reader`.
 pub(crate) fn file(path: &Path) -> Option<applied::File> {
     let checked = checked(path);
+    let error = checked.errors.first().map(|e| e.message.clone());
     if let Some(installed) = crate::caller::installed() {
         return Some(applied::File {
             path: path.display().to_string(),
-            valid: checked.valid.is_some() && checked.errors.is_empty(),
+            error,
             hash: checked.hash?,
             installed: Some(installed),
         });
@@ -236,7 +253,7 @@ pub(crate) fn file(path: &Path) -> Option<applied::File> {
     let installed = toml.and_then(env::installed).and_then(Result::ok);
     Some(applied::File {
         path: path.display().to_string(),
-        valid: checked.valid.is_some() && checked.errors.is_empty(),
+        error,
         hash: checked.hash?,
         installed: installed.map(|found| found.now()),
     })

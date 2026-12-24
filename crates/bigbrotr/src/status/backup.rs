@@ -1,8 +1,9 @@
 //! The document of `bigbrotr status backup` (docs/spec/cli.md#status, "Parts"): the target, the last backup and its
 //! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
 
-use bigbrotr_core::doc::{SetupId, every_key_required};
-use bigbrotr_query::status::{View, start};
+use bigbrotr_core::doc::{SetupId, Verdict, every_key_required};
+use bigbrotr_core::service::Service;
+use bigbrotr_query::status::View;
 use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State};
 use schemars::JsonSchema;
@@ -21,6 +22,8 @@ pub(crate) struct BackupDoc {
     pub(crate) format: BackupFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
+    pub(crate) verdict: Verdict,
     /// `s3`, `file`, `unknown` (`BIGBROTR_BACKUP_URL` names no target) or `none`; null before maintain has run, the role
     /// that reads the target.
     pub(crate) target: Option<String>,
@@ -153,7 +156,7 @@ impl BackupDoc {
         let late_proof = cycle.filter(|c| verify::late(c, v.doc.as_of_ms).is_some());
         let command = |c: &str| c.to_owned();
         let fix = match target.as_deref() {
-            None => start("maintain").to_vec(),
+            None => vec![Service::Maintain.start()],
             Some(NO_TARGET) => v
                 .doc
                 .setup
@@ -186,6 +189,7 @@ impl BackupDoc {
             format: BackupFormat::V1,
             ok: true,
             as_of_ms: v.doc.as_of_ms,
+            verdict: v.doc.verdict.clone(),
             target,
             last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
             last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),

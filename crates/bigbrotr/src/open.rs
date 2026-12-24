@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{ProblemType, Sought};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
@@ -87,8 +88,7 @@ pub(crate) fn command(name: Option<&str>, out: &Out) -> Result<u8, Failure> {
 /// get the token, is not given. The request has no token for the same reason, so in `private` mode the answer is a problem
 /// document.
 async fn answers(address: &str) -> Result<(), Failure> {
-    let no_serve = |title: String, detail: &str, fix: &[&str]| {
-        let fix = fix.iter().map(|&line| line.to_owned()).collect();
+    let no_serve = |title: String, detail: &str, fix: Vec<String>| {
         Failure::unavailable(ProblemType::ServeUnavailable, title, detail.to_owned(), fix)
     };
     let client = https::client()
@@ -118,7 +118,7 @@ async fn answers(address: &str) -> Result<(), Failure> {
                 "nothing answers at {address}, so a login link would lead nowhere; a serve that starts answers after \
                  some seconds"
             ),
-            &["docker compose up -d serve", "docker compose logs serve"],
+            vec![Service::Serve.start(), Service::Serve.log()],
         ));
     };
     let doc: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -129,10 +129,10 @@ async fn answers(address: &str) -> Result<(), Failure> {
     Err(no_serve(
         format!("another program answers at {address}"),
         "it is not serve, and a login link would give it your token",
-        &[
-            "set BIGBROTR_HTTP_PORT in .env to a port that is free",
-            "bigbrotr config env",
-            "docker compose up -d",
+        vec![
+            "set BIGBROTR_HTTP_PORT in .env to a port that is free".into(),
+            "bigbrotr config env".into(),
+            "docker compose up -d".into(),
         ],
     ))
 }

@@ -161,6 +161,7 @@ async fn run(
         boot_id,
         since,
         config: loaded,
+        guards: None,
         previous: Previous::default(),
         courier,
         loaded: false,

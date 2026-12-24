@@ -15,7 +15,8 @@ use bigbrotr_core::doc::{
     SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
     TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
-use bigbrotr_core::num::{float, whole};
+use bigbrotr_core::num::{disk_size, float, whole};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::time::{Date, age};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
@@ -29,7 +30,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State, Unclean};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
@@ -39,7 +40,7 @@ use serde_json::{Map, Value, json};
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
-use roles::{Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, role_fix};
+use roles::{COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix, of_part};
 use stages::{Collect, Inputs};
 
 /// The epochs whose chain times give `lag.chain_s`.
@@ -59,6 +60,8 @@ pub struct Rows {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
+    /// The starts of each role after a run that did not stop cleanly.
+    pub unclean: Unclean,
     /// The oldest epoch of collect that is not acknowledged: its number is the ms of its seal.
     pub open_epoch: Option<i64>,
     /// The `alert_state` rows of the last tick of maintain.
@@ -68,6 +71,8 @@ pub struct Rows {
     pub backup: BackupStatus,
     /// What collect has written since its first epoch.
     pub seen: Option<seen::Seen>,
+    /// The file system of the data folder as this process reads it: a row on a full disk is of the time before.
+    pub disk: Option<Volume>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -75,8 +80,12 @@ const NO_GRANT: &str = "42501";
 
 /// Reads the rows from one committed state, so a document never mixes two ticks of collect. The ledger is read
 /// apart: only `migrate` changes it, never a tick. `now` bounds the readings of the growth and the ends of the backups:
-/// a later one comes from a clock that was ahead.
-pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> {
+/// a later one comes from a clock that was ahead. `disk`: the reading of this process (`Limits::disk`).
+pub async fn read(
+    c: &mut Coordination,
+    disk: Option<Volume>,
+    now: SystemTime,
+) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
     let postgres_schema = match c.postgres_schema().await {
         Ok(v) => v,
@@ -97,11 +106,13 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         postgres_schema,
         roles: s.roles,
         sessions: s.sessions,
+        unclean: s.unclean,
         open_epoch: s.open_epoch,
         alerts: c.alerts().await?,
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
         seen: s.seen,
+        disk,
     })
 }
 
@@ -138,8 +149,6 @@ pub const EVALUATED: &str = "evaluated_ms";
 pub const PENDING: &str = "pending";
 /// Whether maintain waits for the schema lock with no `migrate` announced, so it evaluates nothing, in the same `fields`.
 pub const WAITS: &str = "waits_for_lock";
-/// The fix while the roles wait for a `migrate` that lives.
-pub const MIGRATE_LOG: &str = "docker compose logs migrate";
 /// The `alert_state` row of the last heartbeat request.
 pub const HEARTBEAT: &str = "heartbeat";
 
@@ -353,43 +362,64 @@ fn starting() -> Verdict {
     }
 }
 
-/// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
-/// row or by what collect counted of the starts of maintain (`maintain_down`); a critical rule that maintain left
-/// firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule that fires
-/// then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a `migrate` lives.
+/// `4.1 GB free, live stops below 41 GB`: the value of `CollectionPaused`. `left`: the free space above which the guard
+/// is left.
+pub fn paused_value(free: u64, guards: Guards) -> String {
+    let limit = if free < guards.collection {
+        format!("stops below {}", disk_size(guards.collection))
+    } else {
+        let left = guards.collection.saturating_add(guards.resume);
+        format!("starts again above {}", disk_size(left))
+    };
+    format!("{} free, live {limit}", disk_size(free))
+}
+
+/// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection
+/// guard (`full`) and a dead engine, which are the cause of the rest; a role that is down; a critical rule that maintain
+/// left firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because
+/// no rule that fires then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a
+/// `migrate` lives.
 fn judged(
     rules: &[Rule],
+    full: Option<String>,
     lives: &[RoleRow],
-    maintain_down: Option<String>,
     maintain: Option<&RoleStatus>,
     (rows, migrates): (&[Alert], bool),
     now_ms: i64,
 ) -> Verdict {
-    if let Some(value) = roles::roles_down(lives).or(maintain_down) {
+    if let Some(value) = full {
+        let rule = rules.iter().find(|r| r.name == COLLECTION_PAUSED);
+        return Verdict {
+            state: VerdictState::Fail,
+            reason: Some(COLLECTION_PAUSED.to_owned()),
+            value: Some(value),
+            fix: rule.map(|r| r.fix.clone()).unwrap_or_default(),
+        };
+    }
+    let fired = verdict(rules, &rows.iter().collect::<Vec<_>>());
+    let causes = [COLLECTION_PAUSED, ENGINE_DOWN];
+    if maintain.is_some_and(|r| judged_now(r, now_ms))
+        && fired.reason.as_deref().is_some_and(|r| causes.contains(&r))
+    {
+        return fired;
+    }
+    if let Some(value) = roles::roles_down(lives) {
         // The roles wait for a `migrate` that lives, and a start of one waits too.
         if migrates {
             return Verdict {
                 state: VerdictState::Fail,
                 reason: Some(ROLE_DOWN.to_owned()),
                 value: Some(format!("{value}: the roles wait for migrate")),
-                fix: vec![MIGRATE_LOG.to_owned()],
+                fix: vec![Service::Migrate.log()],
             };
         }
-        // Nothing is archived until collect starts, so its start comes before its log. One whose process lives and
-        // hangs is no role that a start mends.
-        let gone = |r: &RoleRow| r.role == "collect" && !r.alive && r.life() == Life::Down;
         return Verdict {
             state: VerdictState::Fail,
             reason: Some(ROLE_DOWN.to_owned()),
-            fix: if lives.iter().any(gone) {
-                start("collect").to_vec()
-            } else {
-                role_fix(rules, ROLE_DOWN, &value)
-            },
+            fix: down_fix(&value),
             value: Some(value),
         };
     }
-    let fired = verdict(rules, &rows.iter().collect::<Vec<_>>());
     let maintain = maintain.filter(|r| r.state != State::Stopped);
     if maintain.is_some() && fired.state == VerdictState::Fail {
         return fired;
@@ -398,7 +428,7 @@ fn judged(
         return Verdict {
             state: VerdictState::Warn,
             reason: Some(ROLE_LATE.to_owned()),
-            fix: role_fix(rules, ROLE_LATE, &value),
+            fix: late_fix(rules, &value),
             value: Some(value),
         };
     }
@@ -417,13 +447,13 @@ fn judged(
                 state: VerdictState::Warn,
                 reason: None,
                 value: Some("collect is stopped: no relay is read".to_owned()),
-                fix: start("collect").to_vec(),
+                fix: vec![Service::Collect.start()],
             };
         }
         Some(r) if judged_now(r, now_ms) => return fired,
         Some(r) if field(r, WAITS) == Some(true) => (
             "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
-            "docker compose logs postgres --tail 50".to_owned(),
+            Service::Postgres.log(),
         ),
         Some(r) if starts(r, now_ms) => return starting(),
         Some(r) => (
@@ -437,7 +467,7 @@ fn judged(
                 }
                 None => "maintain has checked nothing yet".to_owned(),
             },
-            "docker compose logs maintain --tail 50".to_owned(),
+            Service::Maintain.log(),
         ),
         // It has no row yet, and collect started in the last 3 ticks: Compose starts both at once.
         None if lives
@@ -446,10 +476,10 @@ fn judged(
         {
             return starting();
         }
-        None => {
-            let [start] = start("maintain");
-            ("maintain does not run".to_owned(), start)
-        }
+        None => (
+            "maintain does not run".to_owned(),
+            Service::Maintain.start(),
+        ),
     };
     Verdict {
         state: VerdictState::Unknown,
@@ -490,7 +520,7 @@ fn delivery<'a>(on: bool, rows: impl Iterator<Item = &'a Alert>) -> Delivery {
 
 /// The rows as judged once: the document of the first screen, and the values that the parts and the alert rules read
 /// beside it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct View {
     pub doc: StatusDoc,
     /// The part of collect as read; `None` when the row has none.
@@ -512,6 +542,11 @@ impl View {
         let doc = &mut self.doc;
         let Some(file) = file else { return self };
         doc.config_hash = Some(file.hash);
+        if file.error.is_some() {
+            doc.config_error = file.error;
+            doc.config_fix = Some(vec!["bigbrotr config check".to_owned()]);
+            return self;
+        }
         let Some(now) = file.installed else {
             return self;
         };
@@ -557,7 +592,9 @@ pub struct GovernorRow {
     /// the key is absent (no transaction yet, or a governor with no writer) or holds no whole number of ms
     /// (docs/spec/flow.md#commit-limit).
     pub commit_limit_ms: Option<u64>,
-    pub disk_free: u64,
+    pub disk: Volume,
+    /// When `disk` was read, Unix ms: now, or the last governor tick.
+    pub disk_ms: i64,
     pub wanted: u64,
     /// The bound on `wanted` of the last governor tick, from `stages.store.wanted_max`: collect takes it from its
     /// PostgreSQL share (docs/spec/flow.md#wanted-share). A row with no such key: `governor::WANTED_MAX`.
@@ -567,7 +604,6 @@ pub struct GovernorRow {
     /// The reason of the governor's last change.
     pub reason: String,
     pub tables_bytes: u64,
-    pub volume_bytes: u64,
     /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
     /// `"auto"` only its floor.
     pub disk_free_min_bytes: u64,
@@ -614,7 +650,7 @@ pub struct MonthsRow {
 }
 
 /// What the file gives `status`: the limits that the rule and the text compare with, in bytes, and the alert rules.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Bytes a second; `None` for no limit.
     pub bandwidth: Option<u64>,
@@ -629,6 +665,8 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file stores some kind, so a collect is to run.
     pub collects: bool,
+    /// The file system of the data folder as this process reads it; `None` where the folder is not mounted.
+    pub disk: fn() -> Option<Volume>,
     /// The alert rules of maintain, in the order in which one of two firing rules is the reason of the verdict.
     pub rules: &'static [Rule],
 }
@@ -685,9 +723,8 @@ impl Rule {
     /// `BackupLate` of a proof has its own one, since a new backup does not prove one.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
-            Some(value) if [ROLE_DOWN, ROLE_LATE].contains(&self.name) => {
-                role_fix(std::slice::from_ref(self), self.name, value)
-            }
+            Some(value) if self.name == ROLE_DOWN => down_fix(value),
+            Some(value) if self.name == ROLE_LATE => late_fix(std::slice::from_ref(self), value),
             Some(value) if self.name == "BackupLate" && value.contains("proof") => {
                 vec!["bigbrotr status backup".to_owned()]
             }
@@ -728,9 +765,13 @@ pub fn verdict(rules: &[Rule], rows: &[&Alert]) -> Verdict {
     }
 }
 
-/// The commands that start `role`.
-pub fn start(role: &str) -> [String; 1] {
-    [format!("docker compose up -d {role}")]
+/// The fix of `RoleLate` with the value `value`: the log is that of the role that it names first.
+fn late_fix(rules: &[Rule], value: &str) -> Vec<String> {
+    let first = value.split(", ").next().and_then(of_part);
+    let role = first.map_or("<role>", |(role, _)| role.name());
+    let rule = rules.iter().find(|r| r.name == ROLE_LATE);
+    let fix = rule.map(|r| r.fix.as_slice()).unwrap_or_default();
+    fix.iter().map(|c| c.replace("<role>", role)).collect()
 }
 
 /// Why no view: the rows hold no state of collect that a reader can trust.
@@ -750,7 +791,7 @@ pub async fn view(
     limits: &Limits,
     now_ms: i64,
 ) -> Result<(View, Rows), ReadError> {
-    let rows = read(c, instant(now_ms)).await?;
+    let rows = read(c, (limits.disk)(), instant(now_ms)).await?;
     let view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
         why,
         writer: limits.writer(),
@@ -772,8 +813,12 @@ impl Query {
 
 impl Limits {
     /// The role that writes the `governor` row: collect, or maintain where the file runs no collect.
-    pub fn writer(&self) -> &'static str {
-        if self.collects { "collect" } else { "maintain" }
+    pub fn writer(&self) -> Service {
+        if self.collects {
+            Service::Collect
+        } else {
+            Service::Maintain
+        }
     }
 }
 
@@ -837,8 +882,19 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .and_then(serde_json::Value::as_u64)
     };
     let size = |key: &'static str| store(key).ok_or(Unread::Store(key));
+    let row = Volume {
+        free: unsigned(g.disk_free),
+        total: size("volume_bytes")?,
+    };
+    let at_ms = unix_ms(g.at);
+    let old = now_ms.saturating_sub(at_ms) > STALE_MS;
+    // The row is of the disk of ClickHouse, which can be another one: the fuller of the two, but not one of an old row.
+    let (disk, disk_ms) = match rows.disk {
+        Some(own) if old || own.free <= row.free => (own, now_ms),
+        _ => (row, at_ms),
+    };
     let governor = GovernorRow {
-        at_ms: unix_ms(g.at),
+        at_ms,
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
         epoch_ms: unsigned(i64::from(g.epoch_ms)),
@@ -848,13 +904,13 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         delayed: store("delayed_inserts"),
         rejected: store("rejected_inserts"),
         commit_limit_ms: store("commit_limit_ms"),
-        disk_free: unsigned(g.disk_free),
+        disk,
+        disk_ms,
         wanted: unsigned(g.wanted),
         wanted_max: store("wanted_max").unwrap_or(WANTED_MAX),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
         tables_bytes: size("tables_bytes")?,
-        volume_bytes: size("volume_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
         credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
@@ -902,16 +958,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             bottleneck: bottleneck.as_str().to_owned(),
         }
     });
-    // What collect says of maintain is as old as its part: one that does not tick says nothing of now.
-    let maintain_down = collect
-        .as_ref()
-        .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS)
-        .filter(|c| c.maintain.down.is_some())
-        // The text of the row is not shown: its numbers say it.
-        .map(|c| match c.maintain.restarts {
-            Some(n) if n > roles::RESTARTS => roles::restarted("maintain", n),
-            _ => "maintain gives no tick".to_owned(),
-        });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
     let maintain_row = own(Role::Maintain);
     let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
@@ -936,14 +982,13 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let (firing, warnings) = firing(limits.rules, &rows.alerts);
     let migrates = rows.sessions.contains_key("migrate");
     let fired = (rows.alerts.as_slice(), migrates);
-    let verdict = judged(
-        limits.rules,
-        &lives,
-        maintain_down,
-        maintain_row,
-        fired,
-        now_ms,
-    );
+    let free = governor.free_now(now_ms).filter(|_| limits.collects);
+    let guards = governor.guards();
+    let full = free
+        .filter(|free| *free < guards.collection)
+        .map(|free| paused_value(free, guards));
+    let verdict = judged(limits.rules, full, &lives, maintain_row, fired, now_ms);
+    let measured = collect.as_ref().map(Collect::measured);
     let cycle = rows.backup.cycle.as_ref();
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
@@ -966,6 +1011,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         setup,
         // `View::compare` fills them.
         config_hash: None,
+        config_error: None,
         config_applied: None,
         generated_current: None,
         config_fix: None,
@@ -979,18 +1025,15 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
         lag: Lag {
-            admit_s: collect.as_ref().map(|c| c.lag.admit_s),
+            admit_s: measured.and_then(|lag| lag.admit_s),
             epoch_s: Some(float(governor.epoch_ms) / 1000.0),
             chain_s: chain_p95(&rows.epochs),
-            derived_s: collect.as_ref().map(|c| c.lag.derived_s),
-            live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),
+            derived_s: measured.and_then(|lag| lag.derived_s),
+            live_p95_s: measured.and_then(|lag| lag.live_p95_s),
         },
         disk: governor.guards().status(
             governor.tables_bytes,
-            Volume {
-                free: governor.disk_free,
-                total: governor.volume_bytes,
-            },
+            governor.disk,
             rows.growth_per_day,
         ),
         memory: Memory {
@@ -1072,6 +1115,11 @@ impl GovernorRow {
     /// The credit as a share of the cap; `None` when the cap is 0, so no share exists.
     pub fn credit_share(&self) -> Option<f64> {
         (self.cap > 0).then(|| (float(self.credit) / float(self.cap)).clamp(0.0, 1.0))
+    }
+
+    /// The free space at `now_ms`; `None` when nobody read it in the last 3 ticks.
+    pub fn free_now(&self, now_ms: i64) -> Option<u64> {
+        (now_ms.saturating_sub(self.disk_ms) <= STALE_MS).then_some(self.disk.free)
     }
 
     /// The four free-space thresholds of docs/spec/flow.md#disk, by the rule of the governor.

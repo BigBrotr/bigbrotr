@@ -16,7 +16,7 @@ use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -27,7 +27,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous, RelayDown};
+use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
@@ -58,6 +58,8 @@ pub(crate) struct Maintain<'a> {
     /// the backup rules do not exist.
     pub(crate) target: Option<&'static str>,
     pub(crate) disk_free_min: DiskFreeMin,
+    /// The free-space thresholds of the last evaluation; `None` before one that had the row of a governor.
+    pub(crate) guards: Option<Guards>,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
     pub(crate) since: SystemTime,
@@ -175,6 +177,8 @@ impl Maintain<'_> {
     /// unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
     async fn steps(&mut self, now: SystemTime, engine: &mut Engine<'_>) {
         let now_ms = unix_ms(now);
+        // First: the engines on a full disk can be slow or gone, and each other step asks one.
+        self.full_disk(now_ms);
         self.jobs.reap(now_ms).await;
         self.last_row().await;
         self.status(now, self.state()).await;
@@ -223,23 +227,7 @@ impl Maintain<'_> {
             }
         };
         if let Some(e) = &evaluation {
-            for c in &e.changes {
-                let state = if c.row.resolved_at.is_some() {
-                    "resolved"
-                } else {
-                    "firing"
-                };
-                // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
-                // (docs/spec/security.md#logs).
-                tracing::warn!(
-                    alert = c.rule.name,
-                    state,
-                    value = c.row.value.as_deref().unwrap_or_default(),
-                    "alert"
-                );
-            }
-            self.previous = e.next.clone();
-            self.courier.metrics.firing.set(&self.previous.firing());
+            self.keep(e);
             self.evaluated_ms = Some(now_ms);
         }
         let verdict = evaluation.as_ref().map(|e| &e.verdict);
@@ -276,10 +264,50 @@ impl Maintain<'_> {
         engine.of(self.jobs.start(self.store, now)).await;
     }
 
+    /// The state of the rules after `e`, and a line of the log for each change.
+    fn keep(&mut self, e: &Evaluation) {
+        for c in &e.changes {
+            let state = if c.row.resolved_at.is_some() {
+                "resolved"
+            } else {
+                "firing"
+            };
+            // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
+            // (docs/spec/security.md#logs).
+            tracing::warn!(
+                alert = c.rule.name,
+                state,
+                value = c.row.value.as_deref().unwrap_or_default(),
+                "alert"
+            );
+        }
+        self.previous = e.next.clone();
+        self.courier.metrics.firing.set(&self.previous.firing());
+    }
+
+    /// The alert of a disk below the collection guard, from the file system alone: a tick that no engine answers posts it
+    /// too, and keeps it here until PostgreSQL takes a write (docs/spec/flow.md#disk). Only under the schema lock, as
+    /// every evaluation.
+    fn full_disk(&mut self, now_ms: i64) {
+        let Some(guards) = self.guards.filter(|_| self.loaded && self.lock.is_some()) else {
+            return;
+        };
+        let Some(volume) = (self.keys.limits().disk)() else {
+            return;
+        };
+        let inputs = Inputs::of_disk(self.keys.collects, volume.free, guards);
+        let e = alerts::evaluate(&inputs, &self.previous, now_ms);
+        if !e.changes.is_empty() {
+            self.keep(&e);
+            self.courier
+                .send(Some((&e.changes[..], &e.verdict)), false, now_ms);
+        }
+    }
+
     /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
     async fn verdict(&mut self, now: SystemTime) -> VerdictState {
-        let rows = status::read(&mut self.coordination, now).await.ok();
-        rows.and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+        let rows = status::read(&mut self.coordination, (self.keys.limits().disk)(), now).await;
+        rows.ok().and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
@@ -466,7 +494,7 @@ impl Maintain<'_> {
     ) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
-        let rows = crate::status::read(&mut self.coordination, now)
+        let rows = status::read(&mut self.coordination, (self.keys.limits().disk)(), now)
             .await
             .map_err(|e| e.to_string())?;
         let relays = self
@@ -525,6 +553,7 @@ impl Maintain<'_> {
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
         self.jobs.clock(inputs.clock_offset_s);
+        self.guards = inputs.guards.or(self.guards);
         let held_ms = now_ms - self.locked_ms;
         if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
             return Ok(None);

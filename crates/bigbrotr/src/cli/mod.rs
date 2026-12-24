@@ -12,6 +12,7 @@ use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
+use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -183,6 +184,18 @@ impl Command {
         )
     }
 
+    /// The words of a command that a way forward can name, with no option; empty for the others.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Command::Store(StoreCmd::Ops(OpsCmd::Doctor { .. })) => "doctor".to_owned(),
+            Command::Status(StatusArgs { part: None, .. }) => "status".to_owned(),
+            Command::Status(StatusArgs {
+                part: Some(part), ..
+            }) => format!("status {}", part.name()),
+            _ => String::new(),
+        }
+    }
+
     /// The role that it runs, `None` for a command: a role runs until a signal and logs from `info`, a command from
     /// `warn` (docs/spec/code.md#roles).
     pub(crate) fn role(&self) -> Option<&'static str> {
@@ -235,7 +248,7 @@ pub(crate) struct StatusArgs {
 }
 
 /// The parts of `status` (docs/spec/cli.md#status, "Parts").
-#[derive(Subcommand, Debug)]
+#[derive(Clone, Copy, Subcommand, Debug, PartialEq, Eq)]
 pub(crate) enum StatusPart {
     /// Whether collect keeps up, and what limits it
     Collect,
@@ -249,6 +262,19 @@ pub(crate) enum StatusPart {
     Disk,
     /// The last good backup, and what went wrong with a failed one
     Backup,
+}
+
+impl StatusPart {
+    fn name(self) -> &'static str {
+        match self {
+            StatusPart::Collect => "collect",
+            StatusPart::History => "history",
+            StatusPart::Relays => "relays",
+            StatusPart::Census => "census",
+            StatusPart::Disk => "disk",
+            StatusPart::Backup => "backup",
+        }
+    }
 }
 
 /// The relay commands (docs/spec/cli.md#relay).
@@ -386,6 +412,8 @@ pub(crate) struct Out {
     stderr_style: Style,
     /// The document holds texts of strangers, which stay as they are: only the ways forward are commands.
     strangers: bool,
+    /// The command that runs, as a way forward names it: `bigbrotr doctor`.
+    runs: String,
     /// `kept`: what the command prints on stdout goes here, and what it prints on stderr goes nowhere.
     kept: Option<Mutex<String>>,
 }
@@ -407,6 +435,7 @@ impl Out {
             style: plain(),
             stderr_style: plain(),
             strangers: false,
+            runs: String::new(),
             kept: Some(Mutex::default()),
         }
     }
@@ -448,8 +477,15 @@ impl Out {
                 width,
             },
             strangers: false,
+            runs: String::new(),
             kept: None,
         }
+    }
+
+    /// This output, for the command `words`, with no option.
+    pub(crate) fn of_command(self, words: &str) -> Out {
+        let runs = format!("bigbrotr {words}");
+        Out { runs, ..self }
     }
 
     /// This output, for a command that shows what strangers wrote.
@@ -650,9 +686,12 @@ impl Out {
         self.stdout(text)
     }
 
-    /// A failed command: the text for people on stderr, with `--json` the problem document on stdout too. Returns
-    /// `exit`, the code of docs/spec/cli.md#exit-codes.
+    /// A failed command: the text for people on stderr, with `--json` the problem document on stdout too. The command
+    /// itself is no way forward from its own failure. Returns `exit`, the code of docs/spec/cli.md#exit-codes.
     pub(crate) fn problem(&self, problem: &ProblemDoc, exit: u8) -> u8 {
+        let mut problem = problem.clone();
+        problem.fix.retain(|fix| *fix != self.runs);
+        let problem = &problem;
         self.stderr(&self.people(render::problem(problem, &self.stderr_style)));
         if self.json
             && let Ok(line) = json_line(problem)

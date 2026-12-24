@@ -49,7 +49,8 @@ use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
-use bigbrotr_store::migrations::Machine;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::migrations::{self, Machine};
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
@@ -80,7 +81,9 @@ fn main() -> ExitCode {
     };
     logs::init(&cli.global, cli.command.role().is_some());
     caller::follow();
-    let out = Out::new(&cli.global).of_strangers(cli.command.shows_strangers());
+    let out = Out::new(&cli.global)
+        .of_strangers(cli.command.shows_strangers())
+        .of_command(&cli.command.words());
     if let Some(role) = cli.command.role() {
         out.role(role);
     }
@@ -716,6 +719,16 @@ fn engines(user: User, out: &Out) -> Result<(String, String), u8> {
 /// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone.
 fn postgres_url() -> Result<String, Failure> {
     login::postgres(&env)?.ok_or_else(|| no_installation("BIGBROTR_POSTGRES_URL"))
+}
+
+/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers.
+fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
+    let postgres = login::postgres(&env).ok()??;
+    let clickhouse = login::clickhouse(User::Reader, &env).ok().flatten();
+    runtime(out).ok()?.block_on(async {
+        let c = Coordination::connect_now(&postgres).await.ok()?;
+        migrations::refused(&c, clickhouse.as_deref()).await
+    })
 }
 
 /// The async runtime of a command that talks to the engines or the relays.

@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{SetupGap, every_key_required};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -557,12 +558,12 @@ impl DoctorDoc {
         self.config = Some(ConfigState {
             path: file.path.clone(),
             hash: file.hash.clone(),
-            valid: file.valid,
+            valid: file.error.is_none(),
             config_applied: roles.all(),
             generated_current: current,
         });
         let left = applied::left(&roles.not_applied(), current);
-        let (detail, fix) = if !file.valid {
+        let (detail, fix) = if file.error.is_some() {
             (
                 format!("{} is not valid", file.path),
                 vec!["bigbrotr config check".to_owned()],
@@ -678,7 +679,7 @@ impl DoctorDoc {
                         day::date(last)
                     ),
                     fix: vec![
-                        "docker compose logs maintain --tail 50".to_owned(),
+                        Service::Maintain.log(),
                         "bigbrotr doctor --full".to_owned(),
                     ],
                 });
@@ -694,7 +695,7 @@ impl DoctorDoc {
                          and has not started since; its next start closes them",
                         day::date(*d)
                     ),
-                    fix: vec!["docker compose start collect".to_owned()],
+                    fix: vec![Service::Collect.start()],
                 });
             }
             if !r.incomplete.is_empty() {
@@ -711,8 +712,8 @@ impl DoctorDoc {
                     // The first starts a maintain that does not run, and changes nothing for one that does; the second
                     // has the error of a rebuild that fails each time.
                     fix: vec![
-                        "docker compose up -d maintain".to_owned(),
-                        "docker compose logs maintain --tail 50".to_owned(),
+                        Service::Maintain.start(),
+                        Service::Maintain.log(),
                     ],
                 });
             }
@@ -1382,7 +1383,7 @@ impl Cut {
                 if self.whole { "" } else { "at most " },
                 self.sightings
             ),
-            fix: vec!["docker compose start collect".to_owned()],
+            fix: vec![Service::Collect.start()],
         }
     }
 }

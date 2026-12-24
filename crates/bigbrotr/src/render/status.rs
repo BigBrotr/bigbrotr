@@ -10,7 +10,6 @@ mod history;
 pub(super) mod relays;
 
 pub(crate) use backup::backup as backup_part;
-pub(crate) use bigbrotr_query::status::start;
 pub(crate) use collect::{collect, duration};
 pub(crate) use disk::disk;
 pub(crate) use history::history;
@@ -18,8 +17,9 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
+    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, Verdict, VerdictState,
 };
+use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
@@ -35,12 +35,14 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::{MIGRATE_LOG, PRUNE, index_stopped};
+use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
 /// The first hour of an installation has its own form.
 const FIRST_MS: i64 = 3_600_000;
+/// The screen that says what the disk stops and how to make room.
+const DISK: &str = "bigbrotr status disk";
 /// The rule of an installation that asks relays and reads none.
 const NOTHING_LIVE: &str = "NothingLive";
 /// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
@@ -118,20 +120,59 @@ const TRY: [&str; 3] = [
 /// The parts of this build.
 const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
 
-/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`: the state, and
-/// the reason with its value; the fix is on the lines under it.
-fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
-    let v = &doc.verdict;
-    let mut facts = vec![word(&v.state)];
+/// What a person does after what a screen of details says of its part.
+pub(crate) enum Next {
+    /// Nothing, as far as this part shows.
+    Nothing,
+    /// The sentence or the lines under it say it.
+    Said,
+    Run(Vec<String>),
+}
+
+/// The first lines of a screen of details (docs/spec/cli.md#first-screen, rule 5): the verdict of the installation with
+/// its fix while it is not `ok`, then what holds of the part. `Nothing to do.` is said here alone, and only beside an
+/// `ok`: a part does not see the faults of the others. `own`: the command of the screen, which is no way forward from it.
+pub(crate) fn answer(
+    s: &mut Screen<'_>,
+    verdict: &Verdict,
+    own: &str,
+    sentence: &str,
+    next: Next,
+) {
+    let mut fixes: Vec<String> = Vec::new();
+    if verdict.state != VerdictState::Ok {
+        fixes = inert_all(&verdict.fix);
+        fixes.retain(|fix| fix != own);
+        s.row("verdict", &[state_and_reason(verdict)]);
+        s.fix(LABEL, &fixes);
+    }
+    let run = match next {
+        Next::Nothing if verdict.state == VerdictState::Ok => {
+            return s.answer::<&str>(&format!("{sentence} Nothing to do."), &[]);
+        }
+        Next::Run(run) => run.into_iter().filter(|c| !fixes.contains(c)).collect(),
+        Next::Nothing | Next::Said => Vec::new(),
+    };
+    s.answer(sentence, &run);
+}
+
+/// `warn`, `BackupLate: last backup 31 h ago`: the state, and the reason with its value.
+fn state_and_reason(v: &Verdict) -> Vec<String> {
     let why: Vec<String> = [&v.reason, &v.value]
         .into_iter()
         .flatten()
         .filter(|t| !t.is_empty())
         .map(|t| inert_line(t))
         .collect();
-    if !why.is_empty() {
-        facts.push(why.join(": "));
-    }
+    let why = (!why.is_empty()).then(|| why.join(": "));
+    [word(&v.state)].into_iter().chain(why).collect()
+}
+
+/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`; the fix is on the
+/// lines under it.
+fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
+    let v = &doc.verdict;
+    let mut facts = state_and_reason(v);
     if v.state == VerdictState::Ok {
         facts.push(match &doc.seen {
             Some(n) if first => format!(
@@ -245,15 +286,15 @@ pub(super) fn runs(state: RoleState) -> bool {
 }
 
 /// The answer of a part that is about collect, where the file runs none.
-pub(super) const NO_COLLECT: &str = "This installation only measures relays: every kind is skip, so collect does not run. \
-                                     Nothing to do.";
+pub(super) const NO_COLLECT: &str =
+    "This installation only measures relays: every kind is skip, so collect does not run.";
 
 /// The line of a role that never gave a tick, and the command that starts it, when a start mends it (`starts`).
-fn no_state(s: &mut Screen<'_>, role: &str, starts: bool) {
-    let why = format!("{role} has not given a first tick yet");
-    s.state(role, Mark::Dotted, "no state", &[vec![why]]);
+fn no_state(s: &mut Screen<'_>, role: Service, starts: bool) {
+    let why = format!("{} has not given a first tick yet", role.name());
+    s.state(role.name(), Mark::Dotted, "no state", &[vec![why]]);
     if starts {
-        s.fix(LABEL, &start(role));
+        s.fix(LABEL, &[role.start()]);
     }
 }
 
@@ -274,13 +315,13 @@ pub(super) fn late(
     state: RoleState,
     tick_age_s: u64,
     held_by: Option<&str>,
-) -> Option<(String, &'static str)> {
+) -> Option<(String, String)> {
     (state == RoleState::Late).then(|| {
         let why = why_late(tick_age_s, held_by).map_or(String::new(), |why| format!(": {why}"));
         let fix = if may_hang(tick_age_s) {
-            "bigbrotr status"
+            "bigbrotr status".to_owned()
         } else {
-            "docker compose logs collect --tail 50"
+            Service::Collect.log()
         };
         let age = age(tick_age_s.saturating_mul(1000));
         let says = format!("Collect runs, and its last tick was {age} ago{why}.");
@@ -290,23 +331,23 @@ pub(super) fn late(
 
 /// A collect that a prune has wait (docs/spec/collect.md#prune-pause).
 pub(super) const WAITS_FOR_PRUNE: &str = "Collect waits for a prune: no relay is read until it ends, and then collect \
-                                          goes on by itself. Nothing to do.";
+                                          goes on by itself.";
 
-/// Why a collect whose process lives reads no relay now, and the command to go on with: it is late, a prune has it wait,
-/// or the disk is almost full.
+/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, a prune has it wait, or the
+/// disk is almost full.
 pub(super) fn reads_nothing(
     state: RoleState,
     tick_age_s: u64,
     held_by: Option<&str>,
-) -> Option<(String, Option<&'static str>)> {
+) -> Option<(String, Next)> {
     if state != RoleState::Paused {
-        return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Some(fix)));
+        return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Next::Run(vec![fix])));
     }
     Some(match held_by {
-        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), None),
+        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), Next::Nothing),
         _ => (
             format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
-            Some("bigbrotr status disk"),
+            Next::Run(vec![DISK.to_owned()]),
         ),
     })
 }
@@ -319,9 +360,9 @@ pub(super) fn last_tick(age_s: u64) -> String {
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     // A role that waits for `migrate` waits again after a start.
-    let starts = !doc.verdict.fix.iter().any(|f| f == MIGRATE_LOG);
+    let starts = !doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
     match &r.collect {
-        None if doc.collects => no_state(s, "collect", starts),
+        None if doc.collects => no_state(s, Service::Collect, starts),
         None => {}
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
@@ -329,14 +370,14 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             if let Some(why) = why.filter(|_| c.state == RoleState::Late) {
                 facts.insert(0, vec![why.to_owned()]);
             }
-            role(s, "collect", (c.state, starts), c.heartbeat_age_s, &facts);
+            role(s, Service::Collect, (c.state, starts), c.heartbeat_age_s, &facts);
         }
     }
     match &r.census {
-        None => no_state(s, "census", starts),
+        None => no_state(s, Service::Census, starts),
         Some(c) => {
             let facts = census_facts(style, doc, c);
-            role(s, "census", (c.state, starts), c.heartbeat_age_s, &facts);
+            role(s, Service::Census, (c.state, starts), c.heartbeat_age_s, &facts);
         }
     }
     if let Some(v) = &r.serve {
@@ -344,13 +385,13 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             format!("{} {}", inert_line(&v.listen), word(&v.access_mode)),
             counted(style, v.requests, "request", "requests"),
         ]];
-        role(s, "serve", (v.state, starts), v.heartbeat_age_s, &facts);
+        role(s, Service::Serve, (v.state, starts), v.heartbeat_age_s, &facts);
     }
     match &r.maintain {
-        None => no_state(s, "maintain", starts),
+        None => no_state(s, Service::Maintain, starts),
         Some(m) => {
             let facts = maintain_facts(doc, m);
-            role(s, "maintain", (m.state, starts), m.heartbeat_age_s, &facts);
+            role(s, Service::Maintain, (m.state, starts), m.heartbeat_age_s, &facts);
         }
     }
 }
@@ -359,7 +400,7 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// not run has the command that starts it under them, when a start mends it (`starts`).
 fn role(
     s: &mut Screen<'_>,
-    label: &str,
+    role: Service,
     (state, starts): (RoleState, bool),
     tick_age_s: u64,
     numbers: &[Vec<String>],
@@ -369,9 +410,9 @@ fn role(
         let last = format!("{}, its last numbers:", last_tick(tick_age_s));
         groups.insert(0, vec![last]);
     }
-    s.state(label, state_mark(state), &word(&state), &groups);
+    s.state(role.name(), state_mark(state), &word(&state), &groups);
     if starts && !runs(state) {
-        s.fix(LABEL, &start(label));
+        s.fix(LABEL, &[role.start()]);
     }
 }
 

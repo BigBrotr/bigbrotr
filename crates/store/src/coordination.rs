@@ -32,14 +32,14 @@ use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
-use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
+use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions, Unclean};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
 use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
-const COLLECT: &str = "collect";
+pub(crate) const COLLECT: &str = "collect";
 
 /// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
@@ -59,6 +59,8 @@ pub struct Snapshot {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
+    /// The starts of each role after a run that did not stop cleanly.
+    pub unclean: Unclean,
     /// The oldest epoch of collect that is not acknowledged, by its number.
     pub open_epoch: Option<i64>,
     /// What collect has written since its first epoch, or `None` before it.
@@ -117,6 +119,13 @@ impl Coordination {
         Coordination::reach(postgres_url, Tries::patient()).await
     }
 
+    /// `connect` within 3 s, for a command whose answer says that the engine is down.
+    pub async fn connect_now(postgres_url: &str) -> Result<Coordination, Error> {
+        let config = crate::postgres_config(postgres_url)?;
+        let opened = reach::postgres_now(&config).await?;
+        Ok(Coordination::on(config, opened))
+    }
+
     /// `connect` with one try, as `Store::connect_once`.
     pub async fn connect_once(postgres_url: &str) -> Result<Coordination, Error> {
         Coordination::reach(postgres_url, Tries::one()).await
@@ -125,9 +134,16 @@ impl Coordination {
     async fn reach(postgres_url: &str, tries: Tries) -> Result<Coordination, Error> {
         let config = crate::postgres_config(postgres_url)?;
         let opened = reach::postgres(&config, tries).await?;
-        Ok(Coordination {
+        Ok(Coordination::on(config, opened))
+    }
+
+    fn on(
+        config: tokio_postgres::Config,
+        opened: (tokio_postgres::Client, pg::Ended),
+    ) -> Coordination {
+        Coordination {
             pg: Slot::new(Connection::opened(config, opened)),
-        })
+        }
     }
 
     /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
@@ -482,6 +498,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
         sessions: role_status::sessions(&tx).await?,
+        unclean: role_status::unclean(&tx).await?,
         open_epoch: open_epoch::of_collect(&tx).await?,
         seen: seen::read(&tx).await?,
     };

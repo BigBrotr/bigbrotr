@@ -52,6 +52,8 @@ pub struct StatusDoc {
     /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three
     /// after it are null outside an install folder.
     pub config_hash: Option<String>,
+    /// The first error in `bigbrotr.toml`: the roles run on the file applied last; null with none.
+    pub config_error: Option<String>,
     /// The files are applied to every role that is compared; null with none to compare.
     pub config_applied: Option<bool>,
     /// No input of `config env` changed after its last run.

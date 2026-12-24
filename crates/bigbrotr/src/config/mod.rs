@@ -68,7 +68,8 @@ use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
-pub(crate) use keys::Service;
+pub(crate) use bigbrotr_core::service::Service;
+pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use loaded::loaded;
 pub(crate) use rank::Rank;
@@ -366,6 +367,7 @@ impl FromKeys {
             clickhouse_memory: self.split.clickhouse,
             postgres_memory: self.split.postgres,
             collects: self.collects,
+            disk: crate::machine::data_volume,
             rules: alerts::said(),
         }
     }

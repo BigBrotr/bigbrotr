@@ -16,6 +16,7 @@ use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
+use bigbrotr_core::doc::Verdict;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -265,18 +266,19 @@ pub(crate) fn outward(config: &config::Config) -> status::Outward {
     }
 }
 
-/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.
+/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives: the document waits for
+/// the verdict of the installation, which is read beside it.
 pub(crate) async fn document(
     ch: &str,
     pg: &str,
     pools: &mut Pools,
     outward: status::Outward,
-) -> Result<status::CensusStatusDoc, LookupError> {
-    let store = Store::connect(ch, pg).await?;
+) -> Result<impl FnOnce(Verdict) -> status::CensusStatusDoc, LookupError> {
+    let store = Store::connect_now(ch, pg).await?;
     let read = store.census_status().await?;
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, outward, as_of).await?;
-    Ok(status::document(&read, &beside, as_of))
+    Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
 }
 
 /// The check of `health census` and of `/readyz` of the role: `Err` is the line that says why the census is not

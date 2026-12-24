@@ -415,6 +415,13 @@ impl Store {
         Store::reach(&ch, &pg, Tries::one).await
     }
 
+    /// `connect` within 3 s, for a command whose answer says that an engine is down.
+    pub async fn connect_now(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        let opened = tokio::time::timeout(reach::NOW, Store::reach(&ch, &pg, Tries::quick)).await;
+        opened.unwrap_or_else(|_| Err(reach::silent(Engine::ClickHouse, ch.origin)))
+    }
+
     /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
     /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
     pub async fn connect_as(

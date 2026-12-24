@@ -78,6 +78,14 @@ pub struct Lag {
     pub live_p95_s: f64,
 }
 
+/// The lags with a sample: collect writes 0 for a minute with none, and 0 of no event is no good lag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Measured {
+    pub admit_s: Option<f64>,
+    pub derived_s: Option<f64>,
+    pub live_p95_s: Option<f64>,
+}
+
 /// The memory of collect: a part of collect always holds its reading, so no value here is null.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,6 +247,18 @@ pub struct Derived {
 }
 
 impl Collect {
+    /// The lags of the last minute. The write of an event takes longer than 0; its admission can take less than the
+    /// millisecond that a lag counts, so while events come 0 is one.
+    pub fn measured(&self) -> Measured {
+        let come = self.ingest.received_per_s > 0.0;
+        let of = |lag: f64| (lag > 0.0 || come).then_some(lag);
+        Measured {
+            admit_s: of(self.lag.admit_s),
+            derived_s: of(self.lag.derived_s),
+            live_p95_s: Some(self.lag.live_p95_s).filter(|lag| *lag > 0.0),
+        }
+    }
+
     /// Puts each value that no collect can give at the nearest one that it can, and names it: a crashed or foreign
     /// writer left the row. The rest of the row still says what a person needs in a bad moment. Empty for a whole part.
     pub fn mend(&mut self) -> Vec<String> {

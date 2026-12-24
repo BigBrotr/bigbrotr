@@ -140,7 +140,7 @@ pub async fn set_users(
 /// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
 /// earlier content of the file, holds this one after a start.
 async fn access(store: &Store) -> Result<(), Error> {
-    let applied: Vec<u32> = clickhouse_ledger(store)
+    let applied: Vec<u32> = clickhouse_ledger(store.clickhouse())
         .await?
         .iter()
         .map(|r| r.version)

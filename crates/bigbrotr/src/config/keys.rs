@@ -13,42 +13,19 @@ use super::kinds::{self, Rule};
 use super::{
     Config, Connections, Cores, Directory, DiskFreeMin, File, Item, Quantity, Relays, size,
 };
+use bigbrotr_core::service::Service;
+
 use crate::key::npub_text as npub;
 
-/// A service that runs on keys of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Service {
-    Migrate,
-    Collect,
-    Census,
-    Maintain,
-    /// It reads every key, because it shows the file, so no row but those of `[serve]` names it.
-    Serve,
-}
-
-impl Service {
-    /// Its name in `compose.yaml` and in the name of its file.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Service::Migrate => "migrate",
-            Service::Collect => "collect",
-            Service::Census => "census",
-            Service::Maintain => "maintain",
-            Service::Serve => "serve",
-        }
-    }
-}
-
-impl Service {
-    /// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start.
-    pub(crate) const INSTALLED: [Service; 5] = [
-        Service::Migrate,
-        Service::Collect,
-        Service::Census,
-        Service::Maintain,
-        Service::Serve,
-    ];
-}
+/// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start. serve
+/// reads every key, because it shows the file, so no row but those of `[serve]` names it.
+pub(crate) const INSTALLED: [Service; 5] = [
+    Service::Migrate,
+    Service::Collect,
+    Service::Census,
+    Service::Maintain,
+    Service::Serve,
+];
 
 /// One key of the file.
 #[derive(Clone, Copy)]

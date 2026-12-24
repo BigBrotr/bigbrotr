@@ -83,7 +83,7 @@ pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error>
 
 /// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run but
 /// `past`, which say what that run did, so the row of a start that fails grows old and `RoleDown` judges it. Any other
-/// row stays as it is: of starts that fail one after the other, only the first writes, and the row keeps its age.
+/// row stays as it is, so it keeps its age, and the start is one after a run with no clean stop (`unclean`).
 pub async fn start(
     c: &impl GenericClient,
     role: Role,
@@ -91,13 +91,41 @@ pub async fn start(
     past: &[&str],
 ) -> Result<(), Error> {
     c.execute(
-        "UPDATE role_status SET at = $2, state = 'running', since = $2, fields = fields - $3::text[] \
-         WHERE role = $1 AND state = 'stopped'",
+        &format!(
+            "WITH ended AS (SELECT state = 'stopped' OR since = $2 AS clean FROM role_status WHERE role = $1), \
+               started AS (UPDATE role_status SET at = $2, state = 'running', since = $2, fields = fields - $3::text[] \
+                           WHERE role = $1 AND state = 'stopped') \
+             {UNCLEAN}"
+        ),
         &[&role.as_str(), &at, &past],
     )
     .await
     .map_err(pg_error("write the start of a role into its status row"))?;
     Ok(())
+}
+
+/// The time in which starts after a run with no clean stop count (docs/spec/flow.md#alerts, `RoleDown`).
+pub const RESTARTS_MS: i64 = 600_000;
+
+/// Keeps the start of the role `$1` at `$2` in `role_start` when `ended` holds a run of it with no clean stop, with those
+/// of the 10 min before it. A statement that is sent again finds its start there.
+pub(super) const UNCLEAN: &str = "INSERT INTO role_start (role, unclean) SELECT $1::text, ARRAY[$2::timestamptz] FROM ended WHERE NOT clean \
+     ON CONFLICT (role) DO UPDATE SET unclean = \
+       ARRAY(SELECT t FROM unnest(role_start.unclean) t WHERE t > $2 - interval '10 min' AND t <> $2 ORDER BY t) \
+         || EXCLUDED.unclean";
+
+/// The starts of each role after a run that did not stop cleanly, the oldest first: a crash, a kill, an error. A start
+/// after a clean stop, that of a person or of Compose, is none.
+pub type Unclean = BTreeMap<String, Vec<SystemTime>>;
+
+pub async fn unclean(c: &impl GenericClient) -> Result<Unclean, Error> {
+    let at = "read the starts of the roles";
+    c.query("SELECT role, unclean FROM role_start", &[])
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+        .collect()
 }
 
 /// Takes `field` out of the `fields` of the row of `role`, and leaves its heartbeat as it is.

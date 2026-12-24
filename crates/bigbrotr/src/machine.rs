@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::deploy::env::{free, mount_of, nearest, seen};
+use bigbrotr_store::disk::Volume;
+
+use crate::deploy::env::{free, mount_of, nearest, seen, volume};
 
 pub(crate) mod probe;
 
@@ -25,6 +27,16 @@ pub(crate) struct Disk {
     /// `NVMe` or `SSD`; `None` when Linux does not say that it is one, as for a virtual disk.
     pub(crate) kind: Option<&'static str>,
     pub(crate) free: u64,
+}
+
+/// An empty folder on the file system of the data folder: a service that holds none of the data reads the free space
+/// there, also when no engine can say it (docs/spec/flow.md#disk).
+const DISK_FOLDER: &str = "BIGBROTR_DISK_DIR";
+
+/// The file system of the data folder now; `None` in a process that has no such folder.
+pub(crate) fn data_volume() -> Option<Volume> {
+    let folder = std::env::var_os(DISK_FOLDER).filter(|path| !path.is_empty())?;
+    volume(Path::new(&folder))
 }
 
 pub(crate) fn cores() -> u64 {

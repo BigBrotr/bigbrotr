@@ -4,8 +4,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::keys::{KEYS, Key, LEVEL, REQUIRED, Service};
-use super::{Config, kinds};
+use super::keys::{KEYS, Key, LEVEL, REQUIRED};
+use super::{Config, Service, kinds};
 
 /// `bigbrotr.config_keys/1`: every key of `bigbrotr.toml` that this binary reads, in the order of the file.
 #[derive(Debug, Serialize, JsonSchema)]

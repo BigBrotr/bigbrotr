@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage};
+use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage, Verdict};
 use bigbrotr_core::pace::OPEN_READ_S;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, unix_ms};
@@ -178,7 +178,12 @@ pub async fn role_fields(
 }
 
 /// The document of `status census` from the rows of `Store::census_status` and what is read beside them, at `as_of_ms`.
-pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatusDoc {
+pub fn document(
+    s: &CensusStatus,
+    beside: &Beside,
+    verdict: Verdict,
+    as_of_ms: i64,
+) -> CensusStatusDoc {
     let Beside {
         addresses,
         limited,
@@ -211,6 +216,7 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         format: CensusStatusFormat::V1,
         ok: s.holder.is_some(),
         as_of_ms,
+        verdict,
         running_since_ms: s.holder.and_then(|h| h.started).map(unix_ms),
         round: newest.map(|r| RoundItem {
             number: r.number,
@@ -380,6 +386,8 @@ pub struct CensusStatusDoc {
     pub ok: bool,
     /// The time of this read.
     pub as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others.
+    pub verdict: Verdict,
     /// When the census that holds the lock started; null when none runs.
     pub running_since_ms: Option<i64>,
     /// The newest stored round; null before the first.

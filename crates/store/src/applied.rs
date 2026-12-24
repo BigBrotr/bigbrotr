@@ -21,8 +21,8 @@ pub struct File {
     pub path: String,
     /// The hash of its bytes, which only names it.
     pub hash: String,
-    /// `config check` finds no error in it.
-    pub valid: bool,
+    /// The first error that `config check` finds in it.
+    pub error: Option<String>,
     /// `None`: the file or the folder has an error, which `config check` names.
     pub installed: Option<Installed>,
 }

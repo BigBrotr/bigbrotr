@@ -15,6 +15,7 @@ use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
 use bigbrotr_store::Error;
 use bigbrotr_store::applied;
+use bigbrotr_store::disk::Volume;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
 use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
 use bigbrotr_store::pg::server_settings;
@@ -445,8 +446,16 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
 /// The bytes that a user of the host can still write on the file system of `path`, or of its nearest folder that is
 /// there.
 pub(crate) fn free(path: &Path) -> Option<u64> {
-    let stat = rustix::fs::statvfs(nearest(path)?).ok()?;
-    stat.f_bavail.checked_mul(stat.f_frsize)
+    volume(nearest(path)?).map(|volume| volume.free)
+}
+
+/// The file system of `path`: the bytes that a user of the host can still write, and its size.
+pub(crate) fn volume(path: &Path) -> Option<Volume> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    Some(Volume {
+        free: stat.f_bavail.checked_mul(stat.f_frsize)?,
+        total: stat.f_blocks.checked_mul(stat.f_frsize)?,
+    })
 }
 
 /// `path`, or the nearest folder above it that is there.
@@ -1293,7 +1302,7 @@ impl Added {
             instance: Some(&machine.instance),
             secrets: &targets,
         };
-        let roles = Service::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
+        let roles = crate::config::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
         let hashes = roles.iter().map(|(s, hash)| format!("{}:{hash}", s.name()));
         let hashes: Vec<String> = hashes.collect();
         reader.line(ROLE_HASHES, &hashes.join(" "));

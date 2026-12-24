@@ -5,12 +5,13 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::service::Service;
 
 use super::form::{DASH, age, age_between, count, counted, minute, on_addresses};
 use super::inert::inert_line;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::{LABEL, relays, start};
+use super::status::{LABEL, Next, answer as answered, relays};
 use crate::cli::Style;
 
 /// The text of `status census`; `-q`: the line of the loop alone.
@@ -25,13 +26,10 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             .sum()
     };
     let active = of(RelayState::Active, None) + doc.active.refusing;
-    answer(
-        &mut s,
-        doc,
-        style,
-        of(RelayState::Active, Some(Health::Up)),
-        active,
-    );
+    let up = of(RelayState::Active, Some(Health::Up));
+    let (sentence, next) = answer(doc, style, up, active);
+    let own = "bigbrotr status census";
+    answered(&mut s, &doc.verdict, own, &sentence, next);
     head(&mut s, doc, style);
     let r = &doc.registry;
     s.row(
@@ -142,28 +140,30 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
 }
 
 /// Whether the census runs, and how many of the relays that it checks are up.
-fn answer(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) {
+fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String, Next) {
     if !doc.ok {
-        s.answer(
-            "Census does not run: no relay is checked.",
-            &start("census"),
-        );
-        return;
+        let why = "Census does not run: no relay is checked.";
+        return (why.to_owned(), Next::Run(vec![Service::Census.start()]));
     }
-    let text = match (doc.last_check_ms, &doc.round) {
+    match (doc.last_check_ms, &doc.round) {
         (Some(_), Some(round)) if round.status == RoundStatus::Unknown => {
-            "The last round judged no relay: this host had no working network. Look at its network."
-                .to_owned()
+            let why = "The last round judged no relay: this host had no working network. Look at its network.";
+            (why.to_owned(), Next::Said)
         }
-        (Some(at), _) => format!(
-            "{} of {} up; the last check was {} ago. Nothing to do.",
-            count(style, up),
-            counted(style, active, "active relay is", "active relays are"),
-            age_between(at, doc.as_of_ms)
-        ),
-        (None, _) => "Census runs, and has not checked a relay yet. Nothing to do.".to_owned(),
-    };
-    s.answer::<&str>(&text, &[]);
+        (Some(at), _) => {
+            let why = format!(
+                "{} of {} up; the last check was {} ago.",
+                count(style, up),
+                counted(style, active, "active relay is", "active relays are"),
+                age_between(at, doc.as_of_ms)
+            );
+            (why, Next::Nothing)
+        }
+        (None, _) => {
+            let why = "Census runs, and has not checked a relay yet.";
+            (why.to_owned(), Next::Nothing)
+        }
+    }
 }
 
 /// The loop: whether it runs, its last check, its round and its pace.
@@ -357,7 +357,7 @@ pub(super) mod tests {
         let text = status(&doc, &tty());
         assert!(
             text.starts_with(
-                "Census does not run: no relay is checked.\nfix: docker compose up -d census\n\
+                "Census does not run: no relay is checked.\nfix: docker compose up -d --no-recreate census\n\
                  census    ○ not running last check 1 min ago\n                      round 1748 · "
             ),
             "{text}"

@@ -35,7 +35,7 @@ pub struct Reason {
 }
 
 /// The command that starts the census again.
-pub const START_CENSUS: &str = "docker compose up -d census";
+pub const START_CENSUS: &str = "docker compose up -d --no-recreate census";
 
 /// Why `part` has the `word` in an installation with `here`, the `collection` of its `bigbrotr.meta/1`.
 pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
