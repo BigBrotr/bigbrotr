@@ -171,7 +171,7 @@ async fn header_names_url_and_number() {
         assert!(
             show.starts_with(
                 "answer\tThis relay is not checked by this installation. Collect has not started yet: it reads no relay.\n\
-                 fix\tdocker compose up -d collect\n"
+                 fix\tdocker compose up -d --no-recreate collect\n"
             ),
             "{show}"
         );
@@ -953,7 +953,7 @@ async fn census_off_not_measured() {
         let found = document(&["relay", "list", "--health", "unknown"], &env);
         assert_eq!(found["matching"] == 0, is_off, "{row:?}: {found}");
         let said = text(&bigbrotr(&show, &env, "").stdout);
-        let why = "its health is not measured by this installation: docker compose up -d census";
+        let why = "its health is not measured by this installation: docker compose up -d --no-recreate census";
         assert_eq!(said.contains(why), is_off, "{row:?}: {said}");
         assert_eq!(said.contains("not known yet"), !is_off, "{row:?}: {said}");
     }

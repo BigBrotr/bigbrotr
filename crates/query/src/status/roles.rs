@@ -283,5 +283,7 @@ pub(super) fn down_fix(value: &str) -> Vec<String> {
 /// The service that a part of a value names first, and the part. The value is of a row: a word that names no service is
 /// in no command.
 pub(super) fn of_part(part: &str) -> Option<(Service, &str)> {
-    Some((Service::of(part.split(' ').next()?)?, part))
+    let name = part.split(' ').next()?;
+    let service = Service::ALL.into_iter().find(|s| s.name() == name)?;
+    Some((service, part))
 }

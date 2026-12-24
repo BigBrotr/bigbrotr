@@ -127,7 +127,7 @@ fn open_needs_a_serve() {
         assert_eq!(doc["fix"][0], fix[0], "{doc}");
         assert!(!format!("{stdout}{stderr}").contains(&secret[..8]));
     };
-    let up = "docker compose up -d serve";
+    let up = "docker compose up -d --no-recreate serve";
     refused(
         &closed_port().to_string(),
         "serve does not run",

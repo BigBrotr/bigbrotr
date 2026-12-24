@@ -36,11 +36,6 @@ impl Service {
         }
     }
 
-    /// The service of this name; `None` for any other word.
-    pub fn of(name: &str) -> Option<Service> {
-        Service::ALL.into_iter().find(|s| s.name() == name)
-    }
-
     /// Starts it when it does not run, with the services that it needs.
     pub fn start(self) -> String {
         start(&[self])

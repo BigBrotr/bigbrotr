@@ -1454,7 +1454,7 @@ fn the_last_import() {
     first.imported = only_imports().imported;
     let text = status(&first, &PIPE);
     assert!(
-        text.contains("\nstored\tnothing from relays yet\n"),
+        text.contains("\nstored\tnothing from relays yet\t31880 sightings so far, at 10:14 UTC\n"),
         "{text}"
     );
     for (age_ms, shown) in [(86_400_000, 1), (86_400_001, 0)] {
@@ -1525,7 +1525,7 @@ fn no_collect_is_to_run() {
             assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
         }
         for text in [&screen, &disk, &relays] {
-            for word in ["up -d collect", "no state", "first"] {
+            for word in ["docker compose up -d", "no state", "first"] {
                 assert!(!text.contains(word), "{word}: {text}");
             }
         }

@@ -775,7 +775,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(2, 1);
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 + MIN, "last_round_ms": T0 + 2 * SLICE_MS, "clock_offset_s": null, "relays": relays})
+        json!({"last_check_ms": T0 + MIN, "last_round_ms": T0 + SLICE_MS, "clock_offset_s": null, "relays": relays})
     );
     let counted = relay_series(&registry);
     assert_eq!(counted, registry_counts(&db).await);

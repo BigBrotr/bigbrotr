@@ -738,7 +738,10 @@ async fn a_prune_is_not_down() {
         (&verdict["state"], &verdict["reason"]),
         (&json!("fail"), &json!("RoleDown"))
     );
-    assert_eq!(verdict["fix"], json!(["docker compose up -d collect"]));
+    assert_eq!(
+        verdict["fix"],
+        json!(["docker compose up -d --no-recreate collect"])
+    );
     assert_eq!(doc["roles"]["collect"]["state"], "stale");
 }
 

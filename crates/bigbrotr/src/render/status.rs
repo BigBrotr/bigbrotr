@@ -548,10 +548,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     let Some(last) = c.last_check_ms else {
         return vec![vec!["no round has ended yet".to_owned()]];
     };
-    let last = vec![format!(
-        "last check {} ago",
-        age_between(last, doc.as_of_ms)
-    )];
+    let ago = |ms: i64| format!("{} ago", age_between(ms, doc.as_of_ms));
+    let mut last = vec![format!("last check {}", ago(last))];
     let clock = match c.clock_offset_s {
         Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
         Some(_) => None,
@@ -563,6 +561,10 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     if !style.detail {
         return vec![last, clock];
     }
+    let round = c
+        .last_round_ms
+        .map(|ms| format!("last round ended {}", ago(ms)));
+    last.extend(round);
     let r = &c.relays;
     let health = match (r.up, r.down, r.unknown) {
         (Some(up), Some(down), Some(unknown)) => {
@@ -699,7 +701,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let Some(n) = &doc.seen else {
         // Without collect, or before it has written, an import can have brought all there is.
         // An installation that never collected has no such line.
-        let why = doc.sightings.why(Sightings::COUNT);
+        let why = doc.sightings.no_count();
         let some =
             doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
         let of = doc.imported.as_ref().map_or("", |_| " from relays");
@@ -732,7 +734,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
 /// no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some(count) = n.count else {
-        let why = label(n.why(Sightings::COUNT).unwrap_or(MissingWord::NotRead));
+        let why = label(n.no_count().unwrap_or(MissingWord::NotRead));
         return format!("sightings {why}");
     };
     let noun = if count == 1 { "sighting" } else { "sightings" };

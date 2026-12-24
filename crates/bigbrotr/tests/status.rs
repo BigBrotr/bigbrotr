@@ -133,8 +133,8 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         .unwrap();
 }
 
-/// The rows of a census with no round yet and of an idle maintain that evaluated the rules at `at`, with an `s3` backup
-/// target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for each, and of a sent alert.
+/// The rows of a census with no round yet, of a serve, and of an idle maintain that evaluated the rules at `at`, with an
+/// `s3` backup target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for each, and of a sent alert.
 async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let hours = |h: u64| at - Duration::from_secs(h * 3_600);
@@ -142,6 +142,11 @@ async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
     let gap = json!([ { "id": "heartbeat", "state": "off", "fix": ["docker compose up -d"] } ]);
     for (role, state, fields) in [
         (Role::Census, State::Running, json!({})),
+        (
+            Role::Serve,
+            State::Running,
+            json!({ "listen": "0.0.0.0:7070", "access_mode": "private", "requests": 0 }),
+        ),
         (
             Role::Maintain,
             State::Idle,
@@ -475,7 +480,10 @@ async fn an_installation_with_no_collect() {
         let runs = parts.map(|part| scope.spawn(|| refused(part)));
         for doc in runs.map(|run| run.join().unwrap()) {
             assert_eq!(doc["title"], "maintain has written no status row yet");
-            assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+            assert_eq!(
+                doc["fix"],
+                json!(["docker compose up -d --no-recreate maintain"])
+            );
         }
     });
 
@@ -740,7 +748,7 @@ async fn works_without_clickhouse() {
             assert!(text.contains(&format!("\n{first}")), "{part}: {text}");
             assert!(text.starts_with("answer\t"), "{part}: {text}");
             assert!(
-                text.contains("\nfix\tdocker compose up -d collect\n"),
+                text.contains("\nfix\tdocker compose up -d --no-recreate collect\n"),
                 "{part}: {text}"
             );
         }
@@ -958,7 +966,10 @@ async fn slow_is_not_down() {
             );
             assert!(value.starts_with("collect status row "), "{doc}");
             assert_eq!(doc["verdict"]["state"], "fail");
-            assert_eq!(doc["verdict"]["fix"][0], "docker compose up -d collect");
+            assert_eq!(
+                doc["verdict"]["fix"][0],
+                "docker compose up -d --no-recreate collect"
+            );
             break;
         }
         assert!(reason.is_empty() || age == 30, "{doc}");
@@ -988,7 +999,7 @@ async fn a_collect_that_does_not_come_back() {
         assert_eq!(doc["verdict"]["reason"], "RoleDown", "clean {clean}");
         let text = stdout(&bigbrotr(&["status"], &env));
         assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
-        let fix = "\nfix\tdocker compose up -d collect\n";
+        let fix = "\nfix\tdocker compose up -d --no-recreate collect\n";
         assert_eq!(text.matches(fix).count(), 2, "{text}");
     }
 }

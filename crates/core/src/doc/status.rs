@@ -313,8 +313,8 @@ pub struct Sightings {
 }
 
 impl Sightings {
-    pub const COUNT: &str = "count";
-    pub const RELAYS: &str = "relays";
+    const COUNT: &str = "count";
+    const RELAYS: &str = "relays";
     /// What rests on the arrivals of each relay.
     const ARRIVALS: [&str; 4] = [Self::RELAYS, "first_seen_ms", "last_seen_ms", "span_s"];
 
@@ -341,8 +341,17 @@ impl Sightings {
         doc
     }
 
-    /// Why the value at `path` is not there; `None` with one.
-    pub fn why(&self, path: &str) -> Option<MissingWord> {
+    /// Why there is no count; `None` with one.
+    pub fn no_count(&self) -> Option<MissingWord> {
+        self.why(Self::COUNT)
+    }
+
+    /// Why the relays, and the times of their arrivals, are not there; `None` with them.
+    pub fn no_relays(&self) -> Option<MissingWord> {
+        self.why(Self::RELAYS)
+    }
+
+    fn why(&self, path: &str) -> Option<MissingWord> {
         let word = |(of, word): &(String, MissingWord)| (of == path).then_some(*word);
         self.missing.0.iter().find_map(word)
     }

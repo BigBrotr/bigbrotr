@@ -23,8 +23,8 @@ $ bigbrotr status
 verdict   ok · it works; its setup has a part left
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
-collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
-                      3 refuse
+collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
+                      9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
 census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min

@@ -105,12 +105,15 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
         ended_and_repaired(&release, "stop", services, command);
     }
 
-    let doc = answer(&release, "status");
+    // maintain reads what an engine started with at its tick: ClickHouse, which was down, is compared from the next one.
+    let mut doc = Value::Null;
+    until("status names both engines", || {
+        doc = answer(&release, "status");
+        let waits = doc["not_applied"].as_array();
+        let named = |engine: &str| waits.is_some_and(|w| w.contains(&Value::from(engine)));
+        named("clickhouse") && named("postgres")
+    });
     assert_eq!(doc["config_applied"], false, "{doc}");
-    for engine in ["clickhouse", "postgres"] {
-        let waits = doc["not_applied"].as_array().unwrap();
-        assert!(waits.contains(&Value::from(engine)), "{engine}: {doc}");
-    }
     for fix in doc["config_fix"].as_array().unwrap() {
         let fix = fix.as_str().unwrap();
         let fix = fix.replace("bigbrotr config", "./bigbrotr config");

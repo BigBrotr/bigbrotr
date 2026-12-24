@@ -6,6 +6,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
+use bigbrotr_store::migrations::SchemaLock;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -355,6 +356,12 @@ async fn config_not_applied_is_a_warning() {
         (doc["config"].clone(), of_config)
     };
     f.runs(&f.load("")).await;
+    // Each role runs: one that does not is a warning of its own.
+    let mut running = Vec::new();
+    for role in ROLES {
+        let lock = SchemaLock::shared(f.db.store(), role).await.unwrap();
+        running.push(lock.unwrap());
+    }
     assert_eq!(
         lines(),
         ["valid", "applied", "generated"].map(|key| format!("ok\tconfig\t{key}\ttrue"))

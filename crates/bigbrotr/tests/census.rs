@@ -58,6 +58,16 @@ fn admin_env(db: &TempDb) -> Vec<(&'static str, String)> {
     env
 }
 
+/// `admin_env` with `urls` as the relays of the file, which are those that the census measures.
+fn listed_env(db: &TempDb, urls: &[&str]) -> Vec<(&'static str, String)> {
+    let mut env = admin_env(db);
+    let text = format!("[collect]\nrelays = {urls:?}\n[resources]\nmemory = \"8GB\"\n");
+    let config = file(&format!("{}-listed.toml", db.name()), &text);
+    let of = env.iter_mut().find(|(key, _)| *key == "BIGBROTR_CONFIG");
+    of.unwrap().1 = config.display().to_string();
+    env
+}
+
 /// The document that `bigbrotr <args> --json` prints.
 fn document(args: &[&str], env: &[(&str, String)]) -> serde_json::Value {
     let out = bigbrotr(&[args, &["--json"]].concat(), env);
@@ -892,7 +902,7 @@ mod status {
         dormant(&db, 2, now - DAY, "refused-30d").await;
         db.census_measures(std::time::SystemTime::now()).await;
 
-        let env = admin_env(&db);
+        let env = listed_env(&db, &["wss://refuses.example", "wss://refused.example"]);
         let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["dormant"]["refused"], &doc["active"]["refusing"]),
@@ -1016,10 +1026,13 @@ mod census_status {
     async fn addresses() {
         let db = record::database().await;
         let now = record::now_ms();
-        let relays: Vec<R> = (1..=9)
-            .map(|id| R::active(id, &format!("wss://a{id}.example"), id, "up"))
+        let urls: Vec<String> = (1..=9).map(|id| format!("wss://a{id}.example")).collect();
+        let relays: Vec<R> = (1..)
+            .zip(&urls)
+            .map(|(id, url)| R::active(id, url, id, "up"))
             .collect();
         record::registry(&db, &relays, now).await;
+        db.census_measures(std::time::SystemTime::now()).await;
         let ips = ["127.0.0.1", "127.0.0.2", "127.0.0.3"];
         let rows: Vec<Chk> = relays
             .iter()
@@ -1033,7 +1046,7 @@ mod census_status {
             })
             .collect();
         record::checks(&db, &rows).await;
-        let env = admin_env(&db);
+        let env = listed_env(&db, &urls.iter().map(String::as_str).collect::<Vec<_>>());
         let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
