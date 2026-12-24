@@ -701,11 +701,11 @@ mod tests {
             "replies 101",
             "reactions received 4,210",
             "2023-01-01 00:00:01",
-            "insert day 2026-12-09",
+            "counted to 2026-12-09",
             "Rank 25 of 100",
             "Position 20,518 of 6,728,225 nodes",
             "Score 3.10e-6",
-            "Run 412 · cut insert day 2026-12-09 · seeds: 10 keys",
+            "Run 412 · counted to 2026-12-09 · seeds: 10 keys",
             "6,728,225 nodes · 6,420,574 with a stored list · 527,115 with no out-edge · 50,676,898 edges",
             "80 passes · converged",
             "An opinion from the point of view of these seeds.",
@@ -807,10 +807,11 @@ mod tests {
         );
 
         doc.relay_list = None;
-        says(&doc, "declared", &["No relay list stored"]);
         let page = text(&doc, None, Operator::default());
+        assert!(!page.contains("Declared relays"), "{page}");
         assert!(
-            page.contains("No relay list of this key is stored here. The outbox check needs one.")
+            page.contains("No relay list of this key is stored here"),
+            "{page}"
         );
         doc.gift_wrap_key = true;
         let page = text(&doc, None, Operator::default());

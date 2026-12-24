@@ -12,11 +12,12 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, PresenceWord, Stored, UnknownReason,
+    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason, PresenceWord, Stored,
+    UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
-use bigbrotr_query::{EventRelayFilter, Query, ReadError};
+use bigbrotr_query::{Budget, EventRelayFilter, Query, ReadError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
@@ -1425,9 +1426,9 @@ async fn gift_wrap_key() {
 }
 
 // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
-// state, and each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`, and an
-// author, or a list, that came after the last closed insert day. A count that does not fit the budget is refused as
-// a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
+// state, also before the first closed day and for an author, or a list, that came after the last one, whose relays wait
+// for their first check. Each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`,
+// a count that comes with the next closed day. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
 #[tokio::test]
 async fn parts_and_their_words() {
     let db = database().await;
@@ -1458,7 +1459,8 @@ async fn parts_and_their_words() {
         insert(&db, n, b, kind, ago(8), TAGS, "meta", D).await;
     }
     event(&db, 0x31, c, 1, ago(8), TAGS).await;
-    insert(&db, 0x32, c, 10_002, ago(8), TAGS, "full", D + 1).await;
+    let list = "[['r', 'wss://r1.example'], ['r', 'wss://new.example', 'read']]";
+    insert(&db, 0x32, c, 10_002, ago(8), list, "full", D + 1).await;
     insert(&db, 0x41, d, 1, ago(8), TAGS, "full", D + 1).await;
     rebuild_by_author(&db).await;
 
@@ -1473,19 +1475,14 @@ async fn parts_and_their_words() {
     let months = doc.months.iter().flatten();
     let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
     assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
-    let not_measured = [
-        "events",
-        "kinds",
-        "profile",
-        "follows",
-        "relay_list",
-        "found_on",
-    ]
-    .map(|field| (field, MissingWord::NotMeasured));
-    assert_eq!(missing(&doc), not_measured);
+    let not_yet = ["events", "kinds", "found_on"].map(|field| (field, MissingWord::NotYet));
+    assert_eq!(missing(&doc), not_yet);
+    let before = (doc.profile, doc.follows, doc.relay_list);
 
     close(&db, D).await;
     let doc = author(&q, A).await;
+    let now = (doc.profile.clone(), doc.follows, doc.relay_list.clone());
+    assert_eq!(before, now);
     let profile = doc.profile.as_ref().unwrap();
     assert_eq!(
         (
@@ -1512,24 +1509,22 @@ async fn parts_and_their_words() {
 
     let doc = author(&q, c).await;
     assert_eq!((&doc.profile, doc.follows), (&None, None));
-    assert_eq!(missing(&doc), [("relay_list", MissingWord::NotMeasured)]);
+    let waits: Vec<_> = doc.relay_list.iter().flatten().collect();
+    let waits: Vec<_> = waits.iter().map(|r| (r.relay.as_str(), r.reason)).collect();
+    let (new, read) = (OutboxReason::NotYet, OutboxReason::NotDeclaredForWrites);
+    let list = [
+        ("wss://r1.example", Some(new)),
+        ("wss://new.example", Some(read)),
+    ];
+    assert_eq!(waits, list);
+    assert_eq!(missing(&doc), []);
     let doc = author(&q, d).await;
     assert_eq!((doc.events, doc.found_on.clone()), (None, None));
-    let not_measured = ["events", "kinds", "found_on"];
-    assert_eq!(
-        missing(&doc),
-        not_measured.map(|field| (field, MissingWord::NotMeasured))
-    );
+    assert_eq!(missing(&doc), not_yet);
 
     let skipped = KindPolicy::new(&[(Selector::Kind(Kind(3)), Level::Skip)], Level::Full).unwrap();
     let doc = author(&query_storing(&db, skipped).await, c).await;
-    assert_eq!(
-        missing(&doc),
-        [
-            ("follows", MissingWord::NotCollected),
-            ("relay_list", MissingWord::NotMeasured)
-        ]
-    );
+    assert_eq!(missing(&doc), [("follows", MissingWord::NotCollected)]);
 
     let e = q.author(&PubKey(A), budget(1)).await.unwrap_err();
     assert_eq!(too_broad(&e).1, ["use SQL for scans"]);
@@ -1575,4 +1570,43 @@ async fn months_over_the_budget() {
 /// `by_author` from the stored events, as maintain rebuilds it.
 async fn rebuild_by_author(db: &TempDb) {
     rebuild(db, &[Locator::ByAuthor]).await;
+}
+
+// Property: a key with 100,000 versions of its profile, the newest 5,000 dated ahead, has the name of the newest version
+// that counts, and the read of its three current versions stays inside the budget of a reader without a token. Source of
+// truth: the versions written here and the rule of docs/spec/data.md#current-state.
+#[tokio::test]
+async fn a_key_with_many_versions() {
+    let db = database().await;
+    let key = hex::encode(A);
+    let (first, dated) = (ago(30), u64::from(D) * DAY + 90 * DAY);
+    let versions = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 0, unhex('{key}'), if(number < 95000, {first} + number, {dated} + number), \
+                unhex(leftPad(lower(hex(number)), 64, '0')), unhex(repeat('00', 64)), [], \
+                concat('{{\"name\":\"', toString(number), '\"}}'), 16, 'full', {D} FROM numbers(100000)"
+    );
+    run(&db, &versions).await;
+    insert(
+        &db,
+        0xf1,
+        A,
+        10_002,
+        ago(8),
+        "[['r', 'wss://r1.example']]",
+        "full",
+        D,
+    )
+    .await;
+    rebuild_by_author(&db).await;
+    let anonymous = Budget {
+        max_time: ANSWER.max_time,
+        ..Budget::ANONYMOUS
+    };
+    let q = query(&db).await;
+    let doc = q.author(&PubKey(A), anonymous).await.unwrap();
+    let profile = doc.profile.unwrap();
+    assert_eq!(profile.content.as_deref(), Some(r#"{"name":"94999"}"#));
+    assert_eq!(profile.versions.get(), 100_000);
+    assert_eq!(doc.relay_list.unwrap().len(), 1);
 }

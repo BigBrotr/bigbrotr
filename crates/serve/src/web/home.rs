@@ -408,7 +408,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Ti
     let total = if collects {
         #[derive(Template)]
         #[template(
-            source = r#"of {{ fmt::number(total) }} collected on {{ fmt::number(addresses) }} addresses{% if *cdn > 0 %} and {{ fmt::number(cdn) }} CDN addresses{% endif %}"#,
+            source = r#"of {{ fmt::number(total) }} collected{% if *addresses > 0 %} on {{ fmt::number(addresses) }} addresses{% if *cdn > 0 %} and {{ fmt::number(cdn) }} CDN addresses{% endif %}{% endif %}"#,
             ext = "html"
         )]
         struct Of<'a> {

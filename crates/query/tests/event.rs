@@ -282,7 +282,7 @@ async fn not_known_is_null() {
     let (by_deletion, by_vanish) = ("deletion_request", "vanish_request");
     assert_eq!(
         missing(&new),
-        [deletion, vanish, by_deletion, by_vanish].map(|field| (field, not_measured))
+        [deletion, vanish, by_deletion, by_vanish].map(|field| (field, MissingWord::NotYet))
     );
 
     run(

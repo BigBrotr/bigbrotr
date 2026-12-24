@@ -404,11 +404,11 @@ fn notice(answer: &Answer) -> Option<Html> {
             ],
         ),
         Answer::Waits(url) => note(
-            "This relay waits for its first check",
+            "The census has not checked this URL yet",
             vec![url_line(
                 url,
-                "is known here, and nothing of it is read yet: the census checks it first, and only then its events are \
-                 collected. This happens by itself.",
+                "waits for its first check, and nothing of it is read yet: its events are collected after that check. \
+                 This happens by itself.",
             )],
         ),
         Answer::NoRelay { url, .. } => note(

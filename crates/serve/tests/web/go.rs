@@ -1,5 +1,6 @@
 //! The universal box (docs/spec/web.md#home), and what is never in an address, over a socket.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use bigbrotr_core::nip19::{self, Input};
@@ -38,21 +39,35 @@ async fn box_takes_what_people_paste() {
     let (event, author) = (format!("/events/{hex}"), format!("/authors/{npub}"));
     let draft = format!("30024:{AUTHOR}:x");
     let naddr = format!("/events/{}", escape(&draft));
+    let mut opened = BTreeSet::new();
     for (input, target) in [
         (hex.clone(), event.as_str()),
         (hex.to_uppercase(), &event),
         (format!(" {note} "), &event),
         (format!("nostr:{note}"), &event),
-        (format!("look at https://njump.example/{note}, please"), &event),
+        (
+            format!("look at https://njump.example/{note}, please"),
+            &event,
+        ),
         (npub.clone(), &author),
         (format!("nostr:{npub}"), &author),
         (format!("https://client.example/p/{npub}?x=1"), &author),
         (AUTHOR.to_owned(), &author),
         (draft, &naddr),
-        ("r1.example".to_owned(), "/events?relay=wss:%2F%2Fr1.example"),
-        ("WSS://R1.example:443/".to_owned(), "/events?relay=wss:%2F%2Fr1.example"),
-        ("https://r1.example/".to_owned(), "/events?relay=wss:%2F%2Fr1.example"),
+        (
+            "r1.example".to_owned(),
+            "/events?relay=wss:%2F%2Fr1.example",
+        ),
+        (
+            "WSS://R1.example:443/".to_owned(),
+            "/events?relay=wss:%2F%2Fr1.example",
+        ),
+        (
+            "https://r1.example/".to_owned(),
+            "/events?relay=wss:%2F%2Fr1.example",
+        ),
         ("kind 1".to_owned(), "/events?kinds=1"),
+        ("kind:1".to_owned(), "/events?kinds=1"),
         ("7".to_owned(), "/events?kinds=7"),
         ("Short Text Note".to_owned(), "/events?kinds=1"),
         ("#Nostr".to_owned(), "/events?%23t=nostr"),
@@ -62,15 +77,21 @@ async fn box_takes_what_people_paste() {
         assert_eq!(to, (303, Some(target)), "{input}: {}", answer.text());
         let link = get(addr, &format!("/go?q={}", escape(&input))).await;
         assert_eq!((link.status, link.header("location")), to, "{input}");
-        assert_eq!(get(addr, target).await.status, 200, "{input}: {target}");
+        if opened.insert(target) {
+            assert_eq!(get(addr, target).await.status, 200, "{input}: {target}");
+        }
     }
     let broken = note.replace(&note[20..21], if &note[20..21] == "q" { "p" } else { "q" });
     for (input, status, says) in [
-        ("waits.example", 404, "the census has not checked this URL yet"),
-        ("nowhere.example", 404, "No relay with this address in the registry"),
+        ("waits.example", 404, "census has not checked this URL yet"),
+        (
+            "nowhere.example",
+            404,
+            "No relay of this installation has this address",
+        ),
         ("wss://127.0.0.1", 404, "No relay can have this address"),
         ("name@example.org", 200, "A NIP-05 name is not resolved"),
-        (broken.as_str(), 404, "one character"),
+        (broken.as_str(), 404, "This id is not whole"),
         ("two words", 200, "search"),
         ("", 200, "The forms it takes"),
     ] {
@@ -112,7 +133,10 @@ async fn no_secret_in_a_url() {
             assert!(!text.contains(part), "{part}: {text}");
         }
         assert!(text.contains("this looks like a secret key"), "{text}");
-        let all = answer.headers.iter().map(|(name, value)| format!("{name}: {value}"));
+        let all = answer
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"));
         let all: Vec<String> = all.collect();
         assert!(!all.join("\n").to_ascii_lowercase().contains(&key[..12]));
     };
@@ -137,14 +161,17 @@ async fn no_secret_in_a_url() {
 
 // Property (`web::refused_filter_keeps_the_form`): the form of the list sends the reader to the address of the filter, and
 // a filter that nobody can read answers with the form, open, each value as it was written, and a sentence that quotes the
-// wrong one. Source of truth: point 8 of #2743.
+// wrong one. Source of truth: docs/spec/web.md#events.
 #[tokio::test]
 async fn refused_filter_keeps_the_form() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     let sent = "search=&ids=&authors=&kinds=1%2C+7&%23t=&since=&limit=&sort=created_at";
     let to = send(addr, "POST", "/events", &[FORM], sent).await;
-    assert_eq!((to.status, to.header("location")), (303, Some("/events?kinds=1,7")));
+    assert_eq!(
+        (to.status, to.header("location")),
+        (303, Some("/events?kinds=1,7"))
+    );
     let sent = "search=two+words&kinds=note&since=yesterday&%23t=nostr";
     let to = send(addr, "POST", "/events", &[FORM], sent).await;
     let to = to.header("location").unwrap().to_owned();
@@ -152,7 +179,10 @@ async fn refused_filter_keeps_the_form() {
     assert_eq!(answer.status, 400, "{}", answer.text());
     let page = tags(answer.text());
     let text = said(&page);
-    assert!(text.contains("note is not a kind: a number from 0 to 65535."), "{text}");
+    assert!(
+        text.contains("note is not a kind: a number from 0 to 65535."),
+        "{text}"
+    );
     assert!(text.contains("yesterday is not Unix seconds"), "{text}");
     let value = |id: &str| page.iter().find(|t| t.get("id") == Some(id))?.get("value");
     assert_eq!(value("f-kinds"), Some("note"));

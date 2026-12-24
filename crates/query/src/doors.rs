@@ -59,8 +59,12 @@ impl Query {
             .map_err(refused)
     }
 
-    /// Whether `url`, no relay of the registry, waits for its first check. A read of PostgreSQL alone.
+    /// Whether `url`, no relay of the registry, waits for its first check. A read of PostgreSQL alone. No reader who sees
+    /// no secret path learns that a URL with one is known here.
     pub(crate) async fn waits(&self, url: &RelayUrl) -> Result<bool, ReadError> {
+        if self.hides_paths && url.secret_path() {
+            return Ok(false);
+        }
         let coordination = self.coordination.lock().await;
         let waits = coordination.waits_for_validation(url).await;
         waits.map_err(ReadError::Store)

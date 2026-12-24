@@ -145,7 +145,7 @@ async fn first_hour_has_numbers() {
             format!("Relays up, now{up}"),
             format!("down {down} · not checked yet, or not sure: {others}"),
             "kind 1 (short text note) 2".to_owned(),
-            "kind 0 (profile metadata) 1".to_owned(),
+            "kind 0 (user metadata) 1".to_owned(),
             format!(
                 "{} of {} relays have given all of their past",
                 count(&read["history_done"]),
@@ -171,7 +171,10 @@ async fn first_hour_has_numbers() {
         count(&read["history"])
     );
     assert!(text.contains(&done), "{text}");
-    assert!(!text.contains("No session") && !text.contains("No relay was asked"), "{text}");
+    assert!(
+        !text.contains("No session") && !text.contains("No relay was asked"),
+        "{text}"
+    );
     assert!(!coverage.iter().any(|t| t.is("filters")), "{text}");
 }
 
@@ -256,7 +259,10 @@ async fn list_ends_at_now() {
 
     let first = page(get(addr, "/events?limit=2").await);
     let text = words(within(&first, "list"));
-    assert!(text.contains("7 events collected from relays so far"), "{text}");
+    assert!(
+        text.contains("7 events collected from relays so far"),
+        "{text}"
+    );
     let json = first.iter().find(|t| t.text == "JSON").unwrap();
     let doc = asked(addr, json.get("href").unwrap(), OPS).await.ok();
     let ids = doc["items"].as_array().unwrap().iter();
@@ -275,6 +281,7 @@ async fn list_ends_at_now() {
         "until=2100-01-01".to_owned(),
         format!("ids={ahead}"),
         "since=2100-01-01".to_owned(),
+        "sort=arrived_ms".to_owned(),
     ] {
         let list = page(get(addr, &format!("/events?{query}")).await);
         assert!(rows(&list).contains(&ahead), "{query}");
@@ -282,7 +289,10 @@ async fn list_ends_at_now() {
     }
     let one = page(get(addr, &format!("/events/{ahead}")).await);
     let text = words(&one);
-    assert!(text.contains("after we first saw it") && !text.contains('−'), "{text}");
+    assert!(
+        text.contains("after we first saw it") && !text.contains('−'),
+        "{text}"
+    );
 }
 
 // Property: an installation with no event says so, with no zero and no closed door; one that holds imports only names
@@ -303,4 +313,10 @@ async fn nothing_is_no_zero() {
     }
     let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
     assert_eq!(events.unwrap().get("aria-disabled"), Some("true"));
+
+    recorded::events(&db, 3).await;
+    let page = get(addr, "/").await;
+    let text = words(&tags(page.text()));
+    assert!(text.contains("kind 1 (short text note) 3"), "{text}");
+    assert!(!text.contains("No event is stored yet"), "{text}");
 }

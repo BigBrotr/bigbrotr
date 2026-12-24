@@ -577,14 +577,14 @@ async fn collection_not_there() {
     assert_eq!(words(&[]).await, (Some(9), Some(5)));
 
     // the job ran for the months before the last complete one, or on a day that is not closed for the other tables
-    let not_measured = ("seen_on_no_other", MissingWord::NotMeasured);
+    let not_yet = ("seen_on_no_other", MissingWord::NotYet);
     for runs in [
         json!({"202610": D}),
         json!({"202611": D + 1}),
         json!("no list"),
     ] {
         ran(&db, runs).await;
-        assert_eq!(words(&[not_measured]).await, (Some(9), None));
+        assert_eq!(words(&[not_yet]).await, (Some(9), None));
     }
     ran(&db, json!({"202611": 20795})).await;
 
@@ -622,8 +622,8 @@ async fn collection_not_there() {
     assert_eq!(words(&[events, alone]).await, (None, None));
 
     run(&db, "TRUNCATE TABLE derived_state").await;
-    let events = ("events_30d", MissingWord::NotMeasured);
-    assert_eq!(words(&[events, not_measured]).await, (None, None));
+    let events = ("events_30d", MissingWord::NotYet);
+    assert_eq!(words(&[events, not_yet]).await, (None, None));
 
     let q = query_of(&db, listed(&[C], false)).await;
     assert_eq!(relay(&q, C).await.collection, None);

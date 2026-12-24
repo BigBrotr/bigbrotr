@@ -286,7 +286,7 @@ async fn robots_and_noindex() {
         quoted.map(ToOwned::to_owned).collect()
     };
     let (open, closed) = (paths(open), paths(closed));
-    assert_eq!((open.len(), closed.len()), (7, 6), "{row}");
+    assert_eq!((open.len(), closed.len()), (7, 5), "{row}");
     for path in &open {
         assert!(allows(robots, path), "{path}: {robots}");
         assert!(!allows(robots, &format!("{path}?sort=url")), "{path}");

@@ -2,7 +2,6 @@
 //! `/v1/events`, so the address of the page is the filter.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use askama::Template;
 use axum::body::Bytes;
@@ -52,7 +51,8 @@ const NARROW_S: u64 = 30 * 86_400;
 const COUNTED: u64 = 10_000;
 /// The budget of a count for a page: the rows stand there already, and a reader does not wait long for their number.
 const COUNT_ROWS: u64 = 10_000_000;
-const COUNT_TIME: Duration = Duration::from_millis(500);
+/// The part of the time of a request that a count takes at most.
+const COUNT_SHARE: u32 = 10;
 
 /// `POST /events`: the form. It changes nothing, so a form of another site only opens a list, as a link does.
 pub(super) async fn ask(visit: Visit, body: Bytes) -> Result<Response, Problem> {
@@ -130,7 +130,7 @@ pub(super) async fn events(
     };
     let few = Budget {
         max_rows_to_read: COUNT_ROWS.min(budget.max_rows_to_read),
-        max_time: COUNT_TIME.min(budget.max_time),
+        max_time: budget.max_time / COUNT_SHARE,
     };
     let later = async {
         let end = end?;
@@ -1146,7 +1146,7 @@ mod tests {
     }
 
     // Property: the number beside the rows says whether it is all of them, a bound, or what collect has written. Source of
-    // truth: point 11 of the list of docs/spec/web.md#events ("The total").
+    // truth: docs/spec/web.md#total.
     #[test]
     fn a_total_says_what_it_is() {
         for (total, words) in [
@@ -1174,8 +1174,8 @@ mod tests {
     }
 
     // Property (`web::refused_filter_keeps_the_form`): the page of a filter that nobody can read quotes each wrong value
-    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth: point 8 of
-    // #2743, and the limits of docs/spec/api.md#query-core.
+    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth:
+    // docs/spec/web.md#events, and the limits of docs/spec/api.md#query-core.
     #[test]
     fn a_wrong_value_is_quoted() {
         let page = |query: &str| {

@@ -33,8 +33,11 @@ pub(crate) async fn listed(db: &TempDb) {
         "wss://not.collected.example".to_owned(),
         format!("wss://nwc.example/{SECRET}"),
     ];
-    let of_both = writes.iter().map(|url| (url.as_str(), ""));
-    let list = of_both.chain([("wss://r3.example", "read"), ("", "")]);
+    let of_writes = writes.iter().map(|url| match url.as_str() {
+        "wss://r2.example" => (url.as_str(), "write"),
+        url => (url, ""),
+    });
+    let list = of_writes.chain([("wss://r3.example", "read"), ("", "")]);
     let list = list.map(|(url, marker)| {
         let since = MADE - 86_400;
         format!(

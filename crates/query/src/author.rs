@@ -373,14 +373,15 @@ impl<'a> Author<'a> {
     async fn current(&self, kinds: &[u16]) -> Result<Vec<String>, LookupError> {
         let mut open = kinds.to_vec();
         let mut found = Vec::new();
-        let mut from = 0;
+        // An author can write any number of versions dated ahead, which do not count: each step reads more of them.
+        let (mut from, mut take) = (0, VERSIONS);
         while !open.is_empty() {
             let of: Vec<String> = open.iter().map(u16::to_string).collect();
             let sql = format!(
                 "WITH newest AS ( \
                    SELECT kind, created_at, id, min(ins) AS ins FROM bigbrotr.events \
                    WHERE kind IN ({}) AND pubkey = {} GROUP BY kind, created_at, id \
-                   ORDER BY kind, created_at DESC, id LIMIT {from}, {VERSIONS} BY kind) \
+                   ORDER BY kind, created_at DESC, id LIMIT {from}, {take} BY kind) \
                  SELECT n.kind, n.created_at, lower(hex(n.id)), n.ins, s.arrival FROM newest AS n \
                  LEFT JOIN ( \
                    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS arrival FROM bigbrotr.sightings \
@@ -403,9 +404,10 @@ impl<'a> Author<'a> {
                 if let Some((_, created_at, id, ..)) = current {
                     found.push(format!("({kind}, {created_at}, unhex('{id}'))"));
                 }
-                current.is_none() && versions.count() == VERSIONS
+                current.is_none() && versions.count() == take
             });
-            from += VERSIONS;
+            from += take;
+            take *= 16;
         }
         Ok(found)
     }
