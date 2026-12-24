@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use axum::routing::get as on_get;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 
@@ -13,7 +14,8 @@ use crate::recorded::canon_loader;
 use crate::world;
 
 // Property (`web::map_cdn_apart`): the relays behind a CDN are in no country, those on Tor and those with no address have
-// none, and each country has its relays with their distinct addresses. Source of truth: the rows of `world::placed`.
+// none, and each country has its relays with their distinct addresses, and leads to them where the pages have a list of
+// relays. Source of truth: the rows of `world::placed`.
 #[tokio::test]
 async fn map_cdn_apart() {
     let db = TempDb::new().await;
@@ -22,7 +24,12 @@ async fn map_cdn_apart() {
     let mut app = private(&db, query(&db, "bigbrotr").await).await;
     let serve = Arc::get_mut(&mut app).unwrap();
     serve.installation.about.geo = true;
-    let addr = start(app, http::api(), web::pages()).await;
+    let has_list = web::pages().mounted().has("/relays");
+    let mut pages = web::pages();
+    if !has_list {
+        pages = pages.public("/relays", on_get(async || ""));
+    }
+    let addr = start(app, http::api(), pages).await;
 
     let answer = asked(addr, "/map?scope=known", OPS).await;
     assert_eq!(answer.status, 200, "{}", answer.text());

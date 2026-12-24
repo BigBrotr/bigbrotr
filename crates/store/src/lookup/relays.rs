@@ -40,6 +40,8 @@ pub enum Sort {
     OpenP50Ms,
     /// Newest first, relays with none last.
     LastCheckMs,
+    /// The relays reached for the largest part of the measured time first, those not measured last.
+    ReachableShare,
 }
 
 /// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
@@ -167,6 +169,11 @@ impl RelayFilter {
             Sort::Relay => None,
             Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::LastCheckMs => i.last_check_ms,
+            // the bits of two shares, which are 0 or more, have the order of the shares
+            Sort::ReachableShare => i
+                .reach
+                .as_ref()
+                .and_then(|reach| i64::try_from(reach.reachable_share.to_bits()).ok()),
         };
         (value, RelayPlace::of(&i.url, id))
     }
@@ -474,8 +481,9 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
 }
 
 /// The item of one relay, with the `health` that the list shows. The fields of the record are those of `collections`,
-/// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; those of
-/// v0.5 (`removals`, NIP-11) are `null`, and `country` is for the caller to fill.
+/// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; `reach`
+/// comes from there too, for every relay that the census measures; those of v0.5 (`removals`, NIP-11) are `null`, and
+/// `country` is for the caller to fill.
 fn item(
     r: &Registered,
     health: Option<Health>,
@@ -535,6 +543,9 @@ fn item(
     };
     if let Some(collections) = collections.filter(|_| collected) {
         collections.fill(&mut item, r.id);
+    }
+    if let Some(collections) = collections {
+        collections.fill_reach(&mut item, r.id);
     }
     item
 }

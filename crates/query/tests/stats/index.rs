@@ -70,7 +70,7 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 8] = [
+const ALONE: [&str; 14] = [
     "events",
     "replication",
     "authors",
@@ -79,6 +79,12 @@ const ALONE: [&str; 8] = [
     "delay",
     "deletions",
     "overlap",
+    "arrival-spread",
+    "spot-checks",
+    "deletion-compliance",
+    "no-holder-left",
+    "selective-absence",
+    "relay-reach",
 ];
 
 /// Each question of `index` against its own document: the sentence, whether it has a list of items, the word that says
@@ -98,7 +104,7 @@ async fn as_the_documents(db: &TempDb, q: &Query, index: &Value) -> Value {
             Err(e) => {
                 let kind = e.problem().kind;
                 assert_eq!(kind, "/docs/problems#statistics-unavailable", "{question}");
-                (false, Some(json!("not_measured")), Value::Null)
+                (false, Some(json!("not_yet")), Value::Null)
             }
         };
         assert_eq!(item["available"], has_items, "{question}");
@@ -208,7 +214,7 @@ async fn available_as_the_documents() {
     let q = query(&db).await;
     let first = index(&q).await;
     assert_eq!(as_the_documents(&db, &q, &first).await, json!({}));
-    let not = "not_measured";
+    let not = "not_yet";
     assert_eq!(
         first["missing"],
         json!({"events.now": not, "replication.now": not, "authors.now": not, "author-volume.now": not})
@@ -219,6 +225,20 @@ async fn available_as_the_documents() {
             (&json!(true), &Value::Null)
         );
     }
+
+    // the job has shown a day whose last two months hold no event, as after an import of old ones: a number that no day
+    // is sure to bring has no word that promises it
+    insert(
+        &db,
+        "headline_log",
+        "insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at",
+        &["20796, 'events_total', '1970-01-01', 31, 0, 0, 0, now64(3)"],
+    )
+    .await;
+    let old = index(&q).await;
+    assert_eq!(old["missing"], json!({}));
+    assert_eq!(of(&old, "events")["now"], Value::Null);
+    run(&db, "TRUNCATE TABLE headline_log").await;
 
     // no kind 1: its share and its authors come never, the others only not yet
     let at = |level: Level, kinds: &[u16]| {
@@ -239,7 +259,7 @@ async fn available_as_the_documents() {
     // a reference is in the tags of its event, which `meta` does not keep
     let references = Reference::Any.kinds();
     for (policy, word) in [
-        (at(Level::Meta, references), not),
+        (at(Level::Meta, references), "not_measured"),
         (skips(references), never),
     ] {
         let q = query_storing(&db, policy).await;
@@ -272,6 +292,12 @@ async fn available_as_the_documents() {
         "active_authors",
         "author_volume_month",
         "overlap",
+        "arrival_spread",
+        "id_checks",
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+        "relay_reach",
     ] {
         run(&db, &format!("TRUNCATE TABLE {table}")).await;
     }
@@ -280,7 +306,8 @@ async fn available_as_the_documents() {
     let no_deletions = query_storing(&db, skips(&[5, 62])).await;
     let empty = index(&no_deletions).await;
     let missing = as_the_documents(&db, &no_deletions, &empty).await;
-    assert_eq!(missing, json!({"deletions": never}));
+    let requests = json!({"deletions": never, "deletion-compliance": never});
+    assert_eq!(missing, requests);
     let census = Collect {
         runs: false,
         relays: Relays::Discovered,
@@ -288,15 +315,19 @@ async fn available_as_the_documents() {
     let census = query_of(&db, census).await;
     let empty = index(&census).await;
     let missing = as_the_documents(&db, &census, &empty).await;
-    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
-    assert_eq!(missing["relay"], never);
+    // every question but the reach, which the census measures
+    assert_eq!(missing.as_object().unwrap().len(), 14, "{missing}");
+    assert_eq!(
+        (&missing["relay"], &missing["relay-reach"]),
+        (&json!(never), &Value::Null)
+    );
     // the word of a question says it for its number too
     assert_eq!(empty["missing"], missing);
 
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;
     let missing = as_the_documents(&db, &q, &before).await;
-    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 15, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
 
@@ -305,9 +336,16 @@ async fn available_as_the_documents() {
     let nothing = self::index(&census).await;
     let missing = as_the_documents(&db, &census, &nothing).await;
     assert_eq!(nothing["missing"], missing);
-    let words = missing.as_object().unwrap();
-    assert_eq!(words.len(), 9, "{missing}");
+    // its census runs, and waits for its first ended day
+    let mut words = missing.as_object().unwrap().clone();
+    assert_eq!(words.remove("relay-reach"), Some(json!("not_yet")));
+    assert_eq!(words.len(), 14, "{missing}");
     assert!(words.values().all(|word| word == never), "{missing}");
+    // that day is an answer of the reach, and says nothing of the events
+    done(&db, "relay_reach", D, "ok").await;
+    let ended = self::index(&census).await;
+    let missing = as_the_documents(&db, &census, &ended).await;
+    assert_eq!(missing, Value::Object(words));
     let summary = stats::summary(&census, &SummaryAsk::default(), WHOLE, ANSWER).await;
     let summary = doc_of(summary);
     assert_eq!(
@@ -335,7 +373,7 @@ async fn available_without_provenance() {
         as_the_documents(&db, &q, &index).await,
         json!({"replication": off})
     );
-    let not = "not_measured";
+    let not = "not_yet";
     assert_eq!(
         index["missing"],
         json!({"events.now": not, "replication": off, "authors.now": not, "author-volume.now": not})

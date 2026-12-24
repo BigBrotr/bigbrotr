@@ -216,7 +216,12 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 12] = [
+const BY_HAND: [(&str, Edit, Edit); 13] = [
+    (
+        "CollectionPaused",
+        |i| i.paused = Some(false),
+        |i| i.paused = Some(true),
+    ),
     (
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
@@ -345,9 +350,9 @@ fn hold_by_hand(name: &str) -> u64 {
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
-// `EngineDown`, `NothingLive`, `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
-// and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does
-// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `TextIndexStopped` is of v0.9,
+// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`) and `RelayMapCycle` of v0.4, once each; each has the
+// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start
+// value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `TextIndexStopped` is of v0.9,
 // `DerivedLag` a row of a later release. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
@@ -497,7 +502,7 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 12] = [
+    let cases: [(&str, Edit, Edit, &str); 13] = [
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -521,6 +526,12 @@ fn conditions_at_start_values() {
             |i| i.repeated_bodies = Some(0.0101),
             |i| i.repeated_bodies = Some(0.01),
             "repeated bodies 1.01%",
+        ),
+        (
+            "CollectionPaused",
+            |i| (i.paused, i.disk_free) = (Some(true), Some(245_000_000_000)),
+            |i| i.paused = Some(false),
+            "245 GB free, live starts again above 14 GB",
         ),
         (
             "DiskLow",
@@ -593,6 +604,7 @@ fn conditions_at_start_values() {
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
         live: None,
+        paused: None,
         parts: None,
         chain: None,
         commit_limit_ms: None,
@@ -844,8 +856,8 @@ async fn monitor_only_no_collect() {
     };
     beat(&c, Role::Census, NOW - 5_000).await;
     beat(&c, Role::Maintain, NOW).await;
-    let judged = |rows: &Rows, derived: &Derived| {
-        let i = inputs(rows, &[], derived, &Beside::default(), NOW).unwrap();
+    let judged = |rows: &Rows, keys: &FromKeys| {
+        let i = inputs(rows, &[], keys, &Beside::default(), NOW).unwrap();
         let e = evaluate(&i, &Previous::default(), NOW);
         let down = e.next.rows().into_iter().find(|r| r.alert == "RoleDown");
         (e.verdict.state, down.unwrap().value.clone())
@@ -911,7 +923,7 @@ fn rules_of_collect_end_with_it() {
         collected: BTreeSet::from([7]),
         ..Beside::default()
     };
-    let after = |file: &Derived| {
+    let after = |file: &FromKeys| {
         let i = inputs(&rows, &[], file, &beside, NOW).unwrap();
         let e = evaluate(&i, &Previous::restore(stored.to_vec()), NOW);
         let goes_on = |name: &str| {

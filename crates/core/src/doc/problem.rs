@@ -175,6 +175,9 @@ problem_types! {
     StatusRow = "status-row", 500,
         "A status row cannot be read.",
         "Read the logs of the role that writes it.";
+    ServeUnavailable = "serve-unavailable", 503,
+        "serve does not answer where the login link would lead, or another program has its port.",
+        "Start it: `docker compose up -d serve`.";
     RelayUnreachable = "relay-unreachable", 503,
         "The relay gave no answer to measure.",
         "Try again later.";
@@ -456,7 +459,7 @@ impl ProblemDoc {
                 )
             }
             None => format!(
-                "this question keeps only its last state, so it has no answer as of {as_of}"
+                "this question is not kept per insert day: it keeps only its last state, so it has no answer as of {as_of}"
             ),
         };
         let (recipe, methods, other) = match instead {

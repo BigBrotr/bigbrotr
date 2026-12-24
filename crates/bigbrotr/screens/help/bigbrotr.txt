@@ -29,7 +29,9 @@ Read (read-only ClickHouse user):
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest

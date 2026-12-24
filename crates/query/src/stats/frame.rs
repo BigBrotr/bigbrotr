@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AvailableDays, Citation, Cited, Complete, Cut, Denominator, Instead, KeptMonth, Missing,
-    MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
+    AvailableDays, Citation, Cited, Complete, Cut, Denominator, KeptMonth, Missing, MissingWord,
+    MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
 };
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -63,6 +63,11 @@ impl<'q> Reads<'q> {
         }
     }
 
+    /// The same reads, of an answer in which a client changes `fix` when it does not fit the budget.
+    pub(super) fn with_fix(self, fix: &'static [&'static str]) -> Reads<'q> {
+        Reads { fix, ..self }
+    }
+
     /// The reads of a part of a document that takes no period.
     pub(super) fn of_part(q: &'q Query, rest: Rest) -> Reads<'q> {
         let fix = &[USE_SQL];
@@ -108,8 +113,28 @@ pub(super) struct Tables {
     /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run. The SQL
     /// of the month of a row, YYYYMM.
     pub(super) by_run: Option<&'static str>,
-    /// The numbers come from sightings, so a month that is not recorded has none.
-    pub(super) sightings: bool,
+    pub(super) origin: Origin,
+}
+
+/// What the rows of the tables of a question are counted from: it says when there is no number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// The events, and what collect asked the relays.
+    Record,
+    /// The sightings of the events: a month that is not recorded has none.
+    Sightings,
+    /// The rounds of the census: its days are the ended UTC days, whatever collect does.
+    Census,
+}
+
+impl Origin {
+    /// The role that these rows come from does not run.
+    pub(super) async fn is_off(self, r: Reads<'_>) -> Result<bool, ReadError> {
+        match self {
+            Origin::Census => Ok(!r.within(async { Ok(r.q.runs_census().await?) }).await?),
+            Origin::Record | Origin::Sightings => Ok(!r.q.collect.runs),
+        }
+    }
 }
 
 impl Tables {
@@ -142,7 +167,7 @@ pub(super) struct State {
 }
 
 impl State {
-    /// The state of `table` at the end of yesterday in a record that holds nothing.
+    /// The state of `table` at the end of yesterday when no role gives it a row.
     fn of_nothing(table: &str) -> State {
         let today = unix_ms(SystemTime::now()) / 86_400_000;
         State {
@@ -173,10 +198,13 @@ pub(super) struct Frame<const N: usize> {
     pub(super) months: (u32, u32),
     /// `Tables::by_run`: the recorded months that the table holds, each with the insert day of its run.
     pub(super) runs: BTreeMap<u32, u16>,
-    /// `Tables::sightings`: the months of the filter that are not recorded.
+    /// `Origin::Sightings`: the months of the filter that are not recorded.
     pub(super) not_recorded: BTreeSet<u32>,
     /// False when the answer is about one relay that collect does not read now.
     pub(super) is_collected: bool,
+    origin: Origin,
+    /// The role that gives the numbers does not run. Those that the census left are then of days gone by.
+    pub(super) is_off: bool,
     /// The key that the page starts after.
     pub(super) key: Option<[u64; N]>,
     /// The items of a page at most.
@@ -184,7 +212,7 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
-    /// The installation is to store no event and never stored one: it has no number at all.
+    /// The role that gives the numbers is off and never gave one: there is no number at all.
     holds_nothing: bool,
     cut: Cut,
 }
@@ -208,14 +236,15 @@ impl<const N: usize> Frame<N> {
         {
             return Err(not_kept(question, day, None));
         }
-        let off = if tables.sightings {
+        let off = if tables.origin == Origin::Sightings {
             r.within(r.q.unrecorded_days(r.rest)).await?
         } else {
             Vec::new()
         };
         let written = written(&off);
         let of = [tables.needed, tables.daily, tables.monthly, written];
-        let (states, holds_nothing) = states(r, &of).await?;
+        let is_off = tables.origin.is_off(r).await?;
+        let (states, holds_nothing) = states(r, &of, is_off).await?;
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if let Some(table) = needed.find(|t| done(t) == 0) {
@@ -276,6 +305,8 @@ impl<const N: usize> Frame<N> {
             runs,
             not_recorded,
             is_collected: true,
+            origin: tables.origin,
+            is_off,
             key,
             limit,
             newest,
@@ -298,7 +329,7 @@ impl<const N: usize> Frame<N> {
     pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
-            None => Some(MissingWord::NotMeasured),
+            None => Some(MissingWord::NotYet),
             Some(day) if day <= self.day && self.day == self.newest => None,
             Some(_) => Some(MissingWord::NotKeptPerInsertDay),
         }
@@ -313,7 +344,10 @@ impl<const N: usize> Frame<N> {
         (field, kinds): (&str, &[u16]),
         missing: &mut Missing,
     ) -> Option<Vec<T>> {
-        let word = if !items.is_empty() {
+        let word = if self.origin == Origin::Census {
+            // what collect does says nothing of the rounds
+            self.is_off.then_some(MissingWord::NotMeasured)
+        } else if !items.is_empty() {
             None
         } else if q.never_collects(kinds) || !self.is_collected {
             Some(MissingWord::NotCollected)
@@ -376,6 +410,11 @@ impl<const N: usize> Frame<N> {
         )
     }
 
+    /// Adds to the words of the filter what only the day of the answer says.
+    pub(super) fn word(&mut self, word: String) {
+        self.filter.word(word);
+    }
+
     pub(super) fn into_cut(self) -> Cut {
         self.cut
     }
@@ -422,21 +461,16 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
     ReadError::CutNotKept {
         as_of: date(day.into()),
         available,
-        instead: match question {
-            Question::Authors => Instead::Recipe(12),
-            Question::Overlap => Instead::Recipe(13),
-            Question::AuthorVolume => Instead::Methods("/docs/methods#author-volume-month"),
-            Question::Replication(_) => Instead::Methods("/docs/methods#replication-month"),
-            _ => Instead::Methods("/docs/methods#reads"),
-        },
+        instead: question.instead(),
     }
 }
 
-/// The rows of `derived_state` of the tables `names`, and whether the installation is to store no event and never stored
-/// one. No role is then to write an event: every day that ended is closed, and no job comes to say so.
+/// The rows of `derived_state` of the tables `names`, and whether the role that they come from is off (`is_off`) and never
+/// gave a row. No role is then to write one: every day that ended is closed, and no job comes to say so.
 pub(super) async fn states(
     r: Reads<'_>,
     names: &[&[&str]],
+    is_off: bool,
 ) -> Result<(BTreeMap<String, State>, bool), ReadError> {
     let names = names.concat();
     let sql = format!(
@@ -446,7 +480,7 @@ pub(super) async fn states(
         names.join("', '")
     );
     let mut states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
-    let holds_nothing = !r.q.collect.runs && states.iter().all(|s| s.done_ins == 0);
+    let holds_nothing = is_off && states.iter().all(|s| s.done_ins == 0);
     if holds_nothing {
         states = names.iter().map(|table| State::of_nothing(table)).collect();
     }
@@ -541,7 +575,15 @@ pub(super) async fn cut(
     let ground = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
-    let canon = of_relays().map(|s| s.canon).min();
+    // the rows of `relay_reach` hold addresses, and its read puts them through the map of now
+    let version = |s: &State| {
+        if s.tbl == "relay_reach" {
+            ground.canon
+        } else {
+            s.canon
+        }
+    };
+    let canon = of_relays().map(version).min();
     let schema = migrations::list(Engine::ClickHouse).last();
     Ok(Cut {
         as_of: date(day.into()),
@@ -654,7 +696,8 @@ fn split<K: Copy + Ord, T>(
 /// `Query::canonical`, inside the budget of the request.
 pub(super) async fn canonical(r: Reads<'_>, url: &RelayUrl) -> Result<(u32, String), ReadError> {
     let found = r.rest.within(r.q.canonical(url, r.rest)).await;
-    found.map_err(|e| of_relay(e, url, r.rest.budget, vec![USE_SQL.to_owned()]))
+    let found = found.map_err(|e| of_relay(e, url, r.rest.budget, vec![USE_SQL.to_owned()]));
+    r.q.known(found).await
 }
 
 /// The refusal of one parameter of a question.

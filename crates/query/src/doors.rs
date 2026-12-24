@@ -19,7 +19,7 @@ use bigbrotr_store::lookup::{
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
-use crate::stats::collections;
+use crate::stats::{collections, reach};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// What a client changes in every lookup that does not fit its budget.
@@ -51,7 +51,7 @@ impl Query {
         let rest = Rest::of(budget);
         let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
         let id = lookup::collected_id(self.door(rest), url, &self.collect).await;
-        let all = match id.map_err(refused)? {
+        let all = match self.known(id.map_err(refused)).await? {
             Some(id) => collections(self, Some(id), rest).await?,
             None => Collections::not_collected(),
         };
@@ -59,6 +59,28 @@ impl Query {
             .await
             .map(|doc| self.give(doc))
             .map_err(refused)
+    }
+
+    /// Whether `url`, no relay of the registry, waits for its first check. A read of PostgreSQL alone. No reader who sees
+    /// no secret path learns that a URL with one is known here.
+    pub(crate) async fn waits(&self, url: &RelayUrl) -> Result<bool, ReadError> {
+        if self.hides_paths && url.secret_path() {
+            return Ok(false);
+        }
+        let coordination = self.coordination.lock().await;
+        let waits = coordination.waits_for_validation(url).await;
+        waits.map_err(ReadError::Store)
+    }
+
+    /// `read` of a relay, whose error for a URL that the registry does not hold says whether it waits for its first
+    /// check.
+    pub(crate) async fn known<T>(&self, read: Result<T, ReadError>) -> Result<T, ReadError> {
+        match read {
+            Err(ReadError::NoRelay { url }) if self.waits(&url).await? => {
+                Err(ReadError::RelayWaits { url })
+            }
+            read => read,
+        }
     }
 
     /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
@@ -74,7 +96,11 @@ impl Query {
         costed(budget, async {
             let limit = rows(limit)?;
             let rest = Rest::of(budget);
-            let all = collections(self, None, rest).await?;
+            let mut all = collections(self, None, rest).await?;
+            match reach(self, rest).await? {
+                Ok(of) => all.reach = of,
+                Err(word) => all.no_reach = Some(word),
+            }
             let (door, now_ms) = (self.door(rest), Wall.now_ms());
             lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
                 .await
@@ -128,10 +154,11 @@ impl Query {
         costed(budget, async {
             let limit = rows(limit)?;
             let door = self.door(Rest::of(budget));
-            lookup::nip11(door, url, limit, after, Wall.now_ms())
+            let doc = lookup::nip11(door, url, limit, after, Wall.now_ms())
                 .await
                 .map(|doc| self.give(doc))
-                .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+                .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]));
+            self.known(doc).await
         })
         .await
     }
@@ -143,13 +170,14 @@ impl Query {
         sha256: [u8; 32],
         budget: Budget,
     ) -> Result<Nip11VersionDoc, ReadError> {
-        lookup::nip11_version(self.door(Rest::of(budget)), url, sha256)
+        let doc = lookup::nip11_version(self.door(Rest::of(budget)), url, sha256)
             .await
             .map(|doc| self.give(doc))
             .map_err(|e| match e {
                 LookupError::NotFound => from_lookup(e, Sought::Nip11),
                 e => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
-            })
+            });
+        self.known(doc).await
     }
 
     /// The page of the checks of the relay of `url`, newest first (`-/checks`, docs/spec/api.md#res-relay).
@@ -165,14 +193,15 @@ impl Query {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
-            lookup::checks(door, url, filter, limit, after, Wall.now_ms())
+            let doc = lookup::checks(door, url, filter, limit, after, Wall.now_ms())
                 .await
                 .map(|doc| self.give(doc))
                 .map_err(|e| {
                     let add = filter.kind.is_none().then_some("add type");
                     let fix = add.into_iter().chain(["narrow since/until", USE_SQL]);
                     of_relay(e, url, budget, fix.map(str::to_owned).collect())
-                })
+                });
+            self.known(doc).await
         })
         .await
     }
@@ -190,7 +219,7 @@ impl Query {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
-            lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
+            let doc = lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
                 .await
                 .map(|doc| self.give(doc))
                 .map_err(|e| {
@@ -198,7 +227,8 @@ impl Query {
                     let add = filter.method.is_none().then_some("add method");
                     let fix = add.into_iter().chain([USE_SQL]);
                     of_relay(e, url, budget, fix.map(str::to_owned).collect())
-                })
+                });
+            self.known(doc).await
         })
         .await
     }

@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.relay_reach/1",
-  "meaning": "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.",
+  "meaning": "Two numbers per relay, each from this installation and never combined into one score: the part of the measured time in which it could be reached, and the median time of its answers.",
   "params": {
     "days": 30,
     "min_checks": 5,
@@ -10,6 +10,7 @@
     {
       "relay": "wss://relay.example.org",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 2505600,
       "unreachable_s": 0,
@@ -19,11 +20,13 @@
       "checks": 1391,
       "open_p50_ms": 96,
       "read_p50_ms": 140,
-      "latency_values": 1389
+      "open_values": 1389,
+      "read_values": 1388
     },
     {
       "relay": "wss://relay.example.com",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 2500200,
       "unreachable_s": 5400,
@@ -33,11 +36,13 @@
       "checks": 1390,
       "open_p50_ms": 104,
       "read_p50_ms": 150,
-      "latency_values": 1387
+      "open_values": 1387,
+      "read_values": 1386
     },
     {
       "relay": "wss://new.example.net",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 5400,
       "unreachable_s": 0,
@@ -47,11 +52,13 @@
       "checks": 3,
       "open_p50_ms": 210,
       "read_p50_ms": 260,
-      "latency_values": 3
+      "open_values": 3,
+      "read_values": 3
     },
     {
       "relay": "wss://refusing.example.net",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 0,
       "unreachable_s": 0,
@@ -61,7 +68,8 @@
       "checks": 1388,
       "open_p50_ms": null,
       "read_p50_ms": null,
-      "latency_values": 0
+      "open_values": 0,
+      "read_values": 0
     }
   ],
   "missing": {},
@@ -82,7 +90,7 @@
     "schema": 8,
     "software": "0.10.0"
   },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --days 30 --min-checks 5 --network clearnet",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --network clearnet",
   "next": null,
   "plan": "stats.relay_reach",
   "cost": {

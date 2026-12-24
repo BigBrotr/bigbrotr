@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.arrival_spread/1",
-  "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
+  "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
   "params": {},
   "items": [
     {
@@ -11,13 +11,15 @@
       "p50_ms": null,
       "p95_ms": null,
       "max_ms": null,
+      "buckets": null,
       "missing": {
         "kind": "not_recorded",
         "k_band": "not_recorded",
         "events": "not_recorded",
         "p50_ms": "not_recorded",
         "p95_ms": "not_recorded",
-        "max_ms": "not_recorded"
+        "max_ms": "not_recorded",
+        "buckets": "not_recorded"
       }
     },
     {
@@ -36,7 +38,40 @@
       "max_ms": {
         "from_ms": 268435456,
         "to_ms": 536870912
+      },
+      "buckets": [
+        {
+          "from_ms": 0,
+          "to_ms": 1,
+          "events": 700000
+        },
+        {
+          "from_ms": 16,
+          "to_ms": 32,
+          "events": 300000
+        },
+        {
+          "from_ms": 512,
+          "to_ms": 1024,
+          "events": 120000
+        },
+        {
+          "from_ms": 4096,
+          "to_ms": 8192,
+          "events": 60000
+        },
+        {
+          "from_ms": 524288,
+          "to_ms": 1048576,
+          "events": 24000
+        },
+        {
+          "from_ms": 268435456,
+          "to_ms": 536870912,
+          "events": 331
       }
+      ],
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -54,7 +89,45 @@
       "max_ms": {
         "from_ms": 536870912,
         "to_ms": 1073741824
+      },
+      "buckets": [
+        {
+          "from_ms": 0,
+          "to_ms": 1,
+          "events": 200000
+        },
+        {
+          "from_ms": 16,
+          "to_ms": 32,
+          "events": 150000
+        },
+        {
+          "from_ms": 256,
+          "to_ms": 512,
+          "events": 250000
+        },
+        {
+          "from_ms": 2048,
+          "to_ms": 4096,
+          "events": 130000
+        },
+        {
+          "from_ms": 16384,
+          "to_ms": 32768,
+          "events": 50000
+        },
+        {
+          "from_ms": 8388608,
+          "to_ms": 16777216,
+          "events": 23000
+        },
+        {
+          "from_ms": 536870912,
+          "to_ms": 1073741824,
+          "events": 112
       }
+      ],
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -72,7 +145,35 @@
       "max_ms": {
         "from_ms": 1048576,
         "to_ms": 2097152
+      },
+      "buckets": [
+        {
+          "from_ms": 512,
+          "to_ms": 1024,
+          "events": 150
+        },
+        {
+          "from_ms": 2048,
+          "to_ms": 4096,
+          "events": 200
+        },
+        {
+          "from_ms": 16384,
+          "to_ms": 32768,
+          "events": 30
+        },
+        {
+          "from_ms": 65536,
+          "to_ms": 131072,
+          "events": 20
+        },
+        {
+          "from_ms": 1048576,
+          "to_ms": 2097152,
+          "events": 12
       }
+      ],
+      "missing": {}
     }
   ],
   "missing": {},

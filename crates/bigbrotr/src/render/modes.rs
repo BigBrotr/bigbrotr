@@ -90,8 +90,9 @@ fn pipe_is_tab_separated_words() {
     }
     let relays_pipe = relays(&golden("relays"), &PIPE);
     assert!(
-        relays_pipe
-            .starts_with("ws://b4voatfe…ct52c63.onion\tactive\tup\tnip77\t1904\t410204\t0.072\n"),
+        relays_pipe.starts_with(
+            "ws://b4voatfe…ct52c63.onion\tactive\tup\tnip77\t1904\t410204\t0.072\t0.971\n"
+        ),
         "{relays_pipe}"
     );
     // The two tags of the event of api.md are two fields.

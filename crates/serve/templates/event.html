@@ -18,15 +18,14 @@
 {%- if kind.is_restricted() %}
 <p class="cap">Relays serve this kind only to the keys it names, so its absence cannot be shown.</p>
 {%- else if self.not_asked() > 0 %}
-<p class="cap">{{ fmt::number(self.not_asked()) }} relays not asked yet; the history pass asks them.</p>
+<p class="cap">{{ fmt::number(self.not_asked()) }} relays not asked yet: this installation reads the past of one relay after the other.</p>
 {%- endif %}
 {%- endif %}
 {%- endif %}
 <p>
-{%- if let Some(first) = first_live %}{{ first }} first live sighting after <code>created_at</code>&nbsp;· {% endif -%}
+{%- if let Some(first) = first_live %}{% match first %}{% when FirstLive::After(delay) %}first seen live {{ delay }} after its date{% when FirstLive::Before(ahead) %}dated {{ ahead }}{% when FirstLive::Found %}never seen live: history found it{% when FirstLive::Imported %}never seen live: it came with an import{% endmatch %}&nbsp;· {% endif -%}
 {%- if let Some(presence) = doc.presence %}{% if let Some(n) = presence.counts.gone %}{% if *n > 0 %}<a href="#gone">{{ fmt::number(n) }}&nbsp;{% if *n == 1 %}relay{% else %}relays{% endif %}</a> did not return it when asked again ({% for (cause, count) in self.causes() %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(cause) = cause %}<code>{{ cause }}</code>{% else %}no cause in the record{% endif %} {{ fmt::number(count) }}{% endfor %}){% else %}{{ fmt::number(n) }}&nbsp;relays did not return it when asked again{% endif %}&nbsp;· {% endif %}{% endif -%}
 {%- if doc.references.is_some() %}{% for (name, count, list) in self.references() %}{% if !loop.first %}&nbsp;· {% endif %}{{ name }} {% if count > 0 %}<a href="{{ list }}">{{ fmt::number(count) }}</a>{% else %}{{ fmt::number(count) }}{% endif %}{% endfor %}{% else %}what cites it: {{ self.reference_value() }}{% endif %}</p>
-{{ of_relays }}
 </section>
 {%- if !requests.is_empty() %}
 <section class="block" id="deletion" aria-labelledby="h-deletion">
@@ -54,7 +53,7 @@
   <div class="content" lang="" dir="auto">{% for (text, is_link) in parts %}{% if *is_link %}<span class="ln">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}{% if *is_cut %}…{% endif %}</div>
   {%- if *is_cut %}<p class="more"><a href="{{ path }}?content=all#content">Show all of the content</a></p>{% endif %}
   {%- endmatch %}
-  <p class="content-meta"><code>created_at</code> <span class="d">{{ doc.event.created_at }}</span>&nbsp;· {{ self.created() }}
+  <p class="content-meta">{{ self.created() }}
   {%- if let Some(size) = self.size() %}&nbsp;· {{ size }}{% endif %}
   {%- if doc.event.tags.is_none() %}&nbsp;· tags not kept{% else if tag_names.is_empty() %}&nbsp;· no tags{% else %}&nbsp;· tags: {% for (name, count) in tag_names %}{% if loop.index0 < 20 %}{% if !loop.first %}, {% endif %}<code>{{ name }}</code>{% if *count > 1 %} ×{{ fmt::number(count) }}{% endif %}{% endif %}{% endfor %}{% if tag_names.len() > 20 %}, …{% endif %}{% endif %}</p>
   {%- if !tags.is_empty() %}
@@ -63,30 +62,25 @@
   </tbody></table>
   {%- if self.tags_left() > 0 %}<p class="cap">{{ fmt::number(self.tags_left()) }} more tags in the JSON.</p>{% endif %}
   {%- endif %}
-  {{ of_event }}
 </section>
 <section class="block c-5" id="facts" aria-labelledby="h-facts">
   <div class="head"><h2 id="h-facts">Event</h2><span class="aside">as stored</span></div>
-  <dl class="facts"><dt>id</dt><dd>{{ fmt::whole_id(doc.event.id.as_str()) }}</dd>
-  <dt>author</dt><dd class="w"><a href="{{ person.path() }}">{{ fmt::whole_id(person.npub) }}</a></dd>
-  <dt>kind</dt><dd><a href="/kinds/{{ kind.0 }}"><span class="d">{{ kind.0 }}</span></a>{% if !kind.name().is_empty() %} <span class="unit">{{ kind.name() }}</span>{% endif %}</dd>
-  <dt><code>created_at</code></dt><dd>{{ self.created() }}<span class="note"><span class="d">{{ doc.event.created_at }}</span> in the event</span></dd>
-  <dt>level</dt><dd><span class="d">{{ self.level() }}</span><span class="note">{% if self.is_valid() %}every field is kept{% else %}not every field is kept{% endif %}</span></dd>
-  <dt>id and signature</dt><dd>{{ crate::web::state::words(Lens::Ok, "verified") }}<span class="note">at admission, on the full event</span></dd>
+  <dl class="facts"><dt>author</dt><dd class="w"><a href="{{ person.path() }}">{{ fmt::whole_id(person.npub) }}</a></dd>
+  <dt>date in the event</dt><dd>{{ self.created() }}<span class="note"><code>created_at</code> <span class="d">{{ doc.event.created_at }}</span></span></dd>
+  <dt>stored here on</dt><dd><span class="d nowrap">{{ doc.insert_day }}</span></dd>
+  <dt>what is kept</dt><dd>{% if self.is_valid() %}every field{% else %}not every field: level <span class="d">{{ self.level() }}</span>{% endif %}</dd>
   <dt>marks</dt><dd class="w">{% for mark in self.marks() %}{% if !loop.first %}<br>{% endif %}{{ mark }}{% endfor %}{% if self.marks().is_empty() %}none{% endif %}</dd>
-  <dt>insert day</dt><dd><span class="d nowrap">{{ doc.insert_day }}</span></dd>
-  <dt>provenance</dt><dd><span class="d">{{ doc.provenance.as_str() }}</span></dd></dl>
-  {{ of_event }}
+  <dt>which relays had it</dt><dd>{{ doc.provenance.as_str() }}</dd></dl>
 </section>
 </div>
 {%- if doc.presence.is_some() %}
 <section class="group" id="provenance" aria-labelledby="h-provenance">
   <h2 id="h-provenance">Which relays had it</h2>
-  <p>A sighting is a fact that never changes. Absence is claimed only where a closed session covered the time of the event and did not find it, or an audit asked again and did not get it.</p>
+  <p>What was seen stays true. A relay is called absent only when this installation asked it for the whole time around the event and did not get it, or asked again later and did not get it.</p>
 <div class="grid">
 {%- if let Some(timeline) = timeline %}
 <section class="block" id="arrivals" aria-labelledby="h-arrivals">
-  <div class="head"><h3 id="h-arrivals">Provenance timeline</h3><span class="aside">x: time after <code>created_at</code>, log scale&nbsp;· live sightings</span></div>
+  <div class="head"><h3 id="h-arrivals">When each relay had it</h3><span class="aside">time after the date of the event, log scale&nbsp;· live sightings</span></div>
   {{ timeline }}
 </section>
 {%- endif %}
@@ -94,9 +88,9 @@
   {%- if let Some(presence) = doc.presence %}
   <div class="head"><h3 id="h-seen">Seen on {{ fmt::number(presence.counts.served + presence.counts.announced) }} relays: served {{ fmt::number(presence.counts.served) }}&nbsp;· announced {{ fmt::number(presence.counts.announced) }}</h3><span class="aside">first seen per relay and method&nbsp;· ordered by first seen</span></div>
   {%- if !sighted.is_empty() %}
-  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>Method</th><th>First seen <span class="unit">(UTC)</span></th><th>After <code>created_at</code></th><th>Later</th><th class="num">Session</th></tr></thead><tbody>
+  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>Method</th><th>First seen <span class="unit">(UTC)</span></th><th>After its date</th><th>Later</th><th class="num">Session</th></tr></thead><tbody>
   {%- for row in self.sightings_shown() -%}
-  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td data-k="method"><span class="d">{{ row.method }}</span>{% if let Some(run) = row.import_id %} <span class="unit">run {{ run }}</span>{% endif %}</td><td data-k="first seen (UTC)"><span class="d">{{ row.first_seen }}</span></td><td class="w" data-k="after created_at"><span class="say">{{ row.after }}</span></td><td class="w" data-k="later"><span class="say">{{ row.later }}</span></td><td class="num" data-k="session">{% if let Some(session) = row.session %}<span class="d">{{ session }}</span>{% else %}–{% endif %}</td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td data-k="method"><span class="d">{{ row.method }}</span>{% if let Some(run) = row.import_id %} <span class="unit">run {{ run }}</span>{% endif %}</td><td data-k="first seen (UTC)"><span class="d">{{ row.first_seen }}</span></td><td class="w" data-k="after its date"><span class="say">{{ row.after }}</span></td><td class="w" data-k="later"><span class="say">{{ row.later }}</span></td><td class="num" data-k="session">{% if let Some(session) = row.session %}<span class="d">{{ session }}</span>{% else %}–{% endif %}</td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- else %}<p class="say">No relay had it at this instant.</p>
@@ -116,21 +110,19 @@
   {%- endfor -%}
   </tbody></table>
   {%- if self.is_gone_cut() %}<p class="more">The first {{ fmt::number(self.gone_shown().len()) }}: <a href="{{ path }}?presence=absent">all the absent relays</a></p>{% endif %}
-  <p class="say">An audit asked again over the time of the event, and the event was not in the answer. The relay counts as <code>absent</code> from that moment. Whether it serves the event to another reader is not known, and a <code>back</code> row can follow.</p>
-  {{ of_relays }}
+  <p class="say">An audit asked again over the time of the event, and the event was not in the answer. The relay counts as absent from that moment. Whether it serves the event to another reader is not known, and it can come back.</p>
 </section>
 {%- endif %}
 {%- if !writes.is_empty() %}
 <section class="block" id="write" aria-labelledby="h-write">
   <div class="head"><h3 id="h-write">The author’s write relays</h3>{% if let Some(write) = doc.write_relays %}<span class="aside">list <a href="/events/{{ write.relay_list }}">{{ fmt::short_id(write.relay_list.as_str()) }}</a></span>{% endif %}</div>
-  <p class="say">From the version of their kind <span class="d">10002</span> that held at <code>created_at</code>, never the current one. Only the versions stored here count.</p>
+  <p class="say">From the version of their kind <span class="d">10002</span> that held at the date of the event, never the current one. Only the versions stored here count.</p>
   <table class="tbl own rows mid"><thead><tr><th>Relay</th><th>Presence</th><th>How it is known</th></tr></thead><tbody>
   {%- for row in writes -%}
   <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="known by"><span class="say">{{ row.proof }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if more_writes > 0 %}<p class="cap">{{ fmt::number(more_writes) }} more declared relays are not on this page.</p>{% endif %}
-  {{ of_relays }}
 </section>
 {%- endif %}
 </div>

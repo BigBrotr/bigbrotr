@@ -128,7 +128,8 @@
         "events_30d": "not_collected",
         "seen_on_no_other": "not_collected",
         "removals": "not_collected",
-        "history": "not_collected"
+        "history": "not_collected",
+        "reach": "not_measured"
       },
       "links": {
         "self": "/v1/relays/ws/mlzqqphw…te63hyzr.onion"

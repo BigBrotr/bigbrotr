@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::time::{AFTER_9999, created, created_day};
 use bigbrotr_core::{Access, Kind, Method, PubKey};
 
 use super::form::{
@@ -50,7 +51,10 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
     let e = &doc.event;
     let head = [
         format!("kind {}", e.kind),
-        format!("created {} UTC", second(secs_ms(e.created_at))),
+        match created(e.created_at) {
+            after if after == AFTER_9999 => format!("created {after}"),
+            at => format!("created {at} UTC"),
+        },
         format!("level {}", word(&doc.level)),
     ];
     s.line(&head.join(if style.tty { DOT } else { "\t" }));
@@ -96,7 +100,7 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
             let list = format!(
                 "their kind 10002 {} of {}, the list at created_at",
                 short(&w.relay_list),
-                day(secs_ms(w.list_created_at))
+                created_day(w.list_created_at)
             );
             s.line(&if style.tty { format!("  {list}") } else { list });
         }

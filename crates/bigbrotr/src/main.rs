@@ -52,7 +52,7 @@ use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
-use bigbrotr_store::ops::doctor::WrongFolder;
+use bigbrotr_store::ops::doctor::{HostProbe, WrongFolder};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
@@ -67,6 +67,7 @@ use config::Service;
 use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 use login::User;
+use machine::probe::{Need, Short};
 use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
@@ -209,8 +210,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             full,
             strict,
             report: true,
+            probe,
             ..
-        })) => report::command(full, strict, global, out),
+        })) => report::command(full, strict, probe, global, out),
         Command::Store(cmd) => store(
             with_file(cmd, global, config::seeds::Seeds::load),
             global,
@@ -219,7 +221,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
-        Command::Health { role } => metrics::health(role, out),
+        Command::Health { role: Some(role) } => metrics::health(role, out),
+        Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Relay(RelayCmd::Check { relay, store }) => {
             probe::command(&relay, store, global, out)
@@ -405,7 +408,7 @@ fn with_file(
         let ranks = config::rank::ranks(&checked);
         facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
     }
-    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+    facts.public_without_proxy = checked.config().is_some_and(|config| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
     facts.config = of_store(checked);
@@ -422,9 +425,10 @@ fn file_of_store(
 }
 
 fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
-    checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
-        disk_free_min: c.disk_free_min.of_store(),
-        clickhouse_share: d.split.clickhouse,
+    let file = checked.sound();
+    file.map(|(config, keys)| bigbrotr_store::ops::Checked {
+        disk_free_min: config.disk_free_min.of_store(),
+        clickhouse_share: keys.split.clickhouse,
     })
 }
 
@@ -458,6 +462,15 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     };
     let wrong_folder = match &cmd {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
+        _ => None,
+    };
+    // `doctor --probe`, and whether its warnings count (`--strict`).
+    let probe = match &cmd {
+        StoreCmd::Ops(OpsCmd::Doctor {
+            probe: true,
+            strict,
+            ..
+        }) => Some(*strict),
         _ => None,
     };
     let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
@@ -494,16 +507,35 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             let doc = doc::MigrateDoc { store, config };
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
-        Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))
-        {
+        Ok(Report::Ops(mut report)) => {
+            if let (Some(strict), OpsReport::Doctor(doc)) = (probe, &mut report) {
+                let (host, short) = probed(global, out);
+                doc.probed(host, short.into_iter().map(Short::finding).collect(), strict);
+            }
+            match out.document(&report, |style| render::ops(&report, style)) {
             0 => report.exit_code(),
             failed => failed,
-        },
+            }
+        }
         Ok(Report::Sql(answer)) => match runtime.block_on(render::sql::print(answer, out)) {
             Ok(code) => code,
             Err(e) => Failure::store(&e).print(out),
         },
-        Err(UserError::Engine(e)) => stopped(wrong_folder, &e).print(out),
+        Err(UserError::Engine(e)) => {
+            let mut failure = stopped(wrong_folder, &e);
+            // A slow disk can be why an engine does not answer.
+            if probe.is_some() && e.problem().engine.is_some() {
+                let (host, short) = probed(global, out);
+                let problem = &mut failure.problem;
+                let speeds = render::host::speeds(&host).join(", ");
+                problem.detail = format!("{}\nthe probe of this host: {speeds}", problem.detail);
+                for finding in short.into_iter().map(Short::finding) {
+                    problem.detail = format!("{}\n{}", problem.detail, finding.detail);
+                    problem.fix.extend(finding.fix);
+                }
+            }
+            failure.print(out)
+        }
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
         // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
         // users: the migrations of this run may have created one, or set the password of `reader`, with the password
@@ -519,6 +551,23 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         )
         .print(out),
     }
+}
+
+/// The probe of `doctor --probe` for the relays of the file of `-c`, with each part of the host that does not carry
+/// them. A file with an error, which `doctor` names itself, gives the numbers alone.
+fn probed(global: &Global, out: &Out) -> (HostProbe, Vec<Short>) {
+    if out.style().tty && !out.style().quiet {
+        out.line(machine::probe::RUNS);
+    }
+    let data = deploy::env::data_folder().unwrap_or_else(|| "./data".to_owned());
+    let measured = machine::probe::measure(&data);
+    let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
+    let need = checked
+        .valid
+        .map(|(config, derived)| Need::of(&config, &derived, machine::cores()));
+    let (host, mut short) = measured.judge(need.as_ref());
+    short.extend(need.and_then(|need| measured.memory_short(&need)));
+    (host, short)
 }
 
 /// The failure of a database command that ended with `e`. An engine that cannot write in its folder does not start, so
@@ -589,19 +638,29 @@ fn schema_docs(out: &Out) -> u8 {
     }
 }
 
-/// The file of `-c`, checked as `config check` checks it, and what it gives. `Err` is the exit code after the problem,
-/// whose title ends with `without`: what the command cannot do without the file.
+/// The file of `-c`, checked as `config check` checks it, and what its keys give. `Err` is the exit code after the
+/// problem, whose title ends with `without`: what the command cannot do without the file. A build with no seed list has
+/// the file too: `estimated_file` is for a command that reads what the list gives.
 fn checked_file(
     global: &Global,
     out: &Out,
     without: &str,
+) -> Result<(config::Config, config::FromKeys), u8> {
+    let mut checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
+    let errors = std::mem::take(&mut checked.errors);
+    let file = checked.sound();
+    file.ok_or_else(|| file_error(global, &errors, without).print(out))
+}
+
+/// `checked_file` with what the seed list gives.
+fn estimated_file(
+    global: &Global,
+    out: &Out,
+    without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
-    let seeds = config::seeds::Seeds::load();
-    let checked = config::check(&global.config, date::today(), seeds);
-    match checked.valid {
-        Some(file) => Ok(file),
-        None => Err(file_error(global, &checked.errors, without).print(out)),
-    }
+    let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
+    let file = checked.valid;
+    file.ok_or_else(|| file_error(global, &checked.errors, without).print(out))
 }
 
 /// The failure of a command that a file with `errors` stops; `without`: what it cannot do.

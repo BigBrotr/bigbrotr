@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus,
     RoleState, StatusDoc, VerdictState,
 };
-use bigbrotr_query::status::ScreenLine;
+use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;
 
 use super::blocks::Source;
@@ -56,7 +56,11 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
     let tick = |state, age_s: u64| {
         let age_ms = i64::try_from(age_s.saturating_mul(1000)).unwrap_or(i64::MAX);
         let at_ms = doc.as_of_ms.saturating_sub(age_ms);
-        Tick { state, at_ms }
+        Tick {
+            state,
+            at_ms,
+            prunes: false,
+        }
     };
     Html::of(&StatusPage {
         page: Page {
@@ -66,7 +70,7 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             as_of_ms: Some(doc.as_of_ms),
             no_events: doc.seen.is_none(),
             script: refresh,
-            json: vec![JSON.to_owned()],
+            json: context.json(JSON.to_owned()).into_iter().collect(),
             cli: Some("bigbrotr status".to_owned()),
             context,
             ..Page::default()
@@ -74,11 +78,20 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
         refresh,
         summary: first_block(&first, doc),
         first,
+        is_explained: firing
+            .iter()
+            .any(|alert| Some(&alert.name) == doc.verdict.reason.as_ref()),
         firing,
-        collect: r
-            .collect
-            .as_ref()
-            .map(|c| (tick(c.state, c.heartbeat_age_s), c)),
+        collect: r.collect.as_ref().map(|c| {
+            let prunes = c.held_by.as_deref() == Some(PRUNE);
+            (
+                Tick {
+                    prunes,
+                    ..tick(c.state, c.heartbeat_age_s)
+                },
+                c,
+            )
+        }),
         census: r
             .census
             .as_ref()
@@ -130,7 +143,8 @@ impl<'a> Summary<'a> {
 }
 
 impl Summary<'_> {
-    /// The facts of the verdict behind its word: `RoleDown: collect: …`.
+    /// The facts of the verdict behind its word: `RoleDown: collect: …`. The alert that gave the verdict stands in the
+    /// table under it, so they are for a verdict with no such row.
     fn why(&self) -> &[String] {
         let facts = self.verdict.and_then(|line| line.groups.first());
         facts.and_then(|facts| facts.get(1..)).unwrap_or_default()
@@ -146,6 +160,8 @@ impl Summary<'_> {
 struct Tick {
     state: RoleState,
     at_ms: i64,
+    /// A prune has collect wait, which writes no row until it goes on.
+    prunes: bool,
 }
 
 impl Tick {
@@ -153,102 +169,37 @@ impl Tick {
     fn silent(&self) -> Option<Html> {
         (self.state == RoleState::Stale).then(|| fmt::instant(self.at_ms, To::Second))
     }
-
-    fn source(&self) -> Html {
-        source(self.at_ms)
-    }
 }
 
-/// The source line of a block of the status rows.
-fn source(at_ms: i64) -> Html {
-    Source {
-        as_of: Some(fmt::instant(at_ms, To::Second)),
-        json: Some(JSON.to_owned()),
-        ..Source::new(&["PostgreSQL: status rows"], at_ms)
-    }
-    .into()
-}
-
-/// One row of the table of the roles.
+/// Since when a role runs, and its last sign of life: the first screen has its state and its numbers.
 struct Role {
     name: &'static str,
-    state: Html,
     since: Html,
     age: Html,
-    now: Vec<Html>,
 }
 
 fn roles(doc: &StatusDoc) -> Vec<Role> {
     let r = &doc.roles;
-    let role = |name, state, since_ms, age_s: u64, now| Role {
+    let role = |name, since_ms, age_s: u64| Role {
         name,
-        state: role_state(state),
         since: fmt::instant(since_ms, To::Second),
         age: fmt::quantity(&fmt::count(age_s), "s"),
-        now,
     };
-    let collect = r.collect.as_ref().map(|c| {
-        let live = format!("{} relays live", fmt::count(c.relays.live.into()));
-        role(
-            "collect",
-            c.state,
-            c.since_ms,
-            c.heartbeat_age_s,
-            vec![fmt::said(&live)],
-        )
-    });
-    let census = r.census.as_ref().map(|c| {
-        let last = c.last_check_ms.map(|at| time_of("last check", at));
-        role(
-            "census",
-            c.state,
-            c.since_ms,
-            c.heartbeat_age_s,
-            last.into_iter().collect(),
-        )
-    });
-    let serve = r.serve.as_ref().map(|s| {
-        let now = [
-            s.listen.clone(),
-            word(&s.access_mode),
-            format!("{} requests", fmt::count(s.requests)),
-        ];
-        let now = now.iter().map(|fact| fmt::said(&fmt::visible(fact)));
-        role(
-            "serve",
-            s.state,
-            s.since_ms,
-            s.heartbeat_age_s,
-            now.collect(),
-        )
-    });
-    let maintain = r.maintain.as_ref().map(|m| {
-        let next = m.next.first();
-        let next = next.map(|job| time_of(&format!("next: {}", fmt::visible(&job.job)), job.at_ms));
-        role(
-            "maintain",
-            m.state,
-            m.since_ms,
-            m.heartbeat_age_s,
-            next.into_iter().collect(),
-        )
-    });
-    [collect, census, serve, maintain]
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
-/// `last check 2026-12-09 10:40:02 UTC`.
-fn time_of(words: &str, at_ms: i64) -> Html {
-    #[derive(Template)]
-    #[template(source = "{{ words }} {{ at }}", ext = "html")]
-    struct TimeOf<'a> {
-        words: &'a str,
-        at: Html,
-    }
-    let at = fmt::instant(at_ms, To::Second);
-    Html::of(&TimeOf { words, at })
+    let of = [
+        r.collect
+            .as_ref()
+            .map(|c| role("collect", c.since_ms, c.heartbeat_age_s)),
+        r.census
+            .as_ref()
+            .map(|c| role("census", c.since_ms, c.heartbeat_age_s)),
+        r.serve
+            .as_ref()
+            .map(|s| role("serve", s.since_ms, s.heartbeat_age_s)),
+        r.maintain
+            .as_ref()
+            .map(|m| role("maintain", m.since_ms, m.heartbeat_age_s)),
+    ];
+    of.into_iter().flatten().collect()
 }
 
 /// The state of a role beside its lens: a role that was stopped is off, one that went away is down; one that is late
@@ -301,26 +252,17 @@ fn fact(fact: &str) -> Html {
     }
 }
 
-/// The first screen of `doc` as one block: `lines` are its words.
-pub(super) fn first_screen(lines: &[ScreenLine], doc: &StatusDoc) -> Html {
-    first_block(
-        &Summary::of(lines, doc.verdict.state == VerdictState::Ok),
-        doc,
-    )
-}
-
+/// The first screen of `doc` as one block.
 fn first_block(first: &Summary<'_>, doc: &StatusDoc) -> Html {
     #[derive(Template)]
     #[template(path = "status-first.html")]
     struct First<'a> {
         first: &'a Summary<'a>,
         nothing_stored: bool,
-        source: Html,
     }
     Html::of(&First {
         first,
         nothing_stored: doc.seen.is_none(),
-        source: source(doc.as_of_ms),
     })
 }
 
@@ -335,6 +277,8 @@ struct StatusPage<'a> {
     summary: Html,
     /// The firing alerts, then the firing warnings.
     firing: Vec<&'a Alert>,
+    /// The table of the firing alerts has the reason of the verdict.
+    is_explained: bool,
     collect: Option<(Tick, &'a CollectStatus)>,
     census: Option<(Tick, &'a CensusStatus)>,
     maintain: Option<(Tick, &'a MaintainStatus)>,
@@ -352,12 +296,34 @@ impl StatusPage<'_> {
         Html::text("—")
     }
 
+    /// The relays with one health.
+    fn relays_of(&self, health: &str) -> Option<String> {
+        self.page
+            .context
+            .to("/relays", &format!("?health={health}"))
+    }
+
+    fn json(&self) -> Option<String> {
+        self.page.context.json(JSON.to_owned())
+    }
+
+    /// The document says nothing of the files: this serve does not see the install folder.
+    fn is_config_unknown(&self) -> bool {
+        self.doc.config_applied.is_none() && self.doc.generated_current.is_none()
+    }
+
     fn is_refreshing(&self) -> bool {
         self.refresh
     }
 
     fn source(&self) -> Html {
-        source(self.doc.as_of_ms)
+        let at_ms = self.doc.as_of_ms;
+        Source {
+            as_of: Some(fmt::instant(at_ms, To::Second)),
+            json: self.json(),
+            ..Source::new(&["bigbrotr.status/1"], at_ms)
+        }
+        .into()
     }
 
     fn share(&self, ratio: &f64) -> Html {

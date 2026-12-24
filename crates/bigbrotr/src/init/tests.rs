@@ -46,6 +46,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
             kind: Some("NVMe"),
             free: 3_600 * GB,
         }),
+        speed: Measured::fast("./data"),
         uid: rustix::process::geteuid().as_raw(),
         gid: rustix::process::getegid().as_raw(),
         instance: "bigbrotr".into(),
@@ -650,6 +651,66 @@ fn refuses_below_smallest_memory() {
     yes(&[], &exact).doc.unwrap();
 }
 
+/// Property: on a disk as slow as an HDD, and on one that other programs load, `init` says so before its first question
+/// and under the summary, holds the numbers in its document, and writes the files that it writes on a fast one; only the
+/// slow one carries no relays. A machine carries the longest list whose need fits in its memory. Source of truth:
+/// docs/spec/deploy.md#host-probe, and the files of the run on the fast disk.
+#[test]
+fn names_a_slow_disk() {
+    let seeds = fixture(3_000_000);
+    let on = |speed: fn(&str) -> Measured| Host {
+        speed: speed("./data"),
+        ..host(&seeds)
+    };
+    let run = |host: &Host<'_>| {
+        empty("bigbrotr");
+        let doc = serde_json::to_value(yes(&[], host).doc.unwrap()).unwrap();
+        let mut files = files();
+        // New passwords and keys at each run.
+        for own in [
+            ".env",
+            "deploy/compose.yaml",
+            "deploy/clickhouse/users.d/users.xml",
+        ] {
+            assert!(files.remove(own).is_some(), "{own}");
+        }
+        files.retain(|name, _| !name.starts_with("secrets/"));
+        (doc, files)
+    };
+    let (fast, written) = run(&on(Measured::fast));
+    assert_eq!(fast["warnings"], serde_json::json!([]));
+    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 11 * GB });
+    assert_eq!(fast["machine"]["carries"], whole);
+    assert_eq!(fast["machine"]["probe"]["processor"]["needed_per_s"], 2035);
+    let cases = [
+        (
+            on(Measured::hdd),
+            "too_slow",
+            serde_json::Value::Null,
+            "an HDD is not supported, and a disk this slow is the usual cause of slowness",
+        ),
+        (
+            on(Measured::busy),
+            "busy",
+            whole,
+            "Other programs use it now",
+        ),
+    ];
+    for (host, state, carries, says) in cases {
+        let (doc, files) = run(&host);
+        assert_eq!(doc["machine"]["probe"]["disk"]["state"], state);
+        assert_eq!(doc["machine"]["carries"], carries);
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains(says), "{warnings:?}");
+        assert_eq!(files, written);
+        empty("bigbrotr");
+        let shown = session(&[], &host, &[""; 4]).text;
+        let (before, _) = shown.split_once("? 1/4").unwrap();
+        assert!(before.contains("the disk of ./data is"), "{before}");
+    }
+}
+
 /// Property: a folder with any one file of `init`, also a link to nothing and the data of an engine, exits 2, names it
 /// and keeps its bytes; so does a file that another `init` makes after the check, and then no file of this run stays.
 /// Source of truth: docs/spec/cli.md#init ("It never overwrites a file").
@@ -942,6 +1003,16 @@ pub(crate) fn references() -> Vec<Reference> {
         },
         ..small(&seeds)
     };
+    let on_an_hdd = Host {
+        speed: Measured::hdd("./data"),
+        disk: Some(Disk {
+            device: "/dev/sda2".into(),
+            file_system: "ext4".into(),
+            kind: None,
+            free: 3_600 * GB,
+        }),
+        ..host(&seeds)
+    };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
     let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
     let cases = [
@@ -949,6 +1020,7 @@ pub(crate) fn references() -> Vec<Reference> {
         ("init/changed", small(&seeds), &[], &again),
         ("init/too-small", little, &[], &[]),
         ("init/yes-backup", small(&seeds), &s3, &[]),
+        ("init/slow-disk", on_an_hdd, &[], &[""; 4]),
     ];
     let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
@@ -1107,7 +1179,9 @@ fn secret_path_is_only_in_the_list() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
             let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
             let list = name.ends_with("bigbrotr.toml")
-                || ["collect", "census", "maintain"].into_iter().any(of);
+                || ["collect", "census", "serve", "maintain"]
+                    .into_iter()
+                    .any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }

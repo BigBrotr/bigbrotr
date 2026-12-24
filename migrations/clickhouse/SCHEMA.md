@@ -730,7 +730,7 @@ Copies that the relays stopped returning, over all relays, per audit month and m
 
 Answers: What did the audited relays stop returning, by cause, and how old were the events?
 
-Cost: ms: one row per audit month and month of the event.
+Cost: about 1 s with a year of audits: it sums every row of relay_removal_month.
 
 ```sql
 SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = '2026-11-01' ORDER BY window_month
@@ -750,7 +750,7 @@ SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gon
 | unexplained_audited | UInt64 | unexplained, of the relays with audited above 0. |
 | unexplained_share | Nullable(Float64) | unexplained_audited / audited, the one share of this view; NULL when no relay was audited. |
 | relays | UInt32 | Relays with audited above 0 in this window month: never sum it over rows. |
-| as_of | Nullable(Date) | The insert day of the run that counted the row, UTC. |
+| as_of | Nullable(Date) | The last audit day in the counts, UTC. |
 
 ## bb.headline_log
 
@@ -817,8 +817,8 @@ SELECT key, events, notes, on_one_relay FROM bb.holder_month WHERE month = '2026
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at, UTC, as its first day, from 2020 to 2039. |
-| dim | String | What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only. |
-| key | String | rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network. |
+| dim | String | What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network, no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software: the events seen on relays of one such group only. |
+| key | String | rank, cover: the canonical relay (relay map). no_other\_\*: the name of the group; cdn:&lt;provider> for an address of a CDN; the relay itself when it has no value of the dim. |
 | position | Nullable(UInt32) | rank, cover: place of the relay by its events of the month, 1: the most; else NULL. |
 | events | UInt64 | Distinct events seen; none of a restricted kind, but in the rank rows. |
 | notes | Nullable(UInt64) | Of them, the events of kind 1; NULL in the rank rows. |
@@ -1258,7 +1258,7 @@ SELECT relay, events, declared_share FROM bb.relay_declared ORDER BY events DESC
 
 Statistics view.
 
-Live events per relay and month, and those of which the first live arrival at this host came from the relay. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.
+Live events per relay and month, and those of which the first live arrival at this host came from the relay. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.
 
 Answers: From which relays do events first arrive live at this host, and does their author declare that relay?
 
@@ -1435,7 +1435,7 @@ How long each relay was reachable, and how fast it answered, in the last days th
 
 Answers: Which share of the last days was each relay reachable from here, and how fast did it answer?
 
-Cost: ms: one row per address and day.
+Cost: about 2 s with 20,000 relays and 30 days: one row per address and day.
 
 ```sql
 SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = 'clearnet' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20

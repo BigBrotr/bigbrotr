@@ -20,7 +20,7 @@ pub struct AuthorsDoc {
     pub params: PeriodParams,
     // docs/spec/statistics.md#author-dist.
     /// The keys whose every stored event is of a kind that a fresh key signs (445, 1059), as of the last month end; in
-    /// no item. Null with `not_measured` before the first run of that count.
+    /// no item. Null with `not_yet` before the first run of that count.
     pub one_time_keys: Option<u64>,
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.

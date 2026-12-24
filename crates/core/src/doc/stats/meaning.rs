@@ -57,10 +57,10 @@ pub struct Built {
     pub question: Question,
     /// Whose day an item is about.
     pub axis: Axis,
-    /// The periods of an item; none for the answer of one insert day.
+    /// The periods of an item; none for the answer of one insert day, and for one of the last days.
     pub periods: &'static [Period],
-    /// The parameters of this question. `as_of`, `limit` and `cursor` go with every one,
-    /// and `since`, `until` and `month` with every one that has periods.
+    /// The parameters of this question. `as_of`, `limit` and `cursor` go with every one, and `since`, `until` and `month`
+    /// with each one that has periods.
     pub params: &'static [Param],
     /// What its counts are read against; `None` for a question that counts what was seen.
     pub denominator: Option<&'static str>,
@@ -115,12 +115,37 @@ const fn any(name: &'static str) -> Param {
 const BY: Param = words("by", "kind", &["kind", "nip", "family", "all"]);
 const SORT: Param = words("sort", "start", &["start", "events"]);
 
+const fn count(name: &'static str, default: u64) -> Param {
+    Param {
+        name,
+        default: Some(Value::Count(default)),
+        values: None,
+    }
+}
+
+const fn share(name: &'static str, default: f64) -> Param {
+    Param {
+        name,
+        default: Some(Value::Share(default)),
+        values: None,
+    }
+}
+
 /// The covered relays of the month of an item among those that collect read.
 const PER_MONTH: Option<&str> = Some("relays_covered of relays_collected, per month");
 
 /// The start values of the content groups (docs/spec/statistics.md#overlap).
 pub const GROUP_CONTAINMENT: f64 = 0.99;
 pub const GROUP_MIN_SHARED: u64 = 10_000;
+
+/// The start values of the shares of the spot checks and of the author cells (docs/spec/statistics.md#v08).
+pub const MIN_ANSWERS: u64 = 20;
+pub const AUTHOR_SHARE: f64 = 0.9;
+pub const RELAY_SHARE: f64 = 0.1;
+
+/// The start values of the relay reach (docs/spec/statistics.md#relay-reach).
+pub const REACH_DAYS: u64 = 30;
+pub const MIN_CHECKS: u64 = 5;
 
 /// The questions of this build, in the order of the list.
 pub fn built() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
@@ -253,7 +278,7 @@ meanings! {
             question: Question::Overlap,
             axis: Axis::CreatedAt,
             periods: &[Period::Month],
-            params: &[any("relay"), any("relay_a"), any("relay_b"), Param { name: "group_containment", default: Some(Value::Share(GROUP_CONTAINMENT)), values: None }, Param { name: "group_min_shared", default: Some(Value::Count(GROUP_MIN_SHARED)), values: None }],
+            params: &[any("relay"), any("relay_a"), any("relay_b"), share("group_containment", GROUP_CONTAINMENT), count("group_min_shared", GROUP_MIN_SHARED)],
             denominator: None,
             views: &["bb.overlap"],
             field: None,
@@ -272,23 +297,77 @@ meanings! {
             headline: None,
         });
     ArrivalSpreadMeaning = "arrival_spread", Speed, Published,
-        "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
-        None;
+        "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
+        Some(Built {
+            question: Question::ArrivalSpread,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("kinds")],
+            denominator: Some("events, per month, kind and band of relays"),
+            views: &["bb.arrival_spread"],
+            field: None,
+            headline: None,
+        });
     SpotChecksMeaning = "spot_checks", Removal, NoEvents,
-        "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
-        None;
+        "\"Answers to id checks\": what a relay did when this installation asked it for one event by its id.",
+        Some(Built {
+            question: Question::SpotChecks,
+            axis: Axis::AskedAt,
+            periods: &[Period::Month],
+            params: &[any("relay"), count("min_answers", MIN_ANSWERS), words("sort", "not_served_share", &["not_served_share", "served_share", "relay"])],
+            denominator: Some("served + not_served, per relay, month and claim"),
+            views: &["bb.id_checks"],
+            field: None,
+            headline: None,
+        });
     DeletionComplianceMeaning = "deletion_compliance", Removal, Published,
-        "For each valid deletion request and each relay R that held a target, a published event, when the request reached R: what R did after it.",
-        None;
+        "What each relay did with the published events that a deletion request of their author names, when it held them as the request reached it.",
+        Some(Built {
+            question: Question::DeletionCompliance,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("relay"), any("kinds")],
+            denominator: Some("told, per month, relay and kind"),
+            views: &["bb.deletion_compliance"],
+            field: None,
+            headline: None,
+        });
     NoHolderLeftMeaning = "no_holder_left", Removal, Published,
-        "\"No audited holder still has it\": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
-        None;
+        "\"No audited holder still has it\": published events whose copy is gone from every relay that this installation saw holding them, each audited after it was seen there. Other relays may still hold them.",
+        Some(Built {
+            question: Question::NoHolderLeft,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("kinds")],
+            denominator: Some("events, per month and kind"),
+            views: &["bb.no_holder_left"],
+            field: None,
+            headline: None,
+        });
     SelectiveAbsenceMeaning = "selective_absence", Removal, Standing,
-        "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
-        None;
+        "\"Author-selective absence\": standing events that a relay was expected to hold and does not, by relay and kind, and the authors whose events are missing on a relay that keeps those of others.",
+        Some(Built {
+            question: Question::SelectiveAbsence,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[any("relay"), any("kinds"), share("author_share", AUTHOR_SHARE), share("relay_share", RELAY_SHARE)],
+            denominator: Some("expected, per month, relay and kind"),
+            views: &["bb.selective_absence", "bb.selective_absence_author"],
+            field: None,
+            headline: None,
+        });
     RelayReachMeaning = "relay_reach", Relays, NoEvents,
-        "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.",
-        None;
+        "Two numbers per relay, each from this installation and never combined into one score: the part of the measured time in which it could be reached, and the median time of its answers.",
+        Some(Built {
+            question: Question::RelayReach,
+            axis: Axis::CensusDay,
+            periods: &[],
+            params: &[any("relay"), any("network"), count("days", REACH_DAYS), count("min_checks", MIN_CHECKS)],
+            denominator: Some("reachable_s + unreachable_s, per relay"),
+            views: &["bb.relay_reach(days)"],
+            field: None,
+            headline: None,
+        });
     ZapsMeaning = "zaps", Money, Published,
         "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
         None;

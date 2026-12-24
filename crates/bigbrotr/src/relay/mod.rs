@@ -62,7 +62,7 @@ fn file(
     global: &Global,
     out: &Out,
     command: &str,
-) -> Result<(config::Config, config::Derived), u8> {
+) -> Result<(config::Config, config::FromKeys), u8> {
     crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
@@ -164,6 +164,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
             Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
             Some(Sort::Relay) => lookup::Sort::Relay,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
+            Some(Sort::ReachableShare) => lookup::Sort::ReachableShare,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
         },
     }
@@ -238,7 +239,8 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     let (config, of_file) = if args.sessions || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
-        let read = file(global, out, "relay show").and_then(|(config, derived)| {
+        let file = crate::estimated_file(global, out, "relay show does not run");
+        let read = file.and_then(|(config, derived)| {
             let postgres_url = crate::postgres_url().map_err(|failure| failure.print(out))?;
             let of_file = OfFile {
                 cold_per_relay: derived.collect.cold_per_relay,
@@ -299,10 +301,7 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let (limit, budget) = (limit(&args.page), Budget::OPERATOR);
     if let Some(file) = file {
-        let relay = match core.relay(url, budget).await {
-            Err(ReadError::NoRelay { .. }) => return Err(no_relay(&file.postgres_url, url).await),
-            relay => relay.map_err(|e| unread(&e))?,
-        };
+        let relay = core.relay(url, budget).await.map_err(|e| unread(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
@@ -358,29 +357,12 @@ fn limit(page: &Page) -> u16 {
 fn unread(e: &ReadError) -> Failure {
     match e {
         ReadError::NoRelay { url } => not_in_registry(url),
+        ReadError::RelayWaits { url } => {
+            let said = e.problem();
+            let fix = vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))];
+            Failure::not_found(Sought::Relay, said.title, said.detail, fix)
+        }
         e => Failure::read(e),
-    }
-}
-
-/// The failure for a URL of no relay: one that waits for its validation is a relay only after it, so to add it again
-/// changes nothing.
-async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
-    let waits = async {
-        let c = Coordination::connect(postgres_url).await?;
-        c.waits_for_validation(url).await
-    };
-    match waits.await {
-        Ok(false) => not_in_registry(url),
-        Ok(true) => Failure::not_found(
-            Sought::Relay,
-            "not found: the census has not checked this URL yet".into(),
-            format!(
-                "{} waits for its first check, and collect reads a relay after it",
-                inert_line(url.as_str())
-            ),
-            vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))],
-        ),
-        Err(e) => Failure::store(&e),
     }
 }
 

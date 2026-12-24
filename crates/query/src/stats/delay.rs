@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 
 use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::events::{PerGroup, Which, of_kinds, per_group};
-use super::frame::{Frame, Reads, Start, Tables, bad};
+use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::groups::Sort;
 use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
@@ -21,7 +21,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &[],
     monthly: &[],
     by_run: None,
-    sightings: true,
+    origin: Origin::Sightings,
 };
 
 /// NIP-59 has its `created_at` set in the past, so the job counts no delay of it.

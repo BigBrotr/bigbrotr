@@ -29,7 +29,7 @@ pub use pass::pass;
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
-/// The tables that the job fills by insert days: each but `relay_reach`, which has the days of the census.
+/// The tables that the job fills by insert days: each but those that have the days of the census.
 pub fn tables_of_insert_days() -> Vec<&'static str> {
     (STEPS.iter())
         .filter(|step| !step.of_census())
@@ -166,7 +166,7 @@ async fn days(
     while let Some(first) = tables.next_day() {
         let last = within(session, (first, tables.last_with(first)), limits.pass).await?;
         let days = (insert_day(first)?, insert_day(last)?);
-        // A day of `relay_reach` alone can be one that is not closed yet, which has its turn later.
+        // A day of the census alone can be one that is not closed yet, which has its turn later.
         if tables.starts_insert_day(first) {
             log.begin(session, last).await?;
         }
@@ -349,7 +349,11 @@ impl Tables {
                 let cause = json!({ "cause": "a step of the day job stopped" });
                 job::queue(&session.pg, &[name], &cause).await?;
             }
-            let last = if step.of_census() { census } else { closed };
+            let last = if step.of_census() {
+                step::last_census_day(session, step, census).await?
+            } else {
+                closed
+            };
             // A table that has its last day gets none in either case, so no prune is read for it.
             let is_pruned = Some(row.done_ins) < last && is_pruned(job, session, step).await?;
             let at = At {

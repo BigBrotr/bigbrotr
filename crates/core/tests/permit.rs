@@ -685,13 +685,13 @@ fn no_room_left_builds_no_received() {
     }
 }
 
-/// The value of each `bb_core_permits_*` sample in the text of `registry`, by its name with labels, as a scrape
+/// The value of each `bb_permits_*` sample in the text of `registry`, by its name with labels, as a scrape
 /// reads it: signed and wide, so a value below 0 would show. A value that is not an integer fails the test.
 fn scrape(registry: &Registry) -> HashMap<String, i128> {
     let mut text = String::new();
     prometheus_client::encoding::text::encode(&mut text, registry).unwrap();
     text.lines()
-        .filter(|l| l.starts_with("bb_core_permits_"))
+        .filter(|l| l.starts_with("bb_permits_"))
         .map(|l| {
             let (name, value) = l.rsplit_once(' ').unwrap();
             (name.to_owned(), value.parse().unwrap())
@@ -709,14 +709,14 @@ fn word(kind: PoolKind) -> &'static str {
 
 fn bytes_of(scraped: &HashMap<String, i128>, kind: PoolKind) -> Option<i128> {
     scraped
-        .get(&format!("bb_core_permits_bytes{{pool=\"{}\"}}", word(kind)))
+        .get(&format!("bb_permits_bytes{{pool=\"{}\"}}", word(kind)))
         .copied()
 }
 
 fn capacity_of(scraped: &HashMap<String, i128>, kind: PoolKind) -> Option<i128> {
     scraped
         .get(&format!(
-            "bb_core_permits_capacity_bytes{{pool=\"{}\"}}",
+            "bb_permits_capacity_bytes{{pool=\"{}\"}}",
             word(kind)
         ))
         .copied()
@@ -744,7 +744,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     // Property: after each take (by `try_take` or by `poll_take`, which never registers a byte for a waiting take),
-    // shrink, top-up, split, drop and credit change, the text of the registry has `bb_core_permits_bytes{pool}`
+    // shrink, top-up, split, drop and credit change, the text of the registry has `bb_permits_bytes{pool}`
     // equal to the bytes of the permits the test holds of that pool, and the capacity equal to the size given to the
     // constructor (history: its cap); a take or a top-up larger than a pool, up to `u64::MAX`, changes no gauge; after
     // the last drop each pool reads 0.

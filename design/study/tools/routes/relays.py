@@ -43,7 +43,7 @@ DIR_CURSOR = W.cursor([round(reach_share(_LAST_DIR["url"]), 4), _LAST_DIR["url"]
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
 CENSUS_WAYS = ["docker compose up -d census", "bigbrotr status census"]
-KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=url"
+KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=relay"
 SORT_UNEXPLAINED = f"/relays?view=collection&{BASE_Q}&state=active&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the collected relays on clearnet and Tor: not the 4 i2p and 1 loki
 HEALTH_RULE = ("the word that the census wrote: up when the relay answered and no 3 rounds in a row failed since; down after "
@@ -552,7 +552,7 @@ def known():
                   cli="bigbrotr relay list --scope known --network tor --sort url", state="a token holder, scope known")
 
 
-MONITOR_QUERY = "scope=known&state=active&sort=url"
+MONITOR_QUERY = "scope=known&state=active&sort=relay"
 
 
 def monitor_only():

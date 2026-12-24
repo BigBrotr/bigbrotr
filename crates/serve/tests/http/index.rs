@@ -268,3 +268,44 @@ async fn relays_by_url() {
     assert_eq!(doc.status, 404, "{}", doc.text());
     assert!(!page.text().contains(&key[..12]) && !doc.text().contains(&key[..12]));
 }
+
+// Property (`http::resolve_knows_candidates`): the registry, a candidate of the census and a URL that nobody named are
+// three answers, and the document, the page of the box and the relay document give the same one; a relay with a secret
+// path is a URL that nobody named for a reader without the scope `ops`, also as a candidate. The CLI prints the title of
+// the same refusal (`show_says_why_a_relay_is_not_read`). Source of truth: docs/spec/web.md#home and the rows written here.
+#[tokio::test]
+async fn resolve_knows_candidates() {
+    let db = crate::record::database().await;
+    let key = "f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2";
+    let secret = format!("wss://paid.example.com/{key}");
+    registry(&db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
+    crate::world::candidates(&db, &["wss://waits.example.com", &secret]).await;
+    let pages = bigbrotr_serve::web::pages();
+    let addr = start(app(&db).await, http::api(), pages).await;
+    let waits = "Not found: the census has not checked this URL yet";
+    for (url, token, status, title) in [
+        ("wss://a.example.com", READ, 200, ""),
+        ("wss://waits.example.com", READ, 404, waits),
+        ("wss://none.example.com", READ, 404, "Not found"),
+        (&secret, OPS, 404, waits),
+        (&secret, READ, 404, "Not found"),
+    ] {
+        let given = bigbrotr_core::url::escape(url);
+        let doc = answer_to(addr, &format!("/v1/resolve?q={given}"), token).await;
+        let path = url.replacen("://", "/", 1);
+        let relay = answer_to(addr, &format!("/v1/relays/{path}"), token).await;
+        for answer in [&doc, &relay] {
+            assert_eq!(answer.status, status, "{url}: {}", answer.text());
+            if status == 404 {
+                assert_eq!(answer.json()["title"], title, "{url}");
+            }
+        }
+        let page = asked(addr, &format!("/go?q={given}"), token).await;
+        let says = page.text().contains("census has not checked this URL yet");
+        assert_eq!(says, title == waits, "{url}: {}", page.text());
+        assert_eq!(page.status, if status == 200 { 303 } else { 404 }, "{url}");
+        // the page has the text of its reader in the box, and no document repeats it
+        let is_told = [&doc, &relay].iter().any(|a| a.text().contains(key));
+        assert!(!is_told || token == OPS, "{url}");
+    }
+}

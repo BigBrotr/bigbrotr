@@ -6,20 +6,24 @@
 {%- if let Some(rows) = rows %}
 <section class="block" id="list" aria-labelledby="h-list">
   {%- if form.is_by_arrival %}
-  <div class="head"><h2 id="h-list">Events by arrival</h2><span class="aside">insert epoch, then id&nbsp;· oldest first</span></div>
-  <p class="say">In the order this installation stored them: the oldest arrival first. History sync adds old events every day, so an old event can arrive after one of today. A client that follows new data keeps the last cursor and asks again.</p>
+  <div class="head"><h2 id="h-list">Events by arrival</h2><span class="aside">the first arrival first</span></div>
+  <p class="say">This installation reads the past of the relays too, so an old event can arrive after one of today. A program that follows the new events keeps the address of the last page and asks it again.</p>
   {%- else %}
-  <div class="head"><h2 id="h-list">Events</h2><span class="aside">newest first&nbsp;· <span class="d">created_at</span> DESC, id ASC</span></div>
+  <div class="head"><h2 id="h-list">Events</h2><span class="aside">newest first</span></div>
   {%- endif %}
-  {%- match count %}
-  {%- when Count::Of(count) %}
-  {%- if let Some(n) = count.count %}
-  <p class="say"><span title="{{ self.basis(count) }}">{{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}</span>{% if let Some(day) = count.complete_to %}&nbsp;· complete to <span class="d nowrap">{{ day }}</span>{% else %}&nbsp;· exact{% endif %}&nbsp;· <a href="{{ count_json }}"><span class="nowrap">count as JSON</span></a></p>
-  {%- endif %}
-  {%- when Count::TooBroad %}
-  <p class="say">{{ self.unknown("not counted") }}: the exact count needs more than one request budget. The list below is right without it.</p>
-  {%- when Count::Not %}
+  {%- if let Some(total) = total %}
+  <p class="say">
+  {%- match total %}
+  {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
+  {%- when Total::MoreThan(n) %}More than {{ fmt::number(n) }} events match
+  {%- when Total::AtMost(n) %}At most {{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
+  {%- when Total::Collected(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% else %}events{% endif %} collected from relays so far
   {%- endmatch %}
+  {%- if let Some(count_json) = count_json %}&nbsp;· <a href="{{ count_json }}">count them all, as JSON</a>{% endif %}</p>
+  {%- endif %}
+  {%- if let Some(later) = later %}
+  <p class="say">{{ fmt::said(later.words().as_str()) }} dated later than {{ later.end }}, and a date in the future is wrong or on purpose: <a href="{{ later.href }}">{{ later.link() }}</a>.</p>
+  {%- endif %}
   {%- if !not_found.is_empty() %}
   <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
   {%- endif %}
@@ -29,13 +33,13 @@
   {{ table }}
   {%- endif %}
   {%- if let Some(read_to) = self.read_to() %}
-  <p class="cap">The request ended here, at its budget or at the size of one answer: every event of the filter with a <code>created_at</code> after {{ read_to }} is on this page or on one before it.</p>
+  <p class="cap">This page ends here, at the most that one request may read: every event of the filter that was created after {{ read_to }} is on this page or on one before it.</p>
   {%- endif %}
-  <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{% match self.total() %}{% when Some(total) %}events {{ fmt::number(1u8) }} to {{ fmt::number(rows) }} of {{ fmt::number(total) }}{% when None %}{{ fmt::number(rows) }} on this page{% endmatch %}{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
+  <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{{ fmt::number(rows) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}
   {%- if let Some(next) = next %}<a class="btn" href="{{ next }}">{{ self.next_words() }}</a>{% endif %}</span></div>
   {%- if form.is_by_arrival %}
-  <p class="cap">The last page stays empty until new events arrive, and keeps its cursor.</p>
+  <p class="cap">The last page is empty until new events arrive. Its address stays the same.</p>
   {%- endif %}
   {{ source }}
 </section>

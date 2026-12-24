@@ -45,8 +45,8 @@ pub struct StatsRelayDoc {
     /// The months that `overlap` lacks: the relay is outside the stored set and the direct count did not fit the
     /// budget; `[]` when none.
     pub not_stored: Vec<NotStored>,
-    /// The reach of this relay in the window; null when it is not measured, and in an answer whose `as_of` is before
-    /// the current cut.
+    /// The reach of this relay in the window; null when it is not measured or does not fit the budget, and in an answer
+    /// whose `as_of` is before the current cut.
     pub reach: Option<RelayReach>,
     // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the

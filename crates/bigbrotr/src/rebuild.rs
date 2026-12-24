@@ -490,6 +490,17 @@ impl Run<'_> {
         let title = format!("{table} cannot be rebuilt now");
         match e {
             Jobs::Store(e) => return self.store_failed(e),
+            // maintain writes it, and no command does.
+            Jobs::NotBuilt { table: of } if of == "relay_health_day" => Failure::usage(
+                title,
+                format!(
+                    "{table} is made from {of}, which has no day yet: the role maintain writes each ended day of the \
+                     census, from 00:15 UTC on; nothing was changed"
+                ),
+                vec![format!(
+                    "start the role maintain, wait for its first day, then bigbrotr rebuild {table}"
+                )],
+            ),
             Jobs::NotBuilt { table: of } => Failure::usage(
                 title,
                 format!("{table} is made from {of}, which has no rebuild that ended"),

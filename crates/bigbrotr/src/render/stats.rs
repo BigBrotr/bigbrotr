@@ -40,6 +40,10 @@ pub(crate) trait Answer {
     fn frame(&self) -> Frame<'_>;
     /// The facts of this answer alone, each a label and its facts.
     fn facts(&self, style: &Style) -> Vec<Fact>;
+    /// What a reader has to know before the first number: a label and its sentences.
+    fn before(&self) -> Option<Fact> {
+        None
+    }
 }
 
 /// An answer of pages.
@@ -60,6 +64,9 @@ macro_rules! frame {
     };
 }
 
+// after the macro that it takes
+mod analytics;
+
 pub(crate) type Fact = (String, Vec<String>);
 
 /// The text of a page. The facts of the pages before the last one wait in `listing`.
@@ -68,6 +75,14 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
     if style.tty && !style.quiet && listing.first() && listing.under.is_empty() {
         for line in words(&doc.frame().meaning, WIDTH) {
             let _ = writeln!(s, "{line}");
+        }
+        if let Some((label, facts)) = doc.before() {
+            let _ = writeln!(s, "\n{label}:");
+            for fact in facts {
+                for (i, line) in words(&fact, WIDTH - 2).into_iter().enumerate() {
+                    let _ = writeln!(s, "{}{line}", if i == 0 { "- " } else { "  " });
+                }
+            }
         }
         s.push('\n');
     }
@@ -135,7 +150,7 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
 
 /// The lines of a pipe for stderr, each a record: those of `under`, and the citation unchanged.
 pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
-    let facts = under(doc, style).into_iter();
+    let facts = doc.before().into_iter().chain(under(doc, style));
     facts
         .map(|(label, facts)| format!("{label}\t{}", facts.join("\t")))
         .chain([format!("cite\t{}", inert(doc.frame().cite))])
@@ -1043,15 +1058,10 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     );
     let delay = doc.arrival_delay.iter().flatten();
     let rows = delay.map(|d| {
-        let delay = |ms: u64| match ms {
-            _ if !style.tty => ms.to_string(),
-            0..1_000 => format!("{ms} ms"),
-            _ => span(ms),
-        };
         vec![
             inert_line(&d.month),
-            delay(d.from_ms),
-            delay(d.to_ms),
+            length(style, d.from_ms),
+            length(style, d.to_ms),
             n(d.events),
         ]
     });
@@ -1085,6 +1095,15 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     });
     let header = ["MONTH", "SHARED", "JACCARD", "IT IN OTHER", "OTHER IN IT"];
     part("overlap", &header, &[1, 2, 3, 4], rows.collect());
+    let reach = doc.reach.iter();
+    let rows = reach.map(|r| {
+        let mut row = vec![inert_line(&r.as_of), n(r.days)];
+        row.extend(analytics::reached(r, style));
+        row
+    });
+    let header = [&["TO", "DAYS"], &analytics::REACHED[..]].concat();
+    let right: Vec<usize> = (1..header.len()).collect();
+    part("reach", &header, &right, rows.collect());
     if !style.tty {
         return s;
     }
@@ -1188,6 +1207,15 @@ fn share(style: &Style, share: f64) -> String {
         percent(share)
     } else {
         share.to_string()
+    }
+}
+
+/// A length of time of less than a second too.
+fn length(style: &Style, ms: u64) -> String {
+    match ms {
+        _ if !style.tty => ms.to_string(),
+        0..1_000 => format!("{ms} ms"),
+        _ => span(ms),
     }
 }
 

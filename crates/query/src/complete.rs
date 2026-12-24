@@ -21,7 +21,7 @@ pub(crate) struct Ground {
     pub(crate) imports: Vec<u16>,
     /// `none` before the first start of collect.
     pub(crate) config_hash: String,
-    /// The newest version of the relay map.
+    /// The newest version of the relay map now.
     pub(crate) canon: u32,
 }
 
@@ -31,7 +31,7 @@ impl Ground {
         format!(
             "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
              if(count() = 0, 'none', substring(argMax(lower(hex(c.config_hash)), at), 1, 12)) AS config_hash, \
-             toUInt32(ifNull((SELECT max(version) FROM bigbrotr.relay_canon WHERE at < {end}), 0)) AS canon \
+             toUInt32(ifNull((SELECT max(version) FROM bigbrotr.relay_canon), 0)) AS canon \
              FROM bigbrotr.config_log AS c WHERE at < {end}"
         )
     }

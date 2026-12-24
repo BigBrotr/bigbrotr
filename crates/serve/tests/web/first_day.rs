@@ -1,0 +1,335 @@
+//! An installation in its first hour (docs/spec/web.md#first-day): events of today, no closed day, a census that has
+//! checked some relays, and what each page says of it, over a socket.
+
+use std::net::SocketAddr;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::unix_ms;
+use bigbrotr_serve::{http, web};
+use bigbrotr_store::pg::rows::{governor, seen};
+use bigbrotr_store::testkit::TempDb;
+
+use crate::common::{OPS, app, asked, get, start, tick};
+use crate::markup::{Tag, said, tags, within};
+use crate::recorded::{self, AUTHOR, D};
+use crate::status::{ROLES, collect};
+use crate::world::{R, candidates, ch, registry};
+
+/// 2100-01-01 00:00:00 UTC, the date that somebody wrote into an event of today.
+const AHEAD: u64 = 4_102_444_800;
+/// The events of the first hour, and those among them of the kinds 0, 7, 1984 and 10002, one of each.
+const EVENTS: u64 = 7;
+
+/// The second `n` hours before now.
+fn ago(n: u64) -> u64 {
+    let now = u64::try_from(unix_ms(SystemTime::now()) / 1000).unwrap();
+    now - n * 3_600
+}
+
+/// The words of `tags` with one space where the page has any.
+fn words(tags: &[Tag]) -> String {
+    said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Collect gives a sign of life now, with its numbers.
+pub(crate) async fn collecting(db: &TempDb) {
+    let mut row = tick();
+    row.stages["collect"] = collect(unix_ms(row.at));
+    governor::upsert(db.postgres(), &row).await.unwrap();
+}
+
+/// The first hour: a profile, a relay list, a reaction, two notes, one of them dated 2100, a report and an article draft.
+pub(crate) async fn first_hour() -> TempDb {
+    let db = TempDb::new().await;
+    recorded::canon_loader(&db).await;
+    let relay = |n: u32, health| R::active(n, &format!("wss://r{n}.example"), n, health);
+    let relays = [
+        relay(1, "up"),
+        relay(2, "up"),
+        relay(3, "down"),
+        relay(4, "unknown"),
+    ];
+    registry(&db, &relays).await;
+    candidates(&db, &["wss://waits.example"]).await;
+    let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+         SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok' FROM numbers(1, 3)";
+    ch(&db, checked).await;
+    let list = "[['r', 'wss://r1.example'], ['r', 'wss://waits.example', 'write'], ['r', 'wss://r3.example', 'read']]";
+    let events = [
+        (1, 0, ago(1), "[]", r#"{"name":"mara","about":"first day"}"#),
+        (2, 10_002, ago(1), list, ""),
+        (3, 1, ago(1), "[['t', 'nostr']]", "a note of today"),
+        (4, 1, AHEAD, "[]", "a note of 2100"),
+        (5, 7, ago(1), "[]", "+"),
+        (6, 1_984, ago(1), "[]", "a report"),
+        (7, 30_024, ago(1), "[['d', 'x']]", "a draft"),
+    ];
+    let rows = events.map(|(n, kind, at, tags, content)| {
+        format!(
+            "({kind}, unhex('{AUTHOR}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, 'full', {D})",
+            recorded::id(n)
+        )
+    });
+    let rows = rows.join(", ");
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins)";
+    ch(&db, &format!("{insert} VALUES {rows}")).await;
+    let log = format!(
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES ({}, 'all', '{{\"default\":\"full\"}}', 0)",
+        u64::from(D) * 86_400
+    );
+    ch(&db, &log).await;
+    let sighted = format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, now64(3), {D}, kind FROM events"
+    );
+    ch(&db, &sighted).await;
+    recorded::located(&db).await;
+
+    collecting(&db).await;
+    db.postgres()
+        .batch_execute("DELETE FROM role_status WHERE role = 'census'")
+        .await
+        .unwrap();
+    db.postgres().batch_execute(ROLES).await.unwrap();
+    let hour = seen::Added {
+        events: EVENTS,
+        sightings: EVENTS,
+        relays: vec![1],
+        ins: D,
+        at: SystemTime::now() - Duration::from_secs(3_600),
+    };
+    seen::add(db.postgres(), &hour).await.unwrap();
+    db
+}
+
+pub(crate) async fn serve(db: &TempDb) -> SocketAddr {
+    let pages = web::with_api(web::pages());
+    start(app(db).await, http::api(), pages).await
+}
+
+fn count(n: &serde_json::Value) -> String {
+    bigbrotr_core::doc::thousands(n.as_u64().unwrap())
+}
+
+// Property (`web::first_hour_has_numbers`): in the first hour the home shows the events, their rate, the largest kinds,
+// the relays in parts that add up, and how far the past is read, each number a field of the status document or of the
+// counts of the relays, with the time since when; no page says that nothing was asked or seen when something was, and no
+// word of the project stands on it. Source of truth: `/v1/status` and `/v1/relays/count` over the same socket, and the
+// events written here.
+#[tokio::test]
+async fn first_hour_has_numbers() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let status = asked(addr, "/v1/status", OPS).await.ok();
+    let relays = asked(addr, "/v1/relays/count?by=health", OPS).await.ok();
+    let health = |word: &str| {
+        let items = relays["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["value"] == word);
+        item.map_or(0, |item| item["relays"].as_u64().unwrap())
+    };
+    assert_eq!(status["seen"]["events"], EVENTS);
+    let (up, down) = (health("up"), health("down"));
+    let others = relays["total"].as_u64().unwrap() - up - down;
+    assert_eq!((up, down, others), (2, 1, 1));
+    let since = status["seen"]["since_ms"].as_i64().unwrap();
+    let since = bigbrotr_core::time::created(u64::try_from(since / 1000).unwrap());
+    let read = &status["roles"]["collect"]["relays"];
+    for reader in ["visitor", "operator"] {
+        let home = match reader {
+            "visitor" => get(addr, "/").await,
+            _ => asked(addr, "/", OPS).await,
+        };
+        assert_eq!(home.status, 200, "{}", home.text());
+        let page = tags(home.text());
+        let text = words(&page);
+        for wanted in [
+            format!("Events stored{}", count(&status["seen"]["events"])),
+            // the day stands there when the first hour goes over a midnight
+            format!("{} UTC", &since[11..16]),
+            "6.4 new events a second now".to_owned(),
+            format!("Relays up, now{up}"),
+            format!("down {down} · not checked yet, or not sure: {others}"),
+            "kind 1 (short text note) 2".to_owned(),
+            "kind 0 (user metadata) 1".to_owned(),
+            format!(
+                "The past: {} of {} relays are done",
+                count(&read["history_done"]),
+                count(&read["history"])
+            ),
+            "not yet numbers of the network".to_owned(),
+        ] {
+            assert!(text.contains(&wanted), "{reader}: {wanted}: {text}");
+        }
+        for foreign in ["insert day", "statistics job", "bigbrotr status", "1970"] {
+            assert!(!text.contains(foreign), "{reader}: {foreign}: {text}");
+        }
+        let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
+        assert_eq!(events.unwrap().get("href"), Some("/events"), "{reader}");
+    }
+    // before the first count the page of the coverage says how far the past is read, and offers no filter of nothing
+    let coverage = get(addr, "/coverage").await;
+    let coverage = tags(coverage.text());
+    let text = words(&coverage);
+    let done = format!(
+        "has asked {} of {} relays for all that it wants of their past so far",
+        count(&read["history_done"]),
+        count(&read["history"])
+    );
+    assert!(text.contains(&done), "{text}");
+    assert!(
+        !text.contains("No session") && !text.contains("No relay was asked"),
+        "{text}"
+    );
+    assert!(!coverage.iter().any(|t| t.is("filters")), "{text}");
+}
+
+// Property (`web::author_of_today_has_a_name`): the page of an author whose events all came today, with no closed day,
+// has the name and the relay list, says that the counts come later, and never that something was not seen. Source of
+// truth: the events written here.
+#[tokio::test]
+async fn author_of_today_has_a_name() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
+    let path = moved.header("location").unwrap().to_owned();
+    let answer = get(addr, &path).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let page = tags(answer.text());
+    let text = words(&page);
+    for wanted in [
+        "mara",
+        "first day",
+        // r3 is a read relay
+        "Declares 2 write relays r1.example · waits.example How many",
+        "7 events seen",
+        "Not here: the kinds of its events, the relays that had its events (not yet: after the next closed day). They",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let declared = words(within(&page, "declared"));
+    for relay in ["r1.example", "waits.example", "r3.example"] {
+        assert!(declared.contains(relay), "{relay}: {declared}");
+    }
+    for false_words in [
+        "was seen here",
+        "no name stored",
+        "No profile",
+        "No relay list",
+        "not measured",
+    ] {
+        assert!(!text.contains(false_words), "{false_words}: {text}");
+    }
+    // the events stand before every other part
+    let blocks: Vec<&str> = page
+        .iter()
+        .filter(|t| t.is("block"))
+        .filter_map(|t| t.get("id"))
+        .collect();
+    assert_eq!(blocks.first(), Some(&"latest"), "{blocks:?}");
+    let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
+    assert_eq!(doc["missing"]["kinds"], "not_yet", "{doc}");
+    assert_eq!(doc["relay_list"][0]["reason"], "not_yet", "{doc}");
+}
+
+/// The ids of the rows of a list.
+fn rows(page: &[Tag]) -> Vec<String> {
+    let links = within(page, "list").iter().filter_map(|t| t.get("href"));
+    links
+        .filter_map(|href| href.strip_prefix("/events/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+// Property (`web::list_ends_at_now`): an event of the year 2100 is on no page of the newest events; a line counts it, and
+// its link shows it alone. The document that the page names has the rows of the page, and the next page goes on after
+// them. The list with no filter has the number of the status document. Source of truth: the events written here.
+#[tokio::test]
+async fn list_ends_at_now() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let page = |answer: crate::common::Answer| {
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        tags(answer.text())
+    };
+    let ahead = recorded::id(4);
+    let all = page(get(addr, "/events").await);
+    let shown = rows(&all);
+    assert_eq!(shown.len(), 6, "{shown:?}");
+    assert!(!shown.contains(&ahead), "{shown:?}");
+    let text = words(within(&all, "list"));
+    assert!(text.contains("6 events match"), "{text}");
+    assert!(text.contains("1 event is dated later than"), "{text}");
+    let link = all.iter().find(|t| t.text == "show it").unwrap();
+    let later = page(get(addr, link.get("href").unwrap()).await);
+    assert_eq!(rows(&later), std::slice::from_ref(&ahead));
+
+    let first = page(get(addr, "/events?limit=2").await);
+    let text = words(within(&first, "list"));
+    assert!(
+        text.contains("7 events collected from relays so far"),
+        "{text}"
+    );
+    let json = first.iter().find(|t| t.text == "JSON").unwrap();
+    let doc = asked(addr, json.get("href").unwrap(), OPS).await.ok();
+    let ids = doc["items"].as_array().unwrap().iter();
+    let ids: Vec<&str> = ids.map(|i| i["event"]["id"].as_str().unwrap()).collect();
+    assert_eq!(rows(&first), ids);
+    let mut walked = rows(&first);
+    let mut at = first;
+    while let Some(next) = at.iter().find(|t| t.text == "Next page") {
+        at = page(get(addr, next.get("href").unwrap()).await);
+        walked.extend(rows(&at));
+    }
+    assert_eq!(walked, shown);
+
+    // a filter that says its own end, or names its event, has the one of 2100
+    for query in [
+        "until=2100-01-01".to_owned(),
+        format!("ids={ahead}"),
+        "since=2100-01-01".to_owned(),
+        "sort=arrived_ms".to_owned(),
+    ] {
+        let list = page(get(addr, &format!("/events?{query}")).await);
+        assert!(rows(&list).contains(&ahead), "{query}");
+        assert!(!words(&list).contains("dated later than"), "{query}");
+    }
+    let one = page(get(addr, &format!("/events/{ahead}")).await);
+    let text = words(&one);
+    assert!(
+        text.contains("after we first saw it") && !text.contains('−'),
+        "{text}"
+    );
+    // the axis of the chart is the time after the date
+    assert!(!one.iter().any(|t| t.get("id") == Some("arrivals")));
+}
+
+// Property: an installation with no event says so, with no zero and no closed door; one that holds imports only names
+// what it holds. Source of truth: docs/spec/web.md#first-day over an empty pair of databases.
+#[tokio::test]
+async fn nothing_is_no_zero() {
+    let db = TempDb::new().await;
+    recorded::canon_loader(&db).await;
+    let addr = serve(&db).await;
+    // collect has no row yet: no status, and still a page
+    for home in [get(addr, "/").await, asked(addr, "/", OPS).await] {
+        assert_eq!(home.status, 200, "{}", home.text());
+        assert!(!home.text().contains("1970"), "{}", home.text());
+    }
+    governor::upsert(db.postgres(), &tick()).await.unwrap();
+    let home = get(addr, "/").await;
+    assert_eq!(home.status, 200, "{}", home.text());
+    let page = tags(home.text());
+    let text = words(&page);
+    assert!(text.contains("No event is stored yet"), "{text}");
+    for absent in ["Events stored", "Relays up", "largest kinds", "1970"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
+    assert_eq!(events.unwrap().get("aria-disabled"), Some("true"));
+
+    recorded::events(&db, 3).await;
+    let page = get(addr, "/").await;
+    let text = words(&tags(page.text()));
+    assert!(text.contains("kind 1 (short text note) 3"), "{text}");
+    assert!(!text.contains("No event is stored yet"), "{text}");
+}

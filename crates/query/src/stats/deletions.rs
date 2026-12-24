@@ -9,7 +9,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use super::ask::{Filter, Paging, Range};
 use super::events::{Which, of_kinds, per_group};
-use super::frame::{Frame, Reads, Start, Tables};
+use super::frame::{Frame, Origin, Reads, Start, Tables};
 use super::groups::Sort;
 use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
@@ -24,7 +24,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &["deletion", "current"],
     monthly: &[],
     by_run: None,
-    sightings: false,
+    origin: Origin::Record,
 };
 
 #[derive(Clone, Debug, Default)]

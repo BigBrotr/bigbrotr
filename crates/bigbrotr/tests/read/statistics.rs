@@ -13,7 +13,7 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 11] = [
+const QUESTIONS: [&str; 17] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11 --by nip --sort events",
     "author-volume --month 2026-11 --by family",
@@ -25,6 +25,12 @@ const QUESTIONS: [&str; 11] = [
     "overlap --month 2026-11",
     "relay wss://r001.example --since 2026-10 --until 2026-11",
     "summary --name events_total,events_month",
+    "arrival-spread --month 2026-11 --kinds 1",
+    "spot-checks --month 2026-11 --min-answers 10",
+    "deletion-compliance --month 2026-11 --kinds 1",
+    "no-holder-left --month 2026-11 --kinds 1",
+    "selective-absence --month 2026-11 --author-share 0.8",
+    "relay-reach --days 7 --min-checks 2 --network clearnet",
 ];
 
 /// Two relays, three events of one author with their sightings, and the statistics of one closed insert day.
@@ -60,6 +66,15 @@ async fn installed() -> (TempDb, Env, Ev) {
         format!(
             "INSERT INTO author_kind SELECT {key}, arrayJoin([1, 7]) AS kind, if(kind = 1, 2, 1), {AT} + 1, {AT} + 3, {day}"
         ),
+        format!("INSERT INTO arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
+        format!("INSERT INTO id_checks VALUES (1, 202611, 'announced', {day}, 8, 2, 1)"),
+        format!("INSERT INTO deletion_compliance VALUES (202611, 1, 1, 5, 0, 1, 2, {day})"),
+        format!("INSERT INTO no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
+        format!("INSERT INTO selective_absence VALUES (202611, 1, 1, 100, 5, 0, 90, {day})"),
+        format!(
+            "INSERT INTO selective_absence_author VALUES (202611, 1, {key}, 1, 20, 5, 17, 0, 20, {day})"
+        ),
+        format!("INSERT INTO relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
     ] {
         record::ch(&db, &sql).await;
     }
@@ -229,6 +244,65 @@ async fn answers_of_the_rows() {
     }
 }
 
+// Property (`read::analytics_as_of_exit`): `--as-of` on a question that keeps only its last state exits 2, says in words
+// that the number is not kept per insert day and where the recipe is, and gives a problem document with `--json`; on one
+// that keeps its insert days the last of them gives the same rows as no cut at all. Source of truth: docs/spec/cli.md#stats
+// (`cut-not-kept`), docs/spec/api.md#cut ("Where it is not") and the rows written here.
+#[tokio::test]
+async fn analytics_as_of_exit() {
+    let (_db, env, e) = installed().await;
+    let last = record::date(i64::try_from(e.ins()).unwrap() * 86_400_000);
+    for question in [
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+        "relay-reach",
+    ] {
+        let ask = ["stats", question, "--as-of", &last];
+        let out = bigbrotr(&ask, &env, "");
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{question}: {said}");
+        assert_eq!(text(&out.stdout), "", "{question}");
+        assert!(
+            said.contains("not kept per insert day"),
+            "{question}: {said}"
+        );
+        assert!(said.contains("/docs/methods#"), "{question}: {said}");
+        let out = bigbrotr(&[&ask[..], &["--json"]].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(2), "{question}");
+        assert_eq!(problem(&out), "/docs/problems#cut-not-kept", "{question}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["format"], "bigbrotr.problem/1", "{question}");
+    }
+    for question in ["arrival-spread", "spot-checks"] {
+        let plain = pages::printed(&["stats", question], &env);
+        let cut = pages::printed(&["stats", question, "--as-of", &last], &env);
+        assert_eq!(cut, plain, "{question}");
+        assert!(plain.starts_with("2026-11\t"), "{question}: {plain}");
+    }
+}
+
+// Property (`read::analytics_flags_exit`): a flag of another question exits 2 on its name with no engine known, so no
+// query starts. Source of truth: the flags of each question, docs/spec/cli.md#stats.
+#[test]
+fn analytics_flags_exit() {
+    for (question, flag, value) in [
+        ("selective-absence", "--min-answers", "20"),
+        ("spot-checks", "--author-share", "0.8"),
+        ("arrival-spread", "--relay", "wss://r001.example"),
+        ("deletion-compliance", "--sort", "relay"),
+        ("no-holder-left", "--relay", "wss://r001.example"),
+        ("relay-reach", "--month", "2026-11"),
+        ("relay-reach", "--days", "367"),
+        ("selective-absence", "--relay-share", "1.5"),
+    ] {
+        let out = bigbrotr(&["stats", question, flag, value, "--json"], &Env::new(), "");
+        assert_eq!(out.status.code(), Some(2), "{question} {flag}");
+        assert_eq!(problem(&out), "/docs/problems#usage", "{question} {flag}");
+        assert!(text(&out.stderr).contains(flag), "{question} {flag}");
+    }
+}
+
 /// The commands under `path` in the help of the binary: each stands two columns in.
 fn commands_of(path: &str) -> Vec<String> {
     let out = bigbrotr(&[path, "--help"], &Env::new(), "");
@@ -243,9 +317,10 @@ fn commands_of(path: &str) -> Vec<String> {
 
 // Property: `stats` with no question lists each question that the binary answers, one item and one row each, with the
 // sentence of its own document and a theme of the page; the number now is that of the log, `null` with its word where
-// there is none. An installation that runs only the census has each question that counts events as not collected. Source
-// of truth: the help of `bigbrotr stats`, the routes of the OpenAPI document, the documents of the questions, the table of
-// docs/spec/web.md#stats-index, the row of the log written here.
+// there is none. An installation where collect has nothing to read has each question that counts events as not
+// collected, and the reach as not measured while no census runs. Source of truth: the help of `bigbrotr stats`, the
+// routes of the OpenAPI document, the documents of the questions, the table of docs/spec/web.md#stats-index, the row of
+// the log written here.
 #[tokio::test]
 async fn stats_index_is_the_list() {
     let (_db, env, _) = installed().await;
@@ -329,7 +404,14 @@ async fn stats_index_is_the_list() {
     for item in items {
         assert_eq!(item["available"], false, "{item}");
         assert_eq!(item["now"], Value::Null, "{item}");
-        assert_eq!(doc["missing"][word(item)], "not_collected", "{doc}");
+        // no census was started here either
+        let of_census = word(item) == "relay-reach";
+        let why = if of_census {
+            "not_measured"
+        } else {
+            "not_collected"
+        };
+        assert_eq!(doc["missing"][word(item)], why, "{doc}");
     }
 }
 

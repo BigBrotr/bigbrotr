@@ -1,5 +1,6 @@
-//! Times: the calendar days in UTC, the one parser of the time values of the reads (docs/spec/api.md#time-values), and
-//! the conversion of a system time to the Unix milliseconds of the records and the documents.
+//! Times: the calendar days in UTC, the one parser of the time values of the reads (docs/spec/api.md#time-values), the
+//! one text of a `created_at`, and the conversion of a system time to the Unix milliseconds of the records and the
+//! documents.
 //!
 //! Days since 1970-01-01 follow the civil-calendar algorithm of H. Hinnant
 //! (http://howardhinnant.github.io/date_algorithms.html), so no date crate is needed for this one use.
@@ -46,6 +47,29 @@ pub fn age(ms: u64) -> String {
     } else {
         format!("{whole} {big} {part} {small}")
     }
+}
+
+/// What stands in the place of a date that no calendar writes: an author can sign any number as a `created_at`.
+pub const AFTER_9999: &str = "after year 9999";
+
+/// `2026-11-28 14:03:11`: a `created_at` in UTC, the same text on every surface; `AFTER_9999` past that year.
+pub fn created(seconds: u64) -> String {
+    let day = created_day(seconds);
+    if day == AFTER_9999 {
+        return day;
+    }
+    let s = seconds % SECONDS_A_DAY;
+    format!("{day} {:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
+}
+
+/// The day of `created`.
+pub fn created_day(seconds: u64) -> String {
+    // the first second of the year 10000
+    if seconds >= 253_402_300_800 {
+        return AFTER_9999.to_owned();
+    }
+    let days = i64::try_from(seconds / SECONDS_A_DAY).unwrap_or_default();
+    Date::from_days(days).to_string()
 }
 
 /// What the numbers of a time value count.
@@ -407,6 +431,25 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    // Property: a `created_at` is a date and a time in UTC up to the last second of the year 9999, and past it words, for
+    // any number that an author can sign. Source of truth: `date -u -d @<seconds> '+%F %T'`.
+    #[test]
+    fn every_created_at_has_a_text() {
+        for (seconds, text) in [
+            (0, "1970-01-01 00:00:00"),
+            (951_782_400, "2000-02-29 00:00:00"),
+            (1_795_874_591, "2026-11-28 14:03:11"),
+            (253_402_300_799, "9999-12-31 23:59:59"),
+            (253_402_300_800, "after year 9999"),
+            (u64::MAX / 1000, "after year 9999"),
+            (u64::MAX, "after year 9999"),
+        ] {
+            assert_eq!(created(seconds), text, "{seconds}");
+            let day = created_day(seconds);
+            assert!(text.starts_with(&day), "{seconds}: {day}");
+        }
+    }
 
     // Property: a time converts to Unix milliseconds on both sides of 1970-01-01, a part of a millisecond is cut toward
     // it, and two times a second apart on its two sides stay a second apart. Source of truth: the epoch arithmetic,

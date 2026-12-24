@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.selective_absence/1",
-  "meaning": "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+  "meaning": "\"Author-selective absence\": standing events that a relay was expected to hold and does not, by relay and kind, and the authors whose events are missing on a relay that keeps those of others.",
   "params": {
     "author_share": 0.9,
     "relay_share": 0.1
@@ -13,32 +13,21 @@
       "kind": 1,
       "expected": 40,
       "days": 9,
-      "refused_or_never": 38,
-      "removed": 0,
+      "refused_or_never": 26,
+      "removed": 12,
       "audited": 31,
       "missing_share": 0.95
     }
   ],
   "explanations": [
-    "the author's client may not have sent the events to R",
-    "R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
+    "the author's client may not have sent the events to the relay",
+    "the relay may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
     "a removal can have a cause that no event records"
   ],
   "items": [
     {
       "month": "2026-11",
-      "relay": "wss://relay.example.com",
-      "kind": 1,
-      "expected": 50000,
-      "refused_or_never": 1200,
-      "removed": 50,
-      "audited": 40000,
-      "missing_share": 0.025,
-      "stated_limit": null,
-      "missing": {}
-    },
-    {
-      "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://paid.example.net",
       "kind": 1,
       "expected": 800,
@@ -46,15 +35,31 @@
       "removed": 0,
       "audited": 0,
       "missing_share": 0.8,
+      "authors_standing_out": 0,
       "stated_limit": {
         "payment_required": true,
         "restricted_writes": false,
-        "min_pow_difficulty": 0
+        "min_pow_difficulty": 20
       },
       "missing": {}
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
+      "relay": "wss://relay.example.com",
+      "kind": 1,
+      "expected": 50000,
+      "refused_or_never": 1200,
+      "removed": 50,
+      "audited": 40000,
+      "missing_share": 0.025,
+      "authors_standing_out": 1,
+      "stated_limit": null,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.org",
       "kind": 30023,
       "expected": 0,
@@ -62,6 +67,7 @@
       "removed": 0,
       "audited": 0,
       "missing_share": null,
+      "authors_standing_out": 0,
       "stated_limit": null,
       "missing": {}
     }

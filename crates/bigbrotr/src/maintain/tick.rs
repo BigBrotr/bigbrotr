@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::doc::{RelayState, VerdictState};
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::LOADED;
@@ -28,7 +28,7 @@ use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous, RelayDown};
-use crate::config::Derived;
+use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
@@ -51,7 +51,7 @@ const DAY_MS: i64 = 86_400_000;
 pub(crate) struct Maintain<'a> {
     pub(crate) store: &'a Store,
     pub(crate) coordination: Coordination,
-    pub(crate) derived: Derived,
+    pub(crate) keys: FromKeys,
     /// The canonical URLs of an explicit `[collect] relays` list; `None` without one.
     pub(crate) listed: Option<BTreeSet<String>>,
     /// The kind of the backup target (`Address::kind`; `unknown` for a value that names none); `None` with no target:
@@ -157,6 +157,8 @@ impl Maintain<'_> {
                 }
             }
         }
+        let verdict = self.verdict(now).await;
+        self.courier.metrics.verdict.set(verdict);
     }
 
     fn state(&self) -> State {
@@ -272,6 +274,13 @@ impl Maintain<'_> {
             tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
         }
         engine.of(self.jobs.start(self.store, now)).await;
+    }
+
+    /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
+    async fn verdict(&mut self, now: SystemTime) -> VerdictState {
+        let rows = status::read(&mut self.coordination, now).await.ok();
+        rows.and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+            .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement the jobs stop, and it lets go
@@ -392,6 +401,10 @@ impl Maintain<'_> {
         }
         let facts = self.coordination.backup_facts(now).await?;
         self.jobs.backed_up(facts.done_at);
+        if let Some(done_at) = facts.done_at {
+            let seconds = unix_ms(done_at).div_euclid(1_000);
+            self.courier.metrics.last_backup.set(seconds);
+        }
         Ok(Some(Backup {
             age_ms: facts
                 .done_at
@@ -437,7 +450,7 @@ impl Maintain<'_> {
     /// rules of the disk and of the engine read it (docs/spec/flow.md#governor). A collect that an earlier file started
     /// still writes its own.
     async fn governor(&self, now: SystemTime) -> Result<(), Error> {
-        if !self.derived.collects && !self.store.collect_locked().await? {
+        if !self.keys.collects && !self.store.collect_locked().await? {
             governor::tick_alone(self.store, self.disk_free_min, now).await?;
         }
         Ok(())
@@ -509,7 +522,7 @@ impl Maintain<'_> {
             scrub_failed: self.jobs.scrub_failed(),
             growth_per_day: self.growth(now, engine).await.map_err(|e| e.to_string())?,
         };
-        let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
+        let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
         self.jobs.clock(inputs.clock_offset_s);
         let held_ms = now_ms - self.locked_ms;

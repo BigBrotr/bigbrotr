@@ -106,7 +106,7 @@ pub fn value(shown: Option<Html>, path: &str, missing: &Missing) -> Html {
 }
 
 /// The word of `path`, or of the object or list that holds it.
-fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
+pub fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
     missing.0.iter().find_map(|(missing, word)| {
         let below = path.strip_prefix(missing.as_str())?;
         (below.is_empty() || below.starts_with(['.', '['])).then_some(*word)
@@ -142,9 +142,9 @@ mod tests {
         MissingWord::NotCollected,
         MissingWord::NotAudited,
         MissingWord::NotMeasured,
+        MissingWord::NotYet,
         MissingWord::NotKeptPerInsertDay,
         MissingWord::OverBudget,
-        MissingWord::NotYet,
     ];
 
     // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The seven:" of

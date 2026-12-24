@@ -4,6 +4,7 @@
 # /readyz listen on port 9466 of the internal network. The network `edge` is the one of the proxy service.
 serve:                            # v0.6
   <<: *bb
+  hostname: serve
   command: serve
   mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
   secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
@@ -12,8 +13,8 @@ serve:                            # v0.6
     BIGBROTR_LISTEN: "0.0.0.0:7070"
     BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens
     BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"   # the second name of the source; no identity key: empty
-    BIGBROTR_EDGE_SUBNET: "172.31.255.0/28"   # the trusted peers: docs/spec/security.md#public-mode
+    BIGBROTR_EDGE_SUBNET: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}"   # serve believes the visitor address that a proxy in it names
     COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"   # its start warns of public mode without a proxy
   networks: [default, edge]
-  ports: ["127.0.0.1:7070:7070"]
+  ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
   healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}

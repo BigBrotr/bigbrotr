@@ -11,7 +11,7 @@ use bigbrotr_query::{EventRelayFilter, Query};
 use super::blocks::Source;
 use super::event::{cause, event_id, reason, reasons, same_instant, title, word};
 use super::fmt::{self, To};
-use super::head::Visit;
+use super::head::{Context, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay;
@@ -40,8 +40,12 @@ pub(super) async fn page(
         let at = at_ms.map_or(String::new(), |ms| format!("&at={}", fmt::rfc3339(ms)));
         format!("?presence={names}{at}&limit={limit}")
     };
-    let json = format!("/v1/events/{}/relays", doc.event.id);
-    let rows = list.items.iter().map(row).collect();
+    let context = visit.context();
+    let json = context.json(format!("/v1/events/{}/relays", doc.event.id));
+    let of_page = json
+        .as_ref()
+        .map(|json| format!("{json}{}", query(asked.limit)));
+    let rows = list.items.iter().map(|item| row(context, item)).collect();
     let next = list.next.as_ref();
     let path = format!("/events/{}", doc.event.id);
     let next = next.map(|next| {
@@ -52,10 +56,10 @@ pub(super) async fn page(
         page: Page {
             as_of_ms: Some(list.as_of_ms),
             place: Some(Place::Events),
-            json: vec![format!("{json}{}", query(asked.limit))],
+            json: of_page.iter().cloned().collect(),
             ..visit.page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
         },
-        title: title(doc, &json),
+        title: title(context, doc, json),
         event: &doc.event.id,
         created_at: doc.event.created_at,
         heads: heads(&words, &list),
@@ -74,7 +78,7 @@ pub(super) async fn page(
             .to_vec(),
         next,
         source: Source {
-            json: Some(format!("{json}{}", query(asked.limit))),
+            json: of_page,
             sql: Some(format!(
                 "SELECT * FROM bb.presence_of(id = '{}', at = '{}') ORDER BY relay",
                 doc.event.id,
@@ -110,10 +114,10 @@ struct Row {
     why: Html,
 }
 
-fn row(item: &EventRelay) -> Row {
+fn row(context: &Context, item: &EventRelay) -> Row {
     let at = item.absent_as_of_ms.or(item.first_seen_ms);
     Row {
-        relay: relay::link(&item.relay),
+        relay: relay::link(context, &item.relay),
         word: word(item.presence),
         at: at.map_or_else(
             || Html::text("–"),

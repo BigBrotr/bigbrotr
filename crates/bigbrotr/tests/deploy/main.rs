@@ -38,6 +38,7 @@ mod network;
 mod postgres;
 mod release;
 mod security_run;
+mod serve;
 mod services;
 mod stack;
 

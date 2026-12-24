@@ -38,6 +38,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use bigbrotr_core::doc::QUESTIONS;
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -231,10 +232,10 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also
-// one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
-// exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
-// release" of docs/spec/api.md#res-stats.
+// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also each one of a later release, is
+// `question`; each exits 4. A reference that is no reference and a word that is no command exit 2 with no `what`. Source
+// of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later release" of
+// docs/spec/api.md#res-stats; its names are the documents that this build does not answer.
 #[tokio::test]
 async fn not_found_says_what() {
     let db = record::database().await;
@@ -248,21 +249,24 @@ async fn not_found_says_what() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         (out.status.code().unwrap(), doc)
     };
-    for (args, what) in [
-        (&["event", &id][..], "event"),
-        (&["event", &coordinate], "coordinate"),
-        (&["relay", "show", url], "relay"),
-        (&["stats", "nosuch"], "question"),
-        (
-            &["stats", "arrival-spread", "--since", "2026-11"],
-            "question",
-        ),
-    ] {
+    let mut cases = vec![
+        (vec!["event", &id], "event"),
+        (vec!["event", &coordinate], "coordinate"),
+        (vec!["relay", "show", url], "relay"),
+        (vec!["stats", "nosuch"], "question"),
+    ];
+    // with every question built, the word that is no question is the whole rule
+    let later = QUESTIONS.iter().filter(|question| question.built.is_none());
+    let later: Vec<String> = later.map(|q| q.name.replace('_', "-")).collect();
+    for question in &later {
+        cases.push((vec!["stats", question, "--since", "2026-11"], "question"));
+    }
+    for (args, what) in &cases {
         let (code, doc) = refused(args);
         assert_eq!(code, 4, "{args:?}: {doc}");
         assert_eq!(doc["type"], "/docs/problems#not-found", "{args:?}");
         assert_eq!(doc["status"], 404, "{args:?}");
-        assert_eq!(doc["what"], what, "{args:?}");
+        assert_eq!(doc["what"], *what, "{args:?}");
     }
     for args in [
         &["event", "no-reference"][..],

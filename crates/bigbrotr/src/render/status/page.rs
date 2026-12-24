@@ -6,7 +6,7 @@ use bigbrotr_query::status::ScreenLine;
 use bigbrotr_serve::web::{Context, Reader, status};
 use serde_json::{Value, json};
 
-use super::tests::documents;
+use super::tests::{a_prune_runs, documents};
 use crate::render::screens::TTY;
 use crate::render::status::{lines, status as text};
 
@@ -57,12 +57,15 @@ fn the_lines_are_the_text() {
 
 // Property (`web::status_order`, `web::status_first_start`): the page says the lines of the first screen, all of them,
 // in their order and in their words, in the first hours too; only the names of the parts are links. While something
-// fires, the lines of the alerts are the block under the verdict, one row for each, and the title of the tab begins
-// with the verdict and its reason. Source of truth: the lines, which are the text of the command.
+// fires, the lines of the alerts are the block under the verdict, one row for each, so the value and the fix of the
+// alert that gives the verdict stand there only; the title of the tab begins with the verdict and its reason. Source of truth: the lines, which are the text of the command.
 #[test]
 fn the_page_says_the_lines() {
     for (name, doc) in documents() {
         let calm = doc.verdict.state == VerdictState::Ok;
+        let reason = doc.verdict.reason.clone().unwrap_or_default();
+        let firing: Vec<_> = doc.alerts.iter().chain(&doc.warnings).flatten().collect();
+        let is_explained = firing.iter().any(|alert| alert.name == reason);
         let page = page(&doc, true);
         let mut shown = Vec::new();
         for tag in within(&page, "summary") {
@@ -85,6 +88,7 @@ fn the_page_says_the_lines() {
                 tries = line.label == "try";
             }
             match line.label.as_str() {
+                "verdict" if is_explained => verdict = line.label + &line.groups[0][0],
                 "verdict" => verdict = words(&line),
                 "more" => {}
                 _ if of_alerts && !calm => {}
@@ -100,11 +104,9 @@ fn the_page_says_the_lines() {
 
         let top = format!("verdict{}", bare(&said(within(&page, "verdict"))));
         // the page has the name of the alert beside the state, then the line with its value
-        let reason = doc.verdict.reason.clone().unwrap_or_default();
         let top = top.replacen(&reason, "", 1);
         assert_eq!(top, signs(&verdict), "{name}");
 
-        let firing: Vec<_> = doc.alerts.iter().chain(&doc.warnings).flatten().collect();
         let title = page.iter().find(|t| t.name == "title").unwrap();
         let place = |id| page.iter().position(|t| t.get("id") == Some(id));
         if calm {
@@ -211,6 +213,22 @@ fn each_number_is_a_field() {
         }
     }
     assert!(seen > 100, "{seen}");
+}
+
+// Property: while a prune has collect wait, each part that shows the row of collect says so over its last values, and the
+// table of the roles names the wait in place of the relays that were live. Source of truth:
+// docs/spec/collect.md#prune-pause (every live subscription is closed until the prune ends).
+#[test]
+fn a_prune_is_named_beside_the_last_values() {
+    let doc = a_prune_runs();
+    let page = page(&doc, true);
+    for id in ["collect", "history", "relays", "disk"] {
+        let part = said(within(&page, id));
+        assert!(part.contains("collect waits for a prune"), "{id}: {part}");
+    }
+    let roles = said(within(&page, "roles"));
+    assert!(roles.contains("waits for a prune"), "{roles}");
+    assert!(!roles.contains("relays live"), "{roles}");
 }
 
 // Property: the part of the backup says when the last proven backup began, how many partitions have no passed proof while

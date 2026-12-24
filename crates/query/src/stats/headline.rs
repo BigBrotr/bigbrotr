@@ -4,10 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    AvailableDays, Change, Compared, Complete, Cost, Denominator, Grain, Headline, Instead,
-    Missing, Moved, Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc,
-    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
-    questions_of_the_build,
+    AvailableDays, Change, Compared, Complete, Cost, Denominator, Grain, Headline, Missing, Moved,
+    Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
+    SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, questions_of_the_build,
 };
 use clickhouse::Row;
 use serde::Deserialize;
@@ -67,7 +66,7 @@ pub async fn summary(
         let of_filter = |c: Cursor| c.of::<2>(Question::Summary, &filter.args(), &BTreeMap::new());
         let (after, page_day) = cursor.map(of_filter).transpose()?.unzip();
         let r = Reads::new(q, budget);
-        let (states, _) = states(r, &[&TABLES]).await?;
+        let (states, _) = states(r, &[&TABLES], !q.collect.runs).await?;
         let done = states.get("kind_day").map_or(0, |state| state.done_ins);
         if done == 0 {
             return Err(ReadError::NoStatistics { table: "kind_day" });
@@ -87,7 +86,7 @@ pub async fn summary(
                         to: date(newest.into()),
                         month_ends: Vec::new(),
                     }),
-                    instead: Instead::Methods("/docs/methods#headline-log"),
+                    instead: Question::Summary.instead(),
                 });
             }
             (None, day) => day.unwrap_or(newest),
@@ -271,6 +270,11 @@ impl Log {
         entries.sort_by_key(Entry::key);
         let unknown = unknown.into_iter().collect();
         Log { entries, unknown }
+    }
+
+    /// Whether no closed day has shown a number yet.
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// The periods of `name`, the oldest first.

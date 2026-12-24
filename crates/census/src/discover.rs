@@ -737,7 +737,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                                 // On the heap: the future of a dial is large.
                                 let why = Box::pin(self.listen(&r, heard)).await;
                                 tracing::info!(
-                                    relay = r.id.0,
+                                    relay_id = r.id.0,
                                     why,
                                     "a discovery subscription ended"
                                 );

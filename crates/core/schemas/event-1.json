@@ -523,6 +523,11 @@
           "const": "not_measured"
         },
         {
+          "description": "The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.",
+          "type": "string",
+          "const": "not_yet"
+        },
+        {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
           "type": "string",
           "const": "not_kept_per_insert_day"

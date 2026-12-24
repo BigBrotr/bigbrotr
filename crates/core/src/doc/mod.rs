@@ -118,7 +118,7 @@ pub use relay::{
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
+    AUTHOR_SHARE, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
     ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
     AuthorCellFields, AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning,
     AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Axis, Built, By, ByParams, Change,
@@ -128,23 +128,23 @@ pub use stats::{
     DeletionComplianceItem, DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat,
     DeletionsMeaning, EventsMeaning, EventsParams, EventsPerPeriod, Explanation, Explanations,
     Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks,
-    IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, MonthRow, Moved, NoHolderLeft, NoHolderLeftDoc,
-    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
-    NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair,
-    OverlapParams, PageItem, ParamValue, Period, PeriodParams, QUESTIONS, QuestionLinks, Reference,
-    RelayMeaning, RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
-    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
-    ReplicationFormat, ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds,
-    SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc,
-    StatsEventsFormat, StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc,
-    StatsRelayFormat, StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks,
-    SummaryMeaning, SummaryParams, Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass,
-    ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
-    questions_of_the_build, share, top_shares,
+    IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late, MIN_ANSWERS, MIN_CHECKS,
+    Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, Moved, NoHolderLeft,
+    NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning,
+    NoParams, NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat, OverlapMeaning,
+    OverlapPair, OverlapParams, PageItem, ParamValue, Period, PeriodParams, QUESTIONS,
+    QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning, RelayOverlap, RelayReach,
+    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
+    RelaysBucket, Replication, ReplicationDoc, ReplicationFormat, ReplicationMeaning,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
+    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, Shown, ShownCoverage,
+    SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat,
+    SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, SpreadEvents, StatedLimit,
+    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
+    StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat,
+    StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -429,12 +429,12 @@ pub enum MissingWord {
     NotAudited,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     NotMeasured,
+    /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
+    NotYet,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
-    /// The job that says it runs once a day and has not closed the day.
-    NotYet,
 }
 
 impl MissingWord {
@@ -445,9 +445,9 @@ impl MissingWord {
             MissingWord::NotCollected => "not collected",
             MissingWord::NotAudited => "not audited",
             MissingWord::NotMeasured => "not measured by this installation",
-            MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-            MissingWord::OverBudget => "over the budget of the request",
             MissingWord::NotYet => "not yet: after the next closed day",
+            MissingWord::NotKeptPerInsertDay => "not kept per insert day",
+            MissingWord::OverBudget => "over budget",
         }
     }
 }
