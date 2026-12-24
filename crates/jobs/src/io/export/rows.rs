@@ -152,8 +152,14 @@ impl Source {
     pub(super) fn stored(&self) -> &'static str {
         match self.table.name {
             "follows" | "follow_span" => "list_span",
-            name => name.rsplit_once('/').map_or(name, |(_, last)| last),
+            _ => self.name(),
         }
+    }
+
+    /// The name of its files, with no folder.
+    fn name(&self) -> &'static str {
+        let name = self.table.name;
+        name.rsplit_once('/').map_or(name, |(_, last)| last)
     }
 
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
@@ -193,7 +199,7 @@ impl Source {
             .fill(include_str!("sql/files.sql"), select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.table.name);
+        let kind = format!("export.{}.files", self.name());
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
@@ -293,7 +299,8 @@ impl Source {
         form: Form,
     ) -> Result<u64, Error> {
         let sql = self.fill(
-            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}",
+            // A count of a whole partition reads no row, and its estimate has none.
+            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}} SETTINGS optimize_use_implicit_projections = 0",
             select,
             form,
             "1",

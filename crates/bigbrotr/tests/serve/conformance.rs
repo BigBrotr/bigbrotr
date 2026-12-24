@@ -180,7 +180,8 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
     for row in [
         format!(
             "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
-             (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0)",
+             (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0)",
             key(1),
             at(90),
             key(0x21),
@@ -190,7 +191,12 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
             key(3),
             at(90),
             key(0x23),
-            at(9)
+            at(9),
+            // the list of the key 2 before the one that names the author: a first list gains nobody
+            key(2),
+            at(60),
+            key(0x24),
+            at(7)
         ),
         format!(
             "derived_state VALUES ('list_span', {day}, 1, 1, NULL, [], 'ok', now64(3)), \

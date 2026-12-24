@@ -3479,11 +3479,10 @@ async fn edge_tables() {
     ];
     let (manifest, said) = export(&db, command(&dir.join("all"))).await.unwrap();
     assert_eq!(graph_of(&manifest.unwrap()), four);
-    for (table, rows, ..) in &four {
-        assert!(
-            said.contains(&format!("{rows} {table}\n")),
-            "{table}: {said}"
-        );
+    // The plan has the rows of the table, those of an older state too.
+    for (most, (table, rows, _)) in [22, 22, 3, 3].iter().zip(&four) {
+        assert!(said.contains(&format!("{most} {table}\n")), "{said}");
+        assert!(said.contains(&format!("{rows} rows · 1 file\n")), "{said}");
     }
     valid(&dir.join("all"));
     sums_hold(&dir.join("all"));
@@ -3561,7 +3560,7 @@ async fn follow_lists_of_another_day() {
 
 // Property (`export::follow_span_split`): 2,500,000 spans fill files of 128 MiB before compression, 5 of them, in the
 // order of the key and each with the SHA-256 that the manifest gives, and no file has a row of another one. Source of
-// truth: a row weighs 235 bytes, so a file ends with the row 571,140 (128 MiB / 235, up).
+// truth: a row weighs 235 bytes, and a file ends with the row that reaches a multiple of 128 MiB.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn follow_span_split() {
     let db = fixture::record().await;
@@ -3570,7 +3569,7 @@ async fn follow_span_split() {
         &db,
         &format!(
             "INSERT INTO list_span SELECT 3, unhex(leftPad(hex(intDiv(number, 50)), 64, '0')), \
-             unhex(leftPad(hex(number), 64, '1')), 100, unhex(leftPad(hex(number), 64, '2')), 18446744073709551615, \
+             unhex(leftPad(hex(number), 64, '0')), 100, unhex(leftPad(hex(number), 64, '0')), 18446744073709551615, \
              {OLD}, 1, {CUT}, 0 FROM numbers(2500000)"
         ),
     )
@@ -3588,7 +3587,8 @@ async fn follow_span_split() {
         .iter()
         .filter(|f| f.path.starts_with("follow_span/"));
     let files: Vec<(&str, u64)> = files.map(|f| (f.path.as_str(), f.rows.unwrap())).collect();
-    let rows_of = [571_140, 571_140, 571_140, 571_140, 215_440];
+    let end = |file: u64| (file << 27).div_ceil(235).min(2_500_000);
+    let rows_of = (1..=5).map(|file| end(file) - end(file - 1));
     let expected: Vec<(String, u64)> = (0..)
         .zip(rows_of)
         .map(|(n, r)| (format!("follow_span/part-{n:04}.parquet"), r))

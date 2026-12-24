@@ -154,6 +154,11 @@ async fn author_blocks_equal_document() {
     assert_eq!(nobody.status, 404, "{npub}");
 }
 
+/// `text` with no white space: a number stands in an element of its own beside its label.
+fn tight(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
 // Property (`web::author_rank_counts`, `web::author_rank_states`, `web::author_follows_change`): over a real record the
 // blocks say what the document of the author has: every count, the rank with its run and its seeds, or why there is no
 // rank with the counts beside it, and the followers gained and lost. Source of truth: `/v1/authors/{pubkey}` over the
@@ -161,6 +166,7 @@ async fn author_blocks_equal_document() {
 #[tokio::test]
 async fn author_rank_blocks_equal_document() {
     let db = story("mara", "a text").await;
+    listed(&db).await;
     let author: [u8; 32] = hex::decode(AUTHOR).unwrap().try_into().unwrap();
     let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
     let at = |days: u64| (u64::from(D) - days) * 86_400;
@@ -168,7 +174,15 @@ async fn author_rank_blocks_equal_document() {
         let (by, list) = (key(by), key(by + 32));
         format!("({kind}, unhex('{AUTHOR}'), {by}, {from}, {list}, {to}, {D}, 1, {D}, 0)")
     };
+    // The row of a list itself. A first list gains nobody a follower: the key 2 had one, of nobody, before the one that
+    // names the author. The list of mutes is the current one of the key 4.
+    let list = |kind: u16, by: u8, from: u64, id: u8, to: u64| {
+        let (by, id) = (key(by), key(id));
+        format!("({kind}, toFixedString('', 32), {by}, {from}, {id}, {to}, {D}, 1, {D}, 0)")
+    };
     let spans = [
+        list(3, 2, at(60), 50, at(7)),
+        list(10_000, 4, at(60), 36, u64::MAX),
         span(3, 1, at(90), u64::MAX),
         span(3, 2, at(7), u64::MAX),
         span(3, 3, at(90), at(9)),
@@ -187,13 +201,16 @@ async fn author_rank_blocks_equal_document() {
     ] {
         ch(&db, &sql).await;
     }
-    let blocks = async |app| {
+    let blocks = async |app, followers: u64| {
         let addr = start(app, http::api(), web::pages()).await;
         let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
         let path = moved.header("location").unwrap().to_owned();
         let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
-        let page = tags(asked(addr, &path, OPS).await.text());
-        let [rank, follows] = ["rank", "follows"].map(|id| words(within(&page, id)));
+        assert!(doc["counts"].is_object(), "{doc}");
+        let answer = asked(addr, &path, OPS).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let page = tags(answer.text());
+        let [rank, follows] = ["rank", "follows"].map(|id| tight(&words(within(&page, id))));
         assert_eq!(
             (
                 &doc["follows_change"]["gained"],
@@ -206,32 +223,35 @@ async fn author_rank_blocks_equal_document() {
             "Followers lost 1",
             doc["follows_change"]["since"].as_str().unwrap(),
         ] {
-            assert!(follows.contains(part), "{part}: {follows}");
+            assert!(follows.contains(&tight(part)), "{part}: {follows}");
         }
         for (label, count_of, value) in [
-            ("Followers", "followers", 2),
+            ("Followers", "followers", followers),
             ("Muted by", "muted_by", 1),
             ("replies", "replies", 34),
             ("reactions received", "reactions_recd", 56),
         ] {
             assert_eq!(doc["counts"][count_of], value, "{doc}");
             assert!(
-                rank.contains(&format!("{label} {value}")),
+                rank.contains(&tight(&format!("{label} {value}"))),
                 "{label}: {rank}"
             );
         }
         (doc, rank)
     };
-    let (doc, rank) = blocks(app(&db).await).await;
+    let (doc, rank) = blocks(app(&db).await, 2).await;
     assert_eq!(doc["rank_state"], "no_seeds");
     assert!(
-        rank.contains("no ranking: set [rank] seeds, for example your own key"),
+        rank.contains(&tight(
+            "no ranking: set [rank] seeds, for example your own key"
+        )),
         "{rank}"
     );
-    let (doc, rank) = blocks(seeded(&db).await).await;
+    let (doc, rank) = blocks(seeded(&db).await, 2).await;
     assert_eq!(doc["rank_state"], "no_converged_run");
-    assert!(rank.contains("no converged run yet"), "{rank}");
+    assert!(rank.contains(&tight("no converged run yet")), "{rank}");
 
+    // A run whose graph does not have the key: it counts no follower of it.
     let of = |pubkey, score, rank| Ranked {
         pubkey,
         score,
@@ -244,12 +264,12 @@ async fn author_rank_blocks_equal_document() {
         ..Ranking::of(41, others.clone(), edges)
     };
     run.write(&db).await;
-    let (doc, rank) = blocks(seeded(&db).await).await;
+    let (doc, rank) = blocks(seeded(&db).await, 0).await;
     assert_eq!(
         (&doc["rank_state"], &doc["rank"]),
         (&"not_in_graph".into(), &Value::Null)
     );
-    assert!(rank.contains("not in the follow graph"), "{rank}");
+    assert!(rank.contains(&tight("not in the follow graph")), "{rank}");
 
     let keys = [others, vec![of(author, 0.5, 87)]].concat();
     let edges = vec![([1; 32], author), ([2; 32], author)];
@@ -263,7 +283,7 @@ async fn author_rank_blocks_equal_document() {
         "ALTER TABLE rank UPDATE posts = 1200, replies = 34, reactions_recd = 56 WHERE run = 42 SETTINGS mutations_sync = 2",
     )
     .await;
-    let (doc, rank) = blocks(seeded(&db).await).await;
+    let (doc, rank) = blocks(seeded(&db).await, 2).await;
     assert_eq!(
         (&doc["rank"]["rank"], &doc["rank"]["position"]),
         (&87.into(), &2.into())
@@ -277,6 +297,6 @@ async fn author_rank_blocks_equal_document() {
         doc["rank"]["run"]["seeds"][0].as_str().unwrap(),
         "An opinion from the point of view of these seeds.",
     ] {
-        assert!(rank.contains(part), "{part}: {rank}");
+        assert!(rank.contains(&tight(part)), "{part}: {rank}");
     }
 }

@@ -55,10 +55,22 @@ struct Found {
 
 /// The table of the follow lists: its last insert day, its rebuilds so far, and whether it is whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "(u16, u32, u64)")]
 struct Lists {
     day: u16,
     rebuilds: u32,
-    is_ok: u64,
+    is_ok: bool,
+}
+
+impl From<(u16, u32, u64)> for Lists {
+    fn from((day, rebuilds, ok): (u16, u32, u64)) -> Lists {
+        let is_ok = ok > 0;
+        Lists {
+            day,
+            rebuilds,
+            is_ok,
+        }
+    }
 }
 
 /// The graph files of one export.
@@ -115,7 +127,7 @@ impl Graph {
     pub(super) fn ahead(&self) -> Option<String> {
         let lists = self.found.lists;
         let is_there = self.found.has_lists > 0;
-        let is_of_the_cut = lists.day == self.select.as_of && lists.is_ok > 0;
+        let is_of_the_cut = lists.day == self.select.as_of && lists.is_ok;
         (is_there && !is_of_the_cut).then(|| date(lists.day.into()))
     }
 
