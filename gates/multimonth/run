@@ -9,7 +9,8 @@
 #   --sync-rows N   the sightings of the history sync (default: the sightings of one month)
 # Each flag is for a check of the harness: the test of the row is the run with no flag.
 #
-# Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB, own volumes, removed at the end):
+# Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB), their data in a folder on
+# /work that goes at the end (gates/engine-data.sh):
 #   migrate   `bigbrotr migrate` builds the database bigbrotr (and the views of bb, the user reader) on them
 #   profile   bucket 00 of the test corpus, its four files (one with --quick): profile_build of gates/density/month.sh;
 #             the relays of the profile go to relays, and one closed req session per relay and month to sessions
@@ -93,10 +94,10 @@ READ_LIMIT_MS=600000                   # max_execution_time of the profile of re
 PAUSE_MAX=21600                        # the longest wait for the engines to run again after a pause, s
 if [ "$QUICK" = 1 ]; then
   MONTHS="2026-10 2026-11"; ROWS=10000000; FILES=0
-  READ_EVERY=10; N_WARM=10; N_COLD=3; SETTLE_MAX=600; BACKLOG_MAX=3600
+  READ_EVERY=10; N_WARM=10; N_COLD=3; SETTLE_MAX=600; BACKLOG_MAX=3600; FREE_GB=20
 else
   MONTHS="2026-06 2026-07 2026-08 2026-09 2026-10 2026-11"; ROWS=10000000000; FILES=0,1,2,3
-  READ_EVERY=600; N_WARM=20; N_COLD=5; SETTLE_MAX=21600; BACKLOG_MAX=172800
+  READ_EVERY=600; N_WARM=20; N_COLD=5; SETTLE_MAX=21600; BACKLOG_MAX=172800; FREE_GB=2500   # docs/spec/deploy.md#staging
 fi
 SYNC_ROWS=${SYNC_ROWS:-$ROWS}
 read -r -a MONTH <<< "$MONTHS"
@@ -109,12 +110,10 @@ done
 
 STARTED_MS=$(($(date +%s%N) / 1000000))
 STAMP=$(date -u +%Y-%m-%dT%H%M%SZ)
-OUT=/work/scratch/multimonth/$STAMP
+BASE=/work/scratch/multimonth
+OUT=$BASE/$STAMP
 LOADTEST=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/loadtest
-mkdir -p "$OUT"
-: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
-for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
-log() { echo "multimonth: $*" >&2; echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
+log() { echo "multimonth: $*" >&2; [ ! -d "$OUT" ] || echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
 cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/gates/multimonth/compose.yaml" "$@"; }
 # unpaused SERVICE: wait until the container of SERVICE is not paused (tools/longrun pauses it while a full gate runs);
@@ -169,11 +168,13 @@ measure() {
 series() { jq -nc "$2" "${@:3}" >> "$OUT/$1.jsonl"; }
 # shellcheck source=gates/density/month.sh
 . "$ROOT/gates/density/month.sh"   # profile_build, month_ca, insert_events, insert_sightings
+# shellcheck source=gates/engine-data.sh
+. "$ROOT/gates/engine-data.sh"      # data_prepare, data_make, data_end
 
-# One run at a time: the lock is the open file, so a run killed by KILL holds none.
-mkdir -p /work/scratch/multimonth
-exec 9> /work/scratch/multimonth/run.lock
-flock -n 9 || { echo "multimonth: another run holds the engines of $PROJECT" >&2; exit 2; }
+data_prepare "$BASE" "$FREE_GB" || exit 2
+mkdir "$OUT"
+: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
+for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
 
 REPORTED=0
 BG=()            # the watcher, the sampler and the reader
@@ -182,12 +183,13 @@ MONTHS_DONE=0
 finish() {
   local code=$?
   trap - EXIT
+  trap '' TERM INT HUP   # a second signal does not stop the end of the run
   local p; for p in "${BG[@]}" $OPT; do kill "$p" 2> /dev/null || true; done
   if [ "$REPORTED" = 0 ]; then
     [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
     report || log "no report: $?"
   fi
-  compose down -v > /dev/null 2>&1 || true
+  data_end || true   # it says what stays, and the next run removes it
   exit "$code"
 }
 trap finish EXIT
@@ -348,7 +350,7 @@ step_migrate() {
     --manifest-path "$ROOT/Cargo.toml" 2>> "$OUT/run.log"
   BIN=${CARGO_TARGET_DIR:-/work/cache/target-multimonth}/debug/bigbrotr
   log "engines"
-  compose down -v > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
+  data_make clickhouse postgres
   # Not "up --wait": a full gate can pause the engines while they start (gates/wait-healthy).
   compose up -d clickhouse postgres > /dev/null 2>> "$OUT/run.log"
   # shellcheck disable=SC2046 # one argument per container id
@@ -360,7 +362,7 @@ step_migrate() {
     i=$((i + 1)); [ "$i" -lt 600 ] || { log "postgres does not answer on its port"; return 1; }
     sleep 1
   done
-  watch_pauses & BG+=($!)
+  watch_pauses 9>&- & BG+=($!)   # 9>&-: a loop that outlives a killed run does not hold its lock
   migrate
 }
 migrate() {
@@ -827,7 +829,7 @@ merge_month() {  # TABLE PARTITION: one OPTIMIZE ... FINAL of the partition, as 
   t0=$(now_ns)
   # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
   (exec curl -sS --fail-with-body -u "$AUTH" "$URL?query_id=mm-merge-$1-$2&alter_sync=2&optimize_throw_if_noop=0" \
-    --data-binary "OPTIMIZE TABLE $DB.$1 PARTITION ID '$2' FINAL" > /dev/null) &
+    --data-binary "OPTIMIZE TABLE $DB.$1 PARTITION ID '$2' FINAL" > /dev/null) 9>&- &
   OPT=$!
   opt=$OPT
   wait "$opt" || rc=$?
@@ -952,8 +954,8 @@ step_fill
 measure months "$MONTHS_DONE"
 step_settle
 keys
-sample_loop & SAMPLER=$!; BG+=("$SAMPLER")
-reads_loop & READER_PID=$!; BG+=("$READER_PID")
+sample_loop 9>&- & SAMPLER=$!; BG+=("$SAMPLER")
+reads_loop 9>&- & READER_PID=$!; BG+=("$READER_PID")
 RUN_FAILED=0
 step_sync
 SELF_OK=1

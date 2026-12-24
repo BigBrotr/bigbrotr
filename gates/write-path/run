@@ -5,9 +5,9 @@
 #   gates/write-path/run <option> [--minutes N]
 # <option>: the name of a file gates/write-path/options/<option>.sql. --minutes N: the measured time after a
 # warm-up of 2 minutes (default 10).
-# The engines are its own (gates/write-path/compose.yaml: cores 16-23, its own volumes), started empty for each run
-# and removed at its end: no test of a gate runs on the engine that is measured, and no run sees the parts of the
-# one before. One run at a time (a lock file). A full gate pauses these engines when the run is a tools/longrun
+# The engines are its own (gates/write-path/compose.yaml: cores 16-23), their data in a folder on the scratch disk
+# (gates/engine-data.sh), started empty for each run and removed at its end: no test of a gate runs on the engine that
+# is measured, and no run sees the parts of the one before. One run at a time (a lock file). A full gate pauses these engines when the run is a tools/longrun
 # job: the harness reads the freeze from the cgroup of the ClickHouse container and measures no epoch that saw it.
 # Prints "commit <sha>", "epochs N", "chain_p50_ms N", "chain_p95_ms N", "rows_passed N", "freezes N", the
 # read-back counts, the invariants, the settings it found applied, one "insert <table>" line per table and the parts
@@ -29,13 +29,13 @@ export CARGO_TARGET_DIR
 cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml"
 
 compose() { docker compose -p "$project" -f "$root/compose.yaml" -f "$here/compose.yaml" "$@"; }
-scratch=${BB_SCRATCH:-/work/scratch}/gates/write-path
-mkdir -p "$scratch"
-exec 9> "$scratch/run.lock"
-flock -n 9 || { echo "write-path: another run holds the engines of $project" >&2; exit 1; }
-trap 'compose down --volumes > /dev/null 2>&1 || true' EXIT
-trap 'exit 143' TERM INT
-compose down --volumes > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
+log() { echo "write-path: $*" >&2; }
+# shellcheck source=gates/engine-data.sh
+. "$root/gates/engine-data.sh"   # data_prepare, data_make, data_end
+data_prepare "${BB_SCRATCH:-/work/scratch}/gates/write-path" 100 || exit 1
+trap 'trap "" TERM INT HUP; data_end || true' EXIT
+trap 'exit 143' TERM INT HUP
+data_make clickhouse postgres
 # Not "up --wait": a full gate can pause the engines while they start, and Docker marks a paused container unhealthy.
 compose up -d clickhouse postgres >&2
 # shellcheck disable=SC2046 # one argument per container id

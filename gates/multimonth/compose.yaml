@@ -1,11 +1,12 @@
 # The engines of gates/multimonth/run, joined to the root compose.yaml, so the images, the users and the storage
 # policies are the ones of the development engines:
 #   docker compose -p bigbrotr-multimonth -f compose.yaml -f gates/multimonth/compose.yaml up -d clickhouse postgres
-# Its own project, so its data are the volumes bigbrotr-multimonth_*, never the ones that the gates share; the root
-# file names the database bigbrotr of both engines. The cores and the memory are the ones of the tools/longrun job
-# multimonth (CPUS and STACK_KB of tools/longrun: 24 GB for both containers): the containers of a job are children of
-# dockerd, so taskset does not reach them. The test corpus is mounted read only and is the folder of file();
-# CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+# Its own project, and its data is the folder ENGINE_DATA of the run on /work (gates/engine-data.sh), never a volume of
+# Docker: those are on the disk of staging. The root file names the database bigbrotr of both engines. The cores and the
+# memory are the ones of the tools/longrun job multimonth (CPUS and STACK_KB of tools/longrun: 24 GB for both
+# containers): the containers of a job are children of dockerd, so taskset does not reach them. The test corpus is
+# mounted read only and is the folder of file(); CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its
+# owner.
 # The data is on the disk, not in memory as in the root file: it is larger than the memory of the containers.
 # The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
 # the root file: its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
@@ -17,7 +18,7 @@ services:
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
     tmpfs: !override []
     volumes:
-      - clickhouse:/var/lib/clickhouse
+      - {type: bind, source: "${ENGINE_DATA:?}/clickhouse", target: /var/lib/clickhouse, bind: {create_host_path: false}}
       - ${MULTIMONTH_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
     configs:
       - {source: multimonth-files, target: /etc/clickhouse-server/config.d/multimonth-files.xml}
@@ -26,13 +27,9 @@ services:
     ports: !override ["127.0.0.1:15632:5432"]
     command: !override ["postgres", "-c", "max_connections=500"]
     tmpfs: !override []
-    volumes: ["postgres:/var/lib/postgresql"]
+    volumes: [{type: bind, source: "${ENGINE_DATA:?}/postgres", target: /var/lib/postgresql, bind: {create_host_path: false}}]
     cpuset: "16-23"
     mem_limit: 2g
-
-volumes:
-  clickhouse:
-  postgres:
 
 configs:
   multimonth-logs:

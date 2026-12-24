@@ -7,7 +7,8 @@
 #                   report says "partial": true with the reasons
 #   --db NAME       the scratch database (default density)
 #
-# Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB, its own volume, removed at the end):
+# Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB), its data in a folder on /work
+# that goes at the end (gates/engine-data.sh):
 #   migrate   the database NAME from the files of migrations/clickhouse/, in order
 #   profile   bucket 00 of the test corpus, its four files: the relay rank by sightings, and per event its kind,
 #             created_at, body and relay set, thinned to 9.69 relays per event (profile_build of gates/density/month.sh)
@@ -67,12 +68,12 @@ FILL_SHARE=55                          # percent of the time the fill may use
 
 T0=$(date +%s)
 STARTED_MS=$(($(date +%s%N) / 1000000))
-OUT=/work/scratch/density/$(date -u +%Y-%m-%dT%H%M%SZ)
-LOCK=/work/scratch/density/run.pid
-mkdir -p "$OUT"
-: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"
-for s in fill epochs merge optimize reads; do : > "$OUT/$s.jsonl"; done
-log() { echo "density: $*" >&2; echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
+BASE=/work/scratch/density
+OUT=$BASE/$(date -u +%Y-%m-%dT%H%M%SZ)
+# The free space that the run wants, GB: 60 bytes for each sighting (measured on a full month: 28.7 bytes merged, and
+# 21 more while OPTIMIZE FINAL writes events again) and 20 GB for the profile of the bucket.
+FREE_GB=$((ROWS * 60 / 1000000000 + 20))
+log() { echo "density: $*" >&2; [ ! -d "$OUT" ] || echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
 left() { echo $((T0 + BUDGET - $(date +%s))); }
 cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/gates/density/compose.yaml" "$@"; }
@@ -101,26 +102,26 @@ measure() {
 series() { jq -nc "$2" "${@:3}" >> "$OUT/$1.jsonl"; }
 # shellcheck source=gates/density/month.sh
 . "$ROOT/gates/density/month.sh"   # profile_build, month_ca, insert_events, insert_sightings
+# shellcheck source=gates/engine-data.sh
+. "$ROOT/gates/engine-data.sh"      # data_prepare, data_make, data_end
 
-# One run at a time; a run killed with no trap left its engine: remove it.
-if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2> /dev/null; then
-  echo "density: run $(cat "$LOCK") is running" >&2; exit 2
-fi
-echo $$ > "$LOCK"
-compose down -v > /dev/null 2>&1 || true
+data_prepare "$BASE" "$FREE_GB" || exit 2
+mkdir "$OUT"
+: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"
+for s in fill epochs merge optimize reads; do : > "$OUT/$s.jsonl"; done
 
 REPORTED=0
 OPT=
 finish() {
   local code=$?
   trap - EXIT
+  trap '' TERM INT HUP   # a second signal does not stop the end of the run
   [ -z "$OPT" ] || kill "$OPT" 2> /dev/null || true   # an OPTIMIZE that runs (step_optimize)
   if [ "$REPORTED" = 0 ]; then
     [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
     report || log "no report: $?"
   fi
-  compose down -v > /dev/null 2>&1 || true
-  rm -f "$LOCK"
+  data_end || true   # it says what stays, and the next run removes it
   exit "$code"
 }
 trap finish EXIT
@@ -202,6 +203,7 @@ free_bytes() { q "SELECT free_space FROM system.disks WHERE name = 'default'"; }
 
 step_migrate() {
   log "engine and migrate"
+  data_make clickhouse
   # Not "up --wait": a full gate can pause the engine while it starts (gates/wait-healthy).
   compose up -d clickhouse > /dev/null 2>> "$OUT/run.log"
   # shellcheck disable=SC2046 # one argument per container id
@@ -369,9 +371,10 @@ step_optimize() {  # TABLE: one OPTIMIZE FINAL of the month, free disk every sec
   log "OPTIMIZE FINAL $tb, $(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND table = '$tb' AND active") bytes"
   t0=$(date +%s)
   # the OPTIMIZE in the background and the sampler in the foreground: an error or a signal leaves no sampler.
-  # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
+  # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun, and the
+  # lock of the run: 9>&-)
   (exec curl -sS --fail-with-body -u "$AUTH" "$URL?alter_sync=2&optimize_throw_if_noop=0" \
-    --data-binary "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" > /dev/null) &
+    --data-binary "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" > /dev/null) 9>&- &
   OPT=$!
   while kill -0 "$OPT" 2> /dev/null; do echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"; sleep 1; done
   # the curl has ended here; clear OPT before wait reaps it, so finish never kills a reused pid
