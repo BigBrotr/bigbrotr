@@ -90,8 +90,7 @@ mod chain {
             acks.mark_unchanged();
             self.due(lane).await;
             acks.changed().await.unwrap();
-            let ack = acks.borrow().unwrap();
-            ack
+            acks.borrow().unwrap()
         }
 
         /// The attempts of `step` of the chain of `lane` that have ended, failed ones too.
