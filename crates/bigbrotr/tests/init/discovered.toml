@@ -12,6 +12,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -71,3 +72,4 @@ memory = "11GB"                      # the whole installation; computed need for
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay

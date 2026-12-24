@@ -77,7 +77,7 @@ Release: v0.1
 | `id_index` | ClickHouse | derived | id prefix → key of `events` | 1 | 16.3 (measured) | v0.1 |
 | `tags` | ClickHouse | derived | one single-letter tag → key of `events` | 2.86 (measured) | 37 (measured) | v0.1 |
 | `by_time`, `by_author` | ClickHouse | derived | feed locators | 1 each | 11.2, 11.3 (measured) | v0.3 |
-| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order ([#locators](#locators)) | 1 | 15.6 (measured) | v0.4 |
+| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order, of a window of arrivals ([#arrival-window](#arrival-window)) | 1 in the window, 0 after it | 15.6 (measured) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
@@ -185,7 +185,7 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 | `meta` | 10 | `''` | only `d` (addressable kinds) and `expiration` | zeros | only `d`, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7), and the `d` of an addressable event: 40 B on average before compression (measured, 109,954 events of bucket 00) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
 
-The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
+The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. With `content_max` a large content of a kind that people do not read is stored `lean` too ([config.md#content-max](config.md#content-max)). An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
 
 Why `lean` keeps the signature: if the content comes back later from another source, the id and the signature can be checked without trust. The signature is not stored a second time anywhere: the dedupe map in RAM keeps only its fingerprint, the first 8 bytes of SHA-256 over the 64 signature bytes, so a later copy with another signature gets a full check ([collect.md#dedupe-map](collect.md#dedupe-map), [collect.md#verification](collect.md#verification)).
 
@@ -224,7 +224,7 @@ Shares of events and of raw content bytes (measured, buckets 00 and 01, 20,930,3
 
 The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content bytes of [config.md#encrypted](config.md#encrypted) (same sample, rounded). The compressed share (59.5%) is higher than the raw share because ciphertext does not compress, while text does. Fifteen kinds hold 90% of events, 64 hold 99%, 265 hold 99.9% (measured, same sample). Text kinds with large content are in no group (kind 1: 15.02% of the content bytes of the whole test corpus; DVM results 6300 and 6314: 5.83% and 1.41%).
 
-<a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
+<a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. Neither number has the column `search_text` and its text index: the estimate adds the cost of the search by itself ([config.md#search-cost](config.md#search-cost)). The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
 
 Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`: of `tags` only the `d` rows of addressable events), other record rows 15 B:
 
@@ -239,7 +239,7 @@ Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at t
 
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
-Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed)
+Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each inside the range that `init` prints, or within 30% of its middle, that of the two printed numbers; so a group with one number has ±30% of it)
 
 <a id="kind-registry"></a>
 ## The kind registry
@@ -698,10 +698,13 @@ CREATE TABLE bigbrotr.headline_log (
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart);
--- from v0.5 with kind and pubkey (#marked-level)
+-- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart): the key
+-- of events, so that a statement on it reads only their granules. An import names an event by its sightings: its rows
+-- have no kind and no pubkey
 CREATE TABLE bigbrotr.prune_keys (
   run        UInt64,                       -- prune_log.id
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
@@ -738,7 +741,7 @@ CREATE TABLE bigbrotr.imports (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-**The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, as `{"7":"full","default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the key `since` as that start resolved it ([config.md#time-window](config.md#time-window)), in Unix seconds: the first second of its date, 0 for `all`, 2^64 − 1 for `none`. A duration gives another date at each start, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
+**The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the key `since` as that start resolved it ([config.md#time-window](config.md#time-window)), in Unix seconds: the first second of its date, 0 for `all`, 2^64 − 1 for `none`. A duration gives another date at each start, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
 
 **The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months`, `provenance` and `keep` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `level` for the marked events `{"marked":true,"to":"lean"}` ([#marked-level](#marked-level)); `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings; `import` the number of the run and, for a run that did not end, the insert day on which it started, as days since 1970 (`{"import":2}`, `{"import":2,"since":20810}`), and from its end on `meta`, the kinds that imports left at `meta`, with `unread` where a mark waits for `deletion` (`{"import":2,"meta":[7],"unread":[5]}`, [#import-meta-kinds](#import-meta-kinds)). A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` and `transitions` for `provenance`, these two and `events` for `kind`, `author`, `id` and `import`, `events` for `level`, which removes no window. Test: `prune::removed_marker`.
 
@@ -935,8 +938,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-  ins        UInt16         CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
@@ -984,10 +986,13 @@ CREATE TABLE bigbrotr.by_arrival (               -- body rows in acknowledged or
   created_at UInt64         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
+PARTITION BY intDiv(epoch, 604800000)            -- a week of epoch numbers, which are milliseconds
 ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'derived';
 ```
+
+<a id="arrival-window"></a>**The window of `by_arrival`.** Its one reader is the walk of the clients that follow the newest, so it keeps the arrivals of `[resources] arrivals`, 35 days by default (start value), and not all for ever: at 10 G events and 10 M a day 5.5 GB in place of 156 GB (computed). The record loses nothing: `events` and `sightings` keep every row and every time. A partition is a week of epoch numbers, and maintain drops, once a day, each week that ended before the window ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`); the newest week with rows stays at any age, so a client that waits at the end of the data of a stopped installation is not refused. Before the first drop maintain writes the last insert day that goes into `rolled` of the `derived` row of `by_arrival`. A walk reads it before its rows, and refuses a position before the day after it ([api.md#arrival](api.md#arrival)); when it moved while the walk read, the page is `503 index-incomplete`, and the client asks again; a rebuild reads only the rows with a later `ins`. A longer window takes back nothing that is gone: it grows from the day of the change (tests `rebuild::arrivals_keep_a_window`, `a_position_before_the_window_is_refused`).
 
 The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost". Open: the chain time that `by_arrival` adds with fsync, measured before v0.4.
 
@@ -1220,7 +1225,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
+  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   updated  timestamptz NOT NULL
 );
@@ -1239,7 +1244,8 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
-  PRIMARY KEY (tbl, part)                -- reset when the partition is compacted; from v0.5 also compacted_at (#marked-level)
+  compacted_at timestamptz,              -- end of the last compaction of the partition, for the base of the backup; NULL when none
+  PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
 );
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
@@ -1513,7 +1519,7 @@ Readers of this rule: [collect.md#start-stop-crash](collect.md#start-stop-crash)
 - `doctor` reads `invariant_day` (the sum of `value`, the days with `value > 0`, the last day checked), runs the two checks for each open day (every day after the last closed day: after an unclean stop of collect, several, and while collect has not started again it warns `collect-unclean-stop`, [cli.md#doctor](cli.md#doctor)), reads the two PostgreSQL checks and `system.detached_parts`, and answers in under 10 s (start value). Its `doctor/1` fields keep their names ([cli.md#doctor](cli.md#doctor)).
 - `doctor --full` runs the two checks over every closed day again, one partition at a time, with progress. Cost: about one read of the record (estimate: hours at 10 G events).
 
-The rule of each check, as `doctor` reads it for an open day *d* and with `--full` (each reads the rows with `ins = d`; the `ins` minmax index limits the read to their granules, and the other table is read by the keys of those rows, which its primary key limits to their granules). The pass gives the same counts:
+The rule of each check, as `doctor` reads it for an open day *d* and with `--full` (each reads the rows with `ins = d`; the `ins` minmax index leaves out only the granules with no row near that day, so on a month that is collected live it leaves out almost none, 0 of 21, and on an old month with a few late rows most, 785 of 970, measured; the other table is read by the keys of those rows, which its primary key limits to their granules). The pass gives the same counts:
 
 ```sql
 -- sightings_without_event: ids whose first sighting row is on day d and that have no body
@@ -1693,9 +1699,7 @@ Collection is at least once ([flow.md#epoch](flow.md#epoch)). A crash, a retry o
    - known repeated rows above 5% of the partition's rows: the writer adds, in the epoch transaction, the rows it knows to repeat a stored key (every row of an epoch replayed after a crash, a body of an id it found stored, a `req` page of a window already covered) to `repeats.rows` for that partition;
    - a prune action with lightweight deletes on the partition since its last compaction: `prune` sets `repeats.pruned_at` for each partition it touched ([#prune](#prune)). Deleted rows keep their space until the partition is rewritten, so without this rule `prune --kinds 4 --to lean` would free nothing until a partition passed 30 parts.
 
-   From v0.5 `tags` takes the last rule, for the rows that `prune --marked --to meta` deletes there, as one partition (`part` 0): `ALTER TABLE tags APPLY DELETED MASK` writes again each part that holds deleted rows and links the others (`has_lightweight_delete` of `system.parts`; measured on 26.8.59.11), so its room is 1.4 × the parts with deleted rows.
-
-   The counters are reset when the partition is compacted: the reset takes off the `rows` and the `pruned_at` that maintain read before the `OPTIMIZE`, in one statement, and from v0.5 writes `compacted_at`. So the repeats that the writer adds and a prune mark written while the rewrite runs stay for the next day (their rows can be in parts that the rewrite did not take; test `compact::writes_during_rewrite_stay`).
+   The counters are reset when the partition is compacted: the reset takes off the `rows` and the `pruned_at` that maintain read before the `OPTIMIZE`, in one statement, and from v0.5 writes `compacted_at`, the end of the rewrite, also for a partition that had no counter (test `compact::lowered_leaves`). So the repeats that the writer adds and a prune mark written while the rewrite runs stay for the next day (their rows can be in parts that the rewrite did not take; test `compact::writes_during_rewrite_stay`).
 
 Order: the partition with the most harm first (a pruned partition counts as harm above any repeat share; else the harm is the larger of active parts / 30 and the repeat share / 5%, an exact fraction); one partition at a time per table; only when free disk minus 1.4 × the size of the partition stays above the history guard (an `OPTIMIZE` took up to 1.34 × the size of the partition free on the full-density month: 1.07 × for `events`, 1.34 × for `sightings`, measured; so the check reserves 1.4 × the partition size); never under the history guard ([flow.md#disk](flow.md#disk)). The current month is left to background merges.
 
@@ -1965,7 +1969,7 @@ Tests: `prune::import_removes_one_run`, `prune::import_confirm`, `prune::import_
 |---|---|---|
 | 0 | take the lock; a form that removes events takes the pause of collect and waits until its writer has stopped ([collect.md#prune-pause](collect.md#prune-pause)); write the row: a new `id`, one above every `id` of `prune_log` (the lock makes it unique: no sequence), the arguments, `state = 'running'` | `running`, step 0 |
 | 1 | the forms that name events by key (`kind`, `author`, `id`, `import`, and `level` for the marked events): write the keys into `prune_keys` with `run` = the `id`; `import` also names the events that stay ([#prune-kept](#prune-kept)); the other forms skip it | `running`, step 1 |
-| 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies; for the marked events at `meta`, first their rows of `tags` that go | `running`, step 2 |
+| 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies; for the marked events, their lowered rows | `running`, step 2 |
 | 3 | remove the events (by partition or by the keys); for `--to`, delete the richer rows (nothing for the marked events) | `running`, step 3 |
 | end | the forms by partition: remove with a lightweight delete the sightings and the transitions of the removed partitions whose event is gone; the forms by key: delete the sightings and the transitions of the keys again, as a run that stopped after step 2 freed its pause and collect could write one; `import` names the events that stay since step 1 ([#prune-kept](#prune-kept)); delete the run's rows of `prune_keys`, and the rows of `prune_kept` whose event is gone; set `repeats.pruned_at`; a form that removes events frees the pause with `pg_advisory_unlock` on the session that took it, and only the answer true goes on (false or a session error: exit 1, the row stays `running` at step 3, [collect.md#prune-pause](collect.md#prune-pause) step 4); write `state = 'done'` with `rows`; free the lock | `done`, step 3 |
 
@@ -1998,26 +2002,19 @@ Release: v0.3 (`--before`), v0.4 (`keep`, `--import`), v0.5 (the other forms)
 
 A **marked event** has the mark `deletion_requested`, `vanish_requested` or `expired` ([#current-state](#current-state)); `replaced` makes none. A mark is computed at the read, and nothing in BigBrotr lowers an event because of it. The one way is the operator's command `prune --marked --to lean|meta` ([config.md#marked](config.md#marked)), which lowers it with the level copy ([code.md#level-copy](code.md#level-copy)). The id, author, kind, time, marks and sightings stay, so every answer about deletion stays. Kinds 5 and 62 are never lowered, because the marks of other events are computed from their tags (of 102,597 kind 5 events of bucket 00, 763 have an `expiration`, all of them passed, measured).
 
-**The selection.** The command takes every stored event whose mark holds at the end of the insert day that `deletion` has done (its `done_ins`, [statistics.md#checkpoint](statistics.md#checkpoint)): the last closed day, or an earlier one while the day job is behind. It reads one partition at a time:
+**The selection.** The command takes every stored event whose mark holds at the end of the insert day that `deletion` has done (its `done_ins`, [statistics.md#checkpoint](statistics.md#checkpoint)): the last closed day, or an earlier one while the day job is behind. Before the first closed day no mark is known, and it takes none. While `deletion` waits for its rebuild or runs it, as after a restore, the marks are not known either: the command changes nothing and exits 1 with the problem `index-incomplete` (test `marks_wait_for_the_rebuild_of_deletion`). Two groups stay whole: the requests, of the kinds 5 and 62, and each event of a key that signed one of `own_events` ([nip66.md#own-events](nip66.md#own-events)), because a sweep must not take out what this installation itself said; `--id` removes such an event. The reasons, each as the view `bb.event` has it, and an event with more than one counts once, by the first:
 
-1. what a stored request names, from the table `deletion` ([statistics.md#deletion](statistics.md#deletion)): `e` by id, `a` by coordinate, a kind 62 with `ALL_RELAYS` by author;
-2. what expired before that end: one scan of the partition that reads `tags`, with the expression of `bb.event`. No table holds the expiration times. On 168 M synthetic events in 12 partitions of 14 M (the largest month of the test corpus has 13.6 M), with `tags` of 75 B per event, the scan of one partition read 1.8 GB of the disk and took a median of 16 s the first time (11 to 48 s) and 2.6 s from the page cache; all 12 took 3.8 min and 51 s (measured on the development disk under other load, 4 threads, at most 123 MB of memory). At 10 G events it reads about 1.2 TB (estimate), less than the 2.8 TB or more that the compaction after the command then writes.
+1. deleted: a kind 5 of its own author names it, in the table `deletion` ([statistics.md#deletion](statistics.md#deletion)), by its id (`e`), or by its coordinate (`a`) in a request that is not older;
+2. expired: the first `expiration` tag of the stored row is a number of at most 19 digits after the zeros, above 0, and before that end;
+3. vanished: a kind 62 of its author with `ALL_RELAYS` is not older.
+
+One statement reads all partitions, because no table holds the expiration times: of the stored rows it reads the keys and `tags` with `FINAL`, and it holds the requests of its authors in memory. So the authors go in parts of at most 2 M rows of `deletion` (start value), by the first byte of their key, which is the second column of the key of `events`. On 523,848 events of bucket 00 in 79 partitions one statement read 592,344 rows (96 MiB of files) in 47 MiB of memory and found 3,204 events: 3,022 deleted, 172 expired, 10 vanished (measured). At 10 G events a selection reads about 1.2 TB (estimate), less than the 2.8 TB or more that the compaction after the command then writes. The plan makes the selection to count it, and the run makes it again to write the keys, as a day can close between the two.
 
 An event that becomes marked after a run, or whose first copy comes in after it, is stored at the level of its kind and stays whole until the next run. Admission looks nothing up.
 
 **The lowered row** has the lower of the stored level and `--to`, the stored `ins`, and `lowered = 1`. By the version rule ([#events](#events)) it wins over every other row of its id, so nothing raises it again: not a body that the chain repeats ([collect.md#dedupe-map](collect.md#dedupe-map)), not an import, not a raised level; `refetch` does not ask for it. For this reason an event that is stored at or below `--to` gets its lowered row too, at its own level.
 
-What it adds to the tables, inside their `CREATE` statements ([#fold](#fold)):
-
-```sql
--- events: the version rule
-ver UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
-                        + (65535 - ins) CODEC(ZSTD(1))
--- prune_keys: the full key of events, so a statement on events reads only the granules of the keys
-kind UInt16 CODEC(ZSTD(3)), pubkey FixedString(32) CODEC(ZSTD(3))
--- repeats (PostgreSQL): the end of the last compaction of the partition (deploy.md#backup)
-compacted_at timestamptz
-```
+**A copy that comes later** writes neither a body nor a row of `tags`: the chain reads the stored key of each body that its map cannot tell, before it writes the bodies of the epoch ([flow.md#epoch](flow.md#epoch), step 1), an import before each block ([#import](#import)), a refetch before it takes the body ([collect.md#refetch](collect.md#refetch)), and each leaves an id with a lowered row as it is. The sighting is written as always. Only a body that was read before the lowering and lands after it is written: it loses in `events`, and its rows of `tags` go with the rebuild that the command queues ([#marked-gone](#marked-gone)). Test: `writer::lowered_row_wins`.
 
 **A prune by kind keeps it.** `prune --kinds <list> --to T` copies `lowered` with the row, and its copy and its delete count a row as copied by one rule: by a row at T, or by a lowered row below T; a lowered row only by a lowered one. Without the last part, an id with a `meta` row of an earlier level of its kind, a `full` row and a lowered `lean` row lost its lowered row to `--to meta`, and the next `full` copy won. With it, that id and four other mixes stayed lowered (measured, ClickHouse 26.8.59.11).
 
@@ -2027,7 +2024,11 @@ compacted_at timestamptz
                               WHERE kind = K AND (level = 'T' OR (lowered = 1 AND level < 'T')))
 ```
 
-**The action** has the lock, the log and the restart of every prune ([#prune-restart](#prune-restart)), and takes no pause of collect. The room is that of the rows it writes, not of the partition, because it rewrites nothing: the rows to write in a partition times its bytes per row (`bytes_on_disk / rows`) must leave the free space above the engine refusal ([flow.md#disk](flow.md#disk)). The selection is read once before step 0: with no key nothing is written, no row and no key. Then come the row (step 0) and the keys (step 1), as in every form by key; never a key before its row, because the next action would take the id and the keys. The row does not hold the selection, so a `running` row at step 0 is ended with the keys that it has (step 2 to the end). The command, run again, then selects the rest under a row of its own. Step 2 at `meta` first deletes from `tags`, by their full key, the rows of the tags that go; then it writes the lowered rows, one partition at a time. Step 3 has no work: the old row loses at every read and leaves at the merge. A step that runs again writes only the rows still missing, and a second run writes nothing. The end adds the rows to `repeats.rows` and sets `repeats.pruned_at` of each partition that it touched, at `meta` also of `tags`. Why no delete: a lightweight delete took a median of 3.8 s per partition, the copy 0.2 s (3,522 events in 25 partitions on a busy development disk, measured), and the marked events are in every month. The rows of `prune_log` with `"marked":true` say when the command ran, and to which level.
+**The action** has the lock, the log and the restart of every prune ([#prune-restart](#prune-restart)), and takes no pause of collect. The plan reads the selection before step 0: with no event nothing is written, no row and no key. Then come the row (step 0) and the keys (step 1), as in every form by key; never a key before its row, because the next action would take the id and the keys. The row does not hold the selection, so a `running` row at step 0 is ended with the keys that it has (step 2 to the end). The command, run again, then selects the rest under a row of its own. Step 2 writes the lowered rows, one partition at a time, the smallest first, and adds them to `repeats.rows`; step 3 has no work: the old row loses at every read and leaves at the merge. A step that runs again writes only the rows still missing, and a second run writes nothing. The end sets `repeats.pruned_at` of each partition of the keys, before the keys go, so a run that stopped anywhere marks each partition that it wrote into; at `meta` it queues the rebuild of `tags`, as `--kinds --to meta` does. `rows` of the action are the events lowered. The rows of `prune_log` with `"marked":true` say when the command ran, and to which level.
+
+**Its room** is that of the rows it writes, not of the partition, because it rewrites nothing: the rows to write in a partition times its bytes per row (`bytes_on_disk / rows`) must leave the free space above the engine refusal, and it never runs under the collection guard ([flow.md#disk](flow.md#disk)). It is read before each partition; before step 0, when no key says how many rows a partition gets, the guards alone are read. With no room it exits 1 and its row stays `running`, as any rewrite ([#prune](#prune), "Rewrites under a full disk").
+
+Why no delete in `events`: a lightweight delete took a median of 3.8 s per partition, the copy 0.2 s (3,522 events in 25 partitions on a busy development disk, measured), and the marked events are in every month. Why no delete in `tags`: its key holds the first 4 bytes of the id and of the author, so a delete by key can take the row of another event, which a hostile author can make on purpose; and it costs no less: the delete of 9,130 rows of 1.5 M and the mask after it read 476 MiB and wrote the table once, a rebuild read 224 MiB and wrote it once (measured on the sample above).
 
 <a id="marked-gone"></a>**When the rest is gone.** Every view, page, route and export reads with `FINAL`, so it gives the lowered row at once. The old row stays longer in other places:
 
@@ -2035,7 +2036,7 @@ compacted_at timestamptz
 |---|---|
 | `events` | SQL on this table without `FINAL` finds the old row until it leaves the disk: at a merge, at the latest with the next daily compaction that has room for the partition; a partition of the current month after that month has ended ([#compaction](#compaction)) |
 | the text index (v0.9) | a search reads the event as it is now ([api.md#search](api.md#search)), and so does SQL with `FINAL` ([api.md#sql-limits](api.md#sql-limits), `use_skip_indexes_if_final_exact_mode`); the index data leaves with the old row |
-| `tags` | `lean`: nothing changes. `meta`: only the `d` of an addressable event stays; the deleted rows leave the disk by the same rule ([#compaction](#compaction)). A body of the event that comes again (a repeat of the chain, fewer than 0.1% of the copies, or an import) writes its rows of `tags` again: no page shows the event for them, because it checks the tags of the stored event; a count by `tags` ([api.md#counts](api.md#counts)) would take them, so the command that lowers to `meta` makes that count read the bodies, as while a rebuild after a prune is queued; they stay until the next rebuild of `tags`, which reads the winning rows ([statistics.md#rebuild](statistics.md#rebuild)) |
+| `tags` | `lean`: nothing changes. `meta`: the rows of the tags that went stay until the rebuild of `tags` that the command queues, which reads the winning rows ([statistics.md#rebuild](statistics.md#rebuild)): then only the `d` of an addressable event is left. No page shows an event for a tag that it lost, because it checks the tags of the stored event, and until the rebuild has ended a count by `tags` reads the bodies ([api.md#counts](api.md#counts)) |
 | the other locators, `sightings`, `samples`, `transitions` | hold no body and no tag: nothing changes |
 | `day_bodies`, `day_new`, from v0.8 `day_tags` | hold no content; the tags, and from v0.8 the facets, of the events of the days of the last pass, until the next pass makes the table new ([statistics.md#working-new](statistics.md#working-new)) |
 | `month_bodies`, `month_events` | hold no content; the `d` and `expiration` tags of the events of one month, and the `p` tags of its gift wraps, until the run of that month ends ([statistics.md#month-events](statistics.md#month-events)) |
@@ -2044,7 +2045,7 @@ compacted_at timestamptz
 | a restore | each event comes back as the backup holds it ([deploy.md#restore](deploy.md#restore)) |
 | export folders made before | do not change |
 
-Tests: `writer::lowered_row_wins`, `prune::level_keeps_lowered`, `prune::marked_form` (the events lowered are those that `bb.event` gives as marked at that end), `prune::marked_twice_writes_nothing`.
+Tests: `writer::lowered_row_wins`, `writer::lowered_poorest_wins`, `prune::level_keeps_lowered`, `prune::marked::marked_form` (the events lowered are those whose reason the test writes beside each, and no other row of the record changes), `prune::marked::marked_dry_run`, `prune::marked::lower_by_keys`, `prune::marked::marked_twice_writes_nothing`, `prune::marked::lower_finishes_running_row`, `prune::marked::lower_waits_for_room`, `presence::level_removes_nothing`, `whole::a_lowered_list_rebuilds_the_lists`.
 
 Release: v0.5
 
@@ -2325,7 +2326,7 @@ Arithmetic from the measured bytes per event; every result is an estimate. Three
 | **total** | **481** | **4.81 TB** | **646** | **6.46 TB** | **1,441** | **14.41 TB** |
 | record only | 364 | 3.64 TB | 529 | 5.29 TB | 1,324 | 13.24 TB |
 
-Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the ±30% of the estimate check ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
+Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the estimate check for the range 436 to 481 B, which passes from 321 to 596 B ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
 
 At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 20 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 48 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
 

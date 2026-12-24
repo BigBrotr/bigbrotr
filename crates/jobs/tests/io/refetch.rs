@@ -194,6 +194,45 @@ async fn dry_run_writes_nothing() {
     }
 }
 
+// Property: with `content_max` a refetch asks for each event that is stored below what the file stores of it, and for
+// none that the limit left without its content: at `lean` those up to the limit, at `meta` a larger one too, whose tags
+// can come back. Without the limit it asks for all. Collect has to run with the same limit. Source of truth: the rows
+// written here, and docs/spec/config.md#content-max.
+#[tokio::test]
+async fn a_limited_content_is_not_asked() {
+    let rig = raised().await;
+    let app = |n: u64, bytes: u32| event(n, 30_078, T + n).content(bytes);
+    rig.write(&[
+        app(0, 1_023),
+        app(1, 1_024),
+        app(2, 1_025),
+        app(3, 1_025).level("meta"),
+        event(4, 1, T).level("full"),
+    ])
+    .await;
+    let policy = KindPolicy::all(Level::Full);
+    let limited = policy.clone().with_content_max(Some(1_024));
+    let events = async |policy: &KindPolicy| {
+        let doc = run_with(&rig, "--kinds 30078 --dry-run", policy)
+            .await
+            .unwrap();
+        doc.kinds[0].events
+    };
+    assert_eq!(events(&policy).await, Some(4));
+    assert_eq!(events(&limited).await, Some(3));
+
+    let e = run_with(&rig, "--kinds 30078", &limited).await.unwrap_err();
+    assert!(
+        e.to_string().contains("up to 1,024 bytes of content"),
+        "{e}"
+    );
+    starts(&rig, r#"{"content_max":1024,"default":"full"}"#).await;
+    run_with(&rig, "--kinds 30078", &limited).await.unwrap();
+    step(&rig).await;
+    let ids = [0, 1, 3].map(|n| format!("{} 1", hex32(2, n)));
+    assert_eq!(pg(&rig, WANTED).await, ids);
+}
+
 // Property: a command that cannot do what it says starts nothing, says why with the exit code 2, and writes no row: a
 // kind that the file skips, a kind that collect runs at another level or that no collect ever ran with, a kind with a
 // refetch that waits, and a time that is none. A range passes over the kinds that the file skips; a kind typed twice

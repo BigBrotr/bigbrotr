@@ -11,7 +11,7 @@ use bigbrotr_core::{Kind, Level, shell_word};
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::estimate::Disk;
-use crate::config::kinds::{Left, SearchKinds, level_name, rank};
+use crate::config::kinds::{Left, SearchKinds, content_max, level_name, rank};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
@@ -35,6 +35,8 @@ pub(super) struct Answers {
     pub(super) kinds: Vec<Left>,
     /// `--encrypted`, when it is another level than `store` and `kinds` give.
     pub(super) encrypted: Option<Level>,
+    /// `--content-max`; `None`: every content.
+    pub(super) content_max: Option<u32>,
     pub(super) provenance: bool,
     /// `[search] kinds`; `None`: no search.
     pub(super) search: Option<SearchKinds>,
@@ -57,6 +59,7 @@ impl Default for Answers {
             store: Level::Full,
             kinds: Vec::new(),
             encrypted: None,
+            content_max: None,
             provenance: true,
             search: Some(SearchKinds::Text),
             since: Since::All,
@@ -197,6 +200,12 @@ impl Answers {
             let bytes = size::parse(text).map_err(|e| e.to_string());
             answers.memory = Some(bytes.map_err(usage("--memory is not a size"))?);
         }
+        if let Some(text) = args.content_max.as_deref().filter(|text| *text != "none") {
+            let bytes = size::parse(text).map_err(|e| e.to_string());
+            let bytes =
+                bytes.and_then(|b| u32::try_from(b).map_err(|_| "it is too large".to_owned()));
+            answers.content_max = Some(bytes.map_err(usage("--content-max is not a size"))?);
+        }
         if let Some(level) = args.encrypted {
             let level = level.into();
             answers.encrypted = Some(level).filter(|l| *l != answers.implied());
@@ -302,6 +311,9 @@ impl Answers {
         if !self.provenance {
             text.push_str("provenance = \"off\"\n");
         }
+        if self.content_max.is_some() {
+            let _ = writeln!(text, "content_max = \"{}\"", content_max(self.content_max));
+        }
         text.push_str("[collect.kinds]\n");
         if let Some(level) = self.encrypted() {
             let _ = writeln!(text, "encrypted = \"{}\"", level_name(level));
@@ -365,6 +377,9 @@ impl Answers {
         }
         if let Some(level) = self.encrypted {
             flag("--encrypted", level_name(level));
+        }
+        if self.content_max.is_some() {
+            flag("--content-max", &content_max(self.content_max));
         }
         if !self.provenance {
             flag("--provenance", "off");

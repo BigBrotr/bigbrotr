@@ -470,6 +470,7 @@ impl ImportWriter {
         }
         let epoch = &epoch;
         self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
+        // `keep_richer` took out each body that changes no stored row.
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
         self.insert_refs("events", &bodies).await?;
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
