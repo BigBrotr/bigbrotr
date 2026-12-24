@@ -220,8 +220,8 @@ pub fn json(report: &OpsReport) -> String {
 }
 
 /// The places where `value` breaks `schema`, as JSON Schema 2020-12 reads the keywords that schemars writes:
-/// `$ref`, `anyOf`, `type`, `enum`, `const`, `properties`, `required`, `items`, `minimum`. A key that `properties`
-/// does not name is an error too: every printed key must be in the committed schema.
+/// `$ref`, `anyOf`, `type`, `enum`, `const`, `properties`, `additionalProperties`, `required`, `items`, `minimum`. A key
+/// that neither of the two names is an error too: every printed key must be in the committed schema.
 pub fn schema_errors(root: &Value, schema: &Value, value: &Value, at: &str) -> Vec<String> {
     if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
         let target = root.pointer(r.trim_start_matches('#')).unwrap();
@@ -279,7 +279,9 @@ pub fn schema_errors(root: &Value, schema: &Value, value: &Value, at: &str) -> V
             }
         }
         for (key, v) in object {
-            match properties.and_then(|p| p.get(key)) {
+            // The schema of the values, for a map with keys of any name.
+            let any = schema.get("additionalProperties").filter(|s| s.is_object());
+            match properties.and_then(|p| p.get(key)).or(any) {
                 Some(sub) => errors.extend(schema_errors(root, sub, v, &format!("{at}.{key}"))),
                 None => errors.push(format!("{at}.{key}: not in the schema")),
             }

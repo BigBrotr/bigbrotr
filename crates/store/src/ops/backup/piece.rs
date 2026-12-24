@@ -67,7 +67,9 @@ fn damaged(err: &clickhouse::error::Error) -> bool {
 /// sizes. The files that a piece takes from its base are in the base.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PieceFiles {
+    /// How many files the piece has.
     pub files: u64,
+    /// The bytes of them together.
     pub bytes: u64,
     /// BLAKE3, hex, of one line for each file in the order of the names: `<name> <bytes>`, the name from the folder of
     /// the piece.

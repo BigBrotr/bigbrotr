@@ -610,7 +610,12 @@ async fn expiry_waits_for_a_running_backup() {
     let ch = db.clickhouse();
     let before: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
     assert_eq!(before, "CREATING_BACKUP");
-    let next = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    // The piece written here is at the target with no word of whose it is.
+    let over = Run {
+        take_over: true,
+        ..plan(t0 + 60)
+    };
+    let next = run(db.store(), &target, over).await.unwrap();
     let ended: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
     assert_eq!(ended, "BACKUP_CREATED");
     assert_eq!(next.expiry_before.pieces, 1, "{next:?}");
@@ -877,7 +882,10 @@ async fn refuses_same_file_system() {
         assert!(e.to_string().starts_with("this is not a backup"), "{e}");
     }
     assert_eq!(backup_jobs(&db).await, 0);
-    assert_eq!(last_error(&db).await, refusals.last().map(Error::to_string));
+    assert_eq!(
+        last_refusal(&db).await,
+        refusals.last().map(Error::to_string)
+    );
 }
 
 // Property (`backup_has_no_keys`, docs/spec/security.md#secrets): no file at the target holds a byte of the S3 secret,
@@ -2156,13 +2164,12 @@ async fn backup_jobs(db: &TempDb) -> i64 {
         .get(0)
 }
 
-/// The error of the last `backup run` that ended, as `status backup` reads it.
-async fn last_error(db: &TempDb) -> Option<String> {
+/// Why the last `backup run` was refused, as `status backup` reads it; a refusal is no run (docs/spec/deploy.md#backup).
+async fn last_refusal(db: &TempDb) -> Option<String> {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let b = c.backup_status(SystemTime::now()).await.unwrap();
-    let run = b.runs.iter().find(|r| r.by == job::BACKUP_RUN)?;
-    assert_eq!((run.state, &run.id), (State::Failed, &None));
-    run.error.clone()
+    assert!(b.runs.iter().all(|r| r.by != job::BACKUP_RUN), "{b:?}");
+    b.refused.map(|r| r.error)
 }
 
 /// Writes the credentials of the test S3 server as the file `path`, under the file rules of
@@ -2413,7 +2420,7 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
         );
         assert!(e.to_string().starts_with(&head), "{name}: {e}");
         if name == "backup run" {
-            assert_eq!(last_error(db).await, Some(e.to_string()));
+            assert_eq!(last_refusal(db).await, Some(e.to_string()));
         }
     }
     assert!(

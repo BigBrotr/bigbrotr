@@ -126,6 +126,7 @@ pub struct BadPart {
     pub partition: String,
     /// The part in words: `events March 2026`.
     pub name: String,
+    /// The step that failed in its last proof, or the file that is not at the target.
     pub detail: String,
 }
 
