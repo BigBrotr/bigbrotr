@@ -218,9 +218,17 @@ pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked,
 }
 
 /// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install
-/// folder.
+/// folder, and this is not the service `reader`.
 pub(crate) fn file(path: &Path) -> Option<applied::File> {
     let checked = checked(path);
+    if let Some(installed) = crate::caller::installed() {
+        return Some(applied::File {
+            path: path.display().to_string(),
+            valid: checked.valid.is_some() && checked.errors.is_empty(),
+            hash: checked.hash?,
+            installed: Some(installed),
+        });
+    }
     if !env::is_install_folder() || !env::is_own_file(&checked.text) {
         return None;
     }

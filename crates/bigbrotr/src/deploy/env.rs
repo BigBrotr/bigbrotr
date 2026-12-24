@@ -25,6 +25,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
+use crate::caller::{NOT_WITH, READS, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -41,6 +42,11 @@ const ROLES: &str = "deploy/roles";
 const ROLE_FILE: &str = "/etc/bigbrotr/bigbrotr.toml";
 /// Where the container of a role has files of its own.
 const PLACES: [&str; 4] = ["/etc/bigbrotr", "/run/secrets", "/tmp", "/usr/local/bin"];
+/// The command of the installation (docs/spec/deploy.md#wrapper).
+const WRAPPER: &str = "bigbrotr";
+/// The SHA-256 of each file that a run reads and writes, as `sha256sum -c` takes them: the wrapper sees with it that no
+/// file changed after the run.
+const MADE: &str = "deploy/made";
 /// The operator's own Compose file (docs/spec/deploy.md#compose-override).
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
@@ -92,6 +98,7 @@ const DATA_MODE: u32 = 0o700;
 /// service runs.
 const PRIVATE: u32 = 0o600;
 const PUBLIC: u32 = 0o644;
+const PROGRAM: u32 = 0o755;
 
 /// Why the install folder is not one that can be generated: nothing was written, and a run without a change says the
 /// same. It holds no value of `.env` that a rule refuses.
@@ -162,6 +169,8 @@ struct Input {
     toml: Toml,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
+    /// The line of `MADE` for each file that this run reads and does not write.
+    read: Vec<String>,
     /// The npub of `secrets/identity_key`; `None`: no key file.
     npub: Option<String>,
     notify: bool,
@@ -520,7 +529,12 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
+    let mut read = vec![sum("secrets/ch_admin", secret.bytes())];
+    for path in [IDENTITY, "compose.yaml"] {
+        read.extend(owner.bytes(Path::new(path)).ok().map(|b| sum(path, &b)));
+    }
     Ok(Input {
+        read,
         env,
         toml,
         admin: sha256(line.as_bytes()),
@@ -532,6 +546,11 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         own_compose: fs::symlink_metadata(OVERRIDE).is_ok(),
         cores: crate::machine::cores(),
     })
+}
+
+/// The line of `sha256sum` for the file `path` with `bytes`.
+fn sum(path: &str, bytes: &[u8]) -> String {
+    format!("{}  {path}\n", sha256(bytes))
 }
 
 /// The SHA-256 of `bytes` in lower case, as `sha256sum` writes it.
@@ -820,7 +839,20 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         file("deploy/observe/local/.keep", ""),
         file(COMPOSE, &added.compose_yaml(&input, &env_hash)),
     ]);
-    let env = input.env.with_block(&block(&input, &env_hash));
+    let block = block(&input, &env_hash);
+    let env = input.env.with_block(&block);
+    let mut made = vec![
+        sum(ENV, env.as_bytes()),
+        sum("bigbrotr.toml", input.toml.text.as_bytes()),
+    ];
+    made.extend(files.iter().map(|f| sum(&f.path, f.text.as_bytes())));
+    made.extend(input.read.iter().cloned());
+    files.push(private(MADE.into(), made.concat()));
+    files.push(Planned {
+        path: WRAPPER.into(),
+        text: wrapper(&input, &machine.project, &block),
+        mode: PROGRAM,
+    });
     let mut folders = machine.folders();
     let own = databases.iter().filter(|(_, own)| *own);
     folders.extend(own.map(|(folder, _)| Folder {
@@ -888,6 +920,32 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         input.toml.hash()
     ));
     lines
+}
+
+/// The text of `WRAPPER` for the Compose project `project` and the lines `block` of `.env`.
+fn wrapper(input: &Input, project: &str, block: &[String]) -> String {
+    let key = |line: &String| Some(line.strip_prefix(GENERATED)?.strip_prefix('=')?.to_owned());
+    let not_with = NOT_WITH.map(|option| match option.strip_prefix("--") {
+        Some(_) => format!("{option}|{option}=*"),
+        None => format!("{option}*"),
+    });
+    let there = [
+        ("secrets/notify_url", input.notify),
+        ("secrets/heartbeat_url", input.heartbeat),
+        (IDENTITY, input.npub.is_some()),
+        (OVERRIDE, input.own_compose),
+    ];
+    let there = there.map(|(path, is)| format!("[ {}-e {path} ]", if is { "" } else { "! " }));
+    include_str!("bigbrotr.sh")
+        .replace("{version}", env!("CARGO_PKG_VERSION"))
+        .replace("{project}", project)
+        .replace("{made}", &block.iter().find_map(key).unwrap_or_default())
+        .replace("{not_with}", &not_with.join("|"))
+        .replace(
+            "{reads}",
+            &READS.map(|read| format!("'{read} '*")).join("|"),
+        )
+        .replace("{there}", &there.join(" && "))
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.
@@ -1079,7 +1137,7 @@ struct Added {
     /// The hash of each service, which the name of its file holds.
     roles: [(Service, String); 4],
     /// In the order of the file.
-    services: [(&'static str, Keys); 8],
+    services: [(&'static str, Keys); 9],
 }
 
 impl Added {
@@ -1099,8 +1157,9 @@ impl Added {
             mut census,
             mut maintain,
             mut tor,
+            mut reader,
             mut cli,
-        ] = [(); 8].map(|()| Keys::default());
+        ] = [(); 9].map(|()| Keys::default());
         let cpus = Cpus::of(cores);
         clickhouse.cpus = Some(cpus.clickhouse);
         collect.cpus = Some(cpus.collect);
@@ -1111,10 +1170,10 @@ impl Added {
         if config.networks.contains(&Network::Tor) {
             tor.scale = Some(1);
         }
-        for service in [&mut migrate, &mut maintain, &mut cli] {
+        for service in [&mut migrate, &mut maintain, &mut reader, &mut cli] {
             service.line(BACKUP_URL, &machine.backup_url);
         }
-        for service in [&mut maintain, &mut cli] {
+        for service in [&mut maintain, &mut reader, &mut cli] {
             service.line(INSTANCE, &machine.instance);
         }
         if matches!(machine.backup, Some(Address::S3 { .. })) {
@@ -1139,6 +1198,9 @@ impl Added {
             secrets: &targets,
         };
         let roles = Service::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
+        let hashes = roles.iter().map(|(s, hash)| format!("{}:{hash}", s.name()));
+        let hashes: Vec<String> = hashes.collect();
+        reader.line(ROLE_HASHES, &hashes.join(" "));
         let of_roles = [&mut migrate, &mut collect, &mut census, &mut maintain];
         for ((service, hash), added) in roles.iter().zip(of_roles) {
             added
@@ -1184,6 +1246,7 @@ impl Added {
                 ("census", census),
                 ("maintain", maintain),
                 ("tor", tor),
+                ("reader", reader),
                 ("cli", cli),
             ],
         }
@@ -1338,7 +1401,15 @@ impl Plan {
         }
         if changed.is_empty() {
             let edited = self.files.iter().filter(|f| !f.is_there());
-            changed.extend(edited.map(|f| format!("{} is not the generated file", f.path)));
+            let edited: Vec<&str> = edited.map(|f| f.path.as_str()).collect();
+            changed = match edited[..] {
+                // It names the bytes of the files that a run reads, and of those the block names all but this one.
+                [MADE] if Path::new(MADE).is_file() => vec!["compose.yaml changed".to_owned()],
+                _ => edited
+                    .iter()
+                    .map(|path| format!("{path} is not the generated file"))
+                    .collect(),
+            };
         }
         changed
     }

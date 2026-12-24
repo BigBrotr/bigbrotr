@@ -28,15 +28,9 @@ const COMMENT: usize = 37;
 const ENV_COMMENT: usize = 44;
 const SECRET: u32 = 0o600;
 const PUBLIC: u32 = 0o644;
-const PROGRAM: u32 = 0o755;
 
 /// What a run that could not end leaves.
 const TAKEN: &str = "what this run made is taken away again";
-
-/// The wrapper (docs/spec/deploy.md#static-binary).
-const WRAPPER: &str = "#!/bin/sh\n\
-                       cd \"$(dirname \"$(readlink -f \"$0\")\")\" || exit 1\n\
-                       exec docker compose --progress quiet run --rm cli \"$@\"\n";
 
 /// The keys of each table in the order of the file (docs/spec/config.md#example-default). `[collect.kinds]` has its own
 /// lines.
@@ -711,11 +705,11 @@ fn install(
         _ => PUBLIC,
     };
     made.file(Path::new("bigbrotr.toml"), files.toml.as_bytes(), mode)?;
-    made.file(Path::new("bigbrotr"), WRAPPER.as_bytes(), PROGRAM)?;
     made.file(Path::new("README"), files.readme.as_bytes(), PUBLIC)?;
     made.file(Path::new(".env"), files.env.as_bytes(), PUBLIC)?;
-    // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
+    // `config env` makes them; it is the last step, so what is not there now is of this run.
     made.tree(Path::new("deploy"));
+    made.tree(Path::new("bigbrotr"));
     let deployed = env::write(env::Run::First, || Ok(toml.clone())).map_err(|mut f| {
         f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
         f
@@ -825,7 +819,7 @@ impl Made {
             .and_then(|()| file.sync_all())
     }
 
-    /// A folder that a later step makes with all that is in it, when it is not there yet.
+    /// A file, or a folder with all that is in it, that a later step makes, when it is not there yet.
     fn tree(&mut self, path: &Path) {
         if fs::symlink_metadata(path).is_err() {
             self.trees.push(path.to_owned());
@@ -834,7 +828,7 @@ impl Made {
 
     fn undo(self) {
         for tree in self.trees {
-            let _ = fs::remove_dir_all(tree);
+            let _ = fs::remove_file(&tree).or_else(|_| fs::remove_dir_all(&tree));
         }
         for path in self.paths.into_iter().rev() {
             let Ok(place) = self.owner.place(&path) else {

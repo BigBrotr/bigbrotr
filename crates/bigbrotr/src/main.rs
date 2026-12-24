@@ -2,6 +2,7 @@
 
 mod alerts;
 mod around;
+mod caller;
 mod census;
 mod cli;
 mod collect;
@@ -77,7 +78,8 @@ fn main() -> ExitCode {
         Err(e) => return ExitCode::from(usage(e)),
     };
     logs::init(&cli.global, cli.command.role().is_some());
-    let out = Out::new(&cli.global);
+    caller::follow();
+    let out = Out::new(&cli.global).of_strangers(cli.command.shows_strangers());
     if let Some(role) = cli.command.role() {
         out.role(role);
     }
@@ -93,10 +95,12 @@ fn usage(mut e: clap::Error) -> u8 {
     suggest_command(&mut e);
     let whole = e.to_string();
     let detail = no_secret(&whole);
-    if detail == whole {
-        let _ = e.print();
-    } else {
-        eprint!("{detail}");
+    // clap colours its own text for a terminal, where nobody but the person who ran the static binary sees it.
+    match caller::named(&detail) {
+        text if text == whole => {
+            let _ = e.print();
+        }
+        text => eprint!("{text}"),
     }
     let wrong = read::no_question(&e).unwrap_or_else(|| {
         Failure::usage(
@@ -256,6 +260,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
+        Command::Wait => ended(caller::wait(out), out),
     }
 }
 

@@ -295,7 +295,7 @@ fn document(
         .into();
     files.extend(files::secrets().map(|name| format!("secrets/{name}")));
     files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
-    files.extend(["bigbrotr".to_owned(), "README".to_owned()]);
+    files.push("README".to_owned());
     InitDoc {
         format: InitFormat::V1,
         ok: true,

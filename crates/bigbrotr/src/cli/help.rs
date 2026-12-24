@@ -51,7 +51,8 @@ const GROUPS: [(&str, &[&str]); 8] = [
 
 /// What the first help does not have: the healthcheck of Docker, and the commands that another text names when they are
 /// the way forward.
-const NOT_FIRST: [&str; 7] = [
+const NOT_FIRST: [&str; 8] = [
+    "wait",
     "health",
     "migrate",
     "rebuild",
@@ -112,6 +113,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("health", &[("health collect", "")]),
+    ("wait", &[("wait", "")]),
     (
         "config check",
         &[
