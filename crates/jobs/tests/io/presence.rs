@@ -7,7 +7,7 @@ use std::time::Duration;
 use bigbrotr_core::doc::{EventDoc, MissingWord, References, Source};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{KindPolicy, Level};
-use bigbrotr_query::{Budget, Collect, Filter, Query, Relays};
+use bigbrotr_query::{Budget, Collect, Filter, Newest, Query, Relays};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
@@ -279,7 +279,10 @@ async fn values_of_two_imports(at: u64, removed: bool) {
 async fn in_a_page(q: &Query, of: &Stored) -> ([Option<bool>; 2], Vec<String>) {
     let by_id = format!(r#"{{"ids": ["{}"]}}"#, of.id());
     let filter = Filter::parse(by_id.as_bytes(), 0).unwrap();
-    let page = q.events(&filter, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&filter, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     let marks = &page.items.as_ref().unwrap()[0].marks;
     let words = page.missing.0.iter().map(|(field, _)| field.clone());
     let marks = [marks.deletion_requested, marks.vanish_requested];

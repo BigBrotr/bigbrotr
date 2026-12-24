@@ -31,6 +31,10 @@ pub struct EventsDoc {
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
     pub missing: Missing,
+    // docs/spec/api.md#newest.
+    /// Unix seconds: the list has no event with a later `created_at`. The `until` of the filter, or with none 15 minutes
+    /// after the request for the first page. Null: the list has no such end.
+    pub until: Option<u64>,
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,

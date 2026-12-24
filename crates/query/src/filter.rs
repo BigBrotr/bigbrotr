@@ -62,11 +62,40 @@ pub enum Bound {
 /// one dated later says nothing of when it was written.
 const AHEAD_S: u64 = 15 * 60;
 
+/// The events that a list with no `until` begins with (docs/spec/api.md#newest). An author can write any date, so each
+/// caller of the core says which it means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Newest {
+    /// Those dated up to 15 minutes after this time of the request, in milliseconds.
+    ToNow(i64),
+    /// Those with the latest dates, also in a year to come: NIP-01 has no other end.
+    OfAnyDate,
+}
+
+impl Newest {
+    /// The `until` that a list of `f` gets: the end of a minute, so that one filter asked twice in a minute is one
+    /// document and one cursor. `None`: `f` says its own end, names its events, starts later, or follows the arrivals.
+    pub fn end(self, f: &Filter) -> Option<u64> {
+        let Newest::ToNow(now_ms) = self else {
+            return None;
+        };
+        let now = u64::try_from(now_ms / 1000).unwrap_or_default();
+        let end = (now + AHEAD_S) / 60 * 60 + 59;
+        let is_open = f.until.is_none()
+            && f.sort == EventSort::CreatedAt
+            && f.ids.is_empty()
+            && f.coordinates.is_empty()
+            && f.since.is_none_or(|since| since <= end);
+        is_open.then_some(end)
+    }
+}
+
 /// The two bounds of a range, the start first.
 const CREATED: [Bound; 2] = [Bound::Since, Bound::Until];
 const ARRIVED: [Bound; 2] = [Bound::ArrivedSince, Bound::ArrivedUntil];
 
-/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival).
+/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival). And the `until` of
+/// a list that has none (`Newest`), for the hash.
 const NOW: &str = "now";
 
 impl Bound {
@@ -134,17 +163,15 @@ pub struct Filter {
 }
 
 impl Filter {
-    /// Where a list of the newest events for a person ends at `now_ms`: a date in the future would stand on top of it for
-    /// ever (docs/spec/api.md#newest). `None`: the filter says its own end, names its events, starts later, or follows
-    /// the arrivals.
-    pub fn newest_to(&self, now_ms: i64) -> Option<u64> {
-        let end = u64::try_from(now_ms / 1000).unwrap_or_default() + AHEAD_S;
-        let is_open = self.until.is_none()
-            && self.sort == EventSort::CreatedAt
-            && self.ids.is_empty()
-            && self.coordinates.is_empty()
-            && self.since.is_none_or(|since| since <= end);
-        is_open.then_some(end)
+    /// This filter with the `until` that `newest` gives it. Each page of a walk has the end of its first one, which its
+    /// cursor holds as that of a span back from now.
+    pub(crate) fn ending(&self, newest: Newest) -> Filter {
+        let mut f = self.clone();
+        if let Some(end) = newest.end(self) {
+            f.until = Some(end);
+            f.written.insert(Bound::Until, NOW.to_owned());
+        }
+        f
     }
 
     /// The events of the filter that are dated after `end`, whatever the time of the reader: with an end of its own the

@@ -10,7 +10,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
-use bigbrotr_query::{Budget, ReadError};
+use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
     self, Asked, Caller, Document, Limits, Pages, Problem, Relay, Routes, Trust, link, params,
 };
@@ -66,7 +66,12 @@ async fn events(db: &TempDb) {
 async fn list(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
     let page = caller
         .query()
-        .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
+        .events(
+            &asked.filter,
+            Newest::OfAnyDate,
+            asked.cursor.as_ref(),
+            ANSWER,
+        )
         .await?;
     Ok(Document(json!({
         "ids": page.items.iter().flatten().map(|e| &e.event.id).collect::<Vec<_>>(),

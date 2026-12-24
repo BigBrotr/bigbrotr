@@ -19,8 +19,8 @@ use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, EventRelayFilter, ReadError, RelayFilter, Relays, Rest, Scope,
-    SessionFilter, Sort, denominator,
+    Budget, CheckFilter, Collect, EventRelayFilter, Newest, ReadError, RelayFilter, Relays, Rest,
+    Scope, SessionFilter, Sort, denominator,
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, Collections};
@@ -728,7 +728,14 @@ async fn read_over_a_limit_of_its_user() {
 
     // the memory of one query still holds
     let relay = q.relay(&url("wss://k.example.com"), ANSWER).await;
-    let events = q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER).await;
+    let events = q
+        .events(
+            &filter(r#"{"kinds": [1]}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
+        .await;
     for e in [relay.unwrap_err(), events.unwrap_err()] {
         too_broad(&e);
         assert!(e.problem().budget.is_some());
