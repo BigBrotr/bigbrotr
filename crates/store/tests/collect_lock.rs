@@ -1172,6 +1172,54 @@ async fn one_lane_loses_its_session() {
     }
 }
 
+// Property (race): a lane that lost its session and reads the fence of another collect does not stop that collect: the
+// other one opens its session of the same lane meanwhile and writes, and the first one ends as fenced. The test holds the
+// table `collect_fence`, so both wait in that read. Source of truth: docs/spec/collect.md#collect-fence; the waits for
+// the table in `pg_locks`, and the `batch` rows by SQL.
+#[tokio::test]
+async fn fenced_lane_stops_no_other_collect() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut first = db.store().collect_writers(lock).await.unwrap();
+    first.live.commit(&empty(1)).await.unwrap();
+    first.bulk.commit(&empty(2)).await.unwrap();
+    assert_eq!(holders(&db, KEY, true).await, 2);
+    within("the lock is free", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    let other = second(&db).await;
+    let lock = other.collect_lock().await.unwrap();
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN; LOCK TABLE collect_fence IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    // Another test database can have the same `oid` of the table.
+    let waiting = async || -> i64 {
+        let sql = "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'collect_fence'::regclass \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let fenced = tokio::spawn(async move { first.bulk.commit(&empty(9)).await.map(drop) });
+    within("the lane reads the fence", async {
+        while waiting().await < 1 {}
+    })
+    .await;
+    let goes_on = tokio::spawn(async move {
+        let mut next = other.collect_writers(lock).await?;
+        next.bulk.commit(&empty(10)).await.map(drop)
+    });
+    within("the other collect reads the fence, or ended", async {
+        while !goes_on.is_finished() && waiting().await < 2 {}
+    })
+    .await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    goes_on.await.unwrap().unwrap();
+    let e = fenced.await.unwrap().unwrap_err();
+    assert!(matches!(e, Error::CollectFenced), "{e}");
+    assert_eq!(epochs(&db).await, 3);
+}
+
 // Property: when both sessions end and another collect takes the lock, neither lane of the first one writes again, also
 // after the second one is gone. Source of truth: the `batch` rows by SQL, docs/spec/collect.md#collect-fence.
 #[tokio::test]

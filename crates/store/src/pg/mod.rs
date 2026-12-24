@@ -1039,6 +1039,31 @@ impl Held {
             fenced: false,
         }
     }
+
+    /// Takes the locks of the lane on its new session `client`, and checks the fence.
+    async fn hold(&mut self, client: &Client) -> Result<(), Error> {
+        if let Some(token) = self.token.as_deref() {
+            // The lock of the lane last: a lane that another collect fenced never has it, so the session that this
+            // collect opens for the same lane finds it free.
+            share(client, false).await?;
+            fence(client, Some(token)).await?;
+            self.last = Some(take(client, self.lane, self.last).await?);
+            return Ok(());
+        }
+        // Kept before the rest: after an error below, this backend can still hold the locks while it ends, and the next
+        // take waits for it as for its own.
+        self.last = Some(take(client, self.lane, self.last).await?);
+        share(client, true).await?;
+        let token = fence(client, None).await?;
+        // The first take of this writer clears the clean-stop mark, before the request that opened the connection: from
+        // now on this writer can write rows, so the day closure must not take collect as stopped
+        // (docs/spec/statistics.md#clean-stop). The token is kept only after the clear, so a clear that failed is tried
+        // again, with a new token, at the next take.
+        collect_stop::write(client, false).await?;
+        keep_share(client).await?;
+        self.token = Some(token);
+        Ok(())
+    }
 }
 
 /// One backend of PostgreSQL. The pid alone is not enough: after a restart, the pids are given again from the start.
@@ -1187,36 +1212,14 @@ impl Connection {
         self.ended = Some(ended);
         if let Some(held) = &mut self.lock {
             let again = held.last.is_some();
-            // Kept before the fence: after an error below, this backend can still hold the lock while it ends, and the
-            // next take waits for it as for its own.
-            held.last = Some(take(&client, held.lane, held.last).await?);
-            let first = held.token.is_none();
-            let checked = match share(&client, first).await {
-                Ok(()) => fence(&client, held.token.as_deref()).await,
-                Err(e) => Err(e),
-            };
-            let checked = match checked {
-                // The first take of this writer clears the clean-stop mark, before the request that opened the
-                // connection: from now on this writer can write rows, so the day closure must not take collect as
-                // stopped (docs/spec/statistics.md#clean-stop). The token is kept only after the clear, so a clear that
-                // failed is tried again, with a new token, at the next take.
-                Ok(token) if first => match collect_stop::write(&client, false).await {
-                    Ok(()) => keep_share(&client).await.map(|()| token),
-                    Err(e) => Err(e),
-                },
-                checked => checked,
-            };
-            match checked {
-                Ok(token) => held.token = Some(token),
-                Err(e) => {
-                    held.fenced = matches!(e, Error::CollectFenced);
-                    // The locks are free when the error returns, not when PostgreSQL sees the end of the dropped client.
-                    // On a session that has ended the unlock fails, and the end frees them.
-                    let _ = client
-                        .batch_execute("SELECT pg_advisory_unlock_all()")
-                        .await;
-                    return Err(e);
-                }
+            if let Err(e) = held.hold(&client).await {
+                held.fenced = matches!(e, Error::CollectFenced);
+                // The locks are free when the error returns, not when PostgreSQL sees the end of the dropped client.
+                // On a session that has ended the unlock fails, and the end frees them.
+                let _ = client
+                    .batch_execute("SELECT pg_advisory_unlock_all()")
+                    .await;
+                return Err(e);
             }
             if again {
                 tracing::info!("the collect lock is held again, on a new connection");
