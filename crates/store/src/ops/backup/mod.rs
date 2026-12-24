@@ -25,7 +25,7 @@ use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
-use super::bulk::Ids;
+use super::bulk::{self, Ids};
 use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
@@ -1302,7 +1302,7 @@ impl Parts {
         }
         // The mask is a column of the part. Without `apply_deleted_mask = 0` a part whose every row is hidden gives no
         // row here, as a part that is gone.
-        let mask = ch.query(&format!(
+        let mask = bulk::limited(ch).query(&format!(
             "SELECT _part, countIf(_row_exists) FROM {} WHERE _part IN ? GROUP BY _part \
              SETTINGS apply_deleted_mask = 0",
             p.table

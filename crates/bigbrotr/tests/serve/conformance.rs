@@ -22,7 +22,7 @@ struct Pair {
 
 /// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
 /// until its name leaves this list.
-const LATER: [&str; 21] = [
+const LATER: [&str; 22] = [
     "author",
     "coverage",
     "kinds",
@@ -31,6 +31,7 @@ const LATER: [&str; 21] = [
     "stats.arrival_spread",
     "stats.author_volume",
     "stats.authors",
+    "stats.cited",
     "stats.delay",
     "stats.deletion_compliance",
     "stats.deletions",
@@ -293,6 +294,7 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         stats("stats.arrival_spread", "arrival-spread", ""),
         stats("stats.author_volume", "author-volume", ""),
         stats("stats.authors", "authors", ""),
+        stats("stats.cited", "cited", ""),
         stats("stats.delay", "delay", ""),
         stats("stats.deletion_compliance", "deletion-compliance", ""),
         stats("stats.deletions", "deletions", ""),

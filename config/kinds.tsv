@@ -33,7 +33,7 @@
 82	medical data (fhir)		other	
 443	mls key package	EE	message	
 444	mls welcome message	EE	message	
-445	mls group event	EE	message	encrypted
+445	mls group event	EE	message	encrypted one_time_key
 777	spell (saved relay query)		machine	
 818	wiki merge request	54	note	text
 1010	text note edit		note	text
@@ -42,7 +42,7 @@
 1021	auction bid	15	market	
 1022	auction bid confirmation	15	market	
 1040	opentimestamps attestation	03	other	
-1059	gift wrap	59	message	encrypted restricted
+1059	gift wrap	59	message	encrypted restricted one_time_key
 1063	file metadata	94	media	text
 1064	file data		media	
 1065	file data header		media	

@@ -1,15 +1,16 @@
 //! The statistics questions (docs/spec/api.md#res-stats). A parameter that a question does not take is refused.
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, CountBy, DeletionsDoc, OverlapDoc, ReplicationDoc, StatsEventsDoc, StatsRelayDoc,
+    AuthorsDoc, CitedDoc, CountBy, DeletionsDoc, OverlapDoc, ReplicationDoc, StatsEventsDoc,
+    StatsRelayDoc,
 };
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
-    When, insert_day,
+    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
+    ReplicationAsk, When, insert_day,
 };
 
 use super::Answer;
-use super::given::{AsOf, CountedBy, Days, Grouped, Kinds, OneRelay, Overlap, Paged};
+use super::given::{AsOf, CitedBy, CountedBy, Days, Grouped, Kinds, OneRelay, Overlap, Paged};
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
 
@@ -18,6 +19,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_events, events)
         .public(__path_replication, replication)
         .public(__path_authors, authors)
+        .public(__path_cited, cited)
         .public(__path_deletions, deletions)
         .public(__path_overlap, overlap)
         .public(__path_relay, relay)
@@ -74,6 +76,19 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     let page = p.page();
     p.done()?;
     let doc = stats::authors(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events that the most different authors referred to on one insert day
+#[utoipa::path(get, path = "/v1/stats/cited", params(CitedBy, AsOf, Paged))]
+async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
+    let ask = CitedAsk {
+        reference: p.one("reference", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::cited(caller.query(), &ask, paging(&page), caller.budget());
     Ok(Document(doc.await?))
 }
 

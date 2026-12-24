@@ -1126,10 +1126,10 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5616,
+      "bytes": 5753,
       "rows": null,
       "created_at": null,
-      "sha256": "315f6ffb526d1fd495819be02ac75cda9f7012c6db90f189bdde58f78299b19c"
+      "sha256": "f5c16a98c61464d1049a47c7bdab852b51232d3cc28c9795d2392657beeab8c5"
     },
     {
       "path": "SCHEMA.md",
@@ -1318,10 +1318,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 20843,
+      "bytes": 21441,
       "rows": null,
       "created_at": null,
-      "sha256": "aea1d2981a4710fb32048730963dc6cc08c6c2e27c72a1f36bf9020c5f247f92"
+      "sha256": "a12659004e41203222aeb68b36ef51775ae5032370c53898c69b5ebcde06c912"
     }
   ]
 }

@@ -37,9 +37,8 @@ use crate::stats::run::{self, Job};
 const FILE_ROWS_MAX: u64 = 1_000_000;
 /// The longest path of a file in a folder.
 const PATH_MAX: usize = 255;
-/// The memory of the engine for the rows of one file: a file of an export needs a third of it. Also the most text of a
-/// file of JSON lines.
-const FILE_MEMORY: u64 = 1_000_000_000;
+/// The most bytes of the rows of a file before compression: a file of an export has an eighth of it.
+const TEXT_MAX: u64 = 1_000_000_000;
 /// The most relay URLs of a folder with no table of relays: they are in memory, and no registry has as many.
 const URLS_MAX: usize = 1_000_000;
 const PARQUET: &str = ".parquet";
@@ -136,12 +135,12 @@ impl Source {
                         footer.rows
                     )));
                 }
-                if footer.unpacked > FILE_MEMORY {
+                if footer.unpacked > TEXT_MAX {
                     return Err(why(format!(
                         "its rows are {} before compression, and an import reads files of at most {}: write more, \
                          smaller files",
                         size(footer.unpacked),
-                        size(FILE_MEMORY)
+                        size(TEXT_MAX)
                     )));
                 }
                 shapes.insert(entry.path.clone(), shape);
@@ -329,11 +328,11 @@ impl Source {
         let (sql, mut text): (_, Box<dyn Read + Send>) = if file.path.ends_with(LINES) {
             let dump = Dump::open(&path).map_err(Stop::Disk)?;
             let text = dump.text(0).await.map_err(Stop::Disk)?;
-            (table.from_lines(), Box::new(text))
+            (table.load_lines(), Box::new(text))
         } else {
             let shape = self.shapes.get(&file.path);
             let file = File::open(&path).map_err(Stop::Disk)?;
-            (shape.map(|shape| table.from_parquet(shape)), Box::new(file))
+            (shape.map(|shape| table.load_parquet(shape)), Box::new(file))
         };
         let sql = sql.ok_or_else(|| {
             Stop::Text(format!(
@@ -347,7 +346,6 @@ impl Source {
             .map_err(crate::Error::from)?
             .with_setting("session_id", &loaded.session)
             .with_setting("async_insert", "0")
-            .with_setting("max_memory_usage", FILE_MEMORY.to_string())
             // With one thread the rows come in the order of the file: `rejects/` numbers them.
             .with_setting("max_threads", "1")
             .with_setting("max_insert_threads", "1")
@@ -387,8 +385,7 @@ impl Loaded<'_> {
             .job_query(sql, self.kind)
             .map_err(crate::Error::from)?
             .with_setting("session_id", &self.session)
-            .with_setting("session_timeout", "120")
-            .with_setting("max_memory_usage", FILE_MEMORY.to_string()))
+            .with_setting("session_timeout", "120"))
     }
 
     /// The rows of the last statement of the session, as they come.
@@ -413,9 +410,8 @@ impl Loaded<'_> {
         match super::table::code(&e) {
             None => Stop::Job(run::failed(self.kind)(e)),
             Some(241) => Stop::Text(format!(
-                "the rows of {} need more than {} of memory: write more, smaller files",
-                self.path,
-                size(FILE_MEMORY)
+                "the rows of {} need more memory than ClickHouse gives a job here: write more, smaller files",
+                self.path
             )),
             Some(code) => Stop::Text(format!(
                 "ClickHouse did not read {} (code {code})",
@@ -563,7 +559,7 @@ impl Source {
             let mut rows = 0;
             while let Some(part) = lines.read(admission).await? {
                 rows = take(part)?;
-                if lines.at > FILE_MEMORY {
+                if lines.at > TEXT_MAX {
                     return Err(Stop::Text(format!(
                         "{} holds more text than a file that export writes",
                         file.path

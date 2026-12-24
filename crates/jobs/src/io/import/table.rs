@@ -270,7 +270,7 @@ impl Table {
 
     /// The statement that fills `rows` from a Parquet file of the columns `shape`. `n` numbers the rows from 1, in the
     /// order of the file.
-    pub(super) fn from_parquet(&self, shape: &Shape) -> String {
+    pub(super) fn load_parquet(&self, shape: &Shape) -> String {
         let of = |name: &str| shape.iter().find(|(column, _)| *column == name);
         let input: Vec<String> = self
             .parquet
@@ -285,7 +285,7 @@ impl Table {
             .filter_map(|column| Some(format!("{} AS `{}`", column.lacking?, column.name)))
             .collect();
         let all = [vec!["*".to_owned()], lacking].concat().join(", ");
-        // The text of a type holds no quote: `Holds::takes` knows every form of it.
+        // The type of a time holds quotes: `DateTime64(3, 'UTC')`.
         format!(
             "INSERT INTO rows SELECT rowNumberInAllBlocks() + 1, {} FROM (SELECT {all} FROM input('{}')) FORMAT Parquet",
             self.of_parquet,
@@ -294,7 +294,7 @@ impl Table {
     }
 
     /// The statement that fills `rows` from a file of JSON lines.
-    pub(super) fn from_lines(&self) -> Option<String> {
+    pub(super) fn load_lines(&self) -> Option<String> {
         self.of_lines.map(|values| {
             format!(
                 "INSERT INTO rows SELECT rowNumberInAllBlocks() + 1, {values} FROM input('line String') \

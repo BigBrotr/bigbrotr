@@ -95,6 +95,14 @@ count the reasons, and `rejects/` in the install folder has each wrong row with 
 | an event that is not stored | The sighting names an event that is not in the folder, that was rejected, or whose kind your configuration skips |
 | a time before 1970 or after the cut | `first_seen` is wrong: `seen` counts seconds, not milliseconds |
 
+## What stays in the folder
+
+A folder that `bigbrotr export` wrote holds more than an import takes: the sessions, the checks and the statistics of the
+other installation. They say what that installation asked and measured, so they do not become facts of yours. The line
+`stays` of the import names them. Read them where they are: start `duckdb -init views.sql` in the folder. Its views are
+those of `bigbrotr sql`, and a view that takes a parameter has one other sign:
+`FROM bb.relay_day(relay := 'wss://one.example.com')` in the folder, and `=` in place of `:=` in `bigbrotr sql`.
+
 ## Your relays in this installation
 
 A relay that is new here enters as `dormant`: the folder cannot prove that it answers now. With

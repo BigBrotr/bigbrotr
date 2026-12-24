@@ -33,7 +33,7 @@ The files of the events and the sightings are `.parquet` files, one folder per m
 
 ## Open it
 
-Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the installation, so a query runs on both.
+Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the installation, so a query runs on both. Only the parameter of a view has another sign: `FROM bb.relay_day(relay := 'wss://relay.example')` here, and `=` in place of `:=` there.
 
 The events by kind, and how many of them have their content:
 

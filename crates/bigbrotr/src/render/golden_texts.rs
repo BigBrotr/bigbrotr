@@ -73,6 +73,11 @@ fn relay_references() -> Vec<Reference> {
     (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
     let open = largest_doc.latest.open.as_mut().unwrap();
     (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));
+    let asked = largest_doc.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (u64::MAX, u64::MAX, u64::MAX);
+    asked.refusals = ["429", "403", "503", "rate-limited", "notice_rate"]
+        .map(|answer| (answer.to_owned(), 1_000_000_000_000))
+        .into();
     let mut largest_sessions: SessionsDoc = golden("sessions");
     // A window to the second, and the longest status.
     largest_sessions.items[0].t_from += 1;
@@ -212,6 +217,7 @@ fn refused_relay(words: &str) -> RelayShown {
                     "via": "1.1 proxy" }
     });
     relay["live"]["socket"] = "refused".into();
+    relay["asked"]["refusals"] = json!({ "429": 2, "notice_slow": 1 });
     shown(serde_json::from_value(relay).unwrap())
 }
 
@@ -241,6 +247,7 @@ fn new_relay() -> RelayShown {
     (r.last_24h, r.total) = (0, 0);
     (r.announced.last_24h, r.announced.total) = (0, 0);
     (doc.latest.open, doc.latest.read) = (None, None);
+    doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
     let o = &mut doc.open_success;
@@ -292,6 +299,7 @@ fn alias() -> RelayShown {
         Some("wss://relay.example.com".to_owned()),
     );
     (doc.class, doc.live, doc.pace) = (None, None, None);
+    doc.asked = None;
     doc.aliases.clear();
     shown(doc)
 }
@@ -1027,6 +1035,47 @@ fn state_line_of_a_relay() {
         "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
          \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
+}
+
+// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
+// after `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document
+// whose `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed
+// inert. Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by
+// hand.
+#[test]
+fn relay_asked_line() {
+    let mut shown = shown(golden("relay"));
+    let text = |shown: &RelayShown| relay(shown, &TTY);
+    let line = |shown: &RelayShown| -> String {
+        let text = text(shown);
+        let mut lines = text.lines().skip_while(|l| !l.starts_with("rounds"));
+        lines.nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        line(&shown),
+        "asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals"
+    );
+    let with = text(&shown);
+    let asked = shown.relay.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (1, 1, 0);
+    asked.refusals = [("429", 2), ("a\u{1b}[31m", 1), ("notice_slow", 1)]
+        .map(|(answer, n)| (answer.to_owned(), n))
+        .into();
+    let said = text(&shown);
+    assert!(
+        said.contains("asked       today: 1 connection · 1 request · 0.0 MB of history"),
+        "{said}"
+    );
+    assert!(said.contains("4 refusals (429 × 2, a"), "{said}");
+    assert!(said.contains("notice_slow × 1)"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    shown.relay.asked = None;
+    let without: String = with
+        .lines()
+        .filter(|l| !l.starts_with("asked"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(text(&shown), without);
 }
 
 /// Property (`meta::provenance_off_not_recorded`): an event of a period without provenance has its text without one

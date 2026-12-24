@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
@@ -1107,6 +1108,10 @@ fn views(form: Form) -> String {
         computed,
     ]
     .concat()
+    .replace(
+        "{one_time}",
+        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
+    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.

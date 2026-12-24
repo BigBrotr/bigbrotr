@@ -148,13 +148,14 @@ GROUP BY kind ORDER BY events DESC LIMIT 10;
 
 ## Active authors at an earlier cut
 
-The authors with an event in the month, as the record was at the end of an insert day. Gift wraps (kind 1059) have a
-random key, so they are no authors. For the record as it is now, `bb.active_authors` answers in milliseconds.
+The authors with an event in the month, as the record was at the end of an insert day. A group message (kind
+445) and a gift wrap (kind 1059) are each signed by a fresh random key, so they make no author. For the record as it is
+now, `bb.active_authors` answers in milliseconds.
 
 ```sql
--- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); gift wraps are not authors
+-- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); one-time keys are not authors
 SELECT uniqExact(pubkey) AS authors
-FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind != 1059
+FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind NOT IN (445, 1059)
   AND insert_day <= '2026-12-01';
 ```
 
@@ -186,4 +187,21 @@ WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'r
   AND created_at >= 1793491200 AND created_at < 1796083200
 GROUP BY relay, kind
 ORDER BY relay, kind;
+```
+
+## Kinds that one-time keys sign
+
+The kinds whose events are each signed by a fresh random key. Kinds 445 and 1059 are known: their keys are no authors in
+any count. Another kind in this answer reads as many new authors, so it is worth a report.
+
+```sql
+-- 15. Kinds that one-time keys sign: more than 95% of their keys signed one event in all, and they are more than 1% of all keys; on one key in 16
+WITH signers AS (
+  SELECT pubkey, sum(events) AS signed, groupArray(kind) AS kinds FROM bb.author_kind WHERE pubkey < '1' GROUP BY pubkey)
+SELECT kind, count() AS keys, round(countIf(signed = 1) / keys, 4) AS single_use,
+       round(keys / (SELECT count() FROM signers), 4) AS share_of_keys
+FROM signers ARRAY JOIN kinds AS kind
+GROUP BY kind
+HAVING countIf(signed = 1) > 0.95 * keys AND keys > 0.01 * (SELECT count() FROM signers)
+ORDER BY keys DESC, kind;
 ```

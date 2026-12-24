@@ -314,7 +314,7 @@ impl Source {
     ) -> Result<Vec<(bool, u64, u64, u64)>, Error> {
         let sql = self.fill(include_str!("sql/seen.sql"), select, Form::Parquet, "1");
         let params = self.params(select, None);
-        Ok(run::rows(job, &sql, &params, "export.sightings.seen").await?)
+        run::rows(job, &sql, &params, "export.sightings.seen").await
     }
 
     /// The rows of `select` by the count of the engine.

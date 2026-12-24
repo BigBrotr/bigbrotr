@@ -424,7 +424,7 @@ def no_relay_list_page():
     return page("author-no-relay-list.html", "no kind 10002 of the key is stored: no outbox check", relay_list=False)
 
 
-# ---------------------------------------------------------------- a gift-wrap key
+# ---------------------------------------------------------------- a one-time key
 GW_PUB = E.hid("gift-wrap-key")
 GW_NPUB = npub1(GW_PUB)
 GW_JSON = f"/v1/authors/{GW_NPUB}"
@@ -434,7 +434,7 @@ GW_KINDS = [(1059, 3, "lean")]
 def gift_wrap_page():
     """A key whose every event is a kind 1059 gift wrap."""
     lines = [f'<p class="first">Every event of this key is a kind {d(1059)} gift wrap</p>',
-             "<p>It is in no author statistic. Each gift wrap is signed by a fresh random key, so such a key is not a "
+             "<p>It is a one-time key, in no author statistic: each gift wrap is signed by a fresh random key, so such a key is not a "
              "person.</p>"]
     latest = W.block("latest", "Latest events",
                      E.events_table([(E.hid(f"gw{i}"), ts, 1059, "", "lean") for i, ts in
@@ -457,7 +457,7 @@ def gift_wrap_page():
              + "\n" + W.grid(profile))
     return W.Page("author-gift-wrap.html", f"/authors/{GW_NPUB}", f"Author {GW_NPUB[:9]}…{GW_NPUB[-5:]}", body_, json=GW_JSON,
                   cli=f"bigbrotr author {GW_NPUB}",
-                  state="a token holder: a gift-wrap key, every event is a kind 1059 gift wrap, no profile")
+                  state="a token holder: a one-time key, every event is a kind 1059 gift wrap, no profile")
 
 
 # ---------------------------------------------------------------- not found, and not found yet

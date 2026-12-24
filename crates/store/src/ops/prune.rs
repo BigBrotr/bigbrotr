@@ -33,7 +33,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use super::{APPLY, Hooks, LOCATORS};
+use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
@@ -1135,8 +1135,7 @@ impl Plan {
         to: Option<Poorer>,
         before: Option<Month>,
     ) -> Result<Vec<Plan>, Error> {
-        let stored: Vec<u16> = store
-            .clickhouse()
+        let stored: Vec<u16> = bulk::limited(store.clickhouse())
             .query("SELECT DISTINCT kind FROM events WHERE kind BETWEEN ? AND ?")
             .bind(list.kinds().iter().min())
             .bind(list.kinds().iter().max())
@@ -2095,7 +2094,7 @@ async fn delete_marked(
     filter: &str,
     key: &str,
 ) -> Result<u64, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let name = table.as_str();
     let per_partition: Vec<(String, u64)> = ch
         .query(&format!(

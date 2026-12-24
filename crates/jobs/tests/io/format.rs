@@ -197,6 +197,7 @@ fn folder_has_the_views_of_the_schema() {
                 "events_of" => "('x', [])",
                 "feed" => "(1)",
                 "tagged" => "('t', 'x')",
+                "relay_day" | "relay_kind_month" => "('')",
                 _ => "",
             };
             let columns = duckdb(

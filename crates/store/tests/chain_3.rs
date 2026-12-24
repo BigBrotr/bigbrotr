@@ -1470,8 +1470,8 @@ mod chain {
         rows.fetch_all().await.unwrap()
     }
 
-    // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in each table that holds it,
-    // `events` and `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
+    // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in `events`, and its rows in
+    // `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
     // before; at the stored level or below it, or of a lowered row, it changes no stored value. It adds 1 to `late` when
     // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
     // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
@@ -1591,12 +1591,12 @@ mod chain {
             .into_iter()
             .enumerate()
             {
-                let days = "DISTINCT toString(ins) FROM";
-                let (events, tags) = (format!("{days} events"), format!("{days} tags"));
+                let days = "DISTINCT toString(ins) FROM events";
+                let tags = "DISTINCT concat(toString(name), ' ', value) FROM tags";
                 let day = day.to_string();
                 assert_eq!(
-                    body_rows(&db, &ev[i], &events, &tags).await,
-                    [day.as_str(), &day],
+                    body_rows(&db, &ev[i], days, tags).await,
+                    [&day, "e target"],
                     "id {i}, merged: {merged}"
                 );
                 let row = "concat(toString(level), ' ', toString(ins)) FROM events FINAL";
@@ -1764,9 +1764,9 @@ mod chain {
 
     // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
     // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
-    // attempt fails before any body. An attempt whose `events` step failed after the engine took the rows of one month
-    // is sent again with no second read, so the rows that it left count as no repeat. Source of truth: the key that
-    // the epoch before stored, `events` by SQL, and `system.query_log`.
+    // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no
+    // second read, so the rows that it left count as no repeat. Source of truth: the key that the epoch before stored,
+    // `events` by SQL, and `system.query_log`.
     #[tokio::test]
     async fn unsure_read_once_before_any_body() {
         let db = TempDb::without_fsync().await;
@@ -1794,15 +1794,15 @@ mod chain {
         assert!(w.commit(&second).await.is_err());
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
         admin(&db, &format!("GRANT SELECT ON {name}.events TO {collect}")).await;
-        // The insert of 2023-11 lands; the one of 2023-12 is refused.
+        // The bodies land; the next step of the chain is refused.
         admin(
             &db,
-            "ALTER TABLE events ADD CONSTRAINT november CHECK created_at < 1701388800",
+            "ALTER TABLE sightings ADD CONSTRAINT none CHECK relay < 0",
         )
         .await;
         assert!(w.commit(&second).await.is_err());
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
-        admin(&db, "ALTER TABLE events DROP CONSTRAINT november").await;
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+        admin(&db, "ALTER TABLE sightings DROP CONSTRAINT none").await;
         assert_eq!(w.commit(&second).await.unwrap().repeated, 1);
         assert_eq!(key_reads(&db, 1).await, 1);
     }
@@ -2280,9 +2280,8 @@ mod chain {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
-    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on, so an epoch of them sends one
-    /// `events` insert per month. Each start is 31 days after the one before, so with a shift under a day the drift
-    /// stays under 28 days and no month is skipped.
+    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on. Each start is 31 days after the
+    /// one before, so with a shift under a day the drift stays under 28 days and no month is skipped.
     fn months(months: u64, n: usize, shift: u64) -> Vec<Event> {
         (0..months)
             .flat_map(|m| {
@@ -2292,11 +2291,9 @@ mod chain {
     }
 
     // Property: epochs whose bodies span 40 months, committed one after another by one writer with no retry, are each
-    // acknowledged by their first `commit`. The 40 `events` inserts of an epoch carry one chain id and go back to back,
-    // and the server lists an answered insert until a moment after its answer (#1518); with no wait at code 216, the
-    // next insert failed beside that ended insert, `ChainHeld` (the red hosted runs of #1834). The window is wide only
-    // on a loaded server, so on an idle one this test passes without the fix too. Source of truth: the batch rows and
-    // the months of `events`, read by SQL.
+    // acknowledged by their first `commit`: the server lists an answered insert until a moment after its answer
+    // (#1518), and the insert of the next epoch carries the same chain id. Source of truth: the batch rows and the
+    // months of `events`, read by SQL.
     #[tokio::test]
     async fn epochs_of_many_months_acknowledged_at_once() {
         let db = TempDb::without_fsync().await;

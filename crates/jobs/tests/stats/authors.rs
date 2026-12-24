@@ -14,12 +14,12 @@ const AUTHOR_KIND_DIRECT: &str = "SELECT lower(hex(pubkey)), kind, count(), min(
 const AUTHOR_DAY: &str = "SELECT day, lower(hex(pk8)) FROM author_day FINAL ORDER BY day, pk8";
 const AUTHOR_DAY_DIRECT: &str = "SELECT DISTINCT toDate(toDateTime(least(created_at, 4294967295))) AS day, \
                                  lower(hex(substring(pubkey, 1, 8))) AS author \
-                                 FROM events FINAL WHERE kind != 1059 ORDER BY day, author";
+                                 FROM events FINAL WHERE kind NOT IN (445, 1059) ORDER BY day, author";
 
 const ACTIVE: &str = "SELECT period, start, n FROM active_authors FINAL ORDER BY period, start";
 const ACTIVE_DIRECT: &str = "\
 WITH a AS (SELECT DISTINCT toDate(toDateTime(least(created_at, 4294967295))) AS day, pubkey
-           FROM events FINAL WHERE kind != 1059)
+           FROM events FINAL WHERE kind NOT IN (445, 1059))
 SELECT p, start, n FROM (
   SELECT 1 AS o, 'day' AS p, day AS start, uniqExact(pubkey) AS n FROM a GROUP BY start
   UNION ALL SELECT 2, 'week', toMonday(day) AS start, uniqExact(pubkey) FROM a GROUP BY start
@@ -35,13 +35,13 @@ FROM (SELECT created_at, id, if(relay = 3, 1, relay) AS r, min(ins) AS mi
       FROM sightings WHERE relay != 4 GROUP BY created_at, id, r) AS p
 INNER JOIN (SELECT DISTINCT kind, pubkey, created_at, id FROM events) AS e
   ON e.created_at = p.created_at AND e.id = p.id
-WHERE e.kind != 1059
+WHERE e.kind NOT IN (445, 1059)
 GROUP BY author, p.r, p.mi ORDER BY author, p.r, p.mi";
 
 /// Three insert days of eight authors: on each day events of six kinds, with times at the first and the last second of
 /// a day, before 2020, after 2039 and at the last second that a relay can send; a second sighting on another relay, on
 /// an alias, on a later day and on a pseudo relay; an event with no sighting; and a copy of an event of the first day on
-/// each later one.
+/// each later one. Each day has two group messages, of an author and of a key of their own.
 pub(crate) fn three_days() -> Vec<Ev> {
     let times = [
         T,
@@ -72,11 +72,16 @@ pub(crate) fn three_days() -> Vec<Ev> {
             }
             events.push(if n == 41 { e.unseen() } else { e });
         }
+        // A group message of an author on a day of its own, and one of a key that signs nothing else.
+        for (n, author) in [(0, hex32(0, 1)), (1, hex32(200 + day, 9))] {
+            let (at, id) = (T - (100 + n) * DAY, hex32(day, 9_000 + n));
+            events.push(Ev::new(445, &author, at, &id, D + i32::from(day)));
+        }
     }
     events
 }
 
-// Property: after the job over three insert days, `author_kind` holds the events of each key and kind, kind 1059 too,
+// Property: after the job over three insert days, `author_kind` holds the events of each key and kind, kinds 445 and 1059 too,
 // with the first and the last `created_at` and the first insert day; a second run leaves its rows as they are. Source of
 // truth: the direct query over `events`.
 #[tokio::test]
@@ -93,7 +98,7 @@ async fn author_kind_equals_direct() {
 }
 
 // Property: after the same three days `author_day` holds each author on each day of `created_at` with an event that is
-// no gift wrap, and `active_authors` the number of them per day, week from Monday and month; `author_relay` holds the
+// no gift wrap and no group message, and `active_authors` the number of them per day, week from Monday and month; `author_relay` holds the
 // new pairs of each author and canonical relay per insert day. Source of truth: the direct queries over `events` and
 // `sightings`, and the edges of 2026-12-09, a Wednesday.
 #[tokio::test]
@@ -113,19 +118,21 @@ async fn author_day_equals_direct() {
     assert_eq!(rig.read(AUTHOR_RELAY).await, pairs);
 }
 
-// Property: a key whose every stored event is a gift wrap is the one key of the gift-wrap read and no author: it is in
-// no row of `author_day`, `active_authors`, `author_relay` or the new authors; a key with a gift wrap and a note is an
-// author counted by its note only. Source of truth: docs/spec/statistics.md#claim-tests, the two reads of its section
-// #author-kind, and the rows written here.
+// Property: a key whose every stored event is a gift wrap, and one with a group message only, are the keys of the read of
+// one-time keys and no authors: they are in no row of `author_day`, `active_authors`, `author_relay` or the new authors; a
+// key with both kinds and a note is an author counted by its note only. Source of truth:
+// docs/spec/statistics.md#claim-tests, the two reads of its section #author-kind, and the rows written here.
 #[tokio::test]
-async fn authors_exclude_gift_wrap_keys() {
+async fn authors_exclude_one_time_keys() {
     let rig = Rig::new().await;
-    let [wrap, both] = [hex32(1, 1), hex32(2, 2)];
+    let [wrap, both, group] = [hex32(1, 1), hex32(2, 2), hex32(3, 3)];
     let old = T - 40 * DAY;
     rig.write(&[
         Ev::new(1059, &wrap, T, &hex32(1, 1), D),
         Ev::new(1059, &wrap, T + 1, &hex32(2, 2), D).seen(2, "req", T, D),
         Ev::new(1059, &both, old, &hex32(3, 3), D),
+        Ev::new(445, &both, old, &hex32(5, 5), D).seen(2, "req", T, D),
+        Ev::new(445, &group, T, &hex32(6, 6), D),
         Ev::new(1, &both, T, &hex32(4, 4), D),
     ])
     .await;
@@ -133,14 +140,16 @@ async fn authors_exclude_gift_wrap_keys() {
     let kinds = [
         format!("{wrap} 1059 2 {T} {} {D}", T + 1),
         format!("{both} 1 1 {T} {T} {D}"),
+        format!("{both} 445 1 {old} {old} {D}"),
         format!("{both} 1059 1 {old} {old} {D}"),
+        format!("{group} 445 1 {T} {T} {D}"),
     ];
     assert_eq!(rig.read(AUTHOR_KIND).await, kinds);
-    let wraps = "SELECT count() AS gift_wrap_keys \
-                 FROM (SELECT pubkey FROM author_kind GROUP BY pubkey HAVING min(kind) = 1059 AND max(kind) = 1059)";
-    assert_eq!(rig.read(wraps).await, ["1"]);
+    let one_time = "SELECT count() AS one_time_keys FROM (SELECT pubkey FROM author_kind \
+                    GROUP BY pubkey HAVING countIf(kind NOT IN one_time_kinds) = 0)";
+    assert_eq!(rig.read(one_time).await, ["2"]);
     let new = "SELECT toYYYYMM(toDateTime(least(first_ca, 4294967295))) AS month, count() AS new_authors \
-               FROM (SELECT pubkey, min(first_ca) AS first_ca FROM author_kind WHERE kind != 1059 GROUP BY pubkey) \
+               FROM (SELECT pubkey, min(first_ca) AS first_ca FROM author_kind WHERE kind NOT IN one_time_kinds GROUP BY pubkey) \
                GROUP BY month";
     assert_eq!(rig.read(new).await, ["202612 1"]);
     let author = &both[..16];
@@ -304,8 +313,8 @@ async fn lists_in_parts() {
     );
 }
 
-/// The counts of each key at the cut `{x}`, by the direct query over `events`: the first event that is no gift wrap, the
-/// kind 1 events without and with an `e` tag that is no mention, the reactions of others whose last `p` tag with a key is
+/// The counts of each key at the cut `{x}`, by the direct query over `events`: the first event that is no gift wrap and no
+/// group message, the kind 1 events without and with an `e` tag that is no mention, the reactions of others whose last `p` tag with a key is
 /// the key, the reports of others that name it, and its own. A kind at `meta` has no tag to say so. The events of May
 /// 2026, that came again after their month was removed, count in nothing.
 const AUTHOR_COUNTS_DIRECT: &str = "\
@@ -313,11 +322,11 @@ WITH e AS (SELECT kind, pubkey, created_at, level, tags,
                   arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'p' AND match(t[2], '^[0-9a-f]{64}$'), tags)) AS keys,
                   arrayCount(t -> t[1] = 'e' AND t[4] != 'mention', tags) > 0 AS replies
            FROM events FINAL
-           WHERE ins <= {x} AND kind != 1059 AND level != 'meta'
+           WHERE ins <= {x} AND kind NOT IN (445, 1059) AND level != 'meta'
              AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605)
 SELECT key, min(first), sum(a), sum(b), sum(c), sum(d), sum(s) FROM (
   SELECT lower(hex(pubkey)) AS key, created_at AS first, 0 AS a, 0 AS b, 0 AS c, 0 AS d, 0 AS s
-  FROM events FINAL WHERE ins <= {x} AND kind != 1059 AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605
+  FROM events FINAL WHERE ins <= {x} AND kind NOT IN (445, 1059) AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605
   UNION ALL SELECT lower(hex(pubkey)), 18446744073709551615, NOT replies, replies, 0, 0, 0 FROM e WHERE kind = 1
   UNION ALL SELECT keys[-1], 18446744073709551615, 0, 0, 1, 0, 0 FROM e
             WHERE kind = 7 AND notEmpty(keys) AND keys[-1] != lower(hex(pubkey))
@@ -333,8 +342,8 @@ FROM author_counts FINAL WHERE ins <= {x} GROUP BY pubkey ORDER BY pubkey";
 // Property: at each cut the counts of a key are those of the events stored up to it: a note whose only `e` tag is a
 // mention, and a quote, are posts; a marked and a positional reply are replies; a reaction counts once, for the last
 // key that it names, whatever its content; a report counts once for each key that it names, and two reports of one
-// author against one key count twice; nobody reacts to or reports himself; a gift wrap and an event of a removed month
-// that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
+// author against one key count twice; nobody reacts to or reports himself; a gift wrap, a group message and an event of a
+// removed month that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
 // one per key and insert day though the events of a key lie in several months. Source of truth: the direct query over
 // `events`, which reads the keys in hex, and the rows written here.
 #[tokio::test]
@@ -373,10 +382,13 @@ async fn author_counts_equals_direct() {
             .tag(&["p", &b]));
         add(ev(1984, &b).tag(&["p", &a, "spam"]).tag(&["p", &named]));
         add(ev(1984, &c).tag(&["p", &a]).level("meta"));
-        add(ev(1059, &hex32(9, ins.unsigned_abs().into())).tag(&["p", &b]));
+        for kind in [445, 1059] {
+            add(ev(kind, &hex32(9, ins.unsigned_abs().into())).tag(&["p", &b]));
+        }
     }
-    // its first event is a gift wrap, which gives it no first time
+    // its first events are a gift wrap and a group message, which give it no first time
     add(Ev::new(1059, &a, 1, "", D));
+    add(Ev::new(445, &a, 2, "", D));
     // the month of these was removed
     for by in [&a, &hex32(8, 8)] {
         add(Ev::new(1, by, T - 200 * DAY, "", D + 1));
