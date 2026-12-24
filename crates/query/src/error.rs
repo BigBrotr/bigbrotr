@@ -5,13 +5,14 @@ use std::fmt;
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
+    self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, RankOver, RankRun,
+    RankSurface, Sought,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::locator::Incomplete;
 
-use crate::status::Unread;
+use crate::status::{Unread, setup_gaps};
 use crate::{Budget, Plan};
 
 /// The rows of the reads of a plan, as the core estimated them.
@@ -104,6 +105,10 @@ pub enum NoSearch {
     Kinds(KindRuns),
 }
 
+/// How long a client waits for the first run of the ranking: maintain looks for one that is due every 5 min.
+const RETRY_FIRST_RUN_S: u32 = 300;
+/// The same when only the next insert day can give one (start value).
+const RETRY_NEXT_CUT_S: u32 = 3_600;
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
 const RETRY_BUILDING_S: u32 = 60;
 
@@ -149,6 +154,14 @@ pub enum ReadError {
     NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
+    /// `404 not-found`: the key is no node of the graph of this run of the ranking.
+    NotInTheGraph { run: u32 },
+    /// `503 rank-unavailable`: seeds are set, and no run has converged yet: `last` is the newest, `over` the graph that
+    /// needs more memory than it may have.
+    RankUnavailable {
+        last: Option<RankRun>,
+        over: Option<RankOver>,
+    },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
@@ -254,7 +267,7 @@ impl ReadError {
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 ProblemType::CursorFilterMismatch,
                 "The cursor belongs to another filter".to_owned(),
-                "the cursor was made for a page of another filter".to_owned(),
+                "the cursor was made for a page of another filter, or of a state that is no longer kept".to_owned(),
                 vec!["start again without a cursor".to_owned()],
             ),
             ReadError::QueryTooBroad {
@@ -326,6 +339,25 @@ impl ReadError {
                 ),
                 vec!["ask again after the next statistics job".to_owned()],
             ),
+            ReadError::NotFound {
+                what: Sought::Ranking,
+            } => ProblemDoc::not_found(
+                Sought::Ranking,
+                "No ranking".to_owned(),
+                "no ranking: set [rank] seeds, for example your own key".to_owned(),
+                // The steps of the setup gap, so every surface says the same ones.
+                setup_gaps(true, true, true, false)
+                    .into_iter()
+                    .flat_map(|gap| gap.fix)
+                    .collect(),
+            ),
+            ReadError::NotInTheGraph { run } => ProblemDoc::not_found(
+                Sought::Author,
+                "Not in the graph".to_owned(),
+                format!("not in the graph of run {run}, which has no follow of the key and none that names it"),
+                Vec::new(),
+            ),
+            ReadError::RankUnavailable { last, over } => rank_unavailable(last.clone(), over.clone()),
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
@@ -418,10 +450,13 @@ impl ReadError {
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
-            ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
+            ReadError::NotFound { .. }
+            | ReadError::NotInTheGraph { .. }
+            | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
+            | ReadError::RankUnavailable { .. }
             | ReadError::Status { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
@@ -462,6 +497,53 @@ impl std::error::Error for ReadError {
             ReadError::Store(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+/// `503 rank-unavailable`. A run is due some minutes after the seeds are set, and once a day after that, when the
+/// statistics of an insert day are complete; one over the bound is tried again with the next day.
+fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc {
+    let ask_again =
+        |s: u32| format!("ask again in {s} s: a run follows the statistics of each insert day");
+    let (state, detail, retry_after_s, fix) = match (&last, &over) {
+        (_, Some(o)) => (
+            RankSurface::OverTheMemoryBound,
+            format!(
+                "the follow graph of the insert day {} has {} keys and {} follows: it needs {} B of memory, and the \
+                 ranking may have {} B, memory / 16",
+                o.as_of, o.nodes, o.edges, o.need_bytes, o.bound_bytes
+            ),
+            RETRY_NEXT_CUT_S,
+            "set a larger memory in [resources]".to_owned(),
+        ),
+        (Some(run), None) => (
+            RankSurface::NoConvergedRun,
+            format!(
+                "run {} of the insert day {} did not converge in {} passes, and no run before it did",
+                run.run, run.as_of, run.passes
+            ),
+            RETRY_NEXT_CUT_S,
+            ask_again(RETRY_NEXT_CUT_S),
+        ),
+        (None, None) => (
+            RankSurface::NoConvergedRun,
+            "seeds are set, and the ranking has not run yet: its first run follows the statistics of an insert day"
+                .to_owned(),
+            RETRY_FIRST_RUN_S,
+            ask_again(RETRY_FIRST_RUN_S),
+        ),
+    };
+    ProblemDoc {
+        state: Some(state),
+        last: Some(last),
+        over,
+        retry_after_s: Some(retry_after_s),
+        ..ProblemDoc::new(
+            ProblemType::RankUnavailable,
+            "No ranking can be given yet".to_owned(),
+            detail,
+            vec![fix],
+        )
     }
 }
 

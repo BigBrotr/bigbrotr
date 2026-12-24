@@ -20,8 +20,8 @@ pub struct SpotChecksDocFields {
     pub meaning: SpotChecksMeaning,
     pub params: SpotChecksParams,
     /// Ordered by the parameter `sort`: `not_served_share` (the default) or `served_share`, highest first, a `null`
-    /// rate last, then `relay`; or `relay`.
-    pub items: Items<SpotChecks>,
+    /// rate last, then `relay` and `month`; or `relay`, then `month`. Null with its word in `missing` when none is known.
+    pub items: Option<Items<SpotChecks>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -51,12 +51,20 @@ impl From<SpotChecksDoc> for SpotChecksDocFields {
     }
 }
 
+impl SpotChecksDoc {
+    /// The relay of each item.
+    pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let items = self.0.items.iter_mut().flat_map(Items::iter_mut);
+        items.map(|item| &mut item.relay)
+    }
+}
+
 impl TryFrom<SpotChecksDocFields> for SpotChecksDoc {
     type Error = AnalyticsError;
 
     fn try_from(f: SpotChecksDocFields) -> Result<SpotChecksDoc, AnalyticsError> {
         let min = f.params.min_answers;
-        for item in f.items.iter() {
+        for item in f.items.iter().flat_map(|items| items.iter()) {
             let a = &item.announced;
             let c = &item.claimed_absent;
             if !same_share(a.not_served_share, a.counts.rate(a.counts.not_served, min))

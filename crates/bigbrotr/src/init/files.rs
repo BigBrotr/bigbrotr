@@ -361,7 +361,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
         }
         "rank.seeds" => of_default(
-            "npub1… or hex keys whose point of view the ranking takes; empty: no ranking",
+            "npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none",
         ),
         "rank.publish.enabled" => {
             of_default("sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85")
@@ -729,7 +729,7 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
                 path.display()
             ),
             vec![format!(
-                "docker run --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/work\" -w /work \
+                "docker run --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/run/bigbrotr\" -w /run/bigbrotr \
                  ghcr.io/bigbrotr/bigbrotr:{version} init"
             )],
         )

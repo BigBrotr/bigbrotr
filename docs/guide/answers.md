@@ -20,10 +20,10 @@ of this page is the command line; [The pages](operate.md#pages) says how others 
 ./bigbrotr relay list
 ```
 
-One line per relay: its state, its health, and how long a connection takes. The health is `up`, `down` or `unknown`, as
-this host sees it; `unknown` is a relay that no check has decided yet. The end of the list has the counts, and names the
-flags for the relays that wait to be checked and for the second addresses of a relay. `--health down` or `--network tor`
-keeps a part of the list.
+One line per relay: its state, its health, and how long a connection takes; in a wide terminal also in which part of the
+last 30 days this host could reach it. The health is `up`, `down` or `unknown`, as this host sees it; `unknown` is a relay
+that no check has decided yet. The end of the list has the counts, and names the flags for the relays that wait to be
+checked and for the second addresses of a relay. `--health down` or `--network tor` keeps a part of the list.
 
 ## What do I have of one relay?
 
@@ -49,6 +49,9 @@ In the first minutes the answer can be `cannot answer now: the id index is being
 later.
 
 ## Anything else
+
+`./bigbrotr stats` lists the statistics, and `./bigbrotr stats relay-reach` asks one of them. The first numbers come when a
+whole day has ended.
 
 The read-only user of ClickHouse answers any question in SQL:
 

@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Headline, Question};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::stats::MAX_REACH_DAYS;
 use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
@@ -20,6 +21,28 @@ pub(crate) struct AuthorArgs {
     /// hex, npub1… or nprofile1…
     // Text, not a parsed value, as the reference of `event`: the input can be an nsec1… key.
     pub(crate) author: String,
+}
+
+/// `rank [<pubkey>]`, or `rank --from <key>` (docs/spec/cli.md#rank).
+#[derive(clap::Args, Debug)]
+#[command(mut_arg("limit", |limit| limit
+    .value_parser(clap::value_parser!(u16).range(1..=1000))
+    .help("Rows of one page, 1 to 500, or to 1000 with --from (default 100)")))]
+pub(crate) struct RankArgs {
+    /// One key with the run: hex, npub1… or nprofile1…
+    #[arg(value_name = "PUBKEY")]
+    pub(crate) pubkey: Option<String>,
+    /// Estimate the ranking from this key: 1,000,000 walks over the follows of the run
+    #[arg(long, value_name = "KEY", conflicts_with_all = ["pubkey", "min_rank", "cursor", "all"])]
+    pub(crate) from: Option<String>,
+    /// Only the keys with this rank or more, 0 to 100
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub(crate) min_rank: Option<u8>,
+    /// Refused: a ranking keeps its last state only
+    #[arg(long, value_name = "DAY", value_parser = parse_insert_day, hide = true)]
+    pub(crate) as_of: Option<Date>,
+    #[command(flatten)]
+    pub(crate) page: Page,
 }
 
 /// `coverage`: the filters of `GET /v1/coverage` (docs/spec/api.md#res-coverage).
@@ -379,6 +402,117 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         asked: Asked,
     },
+    /// How far apart the first and the last relay gave one event, by the number of its relays
+    ArrivalSpread {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// What each relay did when it was asked for one event by its id
+    #[command(mut_arg("since", |arg| arg.help("The first day YYYY-MM-DD or month YYYY-MM (UTC) in which the relays were asked")),
+              mut_arg("until", |arg| arg.help("The last day or month in which they were asked, to its end")),
+              mut_arg("month", |arg| arg.help("One month YYYY-MM, in place of --since and --until")))]
+    SpotChecks {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        relay: OfRelay,
+        /// A share of fewer answers is not printed (default 20)
+        #[arg(long, value_name = "N")]
+        min_answers: Option<u64>,
+        /// The order: a largest share first, or by relay (default not_served_share)
+        #[arg(long, value_enum)]
+        sort: Option<SpotCheckSort>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// What the relays that received a deletion request did with the events that it names
+    DeletionCompliance {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        relay: OfRelay,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// The events that none of the relays that had them still has, as far as their audits say
+    NoHolderLeft {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// The events that a relay was expected to have and does not, and the authors that stand out
+    SelectiveAbsence {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        relay: OfRelay,
+        #[command(flatten)]
+        kinds: Kinds,
+        /// An author stands out from this missing share on: 0 to 1 (default 0.9)
+        #[arg(long, value_name = "SHARE", value_parser = parse_share)]
+        author_share: Option<f64>,
+        /// It stands out only where the missing share of the relay and kind is below this one: 0 to 1 (default 0.1)
+        #[arg(long, value_name = "SHARE", value_parser = parse_share)]
+        relay_share: Option<f64>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// How much of the time each relay could be reached from this installation, and how fast it answered
+    RelayReach {
+        #[command(flatten)]
+        as_of: AsOf,
+        #[command(flatten)]
+        relay: OfRelay,
+        /// The window: this many ended days, 1 to 366 (default 30)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_REACH_DAYS)))]
+        days: Option<u16>,
+        /// The share of a relay with fewer checks is not printed (default 5)
+        #[arg(long, value_name = "N")]
+        min_checks: Option<u64>,
+        /// The relays of one network
+        #[arg(long, value_enum)]
+        network: Option<Network>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+}
+
+/// One relay, of a question that is about one or about every one.
+#[derive(clap::Args, Debug)]
+pub(crate) struct OfRelay {
+    /// The rows of one relay
+    #[arg(long, value_name = "URL")]
+    pub(crate) relay: Option<String>,
+}
+
+/// The `sort` of `stats spot-checks`, in the words of the API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum SpotCheckSort {
+    NotServedShare,
+    ServedShare,
+    Relay,
 }
 
 impl StatsCmd {
@@ -393,7 +527,13 @@ impl StatsCmd {
             | StatsCmd::Delay { file, .. }
             | StatsCmd::Deletions { file, .. }
             | StatsCmd::Overlap { file, .. }
-            | StatsCmd::Summary { file, .. } => Some(file),
+            | StatsCmd::Summary { file, .. }
+            | StatsCmd::ArrivalSpread { file, .. }
+            | StatsCmd::SpotChecks { file, .. }
+            | StatsCmd::DeletionCompliance { file, .. }
+            | StatsCmd::NoHolderLeft { file, .. }
+            | StatsCmd::SelectiveAbsence { file, .. }
+            | StatsCmd::RelayReach { file, .. } => Some(file),
             StatsCmd::Relay { .. } => None,
         }
     }
@@ -413,8 +553,16 @@ impl StatsCmd {
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
             StatsCmd::Summary { asked, .. } => (Question::Summary, asked),
+            StatsCmd::ArrivalSpread { asked, .. } => (Question::ArrivalSpread, asked),
+            StatsCmd::SpotChecks { asked, .. } => (Question::SpotChecks, asked),
+            StatsCmd::DeletionCompliance { asked, .. } => (Question::DeletionCompliance, asked),
+            StatsCmd::NoHolderLeft { asked, .. } => (Question::NoHolderLeft, asked),
+            StatsCmd::SelectiveAbsence { asked, .. } => (Question::SelectiveAbsence, asked),
+            StatsCmd::RelayReach { as_of, .. } => {
+                return (Question::RelayReach, None, as_of.as_of);
+            }
         };
-        (question, Some(&asked.range), asked.as_of)
+        (question, Some(&asked.range), asked.as_of.as_of)
     }
 }
 
@@ -450,6 +598,12 @@ pub(crate) enum FileForm {
 pub(crate) struct Asked {
     #[command(flatten)]
     pub(crate) range: Range,
+    #[command(flatten)]
+    pub(crate) as_of: AsOf,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct AsOf {
     /// The answer as it was with this insert day, YYYY-MM-DD, as the last one included
     #[arg(long, value_name = "DAY", value_parser = parse_insert_day)]
     pub(crate) as_of: Option<Date>,

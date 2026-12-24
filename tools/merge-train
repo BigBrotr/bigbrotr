@@ -124,7 +124,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
      jobs run and when it is red by one of them (cargo audit, release-build). When the red train failed in
      release-build, that job of dev counts too: with a broken image on dev, no PR is dropped for it. Red there: red,
      as a run of dev alone. Still running: the tool reads it until those jobs or the run end, and never cancels it.
-     No verdict from it (a newer push cancelled it, no end in LIMIT seconds) or no such run: dev alone gets a run of
+     No verdict from it (it waits for the push run before it, it was cancelled, no end in LIMIT seconds) or no such run: dev alone gets a run of
      its own, which always has release-build (ci.yml, job changed). The gate line says "(dev alone, its push run)".
    - The runner jobs. A run holds 7 runner jobs at a time (6 shares and checks) and the plan runs 20 (GitHub Free).
      With dev alone read, the round of a train of 2 PRs is 2 runs, 14 jobs: nothing waits. A larger train has a round
@@ -386,11 +386,20 @@ def push_run(commit):
                    "--json", "databaseId,headSha") or []
     return next((r["databaseId"] for r in runs if r.get("headSha") == commit), None)
 
+def proved_tree():
+    """A green train run of ci.yml has the tree of dev now (the rule of its job changed), so dev is green whatever an
+    older push run says; also True when gh does not answer: no baseline. A run that is green by the baseline ended red."""
+    trees = gh_json("api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=20",
+                    "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | .head_commit.tree_id]')
+    return trees is None or git("rev-parse", "origin/dev^{tree}", cwd=".") in trees
+
 def hosted_red(issues, trusted):
     """(the open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that is red (red_jobs) in the newest push run
     of ci.yml on dev with a verdict (concluded), that run); None when that run is green, when no such job is red in it (cargo
-    audit, release-build and fuzz: a train is not red for them), when its issue is not open, or when gh does not answer. A push run cancels
-    the one before it on dev, so a cancelled run with no red job is passed over; its jobs are read to know.
+    audit, release-build and fuzz: a train is not red for them), when its issue is not open, when gh does not answer, or when a
+    green train run has the tree of dev now (proved_tree): a push run goes on to its end, also behind the repair of its red
+    test. A newer push run takes the place of one that waits, which then ends as cancelled with no job: a cancelled run with
+    no red job is passed over; its jobs are read to know.
     issues: the open issues; no call to gh when none of them is such an issue."""
     found = {i["title"].strip(): i["number"] for i in issues if red_issue(i, trusted)}
     if not any("ci/%s failed" % job in found for job in TRAIN_JOBS):
@@ -402,9 +411,10 @@ def hosted_red(issues, trusted):
             return None
         if r.get("conclusion") in ("failure", "timed_out", "cancelled"):
             jobs = (gh_json("run", "view", str(r["databaseId"]), "--json", "jobs") or {}).get("jobs")
-            if not jobs or concluded(r["conclusion"], jobs) is False:  # no answer of gh: the hosted gate
+            if jobs is None or concluded(r["conclusion"], jobs) is False:  # no answer of gh: the hosted gate
                 failed = {name.split()[0] for name in red_jobs(jobs)}  # "tests 2/4" is the job tests
-                return next(((found["ci/%s failed" % job], r["databaseId"]) for job in TRAIN_JOBS if job in failed and "ci/%s failed" % job in found), None)
+                red = next(((found["ci/%s failed" % job], r["databaseId"]) for job in TRAIN_JOBS if job in failed and "ci/%s failed" % job in found), None)
+                return None if red and proved_tree() else red
     return None
 
 def failed_tests(lines):
@@ -720,6 +730,8 @@ def hosted(repo, asks, enough=None):
             return end(r, True, where + "success", sum(int(n) for n, _, _ in counts) if counts else None, sum(int(k or 0) for _, _, k in counts),
                        sum(int(t or 0) for _, t, _ in counts))
         if r["push"]:  # not ours to cancel
+            if state.get("status") == "pending" and not jobs:  # it waits for the push run before it (ci.yml, concurrency)
+                return own(r, "the push run %d waits for another one" % r["run"])
             return age > LIMIT and own(r, "the push run %d did not end in %d s" % (r["run"], LIMIT))
         if jobs == [] and age > STUCK:  # GitHub answered, and the run has no job
             run("gh", "run", "cancel", str(r["run"]), check=False)
@@ -1136,6 +1148,10 @@ if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusi
 # [the lines of the failed steps of each of its attempts]}}; the attempts of a run have the same jobs. A run of the
 # list with "headSha" is the push run of that commit; "status" says when it still runs
 dev = json.loads(os.environ.get("FAKE_DEV", "{}"))
+if a[:1] == ["api"] and "/runs?" in a[1]:  # the trees of the green train runs, newest first; "trees" null: an HTTP error, its body on stdout
+    trees = dev.get("trees", [])
+    print(json.dumps({"message": "Server Error"} if trees is None else trees))
+    trees is None and sys.exit(1)
 if a[:2] == ["run", "list"]:
     print(json.dumps([r for r in dev.get("list", []) if "--commit" not in a or r.get("headSha") == a[a.index("--commit") + 1]]))
 if a[:2] == ["run", "view"] and a[-1] == "jobs":
@@ -1798,7 +1814,15 @@ def self_test():
         before = len(calls())
         assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901) and calls()[before:] == [
             "run list --workflow ci.yml --branch dev --event push --status completed --limit 20 --json databaseId,conclusion",
-            "run view 900 --json jobs", "run view 901 --json jobs"], calls()[before:]
+            "run view 900 --json jobs", "run view 901 --json jobs", made := [c for c in calls()[before:] if c.startswith("api ")][0]], calls()[before:]
+        assert "event=workflow_dispatch&status=success" in made, made
+        said, mine = json.loads(os.environ["FAKE_DEV"]), git("rev-parse", "origin/dev^{tree}", cwd=work)
+        for trees, want in ((["older", mine], None), (["older"], (34, 901)), ([], (34, 901)), (None, None)):
+            os.environ["FAKE_DEV"] = json.dumps(dict(said, trees=trees))
+            assert hosted_red([ci(34, "tests")], {"o"}) == want, "the red push run of an older dev excuses nothing once a green train run has the tree of dev, or when gh fails: %s" % trees
+        said["jobs"]["900"] = []  # a run that was replaced while it waited has no job
+        os.environ["FAKE_DEV"] = json.dumps(said)
+        assert hosted_red([ci(34, "tests")], {"o"}) == (34, 901), "a replaced run is passed over"
         assert hosted_red([ci(33, "long"), ci(34, "tests", "o"), {"number": 35, "title": "x"}], {"o"}) == (34, 901), "the issue of the job that failed, by a trusted login too"
         before = len(calls())
         assert hosted_red([ci(33, "long"), ci(36, "fuzz"), {"number": 35, "title": "ci/tests failed later"}], {"o"}) is None and len(calls()) == before, \
@@ -1989,7 +2013,7 @@ def self_test():
         assert code == 0 and "merged: v9;" in text and "dropped v10" in text and runs(made) == 3 and not cancels(made), text
         assert re.search(r"gate: green in \d+s \(dev alone, its push run\), run 900\n", text), "dev alone is green at once\n%s" % text
         branches(("v5", "v5.txt"), ("v6", "BAD"))
-        pushed_dev("cancelled")  # a newer push cancelled it
+        pushed_dev("cancelled")  # a newer push took its place
         code, text, made = far("v5", "v6")
         assert code == 0 and "merged: v5;" in text and "dropped v6" in text and runs(made) == 4 and not cancels(made), text
         assert re.search(r"dev alone: hosted run \S+/900: its conclusion is cancelled; a run of its own\n", text) and re.search(r"gate: green in \d+s, 12 tests \(dev alone\), run \d+", text), text
@@ -2004,6 +2028,12 @@ def self_test():
         code, text, made = far("v8")
         LIMIT = 4500
         assert code == 0 and "dev alone: the push run 900 did not end in -1 s; a run of its own\n" in text and "dropped v8" in text and runs(made) == 2 and not cancels(made), text
+        pushed_dev("success", status="pending")  # it waits for the push run before it: nobody waits for it
+        dev = json.loads(os.environ["FAKE_DEV"]); dev["jobs"]["900"] = []
+        os.environ["FAKE_DEV"] = json.dumps(dev)
+        branches(("pw1", "pw1.txt"), ("pw2", "BAD"))
+        code, text, made = far("pw1", "pw2")
+        assert code == 0 and "dev alone: the push run 900 waits for another one; a run of its own\n" in text and "merged: pw1;" in text and runs(made) == 4 and not cancels(made), text
         code, text, made = far("v7")
         assert code == 0 and "dev alone" not in text and "merged: v7;" in text and runs(made) == 1, "a green train asks nothing of dev alone\n%s" % text
         os.environ.pop("FAKE_DEV")

@@ -509,7 +509,8 @@ secrets:
 // scale_lines, and the key files of each role. Property: collect has the scale 0 only in a file that stores no event,
 // tor the scale 1 only with "tor" in `networks`, and each edit is stale until `config env` has run; a value that needs
 // a key file gives it to its role alone, `key_file` in place of the identity key; what the default file adds is the
-// same without them. Sources of truth: docs/spec/deploy.md#services, docs/spec/security.md#secrets, written here, and
+// same without them. With seeds of a ranking the limits of maintain and serve hold its bound. Sources of truth:
+// docs/spec/deploy.md#services, docs/spec/security.md#secrets, docs/spec/config.md#shares, written here, and
 // Compose's own reading of the folder.
 #[test]
 fn scale_and_keys_of_each_service() {
@@ -627,6 +628,13 @@ fn scale_and_keys_of_each_service() {
         let services = &install.compose()["services"];
         let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
         assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
+        if census.contains("seeds = ") {
+            // 1 GiB, and 7% of what two times 1 GiB and two times the bound of the ranking leave; each with that bound,
+            // 11 GB / 16 = 687,500,000.
+            let limit = |service: &str| services[service]["mem_limit"].as_str().unwrap();
+            let limits = [limit("maintain"), limit("serve")];
+            assert_eq!(limits, ["1761241824", "1210926144"], "{case}");
+        }
         for (service, keys) in [
             ("collect", of_collect),
             ("census", of_census),
@@ -1620,10 +1628,7 @@ fn writes_identity_npub() {
     let (code, text) = install.run(&["key", "import", "identity", "registered", "--json"]);
     assert_eq!(code, 0, "{text}");
     let doc: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        names(&doc, "generated"),
-        ["deploy/made", "bigbrotr", ".env"]
-    );
+    assert_eq!(names(&doc, "generated"), ["deploy/made", ".env"]);
     assert_eq!(block(), named());
     assert_ne!(block(), first);
     assert!(!stale());

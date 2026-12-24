@@ -88,6 +88,8 @@ fn reads_at_once(release: &Release) {
         (&["kinds"], &[0]),
         (&["meta"], &[0]),
         (&["stats"], &[0]),
+        // No seeds in this file.
+        (&["rank"], &[4]),
         (&["sql", "SELECT count() FROM bb.event"], &[0]),
         (&["schema", "json"], &[0]),
         (&["completions", "bash"], &[0]),
@@ -113,6 +115,12 @@ fn reads_at_once(release: &Release) {
     ] {
         assert_eq!(made_by(release, || release.bigbrotr(args)).0, 1, "{args:?}");
     }
+    let from = ["rank", "--from", &id];
+    let (made, out) = made_by(release, || {
+        release.command("./bigbrotr", &from).output().unwrap()
+    });
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!((made, out.status.code()), (1, Some(4)), "{said}");
     assert_eq!(
         fs::read_to_string(release.dir.join("one.csv")).unwrap(),
         "\"x\"\r\n1\r\n"

@@ -34,9 +34,10 @@ pub struct IndexItem {
     /// Which events its counts take.
     pub counts: Counted,
     pub axis: Axis,
-    /// The periods of its items.
+    /// The periods of its items; `[]` for a question about the last days.
     pub periods: Vec<Period>,
-    /// The parameters of this question; `since`, `until`, `month`, `as_of`, `limit` and `cursor` go with every one.
+    /// The parameters of this question; `as_of`, `limit` and `cursor` go with every one, and `since`, `until` and `month`
+    /// with each one that has periods.
     pub params: Vec<IndexParam>,
     /// What its counts are read against; null for a question that counts what was seen.
     pub denominator: Option<String>,
@@ -53,11 +54,16 @@ pub struct IndexItem {
     pub links: QuestionLinks,
 }
 
-/// The time by which the items of a question are put in periods. An open list.
+/// The time that the items of a question are of. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
+    /// The `created_at` of the events.
     CreatedAt,
+    /// The time at which this installation asked a relay for an id.
+    AskedAt,
+    /// The ended UTC days of the census.
+    CensusDay,
     /// The day on which this installation wrote the event; the answer is of one day, that of `as_of`.
     InsertDay,
 }

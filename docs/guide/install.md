@@ -17,7 +17,7 @@ It has to say 27 or more. An older one stops later, at the start, with an error 
 <!-- test: run:install -->
 ```sh
 mkdir bigbrotr && cd bigbrotr
-docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 ```
 
