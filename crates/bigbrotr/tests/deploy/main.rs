@@ -9,7 +9,8 @@
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
 //! real containers: stack.rs, how an edit reaches its roles: apply.rs, its backup on a
 //! full disk: backup.rs, its network: network.rs, and what each role of
-//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs.
+//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs; the rules of the shipped seed
+//! list: seeds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -40,6 +41,7 @@ mod postgres;
 mod reader;
 mod release;
 mod security_run;
+mod seeds;
 mod serve;
 mod services;
 mod stack;

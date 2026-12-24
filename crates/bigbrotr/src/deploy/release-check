@@ -2,7 +2,8 @@
 # release-check SHA CONFIG_DIR
 # What has to hold before a release is built (docs/spec/code.md#ci, docs/spec/census.md#seeds): ci.yml has a green push
 # run of the commit SHA, the files seeds.txt and cdn-ranges.txt of CONFIG_DIR are at most 60 days old by their header,
-# and the seed list has one URL per host, which keeps every alias out. Exit 1 names each rule that does not hold.
+# the seed list has one URL per host, which keeps every alias out, and no URL of a host of seeds-exclude.txt; that file
+# has to be there. Exit 1 names each rule that does not hold.
 set -eu
 [ $# -eq 2 ] || { echo "usage: release-check SHA CONFIG_DIR" >&2; exit 2; }
 sha=$1 config=$2 days=60 failed=0
@@ -23,9 +24,18 @@ for file in "$config/seeds.txt" "$config/cdn-ranges.txt"; do
   [ "$age" -le "$days" ] || no "$file is $age days old ($date), more than $days: refresh it with gates/seeds"
 done
 
+host='function host(url) { url = tolower(url); sub(/^[a-z]+:\/\//, "", url); sub(/[\/?].*/, "", url)
+  sub(/:[0-9]+$/, "", url); sub(/\.$/, "", url); return url }'
 if [ -s "$config/seeds.txt" ]; then
-  twice=$(awk '!/^#/ && NF { host = tolower($1); sub(/^[a-z]+:\/\//, "", host); sub(/[\/?].*/, "", host)
-    sub(/:[0-9]+$/, "", host); sub(/\.$/, "", host); if (seen[host]++ == 1) print host }' "$config/seeds.txt")
+  twice=$(awk "$host"' !/^#/ && NF && seen[host($1)]++ == 1 { print host($1) }' "$config/seeds.txt")
   [ -z "$twice" ] || no "more than one URL on a host in $config/seeds.txt: $(echo "$twice" | tr '\n' ' ')"
+fi
+excluded=$config/seeds-exclude.txt
+if [ ! -f "$excluded" ]; then
+  no "$excluded is missing: write it with a line for each relay that asked to leave the list, as <URL or host>  # <YYYY-MM-DD> #<issue>, or with a comment line when none did"
+elif [ -s "$config/seeds.txt" ]; then
+  asked=$(awk "$host"' /^#/ || !NF { next } FILENAME == ARGV[1] { out[host($1)]; next }
+    host($1) in out { print $1 }' "$excluded" "$config/seeds.txt")
+  [ -z "$asked" ] || no "relays that asked to leave are in $config/seeds.txt: $(echo "$asked" | tr '\n' ' ')"
 fi
 exit "$failed"
