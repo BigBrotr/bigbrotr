@@ -44,8 +44,9 @@ What it needs and what it costs, before the first command (the numbers of [cli.m
 |---|---|---|
 | Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
 | Memory for BigBrotr | 6 GB | 11 GB |
-| Disk | about 149 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
-| Traffic | about 0.23 TB a month | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
+| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).

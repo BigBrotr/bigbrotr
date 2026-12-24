@@ -4,7 +4,7 @@ A restore writes a backup into **empty** databases. It never merges into an inst
 have can be damaged by it.
 
 It brings back everything up to the hour of the backup. What came after it, the relays give again, with a new time as the
-first sighting. What you deleted with `prune` after the backup is there again: run the same `prune` again.
+first sighting. What you deleted or lowered with `prune` after the backup is there again: run the same `prune` again.
 
 ## On a new host { #new-host }
 

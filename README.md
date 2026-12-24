@@ -5,7 +5,7 @@
 
 BigBrotr finds the relays of the Nostr network, checks them, and keeps the public events that they serve, with where and
 when each one was seen. You run it on your own machine, and you ask it: on the command line, in SQL, or in files that you
-export. An HTTP API and web pages are being built.
+export. The HTTP API and the first web pages are written, and no installation starts them yet.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
 - **Every relay with its history:** is it up, how fast is it, what does it serve, what did it delete.
@@ -32,7 +32,7 @@ stored    about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
-backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup
@@ -47,13 +47,15 @@ list of relays that comes with BigBrotr, the best first.
 |---|---|---|
 | Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
 | Memory for BigBrotr | 6 GB | 11 GB |
-| Disk | about 149 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
-| Traffic | about 0.23 TB a month | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
+| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
 ## Install
 
-Linux on x86_64 with Docker 27 or newer. An empty folder, a command that asks four questions, a command that starts it:
+Linux on x86_64 or arm64 with Docker 27 or newer. An empty folder, a command that asks four questions, a command that
+starts it:
 
 ```sh
 docker version --format '{{.Server.Version}}'

@@ -1,12 +1,14 @@
 # Set up backup and alerts
 
-A new installation works, and `status` has one line about what it still lacks:
+A new installation works, and the part `setup` of `status` names what it still lacks:
 
 ```text
 setup     backup none · notify off · heartbeat off
+          ranking off: set [rank] seeds, for example your own key
 ```
 
-None of the three is an error. Each takes a few minutes, and the line goes when all are there.
+None of the four is an error. Each takes a few minutes, and the part goes when all are there. The first three keep your data
+and tell you when something is wrong; the ranking is a thing to look at.
 
 ## The backup target { #backup }
 
@@ -25,9 +27,9 @@ docker compose up -d
 ./bigbrotr status backup
 ```
 
-`config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the block has
-done that. The first backup starts by itself within a minute, and `status backup` says when it has ended: look again when
-it still says that there is none.
+`config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the
+block has done that. The first backup starts by itself within a minute, and `status backup` says when it has ended: look
+again when it still says that there is none.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
@@ -100,6 +102,24 @@ of the first alert. No command prints a URL again.
 To correct a URL, write its file again. BigBrotr reads it only at its start, and `notify test` reads the new file at once,
 so a good test is not enough: after it, `docker compose up -d --force-recreate maintain`. The same holds for new
 `secrets/backup_credentials`.
+
+## A ranking of the authors { #rank }
+
+BigBrotr can order the keys of the network by who follows whom, seen from keys that you choose: your own, for example. It is
+the view of those keys, no truth. In `bigbrotr.toml`:
+
+```toml
+[rank]
+seeds = ["npub1…"]
+```
+
+Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
+UTC, from the follow lists that you have by then. The first 20 of it, and no row before the first run:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr sql "SELECT position, pubkey, followers FROM bb.rank WHERE position <= 20 ORDER BY position"
+```
 
 ## New passwords { #passwords }
 

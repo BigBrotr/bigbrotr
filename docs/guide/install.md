@@ -29,6 +29,8 @@ says what the answer costs in disk, traffic and memory, and it writes no file be
 - To put the data on another disk: `--data /mnt/big/bigbrotr-data`, and `-v /mnt/big:/mnt/big` before `-w`, so that `init`
   can measure it.
 - `init` never writes over a file. In a folder that has an installation it stops and names the files of it.
+- On a host where you are root, no service runs as root: `init` gives the files to the user 65532, and the first line
+  that it prints under `next:` is a `chown` of the folder. Type it before the next step.
 
 **Keep a copy of `secrets/identity_key` off this host.** It is the name of your installation on the network, and no backup
 holds it.
@@ -66,8 +68,15 @@ A file is generated or yours, never both.
 | `compose.yaml` | the services of this release | never |
 | `deploy/` | written by `config env` | never |
 | `data/` | the two databases | never |
+| `local/` | rules and settings of your own for Prometheus and the proxy; no command writes here | yes |
 | `compose.override.yaml` | your own changes of a service, when you make them | yes |
 | `README` | what this folder is, for the next person | no |
+
+**Where the release comes from.** Each image and each file of a release has the signature of the workflow that made it. To
+check it you need the [GitHub CLI](https://cli.github.com) 2.68 or newer, logged in with `gh auth login`. Then
+`gh attestation verify oci://ghcr.io/bigbrotr/bigbrotr:0.1.0 --repo BigBrotr/bigbrotr --source-ref refs/tags/v0.1.0` has to
+say `Verification succeeded!`. That image brings `compose.yaml`, which names every other image by its digest, so there is
+nothing else to check. An error means: do not start it.
 
 **Two installations on one host** need two names and two ports. Give the second folder another name than the first: Docker
 knows an installation by it. Before the first start, write another port into `BIGBROTR_SQL_PORT` in its `.env`, then

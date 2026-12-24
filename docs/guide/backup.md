@@ -1,8 +1,9 @@
 # Backup
 
-With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of the newest one every day.
-You do nothing. The hour is `quiet_hour` in `bigbrotr.toml`, 03:00 when you did not change it. `./bigbrotr status` says how
-old the newest is, and the alert `BackupLate` comes after 26 hours without one.
+With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of the newest one every
+day. You do nothing. The hour is `quiet_hour` in `bigbrotr.toml`: 03:00 of your time when you did not change it.
+`./bigbrotr status` says how old the newest is, and when it was last proven. The alert `BackupLate` comes after 26 hours
+without a backup, and when a part of it had no proof for 33 days.
 
 ## Look at the backups
 
@@ -50,8 +51,9 @@ What you delete with `prune` leaves the backups after 35 days, and a tagged back
 ./bigbrotr backup verify
 ```
 
-It restores one part of the newest backup into an empty place, compares every row count and checks ids and signatures. The
-daily run does the same, one part after the other, until every part is proven. `--all` proves the whole backup now.
+It restores some parts of the newest backup into an empty place, compares every row count and checks ids and signatures. The
+daily run does the same, so that every part has its turn once in 30 days. `--all` proves the whole backup now. A proof needs
+room on the disk for the part: `./bigbrotr status backup` names a part that waits for it.
 
 A failed proof says which part is damaged. `./bigbrotr backup run` writes that part new and whole. Your data is not
 touched.

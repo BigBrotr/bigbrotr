@@ -44,7 +44,8 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 ## Which version you run
 
 These documents describe one version: the one in the label at the top of each page. The reference pages come from the
-binary of that version, so they always match it. The binary prints its version, and the JSON Schema of each document it prints with `--json`:
+binary of that version, so they always match it. The binary prints its version, and the JSON Schema of each document it
+prints with `--json`:
 
 <!-- test: docs -->
 ```sh

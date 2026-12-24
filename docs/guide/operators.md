@@ -28,13 +28,14 @@ send this header, so it proves nothing. An installation that logs in (AUTH) uses
 | `REQ {"kinds":[…],"limit":0}` | new events as they come | one subscription that stays open |
 | `REQ {"kinds":[…],"since":…,"until":…,"limit":…}` | what it missed after a break | once after each break |
 | `REQ {"since":…,"until":…,"limit":…}` | history, one page after the other | one page at a time, until history is done |
-| `COUNT` and `NEG-OPEN` with `since` and `until` | history on a relay with NIP-77: only the ids that are missing | in place of the pages; the last 2 days once an hour |
+| `COUNT` and `NEG-OPEN` with `since` and `until` | history on a relay with NIP-77: only the ids that are missing | in place of the pages; then once an hour for the time since the last one, and once a day for the last 2 days |
 | `REQ {"ids":[…],"limit":…}` | the events that it lacks, and small samples that check an answer | at most 500 ids in one request |
-| `REQ {"kinds":[0,1,3,10002],"limit":1}` on a new connection | whether the relay works | every 30 minutes |
-| HTTP `GET` with `Accept: application/nostr+json` | the document of the relay (NIP-11) | every hour |
+| `REQ {"kinds":[0,1,3,10002],"limit":1}` on a new connection | whether the relay works | every 30 minutes, or every 2 hours while its live subscription delivers |
+| HTTP `GET` with `Accept: application/nostr+json` | the document of the relay (NIP-11) | every 6 hours |
 
 It publishes nothing. Two things are there for the person who installs to turn on: a test that writes one small event of
-its own with an end date, four times a day, and the publication of its measurements (NIP-66) on the relays that they name.
+its own once a day, in place of the last one and with an end date when your relay knows NIP-40, and reads it back; and the
+publication of its measurements (NIP-66) on the relays that they name.
 
 ## How much
 
@@ -70,8 +71,9 @@ It reads the usual words of a `NOTICE` (`rate`, `limit`, `slow`) in the same way
 - **One installation:** its address. Better with an HTTP 403 than with a firewall that drops the packets: a dropped packet
   looks like a relay that is down, and BigBrotr tries again.
 
-After 7 days of refusals only, your relay is shown as "refuses this installation", and BigBrotr opens one connection a day,
-to see whether the block has ended. After 30 days it leaves your relay out of its reads and keeps that one connection.
+After 7 days of refusals only, your relay is shown as "refuses this installation", never as unreachable. When each of
+them was a plain no (HTTP 401, 402, 403 or 451, or `blocked:`), BigBrotr then opens one connection a day, to see whether
+the block has ended. After 30 days it leaves your relay out of its reads and keeps that one connection.
 
 There is no file to opt out. BigBrotr reads no `robots.txt`, and no NIP has such a rule.
 
@@ -107,4 +109,6 @@ It never pays, mines proof of work, publishes without its user's setting, change
 
 ## Changes of this behaviour
 
+- 2026-12-24: fewer checks: every 2 hours beside a live subscription that delivers, the document every 6 hours, the test
+  event once a day.
 - 2026-12-23: the first version of this page.

@@ -294,7 +294,7 @@ fn table(text: &str, first: &str) -> Vec<Vec<String>> {
 #[test]
 fn cost_table_equals_the_spec() {
     let spec = table(&read("docs/spec/deploy.md"), "Machine");
-    assert_eq!(spec.len(), 5);
+    assert_eq!(spec.len(), 6);
     for path in ["docs/guide/requirements.md", "README.md"] {
         assert_eq!(table(&read(path), "Machine"), spec, "{path}");
     }
@@ -324,7 +324,12 @@ fn operators_page_has_the_limits_of_the_code() {
             addr::CONNECTIONS_PER_HOST
         ),
         format!("| Requests in a minute | {requests} | {requests} |"),
-        format!("| every {} minutes |", pace::OPEN_READ_MS / 60_000),
+        format!(
+            "| every {} minutes, or every {} hours while its live subscription delivers |",
+            pace::OPEN_READ_S / 60,
+            pace::LIVE_OPEN_READ_S / 3_600
+        ),
+        format!("(NIP-11) | every {} hours |", pace::SLOW_S / 3_600),
         format!("at least {} seconds", refusal::FIRST_WAIT_S),
         format!("up to {} hours", refusal::LADDER_MAX_S / 3_600),
         format!(

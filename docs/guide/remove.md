@@ -2,8 +2,8 @@
 
 Everything on the host is in the install folder, in the data folder when you put it on another disk, and in Docker.
 
-Look at the line `BIGBROTR_DATA` of `.env` first: it names the data folder, and it goes with the install folder. Then, in the
-install folder, stop it and remove its containers, its networks and its images:
+Look at the line `BIGBROTR_DATA` of `.env` first: it names the data folder, and it goes with the install folder. Then,
+in the install folder, stop it and remove its containers, its networks and its images:
 
 <!-- test: run:install -->
 ```sh
