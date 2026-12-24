@@ -22,7 +22,7 @@
   {%- if let Some(count_json) = count_json %}&nbsp;· <a href="{{ count_json }}">count them all, as JSON</a>{% endif %}</p>
   {%- endif %}
   {%- if let Some(later) = later %}
-  <p class="say">{{ fmt::said(later.words().as_str()) }} dated later than {{ later.end }}, and a date in the future is wrong or on purpose: <a href="{{ later.href }}">show them</a>.</p>
+  <p class="say">{{ fmt::said(later.words().as_str()) }} dated later than {{ later.end }}, and a date in the future is wrong or on purpose: <a href="{{ later.href }}">{{ later.link() }}</a>.</p>
   {%- endif %}
   {%- if !not_found.is_empty() %}
   <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>

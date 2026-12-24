@@ -246,6 +246,13 @@ impl Later {
             Some(n) => format!("{} events are", thousands(n)),
         }
     }
+
+    fn link(&self) -> &'static str {
+        match self.count {
+            Some(1) => "show it",
+            _ => "show them",
+        }
+    }
 }
 
 /// One field of the form.

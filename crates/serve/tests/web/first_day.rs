@@ -194,7 +194,8 @@ async fn author_of_today_has_a_name() {
     for wanted in [
         "mara",
         "first day",
-        "Declares 2 write relays",
+        // r3 is a read relay
+        "Declares 2 write relays r1.example · waits.example How many",
         "7 events seen",
         "Not counted yet: the kinds of its events, the relays that had its events.",
     ] {
@@ -253,7 +254,7 @@ async fn list_ends_at_now() {
     let text = words(within(&all, "list"));
     assert!(text.contains("6 events match"), "{text}");
     assert!(text.contains("1 event is dated later than"), "{text}");
-    let link = all.iter().find(|t| t.text == "show them").unwrap();
+    let link = all.iter().find(|t| t.text == "show it").unwrap();
     let later = page(get(addr, link.get("href").unwrap()).await);
     assert_eq!(rows(&later), std::slice::from_ref(&ahead));
 

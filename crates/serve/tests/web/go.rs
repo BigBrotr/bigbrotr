@@ -184,6 +184,7 @@ async fn refused_filter_keeps_the_form() {
         "{text}"
     );
     assert!(text.contains("yesterday is not Unix seconds"), "{text}");
+    assert!(!text.contains("Filter: none"), "{text}");
     let value = |id: &str| page.iter().find(|t| t.get("id") == Some(id))?.get("value");
     assert_eq!(value("f-kinds"), Some("note"));
     assert_eq!(value("f-since"), Some("yesterday"));

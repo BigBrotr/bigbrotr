@@ -228,6 +228,7 @@ impl<'a> AuthorPage<'a> {
             .into(),
             named: list
                 .iter()
+                .filter(|item| is_write(item))
                 .take(NAMED)
                 .map(|item| named(&context, item))
                 .collect(),
@@ -270,11 +271,11 @@ impl<'a> AuthorPage<'a> {
     /// The relays that the author declares for its own events.
     fn writes(&self) -> usize {
         let list = self.doc.relay_list.iter().flatten();
-        list.filter(|item| item.marker != Marker::Read).count()
+        list.filter(|item| is_write(item)).count()
     }
 
     fn unnamed(&self) -> usize {
-        self.listed().saturating_sub(NAMED)
+        self.writes().saturating_sub(NAMED)
     }
 
     /// The relays of the list.
@@ -406,6 +407,10 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
 fn counts(item: &DeclaredRelay) -> Option<(u64, u64)> {
     let has_none = item.reason.is_some();
     item.seen.zip(item.expected).filter(|_| !has_none)
+}
+
+fn is_write(item: &DeclaredRelay) -> bool {
+    item.marker != Marker::Read
 }
 
 /// A relay that this installation does not collect is a name: it can have no page here.

@@ -17,7 +17,7 @@
 <p class="first">Declares {{ fmt::number(self.writes()) }} write {% if self.writes() == 1 %}relay{% else %}relays{% endif %}</p>
 {%- if !named.is_empty() %}
 <p>{% if is_checked %}Seen of <a href="#declared">expected</a>, last <span class="d">90</span> days: {% endif %}{% for n in named %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(href) = n.href %}<a href="{{ href }}"><span class="d">{{ fmt::visible(n.name) }}</span></a>{% else %}<span class="d">{{ fmt::visible(n.name) }}</span>{% endif %}{% if let Some((seen, expected)) = n.counts %} {{ fmt::number(seen) }} of {{ fmt::number(expected) }}{% else if is_checked %} {{ n.reason }}{% endif %}{% endfor %}{% if self.unnamed() > 0 %}&nbsp;· and {{ fmt::number(self.unnamed()) }} more{% endif %}</p>
-{%- if !is_checked && self.writes() > 0 %}
+{%- if !is_checked %}
 <p>How many of the events each of them has is {{ self.first_count() }}.</p>
 {%- endif %}
 {%- endif %}
