@@ -23,7 +23,7 @@ async fn document(db: &TempDb, outward: Outward) -> Value {
     let beside = status::beside(&store, &read, &mut pools, outward, T0)
         .await
         .unwrap();
-    serde_json::to_value(status::document(&read, &beside, Verdict::ok(), T0)).unwrap()
+    serde_json::to_value(status::document(&read, &beside, Some(Verdict::ok()), T0)).unwrap()
 }
 
 async fn pg(db: &TempDb, sql: &str) {

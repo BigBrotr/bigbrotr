@@ -17,6 +17,18 @@
         }
       ]
     },
+    "census": {
+      "title": "Census",
+      "description": "Absent when no census runs.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CensusRounds"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "config": {
       "title": "Config",
       "description": "Absent when the working folder is not the install folder of the file of `-c` (v0.3).",
@@ -266,6 +278,24 @@
         "target",
         "last_ok_ms",
         "verify"
+      ]
+    },
+    "CensusRounds": {
+      "description": "How far the census is: a fact, no check.",
+      "type": "object",
+      "properties": {
+        "last_round_ms": {
+          "title": "Last round",
+          "description": "The end of its newest round of checks, one every 5 min; null before the first.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "last_round_ms"
       ]
     },
     "ConfigState": {

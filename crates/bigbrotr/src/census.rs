@@ -272,7 +272,7 @@ pub(crate) async fn document(
     pools: &mut Pools,
     outward: status::Outward,
     measured: &lookup::Relays,
-) -> Result<impl FnOnce(Verdict) -> status::CensusStatusDoc, LookupError> {
+) -> Result<impl FnOnce(Option<Verdict>) -> status::CensusStatusDoc, LookupError> {
     let store = Store::connect_now(ch, pg).await?;
     let read = store
         .census_status(measured, SystemTime::now(), false)

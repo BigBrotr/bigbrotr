@@ -136,17 +136,16 @@ where
     }
 }
 
-/// Relays in every state and health, each with evidence that holds its word for a day, two candidates waiting and one
-/// expired: (state, health, relays) per pair, as `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` gives them,
-/// sorted.
-async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
+/// Relays in every state and health, two candidates waiting and one expired: (state, relays), as
+/// `SELECT state, count(*) FROM relay GROUP BY 1` gives them, sorted. None is in the list of `env`.
+async fn seed(db: &TempDb) -> Vec<(String, u64)> {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
              INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-               discovered_source, evidence_at, health_until) \
+               discovered_source) \
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
-               now(), now(), 'seed', now(), now() + interval '1 day' \
+               now(), now(), 'seed' \
              FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
                   unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + 2 * j)::integer % 4) AS n; \
@@ -156,16 +155,13 @@ async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
         )
         .await
         .unwrap();
-    let mut counts: Vec<(String, String, u64)> = db
+    let mut counts: Vec<(String, u64)> = db
         .postgres()
-        .query(
-            "SELECT state, health, count(*) FROM relay GROUP BY 1, 2",
-            &[],
-        )
+        .query("SELECT state, count(*) FROM relay GROUP BY 1", &[])
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get::<_, i64>(2).unsigned_abs()))
+        .map(|r| (r.get(0), r.get::<_, i64>(1).unsigned_abs()))
         .collect();
     counts.sort();
     counts
@@ -937,12 +933,13 @@ mod health {
     }
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
-    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` says not
+    // from its start, the URL of its list among them, `active` `unknown`; a relay that is not in the list counts as
+    // `unknown` whatever word its row has, because this census does not measure it; `health census` says not
     // ready, with one line, while no census runs, and it and `/readyz` say ready beside one that has stored no round;
     // SIGTERM exits 0. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
     // (REVOKE INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census
     // rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#ready; docs/spec/census.md#scope (a listed URL enters
-    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts.
+    // `active` `unknown`); `SELECT state, count(*) FROM relay GROUP BY 1` before the role starts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_and_ready_before_a_round() {
         let db = TempDb::new().await;
@@ -978,13 +975,10 @@ mod health {
             );
         }
         // The role entered the one URL of its list, which has no seeded row.
-        let listed = counts
-            .iter_mut()
-            .find(|c| (c.0.as_str(), c.1.as_str()) == ("active", "unknown"))
-            .unwrap();
-        listed.2 += 1;
-        for (state, health, n) in &counts {
-            let line = format!("bb_census_relays{{state=\"{state}\",health=\"{health}\"}} {n}");
+        let listed = counts.iter_mut().find(|c| c.0 == "active").unwrap();
+        listed.1 += 1;
+        for (state, n) in &counts {
+            let line = format!("bb_census_relays{{state=\"{state}\",health=\"unknown\"}} {n}");
             assert!(body.lines().any(|l| l == line), "{line}: {body}");
         }
         assert_eq!(

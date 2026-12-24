@@ -169,7 +169,7 @@ pub async fn role_fields(
 pub fn document(
     s: &CensusStatus,
     beside: &Beside,
-    verdict: Verdict,
+    verdict: Option<Verdict>,
     as_of_ms: i64,
 ) -> CensusStatusDoc {
     let Beside {
@@ -336,8 +336,8 @@ pub struct CensusStatusDoc {
     pub ok: bool,
     /// The time of this read.
     pub as_of_ms: i64,
-    /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others.
-    pub verdict: Verdict,
+    /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others. Null when no row gives one.
+    pub verdict: Option<Verdict>,
     /// When the census that holds the lock started; null when none runs.
     pub running_since_ms: Option<i64>,
     /// The newest stored round; null before the first.

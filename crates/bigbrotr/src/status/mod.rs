@@ -459,7 +459,8 @@ impl Source {
                 view,
                 crate::census::document(clickhouse, postgres, pools, outward, &limits.relays)
             );
-            let verdict = view?.doc.verdict;
+            // A census answers also where no collect has run.
+            let verdict = view.ok().map(|view| view.doc.verdict);
             let doc = doc.map_err(|e| match e {
                 LookupError::Store(e) => Failed::Store(e),
                 e => Failed::Counts(e),

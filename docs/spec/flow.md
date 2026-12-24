@@ -684,7 +684,7 @@ Metrics per stage:
 | | `bb_store_days_marked` (insert days marked for a locator rebuild) | gauge | count | |
 | machine | `bb_store_disk_free_ratio` | gauge | ratio | disk, memory under the share? |
 | | `bb_store_disk_free_min_bytes` | gauge | bytes | |
-| census | `bb_census_relays{state,health}` (count of relays per value, no relay label; v0.3) | gauge | count | how many collected relays are up or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
+| census | `bb_census_relays{state,health}` (count of relays per value, `unknown` for each that it does not measure, no relay label; v0.3) | gauge | count | how many collected relays are up or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
 | | `bb_census_last_round_timestamp_seconds` (the end of the last finished round; v0.3) | gauge | timestamp_seconds | |
 | | `bb_census_canary_ok` (v0.3) | gauge | state | |
 | | `bb_census_clock_offset_seconds` (v0.5; no series while it is not known, [census.md#clock](census.md#clock)) | gauge | seconds | |

@@ -30,7 +30,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     let parts = [Health::Up, Health::Down, Health::Unknown].map(word);
     let (sentence, next) = answer(doc, style, parts[0], parts.iter().sum());
     let own = "bigbrotr status census";
-    answered(&mut s, Some(&doc.verdict), own, &sentence, next);
+    answered(&mut s, doc.verdict.as_ref(), own, &sentence, next);
     head(&mut s, doc, style);
     let r = &doc.registry;
     s.row(
@@ -260,7 +260,7 @@ pub(super) mod tests {
             format: CensusStatusFormat::V1,
             ok: true,
             as_of_ms: as_of,
-            verdict: Verdict::ok(),
+            verdict: Some(Verdict::ok()),
             running_since_ms: Some(since),
             round: Some(RoundItem {
                 number: 1748,
