@@ -225,10 +225,13 @@ fn history_runs(c: &Collect, relay: u32) -> usize {
     count("history session starts") - count("history session ends")
 }
 
-/// The id of the newest history session of `relay`, by the log of collect.
-fn newest_run(c: &Collect, relay: u32) -> u64 {
+/// The id of the newest history session of `relay`, by the log of collect, when it asks the second `at`. A session lies in
+/// one month (docs/spec/collect.md#scheduler, rule 2), so on the first days of a month `since = "3 days"` gives a relay two,
+/// and one of them asks no event.
+fn newest_run(c: &Collect, relay: u32, at: u64) -> Option<u64> {
     let starts = lines_of(&c.log(), "history session starts", relay);
-    starts.last().unwrap()["session"].as_u64().unwrap()
+    let of = |key: &str| starts.last().unwrap()[key].as_u64().unwrap();
+    (of("t_from") <= at && at < of("t_to")).then(|| of("session"))
 }
 
 /// Every relay of `relays` has ended a history session, and none runs or is open in the record.
@@ -641,8 +644,8 @@ async fn history_pool_returns_to_zero() {
         },
     )
     .await;
-    // The silence of 30 s ends each request of the slow relay, and the plan asks it again: the stop comes while one is
-    // out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
+    // The silence of 30 s ends each request of the slow relay for its events, and the plan asks it again: the stop comes
+    // while one is out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
     let session = std::cell::Cell::new(0);
     wait_until(
         "a request of the slow relay out, its page alone in the pool while 2 dials wait",
@@ -652,21 +655,22 @@ async fn history_pool_returns_to_zero() {
             if waiting.count() != 2 || history_runs(&c, slow) != 1 {
                 return false;
             }
-            session.set(newest_run(&c, slow));
+            let Some(run) = newest_run(&c, slow, base + 3_600) else {
+                return false;
+            };
+            session.set(run);
             scrape(addr).await.unwrap().get(&bytes("history")) == Some(&PAGE_BYTES)
         },
     )
     .await;
     drop((full, others, refusing));
+    // By the log: a request on the idle socket of its session of another month gets no answer from a relay that stops,
+    // and such a session has no row (docs/spec/collect.md#asked).
     wait_until("that session of the slow relay interrupted", &c, || async {
-        let interrupted: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM sessions FINAL WHERE id = ? AND status = 'interrupted'")
-            .bind(session.get())
-            .fetch_one()
-            .await
-            .unwrap();
-        interrupted == 1
+        let ends = lines_of(&c.log(), "history session ends", slow);
+        let of =
+            |l: &&serde_json::Value| l["session"] == session.get() && l["status"] == "interrupted";
+        ends.iter().filter(of).count() == 1
     })
     .await;
 

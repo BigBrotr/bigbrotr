@@ -126,6 +126,8 @@ pub(crate) struct World {
     census: Option<Census>,
     /// The dialer of the last census that began.
     dials: Option<Arc<Net<Hosts>>>,
+    /// The last id that `relay_of` gave for an offset and its period.
+    given: Mutex<BTreeMap<(i64, i64), i32>>,
 }
 
 impl World {
@@ -159,6 +161,7 @@ impl World {
             net,
             census: None,
             dials: None,
+            given: Mutex::default(),
         }
     }
 
@@ -183,7 +186,8 @@ impl World {
             .await
     }
 
-    /// As `relay`, with the first free id that has the offset `of` in the period `each`, both in ms.
+    /// As `relay`, with the first free id that has the offset `of` in the period `each`, both in ms. One id in `each` has
+    /// it, about 7 million for a period of 2 h, so the search goes on after the last id that it gave.
     pub(crate) async fn relay_of(&self, url: &str, (of, each): (i64, i64), at_ms: i64) -> Relay {
         let canonical = canonical(url).unwrap();
         let (host, network) = (canonical.host().to_owned(), canonical.network().as_str());
@@ -198,11 +202,13 @@ impl World {
             .iter()
             .map(|r| r.get(0))
             .collect();
-        let id = (1..)
+        let last = self.given.lock().unwrap().get(&(of, each)).copied();
+        let id = (last.map_or(1, |id| id + 1)..)
             .find(|id: &i32| {
                 STILL.offset(RelayId(id.cast_unsigned()), each) == of && !taken.contains(id)
             })
             .unwrap();
+        self.given.lock().unwrap().insert((of, each), id);
         pg.execute(
             "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
             &[&host, &network],
