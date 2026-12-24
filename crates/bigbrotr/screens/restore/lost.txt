@@ -34,3 +34,5 @@ indexes     no backup holds them: maintain builds each one again, id_index
             to build one now: bigbrotr rebuild <index>
             2 insert days marked for them
             this release has no table old_day: not built
+pruned      what a prune removed or lowered after this backup is back,
+            that of bigbrotr prune --marked too: run each of them again

@@ -10,10 +10,10 @@ use serde::Serialize;
 
 use super::derived::mul_div;
 use super::kinds::{Kinds, SearchKinds, rank};
-use super::seeds::{Bytes, Group, PPM, Seeds};
+use super::seeds::{Bytes, Group, LARGE, PPM, Seeds};
 use super::{Config, DiskFreeMin, GB, Load, SMALLEST_MEMORY, Window};
 use crate::date::Date;
-use crate::render::form::about_bytes;
+use crate::render::form::{about_bytes, range};
 
 /// The `events` row of an event without its content, and with none but its id, author, kind and time.
 const LEAN: u64 = 169;
@@ -45,71 +45,97 @@ pub(crate) struct PerEvent {
     pub(crate) share: [u64; 4],
     /// The bytes of the `events` rows of each group per event of it; 0 for a group that is not stored.
     pub(crate) groups: [u64; 4],
+    /// The part of them that is large content (`LARGE`): 0 with a `content_max` that leaves it out.
+    pub(crate) large: [u64; 4],
     /// Only a part of the kinds of a group is stored at the level that the whole group counts with, so every number of
     /// the disk is an upper bound: the header has no share of a single kind.
     pub(crate) at_most: bool,
-    /// The stored share of the events, in millionths.
+    /// The stored part of the events, in millionths.
     stored: u64,
     rows: u64,
     /// The sightings of an event, whether the file keeps them or not.
     sightings: u64,
     total: u64,
+    /// The large content of a stored event.
+    of_large: u64,
 }
 
 impl PerEvent {
     fn of(bytes: &Bytes, seeds: &Seeds, config: &Config, load: &Load) -> PerEvent {
         let (levels, at_most) = levels(&config.kinds);
-        let mut groups = [0; 4];
-        let (mut stored, mut rows, mut meta) = (0, 0, 0);
+        let is_limited = (config.kinds.content_max).is_some_and(|most| most <= LARGE);
+        let (mut groups, mut large) = ([0; 4], [0; 4]);
+        let (mut stored, mut rows, mut meta, mut of_large) = (0, 0, 0, 0);
         for (i, level) in levels.into_iter().enumerate() {
             let (share, measured) = (bytes.share[i], bytes.events[i]);
             groups[i] = match level {
                 Level::Full if Group::ALL[i] == Group::Encrypted => measured + CIPHERTEXT,
+                Level::Lean if Group::ALL[i] == Group::Encrypted => measured,
                 Level::Full => measured,
                 Level::Lean => measured.min(LEAN),
                 Level::Meta => measured.min(META),
                 Level::Skip => continue,
             };
+            if level == Level::Full {
+                if is_limited {
+                    groups[i] -= bytes.large[i];
+                } else {
+                    large[i] = bytes.large[i];
+                }
+            }
+            of_large += share * large[i];
             stored += share;
             rows += share * groups[i];
             meta += if level == Level::Meta { share } else { 0 };
         }
-        let of_stored = |sum: u64| {
-            if stored == 0 {
+        // Per event of the groups that `shares` covers. The shares of the header are rounded, so the four miss 1 by a
+        // little: a sum over all of them is divided by theirs, as a sum over the stored ones is.
+        let per_event = |sum: u64, shares: u64| {
+            if shares == 0 {
                 0
             } else {
-                mul_div(sum, PPM, stored)
+                mul_div(sum, PPM, shares)
             }
         };
+        let all: u64 = bytes.share.iter().sum();
+        let of_stored = |sum: u64| per_event(sum, stored);
         let sightings = |relays: u64| relays * SIGHTING_TENTHS / 10;
-        // What a stored event takes outside `events`: the header has the sum, with the sightings of its registry.
         let measured: u64 = bytes
             .share
             .iter()
             .zip(bytes.events)
             .map(|(s, b)| s * b)
             .sum();
-        let other = (bytes.total * PPM)
-            .saturating_sub(measured)
-            .saturating_sub(sightings(seeds.relays_per_event));
         let rows = of_stored(rows);
         let relays = mul_div(load.copies_per_day, PPM, load.events_per_day.max(1));
+        let in_header = sightings(seeds.relays_per_event);
         let sightings = sightings(relays);
         let total = if stored == 0 {
             0
         } else {
+            // The total of the header with what the answers change of it: its rows and its sightings go, those of the
+            // file come. So answers that change nothing give the number of the header.
             let seen = if config.provenance { sightings } else { 0 };
-            rows + seen + other.saturating_sub(of_stored(meta * META_LOCATORS))
+            (bytes.total * PPM + rows + seen).saturating_sub(
+                per_event(measured, all) + in_header + of_stored(meta * META_LOCATORS),
+            )
         };
         PerEvent {
             share: bytes.share,
             groups,
+            large,
             at_most,
-            stored,
+            stored: per_event(stored, all),
             rows,
             sightings,
             total,
+            of_large: of_stored(of_large),
         }
+    }
+
+    /// The whole record without the large content, in bytes: the low end of the estimate, and `total` the high one.
+    pub(crate) fn low(&self) -> u64 {
+        whole(self.total.saturating_sub(self.of_large))
     }
 
     /// The whole record, in bytes.
@@ -167,6 +193,9 @@ pub(crate) struct Disk {
     /// The stored events of history and their bytes, once.
     pub(crate) history_events: u64,
     pub(crate) history: u64,
+    /// The large content in `month` and in `history`: the low end of each is without it.
+    pub(crate) large_month: u64,
+    pub(crate) large_history: u64,
     /// The same two of the text index beside the record; 0 with search off, or with no bytes of text in the seed list.
     pub(crate) index_month: u64,
     pub(crate) index_history: u64,
@@ -214,6 +243,8 @@ impl Disk {
             month: per.bytes(month, per.total),
             history_events: mul_div(events, per.stored, PPM),
             history: per.bytes(events, per.total),
+            large_month: per.bytes(month, per.of_large),
+            large_history: per.bytes(events, per.of_large),
             index_month,
             index_history: index(|text| text.history),
             refuse,
@@ -421,12 +452,10 @@ pub(crate) enum Cause {
 impl HistoryDownload {
     /// `37 to 74 TB`; `None`: the seed list does not say.
     pub(crate) fn size(&self) -> Option<String> {
-        let (low, high) = (about_bytes(self.bytes_low?), about_bytes(self.bytes_high?));
-        Some(match low.split_once(' ').zip(high.split_once(' ')) {
-            _ if low == high => high,
-            Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
-            _ => format!("{low} to {high}"),
-        })
+        Some(range(
+            about_bytes(self.bytes_low?),
+            about_bytes(self.bytes_high?),
+        ))
     }
 
     /// `at most 37 to 74 TB once, about 20 to 33 days`.
@@ -537,6 +566,59 @@ mod tests {
         format!("relays = {urls:?}")
     }
 
+    /// Property: with the levels that the header was measured at, the bytes of each group and the total are the numbers
+    /// of the header, also when its rounded shares miss 1, and every event is stored; an answer that writes a default
+    /// out changes nothing, and one that adds a content adds its share alone. Source of truth: the lines of the headers
+    /// written here, with shares that sum to 0.999, 1.001 and 1, and 1,684 B of a ciphertext × the share by hand.
+    #[test]
+    fn the_defaults_give_the_numbers_of_the_header() {
+        let with = |share: [&str; 4], events: [u64; 4], total: u64| {
+            let text = crate::config::check_tests::seed_list::text(3_000_000);
+            let mut lines: Vec<String> = (text.lines())
+                .filter(|l| !l.starts_with("# bytes: "))
+                .map(str::to_owned)
+                .collect();
+            let at = (lines.iter().position(|l| !l.starts_with('#'))).unwrap();
+            for (i, group) in ["encrypted", "app", "social", "other"].iter().enumerate() {
+                let line = format!("# bytes: {group} {} {} 7", share[i], events[i]);
+                lines.insert(at, line);
+            }
+            lines.insert(at, format!("# bytes: total 1 {total}"));
+            seeds::parse(&(lines.join("\n") + "\n")).unwrap()
+        };
+        let estimate = |seeds: &Seeds, more: &str| {
+            let collect = format!("relays = \"discovered\"\n{more}");
+            derived(seeds, &collect, "").estimate.unwrap()
+        };
+        // The groups have 627 B per event, of which a thousandth is 0.6 B; the encrypted one is above a usual row with
+        // no content. In the last header they are nearly the whole record: that leaves less than the sightings take.
+        let events = [180, 5_000, 500, 900];
+        for (share, total) in [
+            (["0.098", "0.026", "0.764", "0.111"], 760),
+            (["0.100", "0.026", "0.764", "0.111"], 760),
+            (["0.099", "0.026", "0.764", "0.111"], 760),
+            (["0.098", "0.026", "0.764", "0.111"], 640),
+        ] {
+            let seeds = with(share, events, total);
+            let default = estimate(&seeds, "");
+            assert_eq!(default.per_event.groups, events, "{share:?}");
+            assert_eq!(default.per_event.total(), total, "{share:?}");
+            assert_eq!(default.per_event.stored, PPM, "{share:?}");
+            for more in [
+                "default = \"full\"",
+                "provenance = \"all\"",
+                "content_max = \"512KiB\"",
+                "[collect.kinds]\nencrypted = \"lean\"",
+            ] {
+                assert_eq!(estimate(&seeds, more), default, "{share:?} {more}");
+            }
+            let full = estimate(&seeds, "[collect.kinds]\nencrypted = \"full\"").per_event;
+            let share: f64 = share[0].parse().unwrap();
+            let added = crate::render::form::float(full.total() - total);
+            assert!((added - share * 1684.0).abs() < 1.0, "{added}");
+        }
+    }
+
     /// Property: a size is proposed for `keep` when history reaches its guard in less than 3 months, or does not fit,
     /// and none from 3 months on, to the byte; twice the guard stays free, in steps of 10 GB, and a disk with no room
     /// for one step gets none. Source of truth: the example of docs/spec/config.md#keep, a 500 GB disk at 3 M events a
@@ -547,6 +629,8 @@ mod tests {
             month: 44 * GB,
             history_events: 0,
             history: 673 * GB,
+            large_month: 4 * GB,
+            large_history: 63 * GB,
             index_month: 27 * GB,
             index_history: 419 * GB,
             refuse: 64 * GB,

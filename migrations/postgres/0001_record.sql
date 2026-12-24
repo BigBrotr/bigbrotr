@@ -134,7 +134,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, notice
+  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -211,7 +211,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
+  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   updated  timestamptz NOT NULL
 );
@@ -229,7 +229,8 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   tbl   text,                            -- 'events' | 'sightings' | 'transitions'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
-  pruned_at timestamptz,                 -- last prune action with lightweight deletes on the partition; NULL when none
+  pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
+  compacted_at timestamptz,              -- end of the last compaction of the partition, for the base of the backup; NULL when none
   PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
 );
 

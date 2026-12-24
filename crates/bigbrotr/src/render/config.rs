@@ -20,8 +20,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    ConfigCheckDoc, EstimateDoc, KeepPlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan,
-    SearchSource,
+    ConfigCheckDoc, EstimateDoc, KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan,
+    SearchPlan, Source,
 };
 use crate::site::here;
 
@@ -720,6 +720,9 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         summary(s, style, "traffic", &traffic_lines(t, e, &written));
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
+        if let Some(large) = &e.large_content {
+            summary(s, style, "large", &large_lines(large));
+        }
     }
     if let Some(search) = &e.search {
         let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
@@ -1027,15 +1030,16 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         let why = e.bytes_unknown.as_deref().unwrap_or_default();
         return vec![format!("not read: {why}")];
     };
-    let word = if e.at_most { "at most" } else { "about" };
-    let mut first = format!("{word} {} B per event", per_event.total);
+    let low = e.bytes_per_event_low.as_ref().map(|low| low.total);
+    let each = e.sized(low, per_event.total, |bytes| format!("{bytes} B"));
+    let mut first = format!("{each} per event");
     let mut then = Vec::new();
-    match (e.history_bytes, e.month_bytes) {
-        (Some(0), Some(month)) => then.push(format!("{word} {} a month", disk_size(month))),
-        (Some(once), Some(month)) => {
-            let _ = write!(first, "{DOT}history {word} {} once", disk_size(once));
-            then.push(format!("then {word} {} a month", disk_size(month)));
+    match (e.once(), e.monthly()) {
+        (Some(once), Some(month)) if e.history_bytes > Some(0) => {
+            let _ = write!(first, "{DOT}history {once} once");
+            then.push(format!("then {month} a month"));
         }
+        (Some(_), Some(month)) => then.push(format!("{month} a month")),
         _ => then.push("size unknown until 24 h of collection".to_owned()),
     }
     let target = backup_need(e);
@@ -1051,6 +1055,33 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         .collect()
 }
 
+/// What `content_max` saves (docs/spec/config.md#content-max).
+fn large_lines(p: &LargePlan) -> Vec<String> {
+    let much = match (p.events, p.month_bytes) {
+        (Some(events), _) => format!(
+            "about {} in {} events of this archive",
+            disk_size(p.bytes),
+            thousands(events)
+        ),
+        (None, month) => {
+            let month = format!(
+                "{} a month (estimate)",
+                disk_size(month.unwrap_or_default())
+            );
+            if p.bytes > 0 {
+                format!("about {} of history, then {month}", disk_size(p.bytes))
+            } else {
+                format!("about {month}")
+            }
+        }
+    };
+    vec![
+        "contents above 16 KiB of kinds that people do not read:".to_owned(),
+        much,
+        "to leave them out: content_max = \"16KiB\" in [collect]".to_owned(),
+    ]
+}
+
 /// The disk and the memory of the text index (docs/spec/config.md#search-cost); `share`: that of ClickHouse.
 fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     let (Some(disk), Some(largest), Some(index)) =
@@ -1061,11 +1092,11 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     };
     let least = if p.at_least { "at least " } else { "" };
     let (part, basis) = match p.source {
-        SearchSource::Estimate => (
+        Source::Estimate => (
             "a month",
             format!("(estimate; seeds.txt {seeds_date}; the archive gives its own numbers)"),
         ),
-        SearchSource::Archive => ("the largest part", "(archive)".to_owned()),
+        Source::Archive => ("the largest part", "(archive)".to_owned()),
     };
     vec![
         text_index(disk, p.month_bytes, p.at_most),
@@ -1165,8 +1196,18 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
             "bytes_per_event.total",
             e.bytes_per_event.as_ref().map(|b| b.total),
         ),
+        (
+            "bytes_per_event_low.total",
+            e.bytes_per_event_low.as_ref().map(|b| b.total),
+        ),
         ("month_bytes", e.month_bytes),
+        ("month_bytes_low", e.month_bytes_low),
         ("history_bytes", e.history_bytes),
+        ("history_bytes_low", e.history_bytes_low),
+        (
+            "large_content.bytes",
+            e.large_content.as_ref().map(|l| l.bytes),
+        ),
         ("disk_free_min_bytes", e.disk_free_min_bytes),
         ("history_guard_bytes", e.history_guard_bytes),
         ("months_to_history_guard", e.months_to_history_guard),

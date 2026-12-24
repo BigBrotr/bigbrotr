@@ -621,6 +621,42 @@ pub(crate) fn references() -> Vec<Reference> {
     all
 }
 
+// restore::says_what_is_back. Property: a restore, whatever it repaired, ends with the line that what a later prune
+// took is back and that each must run again, `prune --marked` by its name. With a month of an older backup in place of a
+// damaged one, and only then, the prunes after that older one are named too. Source of truth: docs/spec/deploy.md#restore
+// ("A restore brings back what was removed after the backup").
+#[test]
+fn restore_says_what_is_back() {
+    use crate::render::screens::TTY;
+
+    for doc in [restored(), badly_restored(), largest_restore()] {
+        let doc = read::<RestoreDoc>(doc);
+        let text = restore(&doc, &TTY);
+        let with_older = doc.damaged.iter().any(|d| d.instead.is_some());
+        let end: Vec<&str> = text
+            .lines()
+            .rev()
+            .take(2 + usize::from(with_older))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let said = |words: &str| words.split(' ').all(|word| end.contains(&word));
+        assert!(said("pruned removed lowered after backup again"), "{text}");
+        assert!(text.contains("bigbrotr prune --marked"), "{text}");
+    }
+    let mut doc = read::<RestoreDoc>(restored());
+    let mut says = |instead: Option<&str>| {
+        doc.damaged = vec![bigbrotr_store::ops::restore::Damaged {
+            table: "events".to_owned(),
+            partition: "202603".to_owned(),
+            name: "March 2026".to_owned(),
+            detail: "checksum: part 202603_1_9_2: Checksum doesn't match".to_owned(),
+            instead: instead.map(str::to_owned),
+        }];
+        restore(&doc, &TTY).contains("each prune after that one too")
+    };
+    assert!(says(Some("2027-05-15T0911Z")) && !says(None));
+}
+
 // render::doctor_in_a_pipe. Property: in a pipe each check is one line that starts with `ok` or `error:`, a warning
 // starts with `warning:`, a fact starts with its group, a number has no separator, and no mark is left. Source of truth:
 // the "Pipe or file" row of docs/spec/cli.md#output and the values of the document.

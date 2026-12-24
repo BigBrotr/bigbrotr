@@ -184,9 +184,11 @@ const TYPES: &[(&str, &str)] = &[
     ("proof", "String"),
     ("pubkey", "String"),
     ("pubkey_prefix", "String"),
+    ("quotes", "UInt64"),
     ("rank", "UInt8"),
     ("reachable_s", "UInt64"),
     ("reachable_share", "Nullable(Float64)"),
+    ("reactions", "UInt64"),
     ("reactions_recd", "UInt64"),
     ("read_authors", "Nullable(UInt64)"),
     ("read_ok", "UInt16"),
@@ -196,6 +198,7 @@ const TYPES: &[(&str, &str)] = &[
     ("receipts", "UInt64"),
     ("receiver_signed_count", "UInt64"),
     ("receiver_signed_msat", "UInt64"),
+    ("reference", "Enum8"),
     ("refused", "UInt16"),
     ("refused_or_never", "UInt64"),
     ("refused_s", "UInt64"),
@@ -215,6 +218,7 @@ const TYPES: &[(&str, &str)] = &[
     ("replies", "UInt64"),
     ("reports_recd", "UInt64"),
     ("reports_sent", "UInt64"),
+    ("reposts", "UInt64"),
     ("retention", "UInt64"),
     ("round_outcome", "Nullable(Enum8)"),
     ("rounds", "UInt16"),
@@ -279,6 +283,7 @@ const TYPES: &[(&str, &str)] = &[
     ("write_authors", "Nullable(UInt64)"),
     ("write_ok", "UInt16"),
     ("written_at", "DateTime64(3)"),
+    ("zaps", "UInt64"),
 ];
 
 /// The columns of a view whose type is not the one of `TYPES`: the state of a derived table is never missing, the id of
@@ -336,6 +341,9 @@ const ARGS: &[(&str, &str)] = &[
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
     ("relay_reach", "(days = 30)"),
+    ("relay_day", "(relay = 'x')"),
+    ("relay_kind_month", "(relay = 'x')"),
+    ("relay_health_day", "(relay = 'x')"),
 ];
 
 /// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.

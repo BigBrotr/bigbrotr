@@ -10,6 +10,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::rebuild as whole;
 use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::ops::{Hooks, LOCATORS};
@@ -216,6 +217,43 @@ async fn skip_between_the_inserts_of_a_day() {
     );
     assert_eq!(marks(&db).await, Vec::new());
     assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
+}
+
+// Property: the repair of a marked day of `tags` writes the tags of the row that wins: beside an event lowered to
+// `meta` neither its old row nor a full body that lands between the two inserts, in a part of its own, brings a tag
+// back. Source of truth: docs/spec/data.md#marked-gone; the event written here, whose one tag of one letter goes at
+// `meta`.
+#[tokio::test]
+async fn marked_day_of_tags_reads_the_winner() {
+    let db = TempDb::new().await;
+    let event = |n: u64| {
+        let tags = vec![vec!["t".to_owned(), format!("topic{n}")]];
+        let key = &bigbrotr_replay::fixtures::keys()[0];
+        let kind = bigbrotr_core::Kind(1);
+        bigbrotr_replay::fixtures::signed(key, BASE + n, kind, tags, String::new())
+    };
+    let (lowered, whole) = (event(1), event(2));
+    commit(&db, 1, &[lowered.clone(), whole], D).await;
+    db.lower_to(&[lowered.id], Poorer::Meta).await;
+    let truncate = "TRUNCATE TABLE tags";
+    db.clickhouse().query(truncate).execute().await.unwrap();
+    mark(&db, Locator::Tags, D).await;
+    let late = async {
+        let again = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT kind, pubkey, created_at, id, sig, [['t', 'topic1']], 'text', 4, 'full', ins FROM events FINAL \
+                     WHERE lowered = 1";
+        db.clickhouse().query(again).execute().await.unwrap();
+    };
+    repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Inserted, late))
+        .await
+        .unwrap();
+    let values: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT value FROM tags")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(values, ["topic2"]);
 }
 
 /// Waits until a session of this database waits for a lock: the epoch transaction that marks a day whose mark another

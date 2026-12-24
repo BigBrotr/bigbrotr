@@ -22,7 +22,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
@@ -34,6 +34,7 @@ use prometheus_client::registry::Registry;
 
 use super::*;
 use crate::alerts::notify::tests::courier;
+use crate::config::ARRIVALS;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{checked, log_lines, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
@@ -75,6 +76,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         facts,
         Settings {
             keep,
+            arrivals: ARRIVALS,
             ..Settings::default()
         },
     );
@@ -1269,11 +1271,12 @@ async fn marked_days_close() {
 }
 
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job and the weekly scrub at once:
-// the relay map with one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs
-// once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one transaction, and the relay map, which has
-// no change, is not loaded again. The job of the statistics runs at 00:15 UTC, once, for the checks of the insert day
-// that ended, and after it the rebuilds of the statistics tables, which have no row yet. Source of truth:
-// docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of
+// the relay map with one alias is loaded, the part snapshot written and the old weeks of `by_arrival` gone. Over the 24
+// h after it, each daily job runs once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one
+// transaction, and the relay map, which has no change, is not loaded again. The job of the statistics runs at 00:15
+// UTC, once, for the checks of the insert day that ended, and after it the rebuilds of the statistics tables, which
+// have no row yet. Source of truth: docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times),
+// the `xmin` of the rows of
 // `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
 async fn daily_jobs() {
@@ -1299,12 +1302,18 @@ async fn daily_jobs() {
     };
     const RELOAD: &str = "startsWith(query, 'SYSTEM RELOAD DICTIONARY')";
 
+    let old = "INSERT INTO by_arrival VALUES (1, 'aaaaaaaa', 1, 1, 'aaaa')";
+    db.clickhouse().query(old).execute().await.unwrap();
+
     let mut m = working(&db, no_target()).await;
     let (started, _) = until_idle(&mut m, NOW).await;
     assert_eq!(
         started,
         ["relay_map", "keep", "monthly", "compaction", "scrub"]
     );
+    let arrivals = "SELECT countIf(epoch = 1), uniqExact(id8) FROM by_arrival";
+    let arrivals: (u64, u64) = db.clickhouse().query(arrivals).fetch_one().await.unwrap();
+    assert_eq!(arrivals, (0, 10));
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
     let first = snapshots(&db).await;
     assert_eq!(first.len(), 1);
@@ -2005,14 +2014,15 @@ async fn rank_daily_after_follow_span() {
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each statistics
 // table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of them, nothing
 // into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole record, and only
-// then the ranking runs. The day after the backup never gets a row in the log, and the day after that one does. Source
-// of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log, the number of events and the list
-// written here, a second rebuild of each table.
+// then the ranking runs. The day after the backup never gets a row in the log, and the day after that one does. The
+// marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one that is
+// written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
+// docs/spec/data.md#marked-level, the number of events and the list written here, a second rebuild of each table.
 #[tokio::test]
 async fn statistics_after_a_restore() {
     let day = |n: i64| JUNE + n * DAY_MS;
     let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
-    let bring = async |db: &TempDb, relay: RelayId, n: i64, more: Option<Event>| {
+    let bring = async |db: &TempDb, relay: RelayId, n: i64, more: Vec<Event>| {
         let from = second(-20) + u64::try_from(n + 1).unwrap() * 100;
         let mut events = synthetic_at(5, from);
         events.extend(more);
@@ -2027,7 +2037,23 @@ async fn statistics_after_a_restore() {
     let kept = s3(&a).await;
     admin(&a, 0).await;
     let seen_on = relay(&a, "a").await;
-    bring(&a, seen_on, -1, Some(list(0, second(-1), &[1, 2]))).await;
+    // The author of an event of the first day asks to delete it.
+    let old = synthetic_at(5, second(-20));
+    let old = old.iter().find(|e| ![5, 62].contains(&e.kind.0)).unwrap();
+    let keys = keys();
+    let author = keys
+        .iter()
+        .position(|key| key.x_only_public_key().0.to_byte_array() == old.pubkey.0)
+        .unwrap();
+    let request = signed(
+        &keys[author],
+        second(-2),
+        Kind(5),
+        vec![vec!["e".to_owned(), hex::encode(old.id.0)]],
+        String::new(),
+    );
+    let more = vec![list(0, second(-1), &[1, 2]), request];
+    bring(&a, seen_on, -1, more).await;
     let mut m = with_table(&a, &no_target(), jobs, 1).await;
     let (made, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
     assert_eq!(made, ["statistics", "rebuilds"]);
@@ -2050,9 +2076,13 @@ async fn statistics_after_a_restore() {
         let sql = "SELECT toInt64(as_of), toUInt64(nodes) FROM rank_runs FINAL ORDER BY run";
         b.clickhouse().query(sql).fetch_all().await.unwrap()
     };
+    let marked = async || -> Result<PruneDoc, bigbrotr_store::Error> {
+        let plan = prune::apply(b.store(), Action::Marked(Poorer::Lean), None, true);
+        Box::pin(plan).await
+    };
     let lost = held("rebuilding").await;
     assert!(lost.contains(&"author_counts".to_owned()), "{lost:?}");
-    bring(&b, relay(&b, "a").await, 0, None).await;
+    bring(&b, relay(&b, "a").await, 0, Vec::new()).await;
     let mut m = with_table(&b, &no_target(), jobs, 1).await;
     Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
     let now = day(1) + 15 * MINUTE_MS;
@@ -2061,6 +2091,11 @@ async fn statistics_after_a_restore() {
     assert_eq!(held("ok").await, Vec::<String>::new());
     assert_eq!(done(&b, &["kind_day", "list_span"]).await, [0; 2]);
     assert_eq!((logged_days().await, runs().await), (vec![], vec![]));
+    let refused = marked().await.unwrap_err();
+    assert!(
+        matches!(refused, bigbrotr_store::Error::PruneIndexIncomplete { .. }),
+        "{refused}"
+    );
 
     let mut started = Vec::new();
     for minutes in [0, 10, 20] {
@@ -2071,9 +2106,11 @@ async fn statistics_after_a_restore() {
     assert_eq!(held("rebuilding").await, Vec::<String>::new());
     assert_eq!(runs().await, [(first + 1, 3)]);
     assert_eq!(logged_days().await, Vec::<i64>::new());
+    let plan = marked().await.unwrap();
+    assert_eq!((plan.events, plan.marked.unwrap().deleted), (Some(1), 1));
     let events = "SELECT toUInt64(sum(n)) FROM kind_day";
     let events: u64 = b.clickhouse().query(events).fetch_one().await.unwrap();
-    assert_eq!(events, 11);
+    assert_eq!(events, 12);
     // The tables of the census have no day here.
     let ok = held("ok").await;
     assert!(lost.iter().all(|table| ok.contains(table)), "{ok:?}");
@@ -2091,7 +2128,7 @@ async fn statistics_after_a_restore() {
         assert_eq!(table_rows(&b, table).await, before, "{table}");
     }
 
-    bring(&b, relay(&b, "a").await, 1, None).await;
+    bring(&b, relay(&b, "a").await, 1, Vec::new()).await;
     let (started, _) = until_idle(&mut m, day(2) + 15 * MINUTE_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
     assert_eq!(logged_days().await, [first + 2]);

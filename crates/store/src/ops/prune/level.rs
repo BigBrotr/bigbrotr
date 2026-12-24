@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
-use crate::ops::PER_PARTITION;
+use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
@@ -34,11 +34,7 @@ impl Rewrite {
 
     pub(super) fn parse(arg: &str) -> Option<Rewrite> {
         let a: LevelArg = serde_json::from_str(arg).ok()?;
-        let to = match a.to.as_str() {
-            "lean" => Poorer::Lean,
-            "meta" => Poorer::Meta,
-            _ => return None,
-        };
+        let to = Poorer::named(&a.to)?;
         match a.kinds[..] {
             [kind] => Some(Rewrite {
                 kind,
@@ -55,14 +51,6 @@ impl Rewrite {
             .map_or(String::new(), |m| format!(" before {m}"));
         format!("level kind {} → {}{before}", self.kind, self.to.as_str())
     }
-
-    /// The columns that the compaction frees.
-    fn freed_columns(self) -> &'static [&'static str] {
-        match self.to {
-            Poorer::Lean => &["content"],
-            Poorer::Meta => &["content", "tags", "sig"],
-        }
-    }
 }
 
 /// The rows of each partition that the rewrite changes: after the merge of each key (`FINAL`, one partition at a
@@ -75,8 +63,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
         n: u64,
         levels: Vec<String>,
     }
-    let found: Vec<Found> = store
-        .clickhouse()
+    let found: Vec<Found> = bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT toUInt32(_partition_id) AS p, count() AS n, groupUniqArray(toString(level)) AS levels \
              FROM events FINAL WHERE {} GROUP BY p ORDER BY p {PER_PARTITION}",
@@ -103,7 +90,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
         form: Some(super::Form::Level(rewrite)),
         months: per_partition.iter().map(|(p, _)| *p).collect(),
         rows: n,
-        bytes: freed(store, "events", rewrite.freed_columns(), &per_partition).await?,
+        bytes: freed(store, "events", rewrite.to.freed_columns(), &per_partition).await?,
         events: Some(n),
         levels,
         ..Plan::default()
@@ -112,8 +99,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
 
 /// The partitions that hold rows that `filter` finds, oldest first.
 async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {filter} ORDER BY p"
         ))
@@ -124,8 +110,7 @@ async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
 
 /// Whether `events` holds a row that `filter` finds; it stops at the first.
 async fn any(store: &Store, filter: &str) -> Result<bool, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() > 0 FROM (SELECT 1 FROM events WHERE {filter} LIMIT 1)"
         ))
@@ -164,24 +149,13 @@ pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Op
         .copied())
 }
 
-impl Rewrite {
-    /// The rows above the target in `window` whose poorer copy is there: what step 3 deletes there.
-    fn copied(self, window: &str) -> String {
-        format!(
-            "{window} AND {} AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {})",
-            self.rows(self.richer()),
-            self.rows(&[self.to.as_str()])
-        )
-    }
-}
-
 /// Step 2: the poorer copy of each row above the target that has none yet, with its `ins`, one partition at a time,
 /// smallest first, each under a check of its room and a proof of the lock: one `INSERT` writes into one partition,
 /// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing,
 /// so a run that stopped for room takes no room twice.
 pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Stop> {
     for p in left(store, rewrite, Rewrite::uncopied).await? {
-        room::check(store, "events", p).await?;
+        room::check(store, "events", p, None).await?;
         lock.prove().await?;
         rewrite.copy(store, p).await?;
     }
@@ -194,7 +168,7 @@ pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
     for p in left(store, rewrite, Rewrite::copied).await? {
-        room::check(store, "events", p).await?;
+        room::check(store, "events", p, None).await?;
         deleted += delete_marked(
             store,
             lock,

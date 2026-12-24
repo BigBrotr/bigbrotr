@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
-use clickhouse::query::RowCursor;
+use clickhouse::query::{Query, RowCursor};
 use serde::{Deserialize, Serialize};
 
 use crate::ops::doctor::Day;
@@ -151,7 +151,8 @@ impl Store {
             rows.join(" OR ")
         );
         let first: Option<u16> = self
-            .job_query(&sql, KIND)?
+            .pass_query(&sql)
+            .await?
             .fetch_one()
             .await
             .map_err(ch_error("read the first insert day of a source"))?;
@@ -167,7 +168,7 @@ impl Store {
         // beside its URLs, so the group of that item, the first row, counts the events, those with no URL too.
         let most = READ_URLS + 1;
         let mut rows = self
-            .job_query(
+            .pass_query(
                 &format!(
                     "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, count() AS events, \
                        sum(least(n, {EVENT_URLS})) AS urls, \
@@ -180,8 +181,8 @@ impl Store {
                                  WHERE ins BETWEEN {from} AND {to} AND {rows} LIMIT 1 BY id)) \
                      GROUP BY item ORDER BY item.1 DESC, events DESC, item.2 LIMIT {most}"
                 ),
-                KIND,
-            )?
+            )
+            .await?
             .fetch::<MentionRow>()
             .map_err(ch_error(MENTIONS))?;
         let counts = rows.next().await.map_err(ch_error(MENTIONS))?;
@@ -193,6 +194,22 @@ impl Store {
             capped: capped.into_iter().map(EventId).collect(),
             rows,
         })
+    }
+
+    /// The read `sql` of a pass of the record, with a bulk id. The census reads under the limits of a job
+    /// (docs/spec/flow.md#jobs-limits). `relay discover` logs in as `reader`, whose limits are fixed: the engine refuses
+    /// it those of a job, and the read runs under its own (docs/spec/flow.md#reader-limits).
+    async fn pass_query(&self, sql: &str) -> Result<Query, Error> {
+        let fixed: u8 = self
+            .clickhouse()
+            .query("SELECT readonly FROM system.settings WHERE name = 'max_memory_usage'")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the limits of the login"))?;
+        if fixed == 0 {
+            return self.job_query(sql, KIND);
+        }
+        Ok(self.job_ids(KIND)?.tag(self.clickhouse().query(sql), KIND))
     }
 
     /// Runs the read `call` of a pass on the session of its `queue`: the statements of the rounds run on the shared

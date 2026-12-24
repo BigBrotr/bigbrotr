@@ -32,6 +32,9 @@ estimate    at most 414 B per event · history at most 580 GB once
             then at most 38 GB a month
             a backup target needs at most 629 GB, then at most 38 GB a month
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month

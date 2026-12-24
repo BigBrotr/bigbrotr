@@ -497,6 +497,18 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         )]);
     }
     s.row("indexes", &index);
+    let mut later = vec![
+        "what a prune removed or lowered after this backup is back,",
+        "that of bigbrotr prune --marked too: run each of them again",
+    ];
+    if doc.damaged.iter().any(|d| d.instead.is_some()) {
+        later.push("for a month of an older backup: each prune after that one too");
+    }
+    let later: Vec<_> = later
+        .into_iter()
+        .map(|line| vec![line.to_owned()])
+        .collect();
+    s.row("pruned", &later);
     s.end()
 }
 

@@ -270,7 +270,9 @@ pub enum Choice {
 /// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
 /// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
 /// `changed`: a part of it was written at or after the start minute of that manifest. `leaves_chain`: a failed proof
-/// marked its chain, or a file of the chain is not at the target (`Pieces::missing`).
+/// marked its chain, a file of the chain is not at the target (`Pieces::missing`), or maintain compacted it since that
+/// minute, which takes pruned and lowered rows off the disk: an increment would keep them at the target with the old
+/// pieces.
 pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, leaves_chain: bool) -> Choice {
     let Some(last) = last else {
         return Choice::Base;
@@ -496,9 +498,10 @@ pub(super) mod tests {
         }
     }
 
-    // Property: the base rules of docs/spec/deploy.md#backup: no entry or a bad chain gives a base; an unchanged
-    // partition names the same piece; a change gives an increment on the named piece, and a base once the chain holds
-    // 30 pieces. Source of truth: the rules as the spec writes them, with the chain lengths counted by hand.
+    // Property: the base rules of docs/spec/deploy.md#backup: no entry, a bad chain or a compaction gives a base; an
+    // unchanged partition names the same piece; a change gives an increment on the named piece, and a base once the
+    // chain holds 30 pieces. Source of truth: the rules as the spec writes them, with the chain lengths counted by
+    // hand.
     #[test]
     fn choose_follows_the_base_rules() {
         let last = entry("p/b", &["p/a"], 10);

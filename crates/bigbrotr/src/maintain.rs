@@ -184,6 +184,7 @@ async fn run(
             facts,
             Settings {
                 keep: config.keep.clone(),
+                arrivals: config.arrivals,
                 quiet_hour: config.quiet_hour,
                 rank,
                 search: config.search.enabled.then(|| config.search.kinds.runs()),

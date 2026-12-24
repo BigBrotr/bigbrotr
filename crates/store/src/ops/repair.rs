@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
-use super::bulk::Ids;
+use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, Rows};
 use super::{Hooks, LOCATORS, REBUILT, open_postgres};
 use crate::calendar::day;
@@ -235,7 +235,7 @@ async fn rebuild_day(
     hooks: &mut Hooks<'_, DayStep>,
 ) -> Result<bool, Error> {
     let (tbl, ins) = (mark.tbl, mark.ins);
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let rows = Rows::of(connection.client().await?, tbl).await?;
     let at = || ch_error(format!("rebuild the insert day {ins} of {}", tbl.as_str()));
     let before: Vec<String> = ch
@@ -273,7 +273,7 @@ async fn rebuild_day(
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
         ids.tag(
-            ch.query(&rows.insert("ins = ? AND NOT has(?, _part)")),
+            ch.query(&rows.insert_of_parts("ins = ? AND NOT has(?, _part)")),
             "repair",
         )
         .bind(ins)

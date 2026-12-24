@@ -8,7 +8,9 @@ use bigbrotr_census::nip66::Publish;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Over, Rate, Refusal, Server, fixtures};
+use bigbrotr_replay::{
+    At, Config, Handle, Header, Hostile, Over, RATE_NOTICE, Rate, Refusal, Server, fixtures,
+};
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
@@ -570,7 +572,7 @@ async fn refused_never_judges() {
             headers: Vec::new(),
         }),
         Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
-        Hostile::Refuse(Refusal::Notice),
+        Hostile::Refuse(Refusal::Notice(RATE_NOTICE)),
         http(503),
     ];
     for (i, mode) in modes.into_iter().enumerate() {

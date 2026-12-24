@@ -122,8 +122,8 @@ impl Reject {
 
 /// Steps 1 to 4 (`parse`), then a kind at `skip` is `Reject::Skipped`, then the canonical size against
 /// `max_event_size` (step 5), the id computed again (step 6, also for copies) and the full Schnorr check of the
-/// signature (step 7), or for a known id the fingerprint of the signature (step 8). The level of the kind is set
-/// after the checks.
+/// signature (step 7), or for a known id the fingerprint of the signature (step 8). The level is that of the kind and
+/// the size of the content (`KindPolicy::level_of`).
 ///
 /// `fingerprint` is the dedupe map lookup: the fingerprint of the verified signature of a known id. A copy with that
 /// fingerprint costs one SHA-256 of 64 bytes; an id with no fingerprint, or another one, gets the full check.
@@ -135,7 +135,7 @@ pub fn admit(
 ) -> Result<Admitted, Reject> {
     let parsed = parse(&r.raw)?;
     let event = parsed.event;
-    let level = policy.level(event.kind);
+    let level = policy.level_of(event.kind, event.content.len());
     if level == Level::Skip {
         return Err(Reject::Skipped {
             id: event.id,

@@ -15,15 +15,16 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
-use bigbrotr_store::ops::text_index;
+use bigbrotr_store::ops::{large, text_index};
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
 use crate::config::edit::{Change, Lowered, Stored, changes};
+use crate::config::seeds::LARGE;
 use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
 use crate::date::now_ms;
-use crate::doc::{KeepPlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, SearchSource};
+use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb, gb1, thousands};
@@ -45,6 +46,8 @@ pub(crate) struct Around {
     pub(crate) rank: Option<RankPlan>,
     /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
     pub(crate) search: Option<SearchPlan>,
+    /// The large contents of the archive; `None`: the file leaves them out, or none was read.
+    pub(crate) large: Option<LargePlan>,
 }
 
 /// The bytes of one assertion with its nine tags (docs/spec/nip85.md#signing, measured).
@@ -67,6 +70,7 @@ pub(crate) fn compare(
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
     let search = search(checked, urls.clone());
+    let large = large_content(checked, urls.clone());
     let publish = publication::publication(checked, &urls, &env);
     let rank = rank(checked, &urls, env);
     memory(checked, root);
@@ -76,6 +80,39 @@ pub(crate) fn compare(
         publish,
         rank,
         search,
+        large,
+    }
+}
+
+/// What the archive in the engines at `urls` holds of the contents that `content_max = "16KiB"` leaves out.
+fn large_content(checked: &mut Checked, urls: Urls) -> Option<LargePlan> {
+    let (config, _) = checked.valid.as_ref()?;
+    let is_stored = (0..=u16::MAX).any(|k| config.kinds.level(k) == Level::Full);
+    let is_limited = config.kinds.content_max.is_some_and(|most| most <= LARGE);
+    // `search` says when the engines do not answer, or cannot be named.
+    let (clickhouse, postgres) = urls.ok().flatten().filter(|_| is_stored && !is_limited)?;
+    let read = read(async {
+        let read = async {
+            let store = Store::connect_once(&clickhouse, &postgres).await?;
+            large::read(&store.ending_dropped_reads(), LARGE).await
+        };
+        let late = |_| format!("no answer in {} s", COUNT.as_secs());
+        let read = tokio::time::timeout(COUNT, read).await.map_err(late)?;
+        read.map_err(|e| e.problem().title)
+    });
+    match read {
+        Ok(large) => large.filter(|l| l.events > 0).map(|l| LargePlan {
+            source: Source::Archive,
+            events: Some(l.events),
+            bytes: l.bytes,
+            month_bytes: None,
+        }),
+        Err(why) => {
+            checked.notes.push(format!(
+                "the large contents of the record are not read: {why}; what content_max saves is that of the seed list"
+            ));
+            None
+        }
     }
 }
 
@@ -105,8 +142,7 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         }
         None => None,
     };
-    let plan =
-        content.map(|c| SearchPlan::of(SearchSource::Archive, c.compressed, None, c.largest));
+    let plan = content.map(|c| SearchPlan::of(Source::Archive, c.compressed, None, c.largest));
     let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
     if let Some(row) = largest.map(IndexRow::of)
         && row.memory > memory

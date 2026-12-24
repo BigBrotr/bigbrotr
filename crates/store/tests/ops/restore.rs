@@ -2138,15 +2138,14 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 }
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
-// a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
-// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. Each of these is
-// empty now, so its row says `rebuilding` and no day in both engines, and the rows of the others stay as the backup has
-// them. A name that the schema does not have as a table queues nothing, and the document names it apart. Source of
-// truth: the row "a restore" of the triggers in docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and
-// `derived_state` by SQL, the names written here.
+// a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
+// them again); `statistics_queued` names the same tables. Each of these is empty now, so its row says `rebuilding` and no
+// day in both engines, and the rows of the others stay as the backup has them. A name that the schema does not have as a
+// table queues nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
+// docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
-    let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
+    let rows = ["relay_day", "id_index", "rank_runs", "current"];
     let more = ["rank", "headline_log", "kind_day", "gone_since"];
     let (b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
@@ -2177,7 +2176,7 @@ async fn queues_statistics_rebuild() {
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
-    let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
+    let (_b, doc, jobs) = with_derived(&["id_index", "headline_log"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
 }

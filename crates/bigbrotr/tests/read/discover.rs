@@ -41,8 +41,9 @@ async fn event(db: &TempDb, byte: u8, kind: u16, tags: &str, content: &str) {
 // the event over its cap, the host over its cap with the URLs dropped, the URLs known already and the new candidates per
 // network, exits 0, and leaves every row of `candidate` and `job` as it was; `--json` holds the same counts. The same
 // pass without `--dry-run` writes these candidates and no position; while another pass writes, it exits 1 with the
-// problem `busy` and `--dry-run` still answers. Source of truth: docs/spec/census.md#sources and #url-rules; the fixture
-// counted by hand, and the rows read here.
+// problem `busy` and `--dry-run` still answers. An import that a person stopped, its row `running` and its lock free,
+// changes none of it. Source of truth: docs/spec/census.md#sources and #url-rules; the fixture counted by hand, and the
+// rows read here.
 #[tokio::test]
 async fn discover() {
     let db = TempDb::new().await;
@@ -50,7 +51,7 @@ async fn discover() {
         &db,
         "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
          VALUES ('wss://known.example.com', 'clearnet', now(), 'operator', now(), 'waiting'); \
-         INSERT INTO job (name, state) VALUES ('discover:event', 'done')",
+         INSERT INTO job (name, state) VALUES ('discover:event', 'done'), ('import:1', 'running')",
     )
     .await;
     // Five URLs: one known, one on I2P, three refused.

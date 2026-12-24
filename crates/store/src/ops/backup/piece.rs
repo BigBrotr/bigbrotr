@@ -327,7 +327,7 @@ impl Bring<'_> {
         );
         let parts: Vec<(String, u8, String)> = self
             .ids
-            .tag(self.ch.query(&sql), self.kind)
+            .tag(bulk::limited(self.ch).query(&sql), self.kind)
             .fetch_all()
             .await
             .map_err(ch_error(format!("CHECK TABLE of the restored {}", e.table)))?;

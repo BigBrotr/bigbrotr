@@ -1,6 +1,6 @@
 -- The newest action of `prune_log`, and the first one after the id `last` or that has not ended: 0 is none. Not among
--- them the lowering of the marked events, which the day job does each day: every event keeps its row, and no event of
--- kind 5 or 62, from which the marks come, is lowered (docs/spec/data.md#export, #marked-level).
+-- them the lowering of the marked events: every event keeps its row, and no event of kind 5 or 62, from which the marks
+-- come, is lowered (docs/spec/data.md#export, #marked-level).
 SELECT max(id) AS newest,
        argMinIf(id, id, id > {last:UInt64} OR state = 'running') AS first,
        argMinIf(toString(what), id, id > {last:UInt64} OR state = 'running') AS form,

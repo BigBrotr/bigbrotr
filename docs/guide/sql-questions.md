@@ -16,15 +16,16 @@ fills the view: before it, the view is missing or has no row.
 | Of which months are the events that arrived on a day | `bb.seen_day` | ms | v0.4 |
 | The sizes, hours and levels of the events of a month and kind | `bb.facet_month` (`facet`) | ms | v0.4 |
 | Which tag names, clients, media hosts and report types the events use, per month and kind; which hashtags, clients and bridges the notes use, per day | `bb.facet_month`; `bb.facet_day` (`facet`) | ms | v0.8 |
+| Which events the most different authors replied to, quoted, reacted to, reposted or zapped on a day | `bb.cited_day` (`insert_day`, `reference`) | ms | v0.8 |
 | On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`; each relay: `bb.coverage_month` | under 1 s | v0.4 |
 | On how many relays an event of a month and kind is, in one row: mean, median, 90th percentile, share on one relay | `bb.replication_summary` | under 1 s | v0.4 |
 | How many relays hold half of the events of a month; which events are on relays of one host or one network only | `bb.relay_cover`; `bb.holder_month` | ms; under 1 s for `bb.holder_month` | v0.4 |
-| Daily, weekly and monthly active authors (no gift-wrap key) | `bb.active_authors` | ms | v0.4 |
+| Daily, weekly and monthly active authors (no one-time key) | `bb.active_authors` | ms | v0.4 |
 | How the events of a month are spread over their authors; how many authors stay, come and leave; events, kinds, lifetime and relays per author | `bb.author_volume_month`; `bb.author_cohort`; `bb.author_dist` | ms | v0.4 |
 | Which relays the current relay lists name, how long and how old the lists are | `bb.relay_list_stats` | ms | v0.4 |
-| New events per relay and day | `bb.relay_day` | ms | v0.4 |
+| New events per relay and day | `bb.relay_day(relay)` | ms | v0.4 |
 | Events seen on only one collected relay, by whether the author declares it | `bb.seen_on_no_other`, which carries its denominator | under 1 s | v0.4 |
-| Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month`; `bb.relay_span` | ms | v0.4 |
+| Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month(relay)`; `bb.relay_span` | ms | v0.4 |
 | How long after `created_at` events arrive live, by kind; late first live arrivals by class | `bb.delay_first`; the median and the 95th percentile: `bb.delay_summary`, of the copies on one relay: `bb.relay_lag_summary` | ms | v0.5 |
 | From which relays events first arrive live, and whether their author declares them; restricted kinds served with no AUTH | `bb.relay_first`; `bb.restricted_served` | ms | v0.5 |
 | Which relays hold the same events | `bb.overlap` | under 1 s, with a month | v0.4 |
@@ -35,7 +36,7 @@ fills the view: before it, the view is missing or has no row.
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | How far back each relay still holds events, beside the retention that it declares | `bb.retention_horizon` | ms | v0.5 |
 | How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
-| RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
+| RTT and check results of a relay, per day | `bb.relay_health_day(relay)` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
 | Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |

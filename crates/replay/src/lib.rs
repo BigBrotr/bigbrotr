@@ -47,7 +47,7 @@ pub mod tap;
 mod wire;
 
 use hostile::{Access, View};
-pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal, WriteGate};
+pub use hostile::{Header, Hostile, Over, Pair, RATE_NOTICE, Redirect, Refusal, WriteGate};
 pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
@@ -1144,7 +1144,7 @@ impl Relay {
             .count();
         self.counters.requests.push(now);
         match mode {
-            Some(Hostile::Refuse(Refusal::Notice)) => Some(wire::notice_msg(hostile::RATE_NOTICE)),
+            Some(Hostile::Refuse(Refusal::Notice(text))) => Some(wire::notice_msg(text)),
             Some(Hostile::Refuse(Refusal::RateLimited { per_minute })) if recent >= *per_minute => {
                 Some(if neg {
                     wire::neg_err_msg(sub, hostile::RATE_LIMITED)

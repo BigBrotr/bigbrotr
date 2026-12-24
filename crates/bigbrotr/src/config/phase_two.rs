@@ -455,6 +455,13 @@ impl File {
                 json!(if config.provenance { "all" } else { "off" }),
             ),
             plain("collect.default", level(&kinds.default)),
+            plain(
+                "collect.content_max",
+                match kinds.content_max {
+                    Some(most) => json!(most),
+                    None => json!("none"),
+                },
+            ),
             plain("collect.max_event_size", json!(config.max_event_size)),
             plain(
                 "collect.auth",
@@ -566,6 +573,10 @@ impl File {
                 }),
             ),
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
+            plain(
+                "resources.arrivals",
+                json!(format!("{} days", config.arrivals)),
+            ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {

@@ -653,6 +653,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.relay/1",
+        "the line `asked` says `today`, the day of the read",
+        "/asked/day",
+    ),
+    (
+        "bigbrotr.relay/1",
         "the line `refused` has the words that the refusals give together",
         "/refused/count /refused/last /refused/last_ms /refused/answer/server /refused/answer/via",
     ),

@@ -46,3 +46,6 @@ indexes     no backup holds them: maintain builds each one again, id_index
             this release has no table a_table_with_a_name_of_forty_characters_,
             a_table_with_a_name_of_forty_characters_,
             a_table_with_a_name_of_forty_characters_ … 1 more: not built
+pruned      what a prune removed or lowered after this backup is back,
+            that of bigbrotr prune --marked too: run each of them again
+            for a month of an older backup: each prune after that one too

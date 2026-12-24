@@ -1,7 +1,7 @@
 //! A TCP proxy to an engine that a test turns off (every connection cut, every new one closed) and on, or that closes
 //! its next connections only, as an engine that is up again after them.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +19,12 @@ pub(crate) struct Proxy {
 
 impl Proxy {
     pub(crate) async fn to(target: String) -> Proxy {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::on(Ipv4Addr::LOCALHOST, Arc::new(Mutex::new(target))).await
+    }
+
+    /// On a port of `ip`; each new connection goes to what `target` holds then, so the target can move.
+    pub(crate) async fn on(ip: Ipv4Addr, target: Arc<Mutex<String>>) -> Proxy {
+        let listener = TcpListener::bind((ip, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let closes = Arc::new(AtomicUsize::new(0));
         let links = Arc::new(Mutex::new(Vec::new()));
@@ -39,7 +44,7 @@ impl Proxy {
                 {
                     continue;
                 }
-                let target = target.clone();
+                let target = target.lock().unwrap().clone();
                 all.lock().unwrap().push(tokio::spawn(async move {
                     if let Ok(mut server) = TcpStream::connect(target).await {
                         let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;

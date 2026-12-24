@@ -1,7 +1,6 @@
 //! The texts of `init` for people (docs/spec/cli.md#init): the facts of the machine, the summary, what was written and
 //! the commands to run next.
 
-use super::answers::Draft;
 use super::{Host, InitDoc, SecretsDoc, cores_text};
 use crate::cli::Style;
 use crate::config::HistoryDownload;
@@ -87,17 +86,6 @@ fn data(host: &Host<'_>) -> Vec<String> {
     ]
 }
 
-/// A size of the disk: `about 673 GB`, or an upper bound.
-pub(super) fn at_most(draft: &Draft, bytes: u64) -> String {
-    let bound = draft
-        .derived
-        .estimate
-        .as_ref()
-        .is_ok_and(|e| e.per_event.at_most);
-    let word = if bound { "at most" } else { "about" };
-    format!("{word} {}", disk_size(bytes))
-}
-
 /// What `init` did: with `yes` the facts first, as a session has shown them before its questions.
 pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, yes: bool, style: &Style) -> String {
     if style.quiet {
@@ -170,14 +158,22 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         "meta" => "encrypted kinds at meta".to_owned(),
         _ => "encrypted kinds not stored".to_owned(),
     });
-    if !collects {
-        store = vec!["nothing".to_owned(), "collect does not run".to_owned()];
+    let mut store = vec![store];
+    if let Some(most) = answers.content_max_bytes {
+        store.push(one(format!(
+            "no content above {} of a kind that people do not read",
+            size::text(most.into())
+        )));
     }
-    row("store", &[store]);
+    if !collects {
+        store = vec![vec![
+            "nothing".to_owned(),
+            "collect does not run".to_owned(),
+        ]];
+    }
+    row("store", &store);
 
-    let word = if estimate.at_most { "at most" } else { "about" };
-    let size = |bytes: Option<u64>| bytes.map(|b| format!("{word} {}", disk_size(b)));
-    let history = match (size(estimate.history_bytes), size(estimate.month_bytes)) {
+    let history = match (estimate.once(), estimate.monthly()) {
         _ if !collects => vec!["none".to_owned()],
         _ if answers.since == "none" && estimate.month_bytes.is_none() => {
             vec!["none: live only".to_owned()]

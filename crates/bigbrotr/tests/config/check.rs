@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
-use crate::doc::{ConfigCheckDoc, SearchSource};
+use crate::doc::{ConfigCheckDoc, Source};
 use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
@@ -584,6 +584,7 @@ fn example_file_passes_with_origins() {
         ("collect.keep", "default".to_owned()),
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
+        ("collect.content_max", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
         ("collect.auth", "default".to_owned()),
         ("collect.kinds.encrypted", "default".to_owned()),
@@ -608,6 +609,7 @@ fn example_file_passes_with_origins() {
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
+        ("resources.arrivals", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -1941,6 +1943,18 @@ fn estimate_line() {
         line.split_whitespace().last().unwrap().parse().unwrap()
     };
     let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
+    // Without the large contents: the share of each group times the last number of its line.
+    let of_group = |line: &str| -> Option<f64> {
+        let line = line.strip_prefix("# bytes: ")?;
+        let numbers: Vec<f64> = line
+            .split(' ')
+            .skip(1)
+            .map(|n| n.parse().unwrap())
+            .collect();
+        (!line.starts_with("total")).then(|| numbers[0] * numbers[2])
+    };
+    let large = list.lines().filter_map(of_group).sum::<f64>().round();
+    let low = total - format!("{large}").parse::<u64>().unwrap();
     let month = rate * 304 / 10 * total;
     let history = 1_400_000_000 * total;
     // A month of `events` is 282 B an event, and its search 2.04 × the 42 B of its text; the guard is 5/3 of 1.2 × that
@@ -1961,11 +1975,14 @@ fn estimate_line() {
     let (mut doc, _) = on_terminal(&default, &[]);
     let gb = |bytes: u64| (bytes + 500_000_000) / 1_000_000_000;
     let sizes = format!(
-        "estimate about {total} B per event · history about {} GB once then about {} GB a month",
+        "estimate about {low} to {total} B per event · history about {} to {} GB once then about {} to {} GB a month",
+        gb(1_400_000_000 * low),
         gb(history),
+        gb(rate * 304 / 10 * low),
         gb(month)
     );
-    // The record, and the versions that one month had in the 35 days of a backup: 1.3 times the month.
+    // The record, and the versions that one month had in the 35 days of a backup: 1.3 times the month. A disk is chosen by
+    // the high end alone.
     let target = |history: u64| {
         let need = history + month * 13 / 10;
         format!(
@@ -2011,7 +2028,8 @@ fn estimate_line() {
     assert_eq!(
         none,
         format!(
-            "estimate about {total} B per event about {} GB a month {} {date}",
+            "estimate about {low} to {total} B per event about {} to {} GB a month {} {date}",
+            gb(rate * 304 / 10 * low),
             gb(month),
             target(0)
         )
@@ -2022,7 +2040,7 @@ fn estimate_line() {
         "{unknown}"
     );
 
-    let wrong = list.replace("# bytes: social 0.764 245", "# bytes: social much 245");
+    let wrong = list.replace("# bytes: social 0.764", "# bytes: social much");
     assert_ne!(wrong, list);
     let line = 1 + wrong.lines().position(|l| l.contains("much")).unwrap();
     let seeds = crate::config::seeds::parse(&wrong);
@@ -2327,7 +2345,7 @@ fn search_cost_of_the_archive() {
     };
 
     let (_, search, warned) = check(&all, &urls.1);
-    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+    assert_eq!((search.source, warned), (Source::Estimate, true));
 
     let wide =
         "ALTER TABLE events MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0";
@@ -2351,7 +2369,7 @@ fn search_cost_of_the_archive() {
             .unwrap()
     });
     let (doc, search, warned) = check(&all, &urls.1);
-    assert_eq!((search.source, warned), (SearchSource::Archive, false));
+    assert_eq!((search.source, warned), (Source::Archive, false));
     assert_eq!(search.disk_bytes, Some(compressed * 204 / 100));
     assert_eq!(search.month_bytes, None);
     let largest = search.largest_text_bytes.unwrap();
@@ -2374,7 +2392,7 @@ fn search_cost_of_the_archive() {
 
     let all = of("\"all\"");
     let (doc, search, warned) = check(&all, "postgres://nobody:secret@127.0.0.1:1/none");
-    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+    assert_eq!((search.source, warned), (Source::Estimate, true));
     let notes = doc.notes.join("\n");
     assert!(
         notes.contains("the text of the record is not read"),
@@ -3020,6 +3038,13 @@ fn errors_v03() {
             "unknown-key",
             3,
             "relay",
+        ),
+        (
+            "`marked` in [collect]; remove it",
+            collect("marked = \"meta\"\n"),
+            "unknown-key",
+            3,
+            "marked",
         ),
         (
             "write it in [census]",

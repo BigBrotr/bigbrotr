@@ -25,7 +25,7 @@ use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
-use crate::ops::bulk::Ids;
+use crate::ops::bulk::{self, Ids};
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
 use crate::ops::stop::Stop;
@@ -781,7 +781,7 @@ impl Scratch {
             )))?;
         if proof.detail.is_none() && e.table == "events" {
             let checked = scrub::check_in(
-                &self.ch,
+                &bulk::limited(&self.ch),
                 &self.ids,
                 Some(sample),
                 None::<Bar<std::io::Sink>>,

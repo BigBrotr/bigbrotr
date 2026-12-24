@@ -310,6 +310,8 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    /// The days of `by_arrival` that stay.
+    arrivals: u32,
     /// `None` with no `[rank] seeds`.
     rank: Option<View>,
     search: Search,
@@ -373,6 +375,8 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Settings {
     pub(crate) keep: Keep,
+    /// The days of `by_arrival` that stay.
+    pub(crate) arrivals: u32,
     pub(crate) quiet_hour: QuietHour,
     /// `None` with no `[rank] seeds`.
     pub(crate) rank: Option<View>,
@@ -428,6 +432,7 @@ impl Jobs {
                 config,
                 facts,
                 keep: settings.keep,
+                arrivals: settings.arrivals,
                 rank: settings.rank,
                 search: Search::new(settings.search),
                 quiet_ms: settings.quiet_hour.utc_ms(),
@@ -910,7 +915,16 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             }
             Ok(End::Done)
         }
-        Work::Keep => removal(with, now).await,
+        Work::Keep => {
+            let weeks = rebuild::trim_arrivals(store, with.arrivals, now).await?;
+            if weeks > 0 {
+                tracing::info!(
+                    weeks,
+                    "the weeks of by_arrival before its window are removed"
+                );
+            }
+            removal(with, now).await
+        }
         Work::Statistics => statistics(with, now).await,
         Work::Rank => rank(with).await,
         Work::Nip85 => assertions(with, now).await,
