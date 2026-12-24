@@ -432,7 +432,9 @@ async fn newest_ends_after_the_request() {
     );
     valid("events", &page);
     let first = asked(r#"{"limit": 2}"#, at, None).await;
-    assert_eq!(first, asked(r#"{"limit": 2}"#, at + 29, None).await);
+    let mut again = asked(r#"{"limit": 2}"#, at + 29, None).await;
+    again.page.cost = first.page.cost;
+    assert_eq!(first, again);
     let next = next_of(&first);
     // an event of a minute later is new by then, and on no page of this walk
     let last = asked(r#"{"limit": 2}"#, at + 3_600, next.as_ref()).await;

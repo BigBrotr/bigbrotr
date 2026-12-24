@@ -510,7 +510,8 @@ fn relay_show_names_the_other_views() {
             .split(DOT)
             .map(|command| command.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
-        assert!(commands[0].starts_with("bigbrotr stats relay "), "{more}");
+        let of_relay = ["bigbrotr", "stats", "relay"];
+        assert!(commands[0].split(' ').take(3).eq(of_relay), "{more}");
         for command in commands {
             let line = crate::cli::help::tests::shell(&command);
             tree.clone().try_get_matches_from(line).unwrap();

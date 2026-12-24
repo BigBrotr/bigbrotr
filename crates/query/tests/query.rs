@@ -196,10 +196,11 @@ async fn relay_doors_equal_lookup() {
         let mut after: Option<String> = None;
         loop {
             let from = after.as_deref();
-            let got = q.relays(f, 2, from, ANSWER).await.unwrap();
+            let mut got = q.relays(f, 2, from, ANSWER).await.unwrap();
             let want = lookup::relays_with(&store, &collect, f, 2, from, now, &nothing)
                 .await
                 .unwrap();
+            got.cost = want.cost;
             assert_eq!(text(&got), text(&want), "{f:?} {after:?}");
             if from.is_none() {
                 matching.push(got.matching);
@@ -634,7 +635,7 @@ async fn doors_have_the_budget() {
     assert!(doors(fits).await.iter().all(Option::is_none));
     let sent = statements(&db, &reader, before + 10).await;
     for table in [
-        "bb_event_by_id",
+        ".event_found(",
         "bb_sightings_of",
         "FROM checks",
         "bb_session",

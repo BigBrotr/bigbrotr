@@ -12,7 +12,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads, body_reads,
+    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, RUN, Read, Reads, body_reads,
     one_of, prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
@@ -414,13 +414,15 @@ impl Reads<'_> {
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
-            let bodies = |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, room);
-            let n = self
-                .fitting(f, &groups[..asked], |n| {
-                    bodies(n).into_iter().chain(seen(n)).collect()
+            let bodies = |n: usize, run: usize| {
+                body_reads::<Body>(f, None, "", (&locs[..n], run), &member, room)
+            };
+            let (n, run) = self
+                .fitting(f, &groups[..asked], RUN, |n, run| {
+                    bodies(n, run).into_iter().chain(seen(n)).collect()
                 })
                 .await?;
-            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n), room).await?;
+            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n, run), room).await?;
             if !fetched.is_cut {
                 break (n, fetched.rows, n == asked);
             }

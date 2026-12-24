@@ -1373,14 +1373,15 @@ impl<'q> Reads<'q> {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
-                let bodies =
-                    |n: usize| body_reads::<T>(f, after, &words, &locs[..n], &member, room);
-                let n = self
-                    .fitting(f, groups, |n| {
-                        bodies(n).into_iter().chain(seen(n)).collect()
+                let bodies = |n: usize, run: usize| {
+                    body_reads::<T>(f, after, &words, (&locs[..n], run), &member, room)
+                };
+                let (n, run) = self
+                    .fitting(f, groups, RUN, |n, run| {
+                        bodies(n, run).into_iter().chain(seen(n)).collect()
                     })
                     .await?;
-                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 decided.rows = self.seen_on_relay(f, decided.rows).await?;
                 Ok(decided)
@@ -1388,8 +1389,10 @@ impl<'q> Reads<'q> {
             Batch::Seen(_) => {
                 let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
-                let n = self
-                    .fitting(f, groups, |n| vec![id_index(&prefixes[..n])])
+                let (n, _) = self
+                    .fitting(f, groups, TERMS.into(), |n, _| {
+                        vec![id_index(&prefixes[..n])]
+                    })
                     .await?;
                 let locs: Vec<Loc> = self.fetch(&id_index(&prefixes[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
@@ -1399,7 +1402,7 @@ impl<'q> Reads<'q> {
                     self.q.missed(before).await?;
                 }
                 let words = self.words(f, false);
-                let bodies = |n: usize| {
+                let bodies = |n: usize, run: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
                     let locs: Vec<Loc> = locs
                         .iter()
@@ -1407,24 +1410,26 @@ impl<'q> Reads<'q> {
                         .cloned()
                         .collect();
                     let member = Member::Ids(&ids[..n]);
-                    body_reads::<T>(f, after, &words, &locs, &member, room)
+                    body_reads::<T>(f, after, &words, (&locs, run), &member, room)
                 };
-                let n = self.fitting(f, &groups[..n], bodies).await?;
-                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                let (n, run) = self.fitting(f, &groups[..n], RUN, bodies).await?;
+                let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 Decided::of(fetched, &groups[..n])
             }
         }
     }
 
-    /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows) that fit what is
-    /// left of the budget together; their estimates are counted. While they do not fit, the first half of the rows, up
-    /// to the end of a group; then `422`.
+    /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
+    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs; their
+    /// estimates are counted. A granule is read once for each run that has a row there: where the runs do not fit, the
+    /// rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
         groups: &[Group],
-        reads: impl Fn(usize) -> Vec<String>,
-    ) -> Result<usize, ReadError> {
+        mut run: usize,
+        reads: impl Fn(usize, usize) -> Vec<String>,
+    ) -> Result<(usize, usize), ReadError> {
         let mut asked = groups.len();
         loop {
             let mut n = asked;
@@ -1433,7 +1438,7 @@ impl<'q> Reads<'q> {
             }
             // `None`: over the row limit of the user
             let mut sum = Some(0u64);
-            for sql in reads(n) {
+            for sql in reads(n, run) {
                 let rows = self.estimated(&sql, f).await?;
                 sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
                 if !sum.is_some_and(|s| self.has_room(s)) {
@@ -1444,7 +1449,11 @@ impl<'q> Reads<'q> {
                 && self.has_room(sum)
             {
                 self.spent += sum;
-                return Ok(n);
+                return Ok((n, run));
+            }
+            if run < n.min(TERMS.into()) {
+                run = TERMS.into();
+                continue;
             }
             if asked <= 1 {
                 return Err(self.over(sum, fix(f)));
@@ -1588,7 +1597,7 @@ impl<'q> Reads<'q> {
     ) -> Result<Vec<T>, ReadError> {
         let room = self.room();
         let words = self.words(f, false);
-        let reads = body_reads::<T>(f, page, &words, locs, member, room);
+        let reads = body_reads::<T>(f, page, &words, (locs, RUN), member, room);
         for sql in &reads {
             self.estimate(sql, f).await?;
         }
@@ -1842,13 +1851,13 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of neighbours. `words`: the condition
-/// of its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
+/// condition of its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
     words: &str,
-    locs: &[Loc],
+    (locs, run): (&[Loc], usize),
     member: &Member<'_>,
     room: u64,
 ) -> Vec<String> {
@@ -1860,7 +1869,7 @@ fn body_reads<T: Item>(
     } else {
         String::new()
     };
-    let run = |run: &[&Loc]| {
+    let rows = |run: &[&Loc]| {
         let terms: Vec<String> = run
             .iter()
             .map(|l| {
@@ -1899,7 +1908,7 @@ fn body_reads<T: Item>(
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
         chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
-        let runs: Vec<String> = chunk.chunks(RUN).map(run).collect();
+        let runs: Vec<String> = chunk.chunks(run).map(rows).collect();
         // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
         // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
         // that the outer statement names.

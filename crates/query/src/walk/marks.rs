@@ -10,7 +10,7 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Beside, Body, FINAL, Group, Reads, join, now, seen};
+use super::{Beside, Body, FINAL, Group, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
@@ -259,8 +259,8 @@ impl Reads<'_> {
         let most = seen::PAGE_SEEN.saturating_sub(self.seen).max(1);
         let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, most, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
-        let n = self
-            .fitting(f, &groups, |n| {
+        let (n, _) = self
+            .fitting(f, &groups, TERMS.into(), |n, _| {
                 let (requests, winners) = reads(&rows[..n]);
                 let reads = requests.into_iter().chain(winners);
                 reads.chain(sightings(&rows[..n])).collect()
