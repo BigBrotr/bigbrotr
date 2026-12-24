@@ -35,7 +35,7 @@ A `model=` on a line is the model and effort to pass to that agent
 |---|---|
 | PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
 | PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
-| `join #A #B` | One `implementer` joins them into one PR; no other `fix` for them; an agent at work on one ends first |
+| `join #A #B` | One `implementer` merges their branches (no rebase) into one PR, which takes every `Closes`, `Waits on:` and `Spec conflict:` line and open box, lists each conflict with its solution, and closes the others with its number; no other `fix` for them; an agent at work on one ends first |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
@@ -81,7 +81,8 @@ the phase `build` only (`AGENTS.md`, "Build phase"):
 
 The owner sets the phase. `AGENTS.md`, this file and the agent files hold the
 rules of the current phase only: the PR that sets `harden` brings its rules
-back from the commit `3d6ad9aa`, the last one with both.
+back from the commit `3d6ad9aa`, the last one with both. At a full word cap,
+cut what is said twice, never a rule that an agent needs.
 
 ## The session ends
 
