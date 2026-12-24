@@ -165,7 +165,10 @@ async fn views_of_empty_tables() {
                 key(1)
             ),
         ),
-        ("zap_signer_month", format!("(202611, {}, {D1}, 1)", key(1))),
+        (
+            "zap_signer_month",
+            format!("(202611, {}, {D1}, 1, 0, 0, 0, 0, 0, 0)", key(1)),
+        ),
     ] {
         run(&db, &format!("INSERT INTO {view} VALUES {row}")).await;
         assert_eq!(read(&db, view).await, [""; 0], "{view} with no checkpoint");
@@ -877,7 +880,7 @@ async fn v010_graph_views() {
 // the nearest-rank median of the amounts of these days together: the lower of the two middle amounts of an even number,
 // the middle one of an odd number, NULL when no receipt counts; each other class has its own count; a sum reaches
 // 2^64 - 1. The three target types of one receipt stay apart. The table answers for the first day alone.
-// bb.zap_signer_month sums per month and signer. Source of truth: the amounts written here, sorted and summed by hand;
+// bb.zap_signer_month sums each count per month and signer. Source of truth: the amounts written here, sorted and summed by hand;
 // docs/spec/statistics.md#zap-month.
 #[tokio::test]
 async fn zap_views() {
@@ -931,13 +934,14 @@ async fn zap_views() {
     assert_eq!(fixture::rows(&db, &first_day).await, ["3 9000 2"]);
 
     let twice = format!(
-        "INSERT INTO zap_signer_month VALUES (202611, {}, {D2}, 4)",
+        "INSERT INTO zap_signer_month VALUES (202611, {}, {D2}, 4, 1, 0, 0, 0, 0, 9)",
         key(1)
     );
     for sql in [
         &format!(
-            "INSERT INTO zap_signer_month VALUES (202611, {k1}, {D1}, 3), (202611, {k1}, {D3}, 100), \
-             (202611, {k2}, {D1}, 1), (202610, {k1}, {D1}, 2)",
+            "INSERT INTO zap_signer_month VALUES (202611, {k1}, {D1}, 3, 1, 2, 3, 4, 5, 6), \
+             (202611, {k1}, {D3}, 100, 100, 100, 100, 100, 100, 100), (202611, {k2}, {D1}, 1, 0, 0, 0, 0, 0, 0), \
+             (202610, {k1}, {D1}, 0, 2, 0, 0, 0, 0, 0)",
             k1 = key(1),
             k2 = key(2)
         ),
@@ -950,9 +954,9 @@ async fn zap_views() {
     assert_eq!(
         read(&db, "zap_signer_month").await,
         [
-            format!("2026-10-01 {} 2 2026-11-04", hex(1)),
-            format!("2026-11-01 {} 7 2026-11-04", hex(1)),
-            format!("2026-11-01 {} 1 2026-11-04", hex(2)),
+            format!("2026-10-01 {} 0 2 0 0 0 0 0 2026-11-04", hex(1)),
+            format!("2026-11-01 {} 7 2 2 3 4 5 15 2026-11-04", hex(1)),
+            format!("2026-11-01 {} 1 0 0 0 0 0 0 2026-11-04", hex(2)),
         ]
     );
 }

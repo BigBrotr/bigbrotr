@@ -145,7 +145,7 @@ pub enum VerifyFormat {
 }
 
 // docs/spec/deploy.md#proof-ways.
-/// How a partition was proven. Both compare every file of the piece and of its chain with its checksum.
+/// How a partition was proven. Both compare every file of the piece and of its chain with its checksum. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Way {

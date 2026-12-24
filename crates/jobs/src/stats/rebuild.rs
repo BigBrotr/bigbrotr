@@ -15,7 +15,7 @@ use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
 
 use crate::Error;
-use crate::stats::day::step::{self, Place, Rows, STEPS, Step, census_days};
+use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
 use crate::stats::day::{Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
@@ -200,6 +200,7 @@ impl Table {
     fn step(self) -> Vec<&'static str> {
         match self {
             Table::Month(table) => table.step(),
+            Table::Day(step) if ZAPS.contains(&step.table) => ZAPS.to_vec(),
             _ => vec![self.name()],
         }
     }
@@ -266,6 +267,10 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     };
     if !leaving.months.is_empty() {
         leaving.tables = losing_with(table)?;
+        if ZAPS.contains(&name) {
+            // Without the invoices of these months a later receipt of one of them counts.
+            leaving.depends_on = Some("the first receipt of its invoice");
+        }
         for read in table.after().iter().filter(|_| !table.keeps()) {
             let (held, _) = counted(job, find(read)?, &gone).await?;
             if leaving.months.iter().all(|month| held.contains(month)) {
@@ -760,6 +765,14 @@ impl Rebuild<'_> {
             })
             .collect();
         let first_of_month = of_month.first().map(|table| table.name);
+        // One walk of the months is enough for the tables that wait for others filled by months.
+        let after_months: Vec<&'static Step> = (wanted.iter())
+            .filter_map(|table| match table {
+                Table::Day(step) if step.after_months() => Some(*step),
+                _ => None,
+            })
+            .collect();
+        let first_after = after_months.first().map(|step| step.table);
         for &table in wanted {
             let name = table.name();
             let before = table.after().iter().copied().chain(table.step());
@@ -772,11 +785,13 @@ impl Rebuild<'_> {
                     }
                     continue;
                 }
-                (_, Some(failed)) => Err(not_built(failed)),
-                (Table::Day(step), None) if step.after_months() => {
-                    self.by_month(&[step], &old, &mut report).await?;
+                (Table::Day(step), _) if step.after_months() => {
+                    if first_after == Some(name) {
+                        self.by_month(&after_months, &old, &mut report).await?;
+                    }
                     continue;
                 }
+                (_, Some(failed)) => Err(not_built(failed)),
                 (Table::Day(step), None) => self.by_step(step, step.after, &old[name]).await,
                 (Table::Month(table), None) => {
                     self.monthly(&[table], &old, &mut report).await?;
@@ -921,6 +936,7 @@ impl Rebuild<'_> {
                         self.job,
                         self.session,
                         &working,
+                        &kinds(&tables),
                         days,
                         seconds,
                         self.limits.k,
@@ -1028,6 +1044,9 @@ impl Rebuild<'_> {
             step::sum(self.job, self.session, filled.step, self.limits).await?;
         }
         self.session.prove().await?;
+        if name == ZAPS[0] && !filled.dropped.is_empty() {
+            self.forget(&filled.dropped).await?;
+        }
         // Before the rows go: a run that stops here leaves them to the next one, which finds no copy of them.
         statistics::forget(self.job.store, name, &filled.dropped).await?;
         place::exchange(self.job.store, filled.next).await?;
@@ -1043,6 +1062,29 @@ impl Rebuild<'_> {
         let step = Table::Day(filled.step);
         self.end(step, filled.read, canon_removed(&filled.copied), lost)
             .await
+    }
+
+    /// Takes the months `dropped` out of the counts of zap receipts, before the invoices of these months go. Else a run
+    /// that stops before it has made the counts again leaves them, and the next receipt of such an invoice counts beside
+    /// them.
+    async fn forget(&self, dropped: &[u32]) -> Result<(), Error> {
+        let gone: Vec<String> = dropped.iter().map(u32::to_string).collect();
+        for step in STEPS.iter().filter(|step| step.after.contains(&ZAPS[0])) {
+            let Some(month) = step.month else { continue };
+            let table = step.table;
+            // The next rebuild takes a removed month from its copy.
+            statistics::forget(self.job.store, table, dropped).await?;
+            let sql = format!("DELETE FROM {table} WHERE {month} IN ({})", gone.join(", "));
+            run::statement(
+                self.job,
+                self.session,
+                &sql,
+                &[],
+                &format!("{table}.forget"),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Makes the table of `step` whole by the step itself: from every row of the tables that it reads, or from every
@@ -1325,6 +1367,16 @@ fn canon_removed(copies: &[Copied]) -> Option<i32> {
 /// Whether the months of `steps` are those of `samples`.
 fn counts_samples(steps: &[&Step]) -> bool {
     steps.iter().any(|step| step.of_samples())
+}
+
+/// The kinds of the events that the tables of one fill read in the working tables; none: every kind.
+fn kinds(tables: &[&Filled]) -> Vec<u16> {
+    let of_pass = || tables.iter().filter(|table| !table.step.pass.is_empty());
+    if of_pass().any(|table| table.step.kinds().is_empty()) {
+        return Vec::new();
+    }
+    let kinds: BTreeSet<u16> = of_pass().flat_map(|t| t.step.kinds()).copied().collect();
+    kinds.into_iter().collect()
 }
 
 fn not_built(table: &str) -> Error {

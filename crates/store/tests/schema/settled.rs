@@ -524,11 +524,11 @@ async fn tables_match_data_md() {
             &["rank: partition expression run in the migrated table,  in data.md"],
         ),
         (
-            "  first     SimpleAggregateFunction(min, Tuple(",
-            "  first     SimpleAggregateFunction(max, Tuple(",
+            "  first   SimpleAggregateFunction(min, Tuple(",
+            "  first   SimpleAggregateFunction(max, Tuple(",
             &[
-                "zap_invoice.first: type SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))) in the migrated \
-                 table, SimpleAggregateFunction(max, Tuple(UInt64, FixedString(32))) in data.md",
+                "zap_invoice.first: type SimpleAggregateFunction(min, Tuple(UInt16, UInt64, FixedString(8))) in the \
+                 migrated table, SimpleAggregateFunction(max, Tuple(UInt16, UInt64, FixedString(8))) in data.md",
             ],
         ),
         (

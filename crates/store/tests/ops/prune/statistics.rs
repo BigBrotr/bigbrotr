@@ -3,7 +3,9 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_store::ops::prune::statistics::{Copied, Kept, Of, TABLES, back, copies, forget};
+use bigbrotr_store::ops::prune::statistics::{
+    Copied, Kept, Of, TABLES, back, copies, forget, not_whole,
+};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 
 use super::super::clean_stop;
@@ -31,6 +33,11 @@ async fn rows(db: &TempDb, table: &Kept) {
     let values: Vec<String> = columns
         .iter()
         .map(|(name, of)| match (name.as_str(), of.as_str()) {
+            // Of `zap_invoice`: the insert day, `created_at` and the id of a receipt.
+            ("first", _) => {
+                "(toUInt16(60 + number % 6), if(number < 40, 1730937600, 1736208000) + number, r.first.3)"
+                    .to_owned()
+            }
             ("ins", _) => "toUInt16(60 + number % 6)".to_owned(),
             ("day", _) => {
                 "if(number < 40, toDate('2024-11-07'), toDate('2025-01-07')) + number % 3"
@@ -233,6 +240,65 @@ async fn the_newest_copy_counts() {
         assert_eq!(copies_of(table).await, 1, "{table}");
     }
     assert_eq!(doctor(&db).await.0, 0);
+}
+
+// Property: the counts of zap receipts and their invoices are copied together. While one of the three tables is not built a
+// removal copies none of them and names all three, and while one waits for its rebuild each keeps the copy that it has:
+// counts whose invoices are not known would count a later receipt again. Source of truth:
+// docs/spec/data.md#prune-stats, the rows written here.
+#[tokio::test]
+async fn the_zap_tables_are_copied_together() {
+    const ZAPS: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
+    let (db, _, relays) = setup().await;
+    for name in ZAPS {
+        rows(&db, TABLES.iter().find(|t| t.table == name).unwrap()).await;
+        built(&db, name, DONE, 3).await;
+    }
+    let copied = async || -> Vec<Vec<Copied>> {
+        let mut all = Vec::new();
+        for name in ZAPS {
+            all.push(of(&db, name).await);
+        }
+        all
+    };
+    let named = async |sql: &str| -> Vec<&str> {
+        db.postgres().batch_execute(sql).await.unwrap();
+        let mut waiting = not_whole(db.store()).await.unwrap();
+        waiting.retain(|name| ZAPS.contains(name));
+        waiting
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(named("SELECT 1").await, none);
+    assert_eq!(
+        named("UPDATE derived SET done_ins = 0, state = 'rebuilding' WHERE tbl = 'zap_invoice'")
+            .await,
+        ZAPS
+    );
+    prune::keep(db.store(), month("2024-11")).await.unwrap();
+    assert_eq!(copied().await, [const { Vec::new() }; 3]);
+
+    // An event of the month, so that the next removal takes the month again.
+    let comes_again = async |n: u64| {
+        let e =
+            &synthetic_at(3, month("2024-11").start_s() + 50_000)[usize::try_from(n).unwrap() - 2];
+        let mut writer = db.writer().await;
+        commit(&mut writer, n, &[(e, relays[0], Seen::New)]).await;
+        clean_stop(&db).await;
+    };
+    comes_again(2).await;
+    let again = "UPDATE derived SET done_ins = 70, state = 'ok' WHERE tbl = 'zap_invoice'";
+    assert_eq!(named(again).await, none);
+    prune::keep(db.store(), month("2024-11")).await.unwrap();
+    let first = copied().await;
+    assert!(first.iter().all(|of| of.len() == 1), "{first:?}");
+    assert_eq!(
+        named("UPDATE derived SET state = 'failed' WHERE tbl = 'zap_signer_month'").await,
+        ZAPS
+    );
+    comes_again(3).await;
+    let doc = prune::keep(db.store(), month("2024-11")).await.unwrap();
+    assert_eq!(doc.id, Some(3));
+    assert_eq!(copied().await, first);
 }
 
 // Property (race): a month that a removal takes while a backup copies the record leaves that backup, which then holds its

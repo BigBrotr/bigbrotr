@@ -176,9 +176,19 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
     row.get(0)
 }
 
+/// A zap receipt for `to`, one of several of one invoice.
+fn zap(to: &str, at: u64, n: u64, ins: i32) -> Ev {
+    let request = format!(r#"{{"kind":9734,"pubkey":"","tags":[["p","{to}"]]}}"#);
+    Ev::new(9735, &hex32(0xa4, 4), at, &hex32(0xb0, n), ins)
+        .tag(&["p", to])
+        .tag(&["bolt11", "lnbc10n1pvjluez"])
+        .tag(&["description", &request])
+}
+
 /// Three insert days with a row for every table: the events of `three_days`, three sessions, a sample of two of them, the
-/// lists and the requests of two authors, a sighting of an event of October on a new relay two days later, a pair whose
-/// local row came a day after its imported one, and a late event whose second a session of another relay had covered.
+/// lists and the requests of two authors, two zap receipts of one invoice in two months, the later one first, a sighting
+/// of an event of October on a new relay two days later, a pair whose local row came a day after its imported one, and a
+/// late event whose second a session of another relay had covered.
 pub(crate) async fn every_table(rig: &Rig) {
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
@@ -198,6 +208,8 @@ pub(crate) async fn every_table(rig: &Rig) {
         Ev::new(1, &two, T - 78 * DAY, &hex32(0xb0, 9), D + 2)
             .unseen()
             .seen(2, "live", T + 2 * DAY + 60, D + 2),
+        zap(&two, T, 0xa, D),
+        zap(&two, october, 0xb, D + 1),
     ]);
     rig.write(&events).await;
     let (from, to) = (T - 80 * DAY, T - 75 * DAY);

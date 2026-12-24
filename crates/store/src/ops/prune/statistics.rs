@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::{Lock, room};
 use crate::ops::bulk;
 use crate::pg::lock::{JobLock, Key};
-use crate::pg::rows::derived::{self, State};
+use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
@@ -57,9 +57,18 @@ const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toY
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
 const OF_DATE: &str = "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
 
+/// Of the receipt that counts for an invoice.
+const OF_RECEIPT: &str =
+    "multiIf(first.2 < 1577836800, 0, first.2 >= 2208988800, 1, toYYYYMM(toDateTime(first.2)))";
+
+/// The tables whose rows are right only beside each other (docs/spec/statistics.md#zap-month): a count of a month whose
+/// invoices are not known counts the next receipt of one of them again. So a removal takes all of them as they stand, or
+/// none.
+const TOGETHER: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
+
 /// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
 /// there compares the two.
-pub const TABLES: [Kept; 24] = [
+pub const TABLES: [Kept; 27] = [
     kept("kind_day", OF_DAY, Of::Events, true),
     kept("relay_day", OF_DAY, Of::Sightings, true),
     kept("relay_kind_month", OF_MONTH, Of::Sightings, true),
@@ -89,7 +98,33 @@ pub const TABLES: [Kept; 24] = [
     kept("no_holder_left", "month", Of::Sightings, false),
     kept("selective_absence", "month", Of::Sightings, false),
     kept("selective_absence_author", "month", Of::Sightings, false),
+    kept("zap_invoice", OF_RECEIPT, Of::Events, false),
+    kept("zap_month", OF_MONTH, Of::Events, true),
+    kept("zap_signer_month", OF_MONTH, Of::Events, true),
 ];
+
+/// Each table with its checkpoint, `None` for one that no job made or that holds no row. Those of `TOGETHER` stand as the
+/// worst of them does.
+async fn standing(store: &Store) -> Result<Vec<(&'static Kept, Option<Derived>)>, Error> {
+    let mut tables = Vec::new();
+    for table in &TABLES {
+        let row = derived::get(store.postgres(), table.table).await?;
+        tables.push((table, row.filter(|row| row.done_ins != 0)));
+    }
+    let is_one = |table: &Kept| TOGETHER.contains(&table.table);
+    let of_them = || tables.iter().filter(|(table, _)| is_one(table));
+    let has_all = of_them().all(|(_, row)| row.is_some());
+    let worst = of_them()
+        .filter_map(|(_, row)| Some(row.as_ref()?.state))
+        .find(|state| *state != State::Ok);
+    for (_, row) in tables.iter_mut().filter(|(table, _)| is_one(table)) {
+        *row = row.take().filter(|_| has_all).map(|row| Derived {
+            state: worst.unwrap_or(row.state),
+            ..row
+        });
+    }
+    Ok(tables)
+}
 
 /// The months that an action removes, as partition values.
 #[derive(Clone, Copy, Debug, Default)]
@@ -177,17 +212,14 @@ pub(super) async fn copy(
     seen: &Seen,
 ) -> Result<Seen, Error> {
     let mut now = Seen::new();
-    for table in &TABLES {
+    for (table, row) in standing(store).await? {
         let gone = months.of(table.of);
         if gone.is_empty() {
             continue;
         }
-        let Some(row) = derived::get(store.postgres(), table.table).await? else {
+        let Some(row) = row else {
             continue;
         };
-        if row.done_ins == 0 {
-            continue;
-        }
         now.insert(table.table, row.updated);
         if seen.get(table.table) == Some(&row.updated) {
             continue;
@@ -346,12 +378,7 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
 /// The tables that are not built, as each one before its first rebuild and after a restore, or whose last job failed: what
 /// a removal takes from the record now, they never count.
 pub async fn not_whole(store: &Store) -> Result<Vec<&'static str>, Error> {
-    let mut waiting = Vec::new();
-    for table in &TABLES {
-        let row = derived::get(store.postgres(), table.table).await?;
-        if row.is_none_or(|row| row.state != State::Ok || row.done_ins == 0) {
-            waiting.push(table.table);
-        }
-    }
-    Ok(waiting)
+    let tables = standing(store).await?.into_iter();
+    let waiting = tables.filter(|(_, row)| row.as_ref().is_none_or(|row| row.state != State::Ok));
+    Ok(waiting.map(|(table, _)| table.table).collect())
 }
