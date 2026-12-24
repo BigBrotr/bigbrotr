@@ -809,7 +809,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 if let DialError::Http(status) = failed.reason {
                     let retry_after = failed.kept.retry_after.as_deref();
                     self.refused(
-                        &r.url,
+                        r,
                         &Answer::Upgrade {
                             status,
                             retry_after,
@@ -848,7 +848,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                         message: &message,
                         params: params.as_deref(),
                     };
-                    self.refused(&r.url, &answer).await;
+                    self.refused(r, &answer).await;
                     return "it closed the subscription";
                 }
                 Ok(_) => {}
@@ -876,25 +876,23 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         if !matches!(sent, Ok(Ok(()))) {
             return false;
         }
-        let at = system_time(self.net.clock.unix_ms());
-        if let Err(e) = self.net.coordination.count_request(r.id, at).await {
-            tracing::warn!(relay = r.id.0, error = %e, "a request is not counted");
-        }
+        self.net.asks.request(r.id, self.net.clock.unix_ms());
         true
     }
 
-    /// The pause of the host of `url` for both roles, when `answer` is of the refused class
+    /// The count of the refusal and the pause of the host of `r` for both roles, when `answer` is of the refused class
     /// (docs/spec/collect.md#backoff).
-    async fn refused(&self, url: &RelayUrl, answer: &Answer<'_>) {
+    async fn refused(&self, r: &CensusRelay, answer: &Answer<'_>) {
         let net = self.net;
         let Some(refusal) = refused::classify(answer) else {
             return;
         };
         let now = net.clock.unix_ms();
+        net.asks.refusal(r.id, now, refusal);
         let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
         net.table
-            .refused(url, refusal, refused::own_wait_s(answer, now), spread);
-        validate::write_pause(net, url, system_time(now)).await;
+            .refused(&r.url, refusal, refused::own_wait_s(answer, now), spread);
+        validate::write_pause(net, &r.url, system_time(now)).await;
     }
 }
 

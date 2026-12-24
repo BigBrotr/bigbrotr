@@ -5,14 +5,18 @@
 //!   of that host at once (`Rows::refused`).
 //! - The end of the 403 rule (rule 7): the census takes its pause out of the rows, and the next tick ends the run of
 //!   refusals of the host in the table (`Rows::end_403`).
-//! - The 10 s tick (`Rows::tick`): the rows give the table each pause in force that it does not hold yet (another
+//! - The 10 s tick (`Writing::tick`): the rows give the table each pause in force that it does not hold yet (another
 //!   role wrote it, or an earlier process); each pause of the table that the rows do not hold yet is written again
-//!   (its first write failed); then each relay gets the tick columns of its actor's snapshot and of collect's own
-//!   values, and only a row whose values changed is written.
+//!   (its first write failed); then one statement writes the tick columns of each relay, from its actor's snapshot and
+//!   collect's own values, where one changed, and what the actors asked and how the relays refused since the tick
+//!   before (`Asks`).
+//! - One task has the connection of the rows and does all of this (`Writing`): a write that PostgreSQL holds makes the
+//!   rows late and nothing else, least of all the `governor` row, the heartbeat of collect. The ticks that come
+//!   meanwhile are one tick, the newest.
 //! - The start (`Rows::start`) takes the pauses of the rows before any actor dials, and the stop writes the last
-//!   snapshot of each actor (`Rows::last`).
-//! - The tick tells the stage summary what it saw (`Seen`): the socket state of each running relay as its row holds
-//!   it, with the run of refused rounds of the row, and the host of each with its pause.
+//!   snapshot of each actor (`Writing::last`).
+//! - The tick tells the stage summary what it saw (`Seen`): the socket state of each running relay as its row gets it,
+//!   with the run of refused rounds that the rows held at their last read, and the host of each with its pause.
 //! - `pinned` is the writer's (`ColdBytes::pinned`); `invalid` counts the reject reasons of the session ends of the
 //!   UTC day (`Board::rejected`), and `spot_checks_day` the spot checks by claim and result (`Board::spot`). The counts
 //!   of the day that an earlier process wrote into a row are added once, at the first write, so a restart keeps them.
@@ -27,7 +31,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::asks::Asks;
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
@@ -39,14 +44,14 @@ use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
 use bigbrotr_store::writer::ColdBytes;
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::scheduler::samples::After;
-use super::stages::States;
-use crate::alerts::{Starts, maintain_seen};
-use crate::date::unix_ms;
+use super::stages::{States, Tally};
+use crate::date::{now_ms, unix_ms};
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::status::stages::{MaintainSeen, NoOther};
 
@@ -463,6 +468,7 @@ pub(super) struct Seen {
     pub(super) host_waits: BTreeMap<RelayId, String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
+    /// The flow fills it in.
     pub(super) maintain: MaintainSeen,
     pub(super) no_other: Option<NoOther>,
 }
@@ -471,13 +477,13 @@ pub(super) struct Seen {
 pub(super) struct Rows {
     coordination: Coordination,
     table: Table,
+    asks: Asks,
     board: Board,
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
-    /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
-    starts: Starts,
-    maintain: MaintainSeen,
+    /// The start of the run of refused rounds of each relay, Unix ms, at the last read of the rows.
+    refused_since: Mutex<HashMap<i32, i64>>,
     /// By host, one relay of each host whose pause was that of the 403 rule at the last read of the rows.
     daily: Mutex<HashMap<String, RelayUrl>>,
 }
@@ -487,7 +493,7 @@ impl Rows {
     /// no actor dials a paused host, also after a restart. Not read: the first tick takes them.
     pub(super) async fn start(
         coordination: Coordination,
-        table: Table,
+        (table, asks): (Table, Asks),
         board: Board,
         actors: Actors,
         shares: Shares,
@@ -496,12 +502,12 @@ impl Rows {
         let rows = Rows {
             coordination,
             table,
+            asks,
             board,
             actors,
             shares,
             cold,
-            starts: Starts::default(),
-            maintain: MaintainSeen::default(),
+            refused_since: Mutex::default(),
             daily: Mutex::default(),
         };
         match rows.coordination.relay_statuses().await {
@@ -532,43 +538,82 @@ impl Rows {
         hosts.into_iter().collect()
     }
 
-    /// The 10 s tick at `at`: what it saw of the running relays, and `RoleDown` for maintain, so a dead evaluator
-    /// shows in `status` (docs/spec/flow.md#alerts). A tick that cannot read its row says what the last one said.
-    pub(super) async fn tick(&mut self, at: SystemTime) -> Seen {
-        let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
+    /// The snapshot of each running actor.
+    fn running(&self) -> Snapshots {
+        read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
-            .collect();
-        let mut seen = self.write(at, running).await;
-        match self.coordination.role_statuses().await {
-            Ok(rows) => self.maintain = maintain_seen(&rows, &mut self.starts, unix_ms(at)),
-            Err(e) => {
-                tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
+            .collect()
+    }
+
+    /// Puts the rows to work in a task of their own (`Writing`), with the relays of `refused` that the stage saw
+    /// refused; `tally` gets their hosts.
+    pub(super) fn begin(self, refused: mpsc::UnboundedReceiver<RelayId>, tally: Tally) -> Writing {
+        let rows = Arc::new(self);
+        let (due, due_rx) = watch::channel(None);
+        let (done, done_rx) = watch::channel(None);
+        let mut task = JoinSet::new();
+        task.spawn(Arc::clone(&rows).run(due_rx, done, refused, tally));
+        Writing {
+            rows,
+            due,
+            done: done_rx,
+            task,
+        }
+    }
+
+    /// Writes the rows of each tick of `due`, then says its time on `done`, and between two ticks the pause of each
+    /// relay of `refused`, until `due` closes.
+    async fn run(
+        self: Arc<Self>,
+        mut due: watch::Receiver<Option<Due>>,
+        done: watch::Sender<Option<SystemTime>>,
+        mut refused: mpsc::UnboundedReceiver<RelayId>,
+        tally: Tally,
+    ) {
+        loop {
+            tokio::select! {
+                Some(relay) = refused.recv() => {
+                    // The refusals that came meanwhile go with it: a host refused many times is written once.
+                    let mut relays = BTreeSet::from([relay]);
+                    while let Ok(r) = refused.try_recv() {
+                        relays.insert(r);
+                    }
+                    let hosts = self.refused(relays).await;
+                    tally.refused(now_ms(), hosts);
+                }
+                changed = due.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let tick = due.borrow_and_update().clone();
+                    if let Some((at, snapshots)) = tick {
+                        self.write(at, snapshots).await;
+                        done.send_replace(Some(at));
+                    }
+                }
             }
         }
-        seen.maintain = self.maintain.clone();
-        seen.no_other = Some(self.shares.sample(unix_ms(at)));
-        seen
     }
 
-    /// The stop: the last snapshot of each actor of the role, as `Handle::join` gave it.
-    pub(super) async fn last(&self, at: SystemTime, joined: Vec<(RelayId, Status)>) {
-        self.write(at, joined).await;
+    /// One tick at `at` to the end of its write.
+    #[cfg(test)]
+    pub(super) async fn tick(&self, at: SystemTime) -> Seen {
+        let running = self.running();
+        self.write(at, running.clone()).await;
+        self.seen(at, &running)
     }
 
-    /// Writes the rows of `snapshots` and returns what they hold: the socket of each snapshot, and the run of refused
-    /// rounds of its row; with no row read, no run.
-    async fn write(&self, at: SystemTime, snapshots: Vec<(RelayId, Status)>) -> Seen {
+    /// Writes the rows of `snapshots`, and what the actors asked since the last write.
+    pub(super) async fn write(&self, at: SystemTime, snapshots: Snapshots) {
         let _writes = self.board.writes.lock().await;
         let ended = self.board.take_ended();
-        let read = self.coordination.relay_statuses().await;
-        let seen = self.seen(at, &snapshots, read.as_deref().unwrap_or_default());
-        let rows = match read {
+        let rows = match self.coordination.relay_statuses().await {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(error = %e, "relay status rows not read; the next tick writes them");
                 self.board.put_back(ended);
-                return seen;
+                return;
             }
         };
         self.read_pauses(&rows, at);
@@ -610,55 +655,34 @@ impl Rows {
                 Some(tick(key, rows.get(&key).map(|l| &l.row.tick), s, ours))
             })
             .collect();
-        if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
+        // The counts since the last tick. Those of a relay with no snapshot here wait for the tick that has one.
+        let (asked, later) = (self.asks.take().into_iter())
+            .partition::<HashMap<_, _>, _>(|(relay, _)| snapshots.contains_key(relay));
+        self.asks.give_back(later);
+        let left = shares_left(&rows, &snapshots);
+        let written = (self.coordination).tick_relay_status(at, &ticks, &left, &asked);
+        if let Err(e) = written.await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
             self.board.put_back(removed);
+            // A write whose answer was lost can be in the rows: then they count this tick twice, never not at all.
+            self.asks.give_back(asked);
         } else {
             // What the runner found while this write ran stays for the next tick.
             self.board.judgements().retain(|relay, after| {
                 !snapshots.contains_key(relay) || judged.get(relay) != Some(after)
             });
         }
-        self.clear_shares(&rows, &snapshots).await;
-        seen
     }
 
-    /// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
-    /// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
-    /// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
-    async fn clear_shares(
-        &self,
-        rows: &HashMap<i32, &Listed>,
-        snapshots: &BTreeMap<RelayId, Status>,
-    ) {
-        let mut left: BTreeMap<SystemTime, Vec<Tick>> = BTreeMap::new();
-        for l in rows.values() {
-            let t = &l.row.tick;
-            let written = u32::try_from(t.relay).is_ok_and(|r| snapshots.contains_key(&RelayId(r)));
-            if t.seen_on_no_other.is_some() && !written {
-                left.entry(l.row.at).or_default().push(Tick {
-                    seen_on_no_other: None,
-                    ..t.clone()
-                });
-            }
-        }
-        for (at, ticks) in left {
-            if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
-                tracing::warn!(error = %e, "old shares not cleared; the next tick clears them");
-                return;
-            }
-        }
-    }
-
-    /// The socket state of each of `snapshots` with the run of refused rounds of its row in `rows`, which the tick
-    /// keeps (`tick`), and the hosts of the relays with their pauses.
-    fn seen(&self, at: SystemTime, snapshots: &[(RelayId, Status)], rows: &[Listed]) -> Seen {
+    /// The socket state of each of `snapshots` with the run of refused rounds of its row, and the hosts of the relays
+    /// with their pauses. It reads no row, so no statement holds it.
+    fn seen(&self, at: SystemTime, snapshots: &[(RelayId, Status)]) -> Seen {
         let at_ms = unix_ms(at);
-        let since: HashMap<i32, i64> = rows
-            .iter()
-            .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.refused_since?))))
-            .collect();
-        let mut seen = Seen::default();
+        let mut seen = Seen {
+            no_other: Some(self.shares.sample(at_ms)),
+            ..Seen::default()
+        };
+        let since = (self.refused_since.lock()).unwrap_or_else(PoisonError::into_inner);
         // A relay with no actor because of the 403 rule still refuses this installation.
         let out = self.board.barred().out.clone();
         let refused = Socket::Refused.as_str();
@@ -688,8 +712,12 @@ impl Rows {
     }
 
     /// The pauses of `rows`, read at `at`, go into the table: first the ends of the 403 rule, then the pauses in force.
-    /// The board gets the hosts that the rule holds.
+    /// The board gets the hosts that the rule holds. The runs of refused rounds are kept for the summary (`seen`).
     fn read_pauses(&self, rows: &[Listed], at: SystemTime) {
+        let since = rows
+            .iter()
+            .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.refused_since?))));
+        *(self.refused_since.lock()).unwrap_or_else(PoisonError::into_inner) = since.collect();
         self.end_403(rows);
         self.take_pauses(rows, at);
         self.bar(rows, at);
@@ -802,6 +830,74 @@ impl Rows {
     }
 }
 
+/// The snapshots of the actors.
+type Snapshots = Vec<(RelayId, Status)>;
+
+/// A tick to write: its time and the snapshots of that time.
+type Due = (SystemTime, Snapshots);
+
+/// The rows at work in their task, which ends with this value.
+pub(super) struct Writing {
+    rows: Arc<Rows>,
+    /// The newest tick.
+    due: watch::Sender<Option<Due>>,
+    /// The time of the last tick whose write ended.
+    done: watch::Receiver<Option<SystemTime>>,
+    task: JoinSet<()>,
+}
+
+impl Writing {
+    /// The 10 s tick at `at`: what it saw of the running relays. The write of their rows begins, after the one that
+    /// still runs; the tick waits for neither.
+    pub(super) fn tick(&self, at: SystemTime) -> Seen {
+        let before = self.due.borrow().as_ref().map(|(at, _)| *at);
+        if before != *self.done.borrow() {
+            tracing::warn!(
+                "the relay status rows are late: PostgreSQL still holds the write of an earlier tick"
+            );
+        }
+        let running = self.rows.running();
+        let seen = self.rows.seen(at, &running);
+        self.due.send_replace(Some((at, running)));
+        seen
+    }
+
+    /// The stop: ends the task after the write that runs, then writes the last snapshot of each actor of the role, as
+    /// `Handle::join` gave it, with every count that memory still holds.
+    pub(super) async fn last(mut self, at: SystemTime, joined: Snapshots) {
+        drop(self.due);
+        while self.task.join_next().await.is_some() {}
+        self.rows.write(at, joined).await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn done(&self) -> watch::Receiver<Option<SystemTime>> {
+        self.done.clone()
+    }
+}
+
+/// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
+/// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
+/// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
+fn shares_left(
+    rows: &HashMap<i32, &Listed>,
+    snapshots: &BTreeMap<RelayId, Status>,
+) -> Vec<(SystemTime, Tick)> {
+    let left = rows.values().filter(|l| {
+        let relay = u32::try_from(l.row.tick.relay);
+        l.row.tick.seen_on_no_other.is_some()
+            && !relay.is_ok_and(|r| snapshots.contains_key(&RelayId(r)))
+    });
+    left.map(|l| {
+        let tick = Tick {
+            seen_on_no_other: None,
+            ..l.row.tick.clone()
+        };
+        (l.row.at, tick)
+    })
+    .collect()
+}
+
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
@@ -831,7 +927,10 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         None => (None, None),
         Some(Outcome::Answered) => (Some(relay_status::Outcome::Answered), None),
         Some(Outcome::Failed(r)) => (Some(relay_status::Outcome::Failed), reason(r)),
-        Some(Outcome::Refused(r)) => (Some(relay_status::Outcome::Refused), Some(answer(r))),
+        Some(Outcome::Refused(r)) => (
+            Some(relay_status::Outcome::Refused),
+            Some(r.key().to_owned()),
+        ),
     };
     t.outcome_at = s.outcome_at_ms.and_then(time);
     t.failed_run = i16::try_from(s.failed_run).unwrap_or(i16::MAX);
@@ -880,19 +979,6 @@ fn reason(r: CheckReason) -> Option<String> {
         .and_then(|v| v.as_str().map(str::to_owned))
 }
 
-/// The refused answer, as the keys of `refusals_day` name it.
-fn answer(r: Refusal) -> String {
-    let word = match r {
-        Refusal::Http(429) => relay_status::Refusal::Http429,
-        Refusal::Http(403) => relay_status::Refusal::Http403,
-        Refusal::Http(503) => relay_status::Refusal::Http503,
-        Refusal::Http(status) => return status.to_string(),
-        Refusal::ClosedRateLimited => relay_status::Refusal::RateLimited,
-        Refusal::Notice => relay_status::Refusal::Notice,
-    };
-    word.as_str().to_owned()
-}
-
 fn time(unix_ms: i64) -> Option<SystemTime> {
     u64::try_from(unix_ms)
         .ok()
@@ -913,6 +999,8 @@ fn real(x: f64) -> f32 {
 pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::asks::Asked;
+    use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::{EventId, Method};
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;
@@ -927,7 +1015,10 @@ pub(super) mod tests {
         pub(crate) async fn start(db: &TempDb) -> Collecting {
             let rows = Rows::start(
                 Coordination::connect(&db.postgres_url()).await.unwrap(),
-                Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+                (
+                    Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+                    Asks::default(),
+                ),
                 Board::default(),
                 Actors::default(),
                 Shares::default(),
@@ -1025,7 +1116,7 @@ pub(super) mod tests {
         board.add(relay, url.clone(), 1);
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),
-            table.clone(),
+            (table.clone(), Asks::default()),
             board,
             Actors::default(),
             Shares::default(),
@@ -1035,7 +1126,7 @@ pub(super) mod tests {
         let shut = snapshot(Socket::Refused, Outcome::Refused(Refusal::Http(403)));
         let tick = async || {
             let now = SystemTime::now();
-            rows.last(now, vec![(relay, shut.clone())]).await;
+            rows.write(now, vec![(relay, shut.clone())]).await;
             now
         };
         let stored = async || -> Option<i32> {
@@ -1117,7 +1208,6 @@ pub(super) mod tests {
             (Outcome::Refused(Refusal::Http(429)), "refused", Some("429")),
             (Outcome::Refused(Refusal::Http(403)), "refused", Some("403")),
             (Outcome::Refused(Refusal::Http(503)), "refused", Some("503")),
-            (Outcome::Refused(Refusal::Http(418)), "refused", Some("418")),
             (
                 Outcome::Refused(Refusal::ClosedRateLimited),
                 "refused",
@@ -1161,6 +1251,72 @@ pub(super) mod tests {
                 )
             );
         }
+    }
+
+    // Property: the counts of the actors are in the row once, whatever the tick does: a tick whose write PostgreSQL
+    // refuses gives them back, one that cannot read the rows leaves them, and the next one that writes adds them with
+    // the later ones; the counts of a relay with no snapshot wait for the tick that has one. Source of truth:
+    // docs/spec/data.md#postgresql (the day counters), and the counts made here, summed by hand. Restricted: a trigger
+    // that refuses the write; a PostgreSQL that takes no connection.
+    #[tokio::test]
+    async fn counts_wait_for_a_tick_that_writes() {
+        let db = TempDb::new().await;
+        let mut ids = Vec::new();
+        for url in ["wss://a.example.net", "wss://b.example.net"] {
+            let url = canonical(url).unwrap();
+            ids.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let collect = Collecting::start(&db).await;
+        let asked = |requests: u32, refused: u32| Asked {
+            day: 20_000,
+            requests,
+            refusals: BTreeMap::from([("429", refused)]),
+        };
+        let add = |requests, refused| {
+            let counts = ids.iter().map(|id| (*id, asked(requests, refused)));
+            collect.0.asks.give_back(counts.collect());
+        };
+        let rows = async || -> Vec<(i32, i32, Option<serde_json::Value>)> {
+            relay_status::list(db.postgres())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|l| (l.row.tick.relay, l.row.requests_day, l.row.refusals_day))
+                .collect()
+        };
+        let s = |n: i64| at(day_ms(20_000, n * 10_000));
+        let relay = |i: usize| i32::try_from(ids[i].0).unwrap();
+
+        add(2, 1);
+        let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+                        $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
+                      CREATE TRIGGER refused BEFORE INSERT ON relay_status EXECUTE FUNCTION refuse()";
+        db.postgres().batch_execute(refuse).await.unwrap();
+        collect.tick(&[relay(0)], s(0)).await;
+        let accept = "DROP TRIGGER refused ON relay_status";
+        db.postgres().batch_execute(accept).await.unwrap();
+        assert_eq!(rows().await, []);
+
+        add(1, 0);
+        db.allow_connections(false).await;
+        db.postgres()
+            .execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        collect.tick(&[relay(0)], s(1)).await;
+        assert_eq!(rows().await, []);
+
+        db.allow_connections(true).await;
+        add(2, 1);
+        collect.tick(&[relay(0)], s(2)).await;
+        let of = |i: usize| (relay(i), 5, Some(serde_json::json!({"429": 2})));
+        assert_eq!(rows().await, [of(0)]);
+        collect.tick(&[relay(0), relay(1)], s(3)).await;
+        assert_eq!(rows().await, [of(0), of(1)]);
     }
 
     // Property: only a running actor has a share. The tick after the actor of a relay stopped writes its last snapshot
@@ -1322,7 +1478,6 @@ pub(super) mod tests {
                 conns_day: 0,
                 requests_day: 0,
                 refusals_day: None,
-                refused_after_success: 0,
             },
         }
     }

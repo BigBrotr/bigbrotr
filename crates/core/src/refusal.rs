@@ -53,6 +53,19 @@ impl Refusal {
         found.then_some(Refusal::Notice)
     }
 
+    /// The name of the answer in the refusal counters and in the reason of a refused outcome
+    /// (docs/spec/data.md#postgresql, `refusals_day`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Refusal::Http(429) => "429",
+            Refusal::Http(403) => "403",
+            // The class holds one more status (`from_upgrade`).
+            Refusal::Http(_) => "503",
+            Refusal::ClosedRateLimited => "rate-limited",
+            Refusal::Notice => "notice",
+        }
+    }
+
     /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` carries none.
     pub fn obeyed_s(self, own_value_s: Option<u32>) -> u32 {
         match self {
