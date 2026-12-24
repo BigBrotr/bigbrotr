@@ -49,11 +49,12 @@ async fn events(db: &TempDb) -> Vec<Ev> {
     events
 }
 
-/// The one document of `args`, without the time of its answer.
+/// The one document of `args`, without the time of its answer and what the answer took.
 fn document(args: &[&str], env: &Env) -> Value {
     let mut doc: Value =
         serde_json::from_str(&pages::printed(&[args, &["--json"]].concat(), env)).unwrap();
     assert!(doc["as_of_ms"].take().is_i64(), "{doc}");
+    assert!(doc["cost"].take().is_object(), "{doc}");
     doc
 }
 
@@ -430,11 +431,13 @@ async fn time_values_one_grammar() {
             }
             // The row at the instant of a span itself is on one side or the other of the clock of the command.
             let sharp = |at: i64, instant: i64| apart == 1 || (at - instant).abs() > slack / 2;
+            // A list with no end ends at now (docs/spec/api.md#newest).
             let want: Vec<i64> = seconds
                 .iter()
                 .rev()
                 .copied()
                 .filter(|at| sharp(*at, first) && inside(*at, first, last))
+                .filter(|at| name == "until" || *at <= now / 1000)
                 .collect();
             for args in asked {
                 let got: Vec<i64> = document(&args, &env)["items"]
