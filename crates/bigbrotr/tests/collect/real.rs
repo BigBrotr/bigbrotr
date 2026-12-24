@@ -1,0 +1,339 @@
+//! collect against strfry, a relay that this project did not write (docs/spec/code.md#real-relay). The source of truth
+//! of each test is strfry itself: what its `scan` lists, beside the list that the test wrote by hand of the events that
+//! it published. The replay relays share a crate and an idea of a relay with the client of `net`; strfry shares neither.
+
+use std::collections::BTreeSet;
+use std::process::{Command, Stdio};
+
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Event, Kind};
+use bigbrotr_replay::fixtures::{SYNTHETIC_KINDS, keys, signed, synthetic_at};
+use bigbrotr_replay::{Class, Nip77};
+use bigbrotr_store::testkit::TempDb;
+
+use super::admit::{canon_loader, presence, with_kinds};
+use super::common::role::{Collect, count, live_open, wait_until};
+use super::common::strfry::Strfry;
+use super::flow::probed;
+use super::history::history_env;
+use super::start::now_ms;
+use super::{assert_doctor_zero, live_only};
+
+const HOUR: u64 = 3_600;
+/// Of an ephemeral kind (NIP-01: 20000 to 29999).
+const EPHEMERAL: u16 = 21_000;
+
+fn now_s() -> u64 {
+    u64::try_from(now_ms()).unwrap() / 1_000
+}
+
+/// An event of the first test key.
+fn event(kind: u16, at: u64, tags: &[[&str; 2]], content: &str) -> Event {
+    let tags = tags.iter().map(|t| t.map(str::to_owned).to_vec()).collect();
+    signed(&keys()[0], at, Kind(kind), tags, content.to_owned())
+}
+
+fn hex(e: &Event) -> String {
+    hex::encode(e.id.0)
+}
+
+fn ids<'a>(events: impl IntoIterator<Item = &'a Event>) -> BTreeSet<String> {
+    events.into_iter().map(hex).collect()
+}
+
+/// One strfry with `habits` under two names, the first of class `nip77` and the second `paged` in the registry: collect
+/// reads the same events of the same relay by each method of history. The URLs, and the registry ids.
+async fn by_both_methods(
+    db: &TempDb,
+    habits: &'static [(&'static str, &'static str)],
+) -> (Strfry, Vec<String>, Vec<u32>) {
+    let strfry = Strfry::start(habits).await;
+    let urls = vec![strfry.url("nip77"), strfry.url("paged")];
+    let classes = [Class::Nip77(Nip77::default()), Class::Paged];
+    let relays = probed(db, &urls, &classes).await;
+    (strfry, urls, relays)
+}
+
+/// Waits until an `ok` history session of each of the two relays covers all from `oldest` to `newest`.
+async fn collected(db: &TempDb, c: &Collect, oldest: u64, newest: u64) {
+    let sql = format!(
+        "SELECT uniqExact(relay) FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
+         AND t_from <= {oldest} AND t_to > {newest}"
+    );
+    wait_until("history covered both relays", c, || async {
+        count(db, &sql).await == 2
+    })
+    .await;
+}
+
+/// A clean stop, and the invariants of `doctor` after it.
+async fn stopped(db: &TempDb, c: Collect) {
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_doctor_zero(db);
+}
+
+/// The ids, in hex, of the bodies that `relay` served to collect, by `method`.
+async fn served(db: &TempDb, relay: u32, method: &str) -> BTreeSet<String> {
+    db.clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND method = ?")
+        .bind(relay)
+        .bind(method)
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// The ids, in hex, of the events that `relay` served or announced to collect.
+async fn sighted(db: &TempDb, relay: u32) -> BTreeSet<String> {
+    let (req, neg) = (
+        served(db, relay, "req").await,
+        served(db, relay, "neg").await,
+    );
+    req.union(&neg).cloned().collect()
+}
+
+/// The ids, in hex, of the events of the record.
+async fn stored(db: &TempDb) -> BTreeSet<String> {
+    db.clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM events")
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// The closed history sessions that asked a window, a live recovery not: relay, method, status, the ids announced and
+/// not served, the size of the set of the relay (`neg`), and the copies that collect dropped as `skipped`.
+async fn sessions(db: &TempDb) -> Vec<(u32, String, String, u64, u64, u32)> {
+    db.clickhouse()
+        .query(
+            "SELECT relay, toString(method), toString(status), missing + length(unserved), remote_ids, \
+             rejected['skipped'] FROM sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' \
+             AND t_to <= toUnixTimestamp(started) ORDER BY relay, id",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// A session of `sessions` that ended `ok` and got each body that it asked for.
+fn ok(relay: u32, method: &str, set: usize, skipped: u32) -> (u32, String, String, u64, u64, u32) {
+    let set = u64::try_from(set).unwrap();
+    (relay, method.to_owned(), "ok".to_owned(), 0, set, skipped)
+}
+
+// real::strfry_history. Property: the NIP-77 history and the paged history of the same events end `ok`, each past a
+// limit of strfry: it refuses a reconciliation above 300 events (`maxSyncEvents`) and ends an answer at 500. The record
+// holds for each of the two exactly what strfry keeps, so no replaced version and no deleted event. `relay check` finds
+// the class `nip77`. collect keeps a list of kinds, so its filter names them: strfry holds the reconciliation of its
+// whole database ready and refuses no size of it, so a filter with no kind never meets the limit. Source of truth:
+// `strfry scan`, which equals the list of this test by NIP-01 and NIP-09, and the line of its log on the refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strfry_history() {
+    let db = TempDb::new().await;
+    let (strfry, urls, relays) = by_both_methods(&db, &[("STRFRY_MAX_SYNC_EVENTS", "300")]).await;
+    let now = now_s();
+    let (oldest, at) = (now - 48 * HOUR, now - 24 * HOUR);
+    // One each 4 minutes, so that a cut of the window halves its events.
+    let mut events: Vec<Event> = (0..700)
+        .map(|i| (SYNTHETIC_KINDS[i % 4], u64::try_from(i).unwrap()))
+        .map(|(kind, i)| event(kind, oldest + 240 * i, &[], &format!("event {i}")))
+        .collect();
+    let deleted = event(1, at, &[], "deleted by its author");
+    let gone = [
+        event(10_002, at, &[["r", "wss://a.example"]], ""),
+        event(30_023, at, &[["d", "a"]], "draft"),
+        deleted.clone(),
+    ];
+    let kept = [
+        event(10_002, at + 60, &[["r", "wss://b.example"]], ""),
+        event(30_023, at + 60, &[["d", "a"]], "final"),
+        event(30_023, at, &[["d", "b"]], "another address"),
+        event(5, at + 60, &[["e", &hex(&deleted)]], ""),
+    ];
+    let moment = event(EPHEMERAL, now, &[], "of a moment");
+    strfry.publish(&[&events[..], &gone].concat());
+    strfry.publish(&[&kept[..], std::slice::from_ref(&moment)].concat());
+    events.extend(kept);
+    let want = ids(&events);
+    assert_eq!(
+        strfry.keeps(&format!(r#"{{"until":{}}}"#, now - HOUR)),
+        want
+    );
+    assert_eq!(
+        strfry.keeps(&format!(r#"{{"since":{now}}}"#)),
+        ids([&moment])
+    );
+
+    let env = history_env(&db, &urls);
+    let kinds: String = (SYNTHETIC_KINDS.iter())
+        .chain(&[5, 10_002, 30_023])
+        .map(|k| format!("\"{k}\" = \"full\"\n"))
+        .collect();
+    let kinds = format!("encrypted = \"skip\"\n{kinds}");
+    let c = with_kinds(env.clone(), "kept", "default = \"skip\"\n", &kinds);
+    collected(&db, &c, oldest, now - HOUR).await;
+    stopped(&db, c).await;
+    let ended = [
+        ok(relays[0], "neg", want.len(), 0),
+        ok(relays[1], "req", 0, 0),
+    ];
+    assert_eq!(sessions(&db).await, ended);
+    let refused = "negentropy QUERY size exceeded 300";
+    assert!(strfry.log().contains(refused), "{}", strfry.log());
+    for relay in relays {
+        assert_eq!(sighted(&db, relay).await, want);
+    }
+    assert_eq!(stored(&db).await, want);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["relay", "check", &urls[0], "--json"])
+        .envs(env)
+        .output()
+        .unwrap();
+    let probe: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(probe["class"], "nip77", "{probe}");
+}
+
+// real::strfry_ephemeral_in_the_window. Property: ephemeral events that strfry lists and serves are no fault of it. The
+// NIP-77 session names 200 of them, two thirds of its set, gets the body of each once, drops it and counts none as
+// unserved; it asks no second of the last 10 minutes, so not the 200 that are younger than 300 s. The paged session
+// asks up to the clock and gets all 400. Both end `ok`, and the record holds the regular events only. This strfry
+// keeps an ephemeral event for an hour, not for 300 s: so the older ones are there, and none goes during the test.
+// Source of truth: `strfry scan` before and after the sessions; docs/spec/collect.md#settled-top.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strfry_ephemeral_in_the_window() {
+    let db = TempDb::new().await;
+    let habits = &[
+        ("STRFRY_EPHEMERAL_MAX_AGE", "3600"),
+        ("STRFRY_EPHEMERAL_LIFETIME", "3600"),
+    ];
+    let (strfry, urls, relays) = by_both_methods(&db, habits).await;
+    let now = now_s();
+    let of_a_moment = |from: u64| (from..from + 200).map(|at| event(EPHEMERAL, at, &[], ""));
+    let ephemeral: Vec<Event> = (of_a_moment(now - 1_500))
+        .chain(of_a_moment(now - 200))
+        .collect();
+    // With them one answer of strfry, 500 events: a second page would bring the last second of the first one again.
+    let events = synthetic_at(100, now - 2 * HOUR);
+    strfry.publish(&ephemeral);
+    strfry.publish(&events);
+    let listed = || strfry.keeps(&format!(r#"{{"kinds":[{EPHEMERAL}]}}"#));
+    assert_eq!(listed(), ids(&ephemeral));
+
+    let c = Collect::spawn(&history_env(&db, &urls), &[], Stdio::null());
+    collected(&db, &c, now - 2 * HOUR, now - 1_300).await;
+    stopped(&db, c).await;
+    assert_eq!(listed(), ids(&ephemeral));
+    let ended = [
+        ok(relays[0], "neg", events.len() + 200, 200),
+        ok(relays[1], "req", 0, 400),
+    ];
+    assert_eq!(sessions(&db).await, ended);
+    for relay in relays {
+        assert_eq!(sighted(&db, relay).await, ids(&events));
+    }
+    assert_eq!(stored(&db).await, ids(&events));
+}
+
+// real::strfry_replaced_versions. Property: the versions of a replaceable and of an addressable event that came live, and
+// that their author replaced before history asked their second, make no history session `inconsistent`, by NIP-77 or
+// by pages, and `bb.presence` calls none of them absent. An event that its author deleted meanwhile is the one that
+// each session asks by its id, and strfry does not serve it. Source of truth: `strfry scan`, which keeps only the new
+// versions and the deletion; docs/spec/collect.md#spot-checks, docs/spec/data.md#presence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strfry_replaced_versions() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let (strfry, urls, relays) = by_both_methods(&db, &[]).await;
+    let at = now_s() - 2 * HOUR;
+    let deleted = event(1, at, &[], "deleted by its author");
+    let old = [
+        event(10_002, at, &[["r", "wss://a.example"]], ""),
+        event(30_023, at, &[["d", "a"]], "draft"),
+        deleted.clone(),
+    ];
+    let new = [
+        event(10_002, at + 60, &[["r", "wss://b.example"]], ""),
+        event(30_023, at + 60, &[["d", "a"]], "final"),
+        event(5, at + 60, &[["e", &hex(&deleted)]], ""),
+    ];
+    let c = live_only(&db, &urls);
+    live_open(&db, &c, 2).await;
+    strfry.publish(&old);
+    let live = "SELECT uniqExact(id, relay) FROM sightings WHERE method = 'live'";
+    wait_until("the old versions came live", &c, || async {
+        count(&db, live).await == 6
+    })
+    .await;
+    stopped(&db, c).await;
+    strfry.publish(&new);
+    assert_eq!(strfry.keeps("{}"), ids(&new));
+
+    let c = Collect::spawn(&history_env(&db, &urls), &[], Stdio::null());
+    collected(&db, &c, at, at + 60).await;
+    stopped(&db, c).await;
+    let ended = [
+        ok(relays[0], "neg", new.len(), 0),
+        ok(relays[1], "req", 0, 0),
+    ];
+    assert_eq!(sessions(&db).await, ended);
+    let asked: Vec<(u32, String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, lower(hex(id)), toString(outcome) FROM samples FINAL WHERE claim = 'known' ORDER BY relay",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        asked,
+        [0, 1].map(|r| (relays[r], hex(&deleted), "not_served".to_owned()))
+    );
+    // One version of each kind, one on each relay: a read of the view takes seconds on a busy host.
+    for ((url, relay), version) in urls.iter().zip(relays).zip(&old) {
+        assert_eq!(sighted(&db, relay).await, ids(&new));
+        let url = canonical(url).unwrap();
+        let (word, _, proof) = presence(&db, url.as_str(), version, now_ms()).await;
+        assert_eq!(word, "served", "{url} kind {}: {proof}", version.kind.0);
+    }
+}
+
+// real::strfry_live. Property: live loses no event over a restart of the relay. The events before it come live. strfry
+// stops, so it ends the socket, starts again and takes events that no live subscription sees: the recovery after the
+// reconnection brings them. The events after it come live again. Source of truth: `strfry scan`, which keeps the three
+// lots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strfry_live() {
+    let db = TempDb::new().await;
+    let strfry = Strfry::start(&[]).await;
+    let c = live_only(&db, &[strfry.url("live")]);
+    live_open(&db, &c, 1).await;
+    // Events of the last 100 s: a recovery asks from 120 s before the end of the live session.
+    let fresh = || synthetic_at(100, now_s() - 100);
+    let came = |method: &'static str, events: &[Event]| {
+        let (db, events) = (&db, ids(events));
+        async move { served(db, 1, method).await.is_superset(&events) }
+    };
+    let before = fresh();
+    strfry.publish(&before);
+    wait_until("the events come live", &c, || came("live", &before)).await;
+    let missed = fresh();
+    strfry.restart(&missed);
+    wait_until("the recovery brings what live missed", &c, || {
+        came("req", &missed)
+    })
+    .await;
+    let after = fresh();
+    strfry.publish(&after);
+    wait_until("the events come live again", &c, || came("live", &after)).await;
+    stopped(&db, c).await;
+    assert!(served(&db, 1, "live").await.is_disjoint(&ids(&missed)));
+    let all = ids(before.iter().chain(&missed).chain(&after));
+    assert_eq!(strfry.keeps("{}"), all);
+    assert_eq!(stored(&db).await, all);
+}

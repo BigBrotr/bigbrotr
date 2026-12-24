@@ -102,6 +102,27 @@ services:
       interval: 2s
       retries: 60
 
+  # strfry, a relay that this project did not write, for the tests that collect from it (docs/spec/code.md#real-relay);
+  # never in the release Compose. Each test starts its own, in a project t_<unix>_<random>, and removes it. Its database
+  # is a folder of the container and goes with it.
+  # On the network of the host, so that it also reaches a relay that a test serves on 127.0.0.1 (strfry sync). It
+  # listens on port 0: the kernel gives each one a free port, and netstat in the container names it. Never a fixed port:
+  # strfry opens it with SO_REUSEPORT, so two on one port both start and share the connections.
+  # From ghcr.io: Docker Hub refuses pulls of the hosted runners at times.
+  strfry:
+    profiles: [test]   # out of every other command; up names it
+    image: ghcr.io/dockur/strfry:1.1.3@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
+    network_mode: host
+    command: ["/app/strfry", "relay"]   # not the script of the image, which can also start a router and streams
+    init: true         # strfry as process 1 would ignore the stop signal
+    configs: [{source: strfry, target: /etc/strfry.conf}]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "netstat -tlnp 2> /dev/null | grep -q /strfry"]
+      start_period: 60s
+      start_interval: 200ms
+      interval: 30s
+
   # The roles of v0.1 (docs/spec/deploy.md#services). One image; settings of docs/spec/security.md, container settings.
   migrate:
     <<: *bigbrotr
@@ -217,6 +238,23 @@ configs:
         <blob_storage_log remove="1"/>
         <asynchronous_insert_log remove="1"/>
       </clickhouse>
+  # The defaults of strfry (an answer of 500 events at most), but for the database, the port and no change of the limit
+  # of open files, which a container does not allow. A test sets a variable for a relay with another habit.
+  strfry:
+    content: |
+      db = "/srv/"
+      events {
+          rejectEphemeralEventsOlderThanSeconds = ${STRFRY_EPHEMERAL_MAX_AGE:-60}
+          ephemeralEventsLifetimeSeconds = ${STRFRY_EPHEMERAL_LIFETIME:-300}
+      }
+      relay {
+          bind = "127.0.0.1"
+          port = 0
+          nofiles = 0
+          negentropy {
+              maxSyncEvents = ${STRFRY_MAX_SYNC_EVENTS:-1000000}
+          }
+      }
   # The one key of the test S3 server: a development value, never used outside this VM.
   s3-identities:
     content: |
