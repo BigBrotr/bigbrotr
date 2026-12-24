@@ -95,7 +95,7 @@ pub(super) struct History<R> {
     queue: mpsc::UnboundedReceiver<Work>,
     checks: mpsc::UnboundedReceiver<Check>,
     stopped: watch::Receiver<Option<super::Stop>>,
-    /// The hold of collect (`Handle::hold_reads`): no request goes out while it holds.
+    /// The hold of collect (`Handle::hold_history`): no request goes out while it holds.
     control: watch::Receiver<Control>,
     socket: Option<Socket>,
     /// The number of the last subscription id. Each request goes out on an id that no request before it left open
@@ -939,12 +939,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return None,
-                free = self.control.wait_for(|c| !c.hold) => free.ok()?,
+                free = self.control.wait_for(|c| !c.hold_history) => free.ok()?,
             };
             tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return None,
-                _ = self.control.wait_for(|c| c.hold) => {}
+                _ = self.control.wait_for(|c| c.hold_history) => {}
                 got = wait(table, url) => return Some(got),
             }
         }

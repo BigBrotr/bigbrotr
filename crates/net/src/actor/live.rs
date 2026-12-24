@@ -795,7 +795,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.bucket_brakes = self.bucket.wait(now).is_some();
         c.pending.is_some()
             || c.wants_pool.is_some()
-            || self.control.borrow().hold
+            || self.control.borrow().hold_reads
             || c.bucket_brakes
     }
 

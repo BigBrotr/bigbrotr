@@ -8,7 +8,7 @@
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
 //! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
 //! live filter from the kind policy (`core::policy::Kinds`). The brakes of the live reads (the token bucket, the live permit,
-//! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
+//! the message pool before a large message, `Handle::hold_reads`, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
 //! status snapshot of the relay for collect's status row (`status`, `Handle::status`), with the wait of a history
@@ -694,8 +694,10 @@ pub enum LiveSub {
 /// The wishes of collect that the live part reads before each read, and the history part before each request.
 #[derive(Clone, Copy, Debug, Default)]
 struct Control {
-    /// The cold quota of the relay is full: its live socket is not read, and its history queue sends no request.
-    hold: bool,
+    /// `Handle::hold_reads`.
+    hold_reads: bool,
+    /// `Handle::hold_history`.
+    hold_history: bool,
     /// `LiveSub::Close`.
     closed: bool,
 }
@@ -814,11 +816,17 @@ impl Handle {
         self.stop.send_replace(Some(why));
     }
 
-    /// The cold quota of the relay is full (`true`) or has room again: while it is full the live socket is not read,
-    /// and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch); its history queue sends
-    /// no new request, and a request that waits for its slot goes out after the hold (docs/spec/flow.md#path, step 6).
+    /// The cold quota of the relay in the live lane is full (`true`) or has room again: while it is full the live
+    /// socket is not read, and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch).
     pub fn hold_reads(&self, hold: bool) {
-        self.control.send_modify(|c| c.hold = hold);
+        self.control.send_modify(|c| c.hold_reads = hold);
+    }
+
+    /// The cold quota of the relay in the lane of history is full (`true`) or has room again: while it is full the
+    /// history queue sends no new request, and a request that waits for its slot goes out after the hold
+    /// (docs/spec/flow.md#path, step 6). The live socket is read all the same.
+    pub fn hold_history(&self, hold: bool) {
+        self.control.send_modify(|c| c.hold_history = hold);
     }
 
     /// The live subscription closes or opens again: the governor states `no_other_closed` and `closed`
@@ -843,12 +851,12 @@ impl Handle {
     }
 
     /// A clone of the status, its day counters at the UTC day of the clock, with the wait for the host from the table.
-    /// A request of a relay that collect holds waits for collect too, so it is no wait for the host: the dial of the
+    /// A request of a relay whose history collect holds waits for collect too, so it is no wait for the host: the dial of the
     /// history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
     fn snapshot(&self) -> status::Status {
         let mut s = self.status.borrow().clone();
         s.roll(self.clock.unix_ms());
-        s.host_wait = !self.control.borrow().hold && self.table.holding(&self.url);
+        s.host_wait = !self.control.borrow().hold_history && self.table.holding(&self.url);
         s.limit_zero_ignored = self.limit_zero_ignored.load(Ordering::Relaxed);
         s
     }
