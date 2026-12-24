@@ -568,11 +568,9 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         ));
     }
     let tokens = Path::new("secrets").join(crate::open::FILE);
-    crate::open::read_of(&tokens, owner).map_err(|failure| {
-        Refusal {
-            what: format!("{}: {}", failure.problem.title, failure.problem.detail),
-            fix: failure.problem.fix,
-        }
+    crate::open::read_of(&tokens, owner).map_err(|failure| Refusal {
+        what: format!("{}: {}", failure.problem.title, failure.problem.detail),
+        fix: failure.problem.fix,
     })?;
     let mut made = Vec::new();
     for name in MADE {

@@ -818,8 +818,9 @@ fn secrets_readable_under_compose() {
 }
 
 /// Property: the commands of the `next:` block of `init --yes` work as a person pastes them, one after the other in a
-/// shell in the install folder: the first starts every service on empty engines, and the second then exits 0 and prints
-/// the first screen. Source of truth: the block that `init` printed, and the services that Docker says are running.
+/// shell in the install folder: the first starts every service on empty engines, the second then exits 0 and prints the
+/// first screen, and the third the link of the pages. Source of truth: the block that `init` printed, and the services
+/// that Docker says are running.
 #[test]
 fn next_block_works_as_pasted() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
@@ -844,11 +845,19 @@ fn next_block_works_as_pasted() {
     };
     let shown: Vec<String> = next.into_iter().map(paste).collect();
     assert!(shown[1].starts_with("verdict\t"), "{}", shown[1]);
+    assert!(shown[2].starts_with("on this machine:  http://127.0.0.1:"));
     let running = release.compose(&["ps", "--services", "--status", "running"]);
     let running = text(&running, "ps");
     assert_eq!(
         running.lines().collect::<BTreeSet<_>>(),
-        BTreeSet::from(["census", "clickhouse", "collect", "maintain", "postgres"])
+        BTreeSet::from([
+            "census",
+            "clickhouse",
+            "collect",
+            "maintain",
+            "postgres",
+            "serve"
+        ])
     );
 }
 
