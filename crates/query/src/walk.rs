@@ -769,6 +769,8 @@ pub(crate) struct Reads<'q> {
     at: Option<Key>,
     /// The bytes of the bodies on the page.
     held: u64,
+    /// The sightings on the page (`with=relays`).
+    seen: usize,
     /// The position where the bytes ended a page by `created_at`.
     full: Option<Key>,
     /// The addresses of the relay of the filter (the relay map), read once.
@@ -873,6 +875,7 @@ impl<'q> Reads<'q> {
             kept: (0, Duration::ZERO),
             at: None,
             held: 0,
+            seen: 0,
             full: None,
             relay: Vec::new(),
             current: None,

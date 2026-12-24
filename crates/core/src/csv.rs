@@ -12,6 +12,7 @@ use crate::doc::{By, KindGroup, schema_of};
 /// drops the spaces at the ends of a bare cell; a quoted cell is read as written. A text that starts with `=`, `+`,
 /// `-`, `@`, a tab or a carriage return gets a leading `'` inside the quotes, so a spreadsheet never reads it as a
 /// formula (docs/spec/security.md#output).
+// Not a parser: it writes the cell and reads nothing out of it.
 pub fn text(text: &str) -> String {
     let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         "'"

@@ -1,5 +1,7 @@
 //! The list of the questions, `bigbrotr.stats/1` (docs/spec/api.md#res-stats-index).
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::common::anonymous;
 
@@ -15,6 +17,17 @@ async fn log(db: &TempDb, day: u16) {
         .replace("{kept_from:UInt16}", "0")
         .replace("{names:Array(String)}", &format!("['{names}']"));
     run(db, &target.statement(&sql)).await;
+}
+
+// Property: each number that the job writes down is in the list of the headlines, and no other: the answers leave out a
+// row whose name the list does not have. Source of truth: the statement of the job.
+#[test]
+fn headlines_of_the_job() {
+    let written = LOG
+        .split("SELECT '")
+        .filter_map(|part| part.split_once("' AS name"));
+    let written: BTreeSet<&str> = written.map(|(name, _)| name).collect();
+    assert_eq!(written, BTreeSet::from(Headline::ALL.map(Headline::as_str)));
 }
 
 async fn index(q: &Query) -> Value {
@@ -303,4 +316,28 @@ async fn same_without_a_token() {
         );
         assert_eq!(shown, all, "{command}");
     }
+}
+
+// Property: a question over sightings whose every month has an event of a day without provenance has no answer, although
+// its tables have rows; one with a month that was recorded has. Source of truth: the documents of the questions, and the
+// insert days of `world` by hand.
+#[tokio::test]
+async fn available_with_no_month_recorded() {
+    let db = world().await;
+    log(&db, D).await;
+    run(&db, "TRUNCATE TABLE config_log").await;
+    insert(
+        &db,
+        "config_log",
+        "at, provenance, levels, since",
+        &["1, 'off', '{\"default\":\"full\"}', 0"],
+    )
+    .await;
+    let q = query(&db).await;
+    let index = index(&q).await;
+    let off = "not_recorded";
+    assert_eq!(
+        as_the_documents(&db, &q, &index).await,
+        json!({"replication": off, "delay": off, "overlap": off})
+    );
 }

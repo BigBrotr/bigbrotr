@@ -1,0 +1,22 @@
+#!/bin/sh
+# demo SITE: the demo of the newest published release into SITE/demo (docs/spec/web.md#demo): the pages of the asset
+# demo.tar.gz, which the owner attaches to a release. With no release, or none in the newest one, it writes nothing and
+# says so. An answer that GitHub does not give is an error: a demo never goes from the site by a failed call.
+set -eu
+[ $# -eq 1 ] || { echo "usage: demo SITE" >&2; exit 2; }
+site=$1 asset=demo.tar.gz
+[ -d "$site" ] || { echo "demo: $site is no folder" >&2; exit 1; }
+[ ! -e "$site/demo" ] || { echo "demo: $site/demo is there already" >&2; exit 1; }
+tag=$(gh api "repos/${GH_REPO:-BigBrotr/bigbrotr}/releases?per_page=100" --jq \
+  "map(select(.draft | not)) | max_by(.published_at) | select(. != null and any(.assets[]; .name == \"$asset\")) | .tag_name")
+[ -n "$tag" ] || { echo "the newest release has no $asset: no /demo/"; exit 0; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gh release download "$tag" --repo "${GH_REPO:-BigBrotr/bigbrotr}" --pattern "$asset" --dir "$tmp"
+mkdir "$tmp/demo"
+tar -xzf "$tmp/$asset" -C "$tmp/demo" --no-same-owner --no-same-permissions
+[ -s "$tmp/demo/index.html" ] || { echo "demo: the $asset of $tag has no index.html" >&2; exit 1; }
+other=$(find "$tmp/demo" ! -type f ! -type d | head -n 1)
+[ -z "$other" ] || { echo "demo: the $asset of $tag holds something that is no file and no folder" >&2; exit 1; }
+mv "$tmp/demo" "$site/demo"
+echo "the demo of $tag is at /demo/"

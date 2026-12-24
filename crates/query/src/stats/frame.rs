@@ -494,7 +494,7 @@ pub(super) fn written(off: &[Days]) -> &'static [&'static str] {
 /// Of the months from `from` to `to` each with an event that was first written up to the insert day `day` on one of
 /// the days `off`, with the first such day: without provenance the event has no sighting, so the month is not recorded
 /// (docs/spec/statistics.md#rules, rule 7).
-async fn first_off(
+pub(super) async fn first_off(
     r: Reads<'_>,
     off: &[Days],
     (from, to): (u32, u32),
