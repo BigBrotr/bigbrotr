@@ -14,7 +14,6 @@ bigbrotr-store.workspace = true
 blake3.workspace = true
 # The read paths, as the ClickHouse user of the caller (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
-futures-util.workspace = true
 hex.workspace = true
 # The search analyzer (docs/spec/api.md#search).
 icu_normalizer.workspace = true
@@ -27,9 +26,10 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
-proptest.workspace = true
 # TempDb and its reader (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
+futures-util.workspace = true
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

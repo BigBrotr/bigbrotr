@@ -25,6 +25,14 @@ pub async fn in_a_slot<F: Future>(reads: F) -> F::Output {
     BUSY.scope(Arc::default(), reads).await
 }
 
+/// `in_a_slot`, or in the slot that the caller has.
+async fn in_this_slot<F: Future>(reads: F) -> F::Output {
+    match BUSY.try_with(Arc::clone) {
+        Ok(slot) => BUSY.scope(slot, reads).await,
+        Err(_) => in_a_slot(reads).await,
+    }
+}
+
 /// The rows of a statement with no answer, for each microsecond that it ran (start value): 20 M a second, the rate of
 /// the operator budget (docs/spec/api.md#budget).
 const UNANSWERED_ROWS_PER_US: u64 = 20;
@@ -49,7 +57,7 @@ impl RowCount {
     /// Runs `request` in one slot and counts its statements. They have to run in its own task: a spawned one is not
     /// counted.
     pub async fn over<F: Future>(&self, request: F) -> F::Output {
-        in_a_slot(COUNT.scope(self.clone(), request)).await
+        in_this_slot(COUNT.scope(self.clone(), request)).await
     }
 
     /// Runs `read`, which is all or a part of a request, and gives its rows and its time beside it. Each statement of it

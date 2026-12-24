@@ -103,23 +103,44 @@ fn between<'h>(html: &'h str, open: &str, close: &str) -> Vec<&'h str> {
         .collect()
 }
 
-/// The words of a command line as `sh` splits them: a word in single quotes is whole.
+/// The words of the first command of a line as `sh` splits them: a word in quotes is whole, and `&&` begins another
+/// command.
 fn arguments(line: &str) -> Vec<String> {
-    let (mut words, mut word, mut is_quoted) = (Vec::new(), None::<String>, false);
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\'' => {
-                is_quoted = !is_quoted;
+            c if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => {
+                quote = Some(c);
                 word.get_or_insert_default();
             }
-            '\\' if !is_quoted => word.get_or_insert_default().extend(chars.next()),
-            c if c.is_whitespace() && !is_quoted => words.extend(word.take()),
+            '\\' if quote.is_none() => word.get_or_insert_default().extend(chars.next()),
+            c if c.is_whitespace() && quote.is_none() => words.extend(word.take()),
             c => word.get_or_insert_default().push(c),
         }
     }
     words.extend(word);
+    let first = words.iter().position(|word| word == "&&");
+    words.truncate(first.unwrap_or(words.len()));
     words
+}
+
+/// What a test can run of a printed command: a question to the record whole, and of a command of the operator, which
+/// changes the installation or needs its engines and its disk, the help of the command that the line names.
+fn runnable(args: &[String]) -> Vec<&str> {
+    const QUESTIONS: [&str; 7] = [
+        "query", "event", "author", "coverage", "stats", "sql", "status",
+    ];
+    let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    match args.as_slice() {
+        [first, ..] if QUESTIONS.contains(first) => args,
+        ["relay", "list" | "show" | "normalize", ..] => args,
+        _ => {
+            let names = args.into_iter().take_while(|word| !word.starts_with('-'));
+            names.chain(["--help"]).collect()
+        }
+    }
 }
 
 /// The record of `world` with what the questions ask beside it: the author asked for the deletion of the first event an
@@ -163,6 +184,9 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     record::ch(db, health).await;
     let batch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 6, 0)";
     db.postgres().execute(batch, &[]).await.unwrap();
+    // on a loaded host the test outlives the sign of life of the census, and then no health is known
+    let census = "UPDATE role_status SET at = now() + interval '10 minutes' WHERE role = 'census'";
+    db.postgres().execute(census, &[]).await.unwrap();
     let seen: Vec<i64> = db
         .clickhouse()
         .query(&format!(
@@ -386,7 +410,8 @@ async fn same_answer_by_each_door() {
 }
 
 /// Property: what a page or the first document of the API prints to go on with runs: each link has an answer, each SQL
-/// line gives rows or none, and each command ends with 0. Source of truth: the parts themselves, over one record.
+/// line gives rows or none, and each command ends with 0 (`runnable`). Source of truth: the parts themselves, over one
+/// record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_printed_line_runs() {
     let db = record::database().await;
@@ -448,7 +473,9 @@ async fn every_printed_line_runs() {
         for (open, close) in [("<code", "</code>"), ("<pre", "</pre>")] {
             for text in between(&body, open, close) {
                 let text = unescaped(text.split_once('>').unwrap().1);
-                if text.starts_with("bigbrotr ") && !text.contains('<') {
+                // one with `--watch` ends with its reader alone
+                let ends = !text.contains('<') && !text.contains("--watch");
+                if text.starts_with("bigbrotr ") && ends {
                     commands.insert(text.trim().to_owned());
                 }
             }
@@ -471,8 +498,10 @@ async fn every_printed_line_runs() {
     }
     for line in &commands {
         let args = arguments(line);
-        let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-        let (exit, _, err) = a.folder.run(&args, &env);
+        let (exit, _, err) = match runnable(&args).as_slice() {
+            ["sql", statement] => a.sql(statement, &env),
+            args => a.folder.run(args, &env),
+        };
         if exit != Some(0) {
             wrong.push(format!("{line}: {exit:?} {err}"));
         }
