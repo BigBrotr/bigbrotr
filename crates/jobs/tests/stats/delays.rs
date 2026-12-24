@@ -8,7 +8,7 @@ use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::{apart, limited, memory, sent, slice};
 
 const HOUR: u64 = 3_600;
-const C: &str = "wss://c.example";
+pub(crate) const C: &str = "wss://c.example";
 /// 2026-12-09 12:00 UTC.
 const NOON: u64 = T + 12 * HOUR;
 /// 2026-05-23, which no session covers but those that a test names.
@@ -80,17 +80,24 @@ GROUP BY relay, month, b, day ORDER BY ALL";
 
 /// The rows that a test adds to the record, written at once.
 #[derive(Default)]
-struct Rows {
-    events: Vec<Ev>,
+pub(crate) struct Rows {
+    pub(crate) events: Vec<Ev>,
     copies: Vec<String>,
 }
 
 /// An event of `Rows`: its kind, its `created_at` and its id.
-type Key = (u16, u64, String);
+pub(crate) type Key = (u16, u64, String);
 
 impl Rows {
     /// A new event of the insert day `ins` with its copies on that day.
-    fn event(&mut self, author: u8, kind: u16, at: u64, ins: i32, copies: &[Copied]) -> Key {
+    pub(crate) fn event(
+        &mut self,
+        author: u8,
+        kind: u16,
+        at: u64,
+        ins: i32,
+        copies: &[Copied],
+    ) -> Key {
         let n = u64::try_from(self.events.len()).unwrap();
         let id = hex32(u8::try_from(ins - D + 1).unwrap(), n);
         let author = hex32(author, 1);
@@ -102,7 +109,7 @@ impl Rows {
     }
 
     /// Copies of an event that came on the insert day `ins`.
-    fn copies(&mut self, (kind, at, id): &Key, ins: i32, copies: &[Copied]) {
+    pub(crate) fn copies(&mut self, (kind, at, id): &Key, ins: i32, copies: &[Copied]) {
         for (relay, method, ms) in copies {
             let src = u8::from(*method == "import");
             self.copies.push(format!(
@@ -111,7 +118,7 @@ impl Rows {
         }
     }
 
-    async fn write(self, rig: &Rig) {
+    pub(crate) async fn write(self, rig: &Rig) {
         if !self.events.is_empty() {
             rig.write(&self.events).await;
         }
@@ -124,7 +131,7 @@ impl Rows {
 }
 
 /// A copy of an event: the relay, the method and its `first_seen` in Unix milliseconds.
-type Copied = (u32, &'static str, u64);
+pub(crate) type Copied = (u32, &'static str, u64);
 
 /// The step of `relay_lag` and those that it waits for.
 const LAG_STEPS: [&str; 3] = ["current", "write_relay_span", "relay_lag"];
@@ -132,7 +139,7 @@ const BOTH_STEPS: [&str; 4] = ["delay_first", "current", "write_relay_span", "re
 
 /// A rig with the relay 5 (`C`) too. Up to the insert day `last` the job runs the steps of `tables` alone: the
 /// checkpoint of each other table is there already.
-async fn rig(tables: &[&str], last: i32) -> Rig {
+pub(crate) async fn rig(tables: &[&str], last: i32) -> Rig {
     let rig = Rig::new().await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) VALUES (5, '{C}', 'clearnet', 5)"
@@ -171,7 +178,7 @@ const EPHEMERAL: &str = r#""skipped":[[20000,29999]]"#;
 
 /// Runs the step of `table` for the days from `D` on again, in slices of `k` rows, then rebuilds it: no row changes. With
 /// the `k` of a test the events of one burst, or of one bucket, lie in two slices or more.
-async fn runs_again(rig: &Rig, table: &str, rows: &str, last: i32, k: u64) {
+pub(crate) async fn runs_again(rig: &Rig, table: &str, rows: &str, last: i32, k: u64) {
     let before = rig.read(rows).await;
     rig.checkpoint(table, D - 1, "ok").await;
     let report = rig.run_k(last, k).await;
@@ -458,7 +465,7 @@ async fn delay_first_late_classes() {
 }
 
 /// A relay list of the author with its entries `(url, marker)`, which no live copy brought.
-fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&str, &str)]) {
+pub(crate) fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&str, &str)]) {
     rows.event(author, 10_002, at, ins, &[(2, "req", (at + 9) * 1_000)]);
     let list = rows.events.pop().unwrap();
     let list = entries

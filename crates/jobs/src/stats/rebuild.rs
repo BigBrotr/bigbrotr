@@ -19,7 +19,7 @@ use crate::stats::day::{Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
 use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, removed};
-use crate::stats::{level_raise, sql};
+use crate::stats::{health, level_raise, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +501,7 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
 /// relays by another relay map than the loaded one, one with a level raise after its wait, a table of lists after a
 /// prune of its kinds, `deletion` once a refetch of requests has ended, and one with a queued job row
-/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed (for `relay_reach`: no day has ended for the
+/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed (for a table of its days: no day has ended for the
 /// census), or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
@@ -555,8 +555,8 @@ struct Needed {
     raises: Vec<(&'static str, Vec<level_raise::Mark>)>,
 }
 
-/// The tables that need a rebuild at `now`, with `asked` of `queued`. A table waits for its first closed insert day, and
-/// `relay_reach` for the first day that has ended for the census.
+/// The tables that need a rebuild at `now`, with `asked` of `queued`. A table waits for its first closed insert day, one
+/// of the days of the census for the first day that has ended for it, and `relay_census_day` for `relay_health_day` too.
 async fn needed(
     job: Job<'_>,
     session: &Session,
@@ -566,8 +566,12 @@ async fn needed(
     let mut needed = Needed::default();
     let closed = last_closed(job.store, session, now).await?.is_some();
     let census = census_days(job).await?.is_some();
-    let ready = |table: &Table| {
-        if table.of_census() { census } else { closed }
+    let health = derived::get(&session.pg, health::TABLE).await?;
+    let health = health.is_some_and(|row| row.done_ins > 0);
+    let ready = |table: &Table| match table {
+        Table::Day(step) if step.reads_health() => census && health,
+        _ if table.of_census() => census,
+        _ => closed,
     };
     let canon = loaded(session).await?;
     for table in tables()?.into_iter().filter(ready) {
@@ -1074,7 +1078,8 @@ impl Rebuild<'_> {
     ) -> Result<Ended, Error> {
         let mut read = self.read(after).await?;
         if step.of_census() {
-            read.done = self.census;
+            let last = step::last_census_day(self.session, step, Some(self.census)).await?;
+            read.done = last.ok_or_else(|| not_built(health::TABLE))?;
         }
         self.begins(old, read.done, None);
         let lost = uncounted(self.job, step.table).await?;

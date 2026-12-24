@@ -259,15 +259,17 @@ fn the_pages_name_the_screens() {
     assert_eq!(named, folders);
 }
 
-// Property: the guide page of the backup and the restore says the words of the screens: each line of its text blocks is a
+// Property: the guide pages of the backup and the restore say the words of the screens: each line of their text blocks is a
 // line of a reference screen. Source of truth: the files under `screens/`.
 #[test]
 fn the_guide_quotes_the_screens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = stored(&root.join("screens"));
     let lines: BTreeSet<&str> = files.values().flat_map(|text| text.lines()).collect();
-    let page = std::fs::read_to_string(root.join("../../docs/guide/backup.md")).unwrap();
-    let quoted: Vec<&str> = page
+    let page =
+        |name: &str| std::fs::read_to_string(root.join("../../docs/guide").join(name)).unwrap();
+    let pages = page("backup.md") + &page("restore.md");
+    let quoted: Vec<&str> = pages
         .split("```text\n")
         .skip(1)
         .flat_map(|block| block.split("```").next().unwrap().lines())

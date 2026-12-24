@@ -1,22 +1,16 @@
-# Keep a backup, and restore it
+# Backup
 
-A backup holds what no relay gives back: when you first saw each event, from which relay, and the events that relays
-deleted since. This page says how to know that yours is good, and what a restore does with one that is not.
+With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of the newest one every
+day. You do nothing. The hour is `quiet_hour` in `bigbrotr.toml`: 03:00 of your time when you did not change it.
+`./bigbrotr status` says how old the newest is, and when it was last proven. The alert `BackupLate` comes after 26 hours
+without a backup, and when a part of it had no proof for 33 days.
 
-## Give it a place
+## Look at the backups
 
-Set `BIGBROTR_BACKUP_URL` in `.env`: a folder on another disk, `file:///mnt/usb/bigbrotr-backups`, or a bucket,
-`s3://bucket/prefix` with its key in `secrets/backup_credentials`. `bigbrotr config check` says how much room it needs.
-From then on a backup is made every day, and each day proves a part of it: every file is read and
-compared with its checksum, then the part is restored into a scratch database and its rows are counted.
-
-One place holds the backups of one installation. A second one that writes there is refused, because each would remove the
-old backups of the other.
-
-## Is it good
-
-`bigbrotr status backup` answers in its first line. "The backup works" is said only when every part of it has passed a
-proof. `bigbrotr backup list` reads the place itself, so it says the same on any machine:
+<!-- test: run:install -->
+```sh
+./bigbrotr backup list
+```
 
 ```text
 BACKUP            TAG        WRITTEN  CHECK
@@ -24,54 +18,56 @@ BACKUP            TAG        WRITTEN  CHECK
 2027-05-15T0911Z  pre-0.5.0   604 MB  proven in part: 12 of 126
 ```
 
-- `proven`: every part passed its last proof.
-- `proven in part`: some parts did, and nothing is known against the others.
-- `damaged`: a part failed its proof, or a file of it is gone. The next backup copies that part whole.
-- `not proven yet`: no part has a proof.
+It reads the target alone, so it says the same on any machine. `proven`: every part passed its last proof. `proven in part`:
+some did, and nothing is known against the others. `damaged`: a part failed its proof, or a file of it is gone.
+`not proven yet`: no part has a proof. Under the list is the command that restores the one to take: mostly the newest, also
+with a damaged month, because a restore takes that month from an older backup.
 
-Under the backup to take stands the command that restores it. It is the newest one, also with a damaged month: the
-restore takes that month from an older backup.
+A backup is complete by itself for a restore, but it copies only what changed: the months that are the same are shared with
+the backups before it. So a daily backup is small, and the first is as large as the data.
 
-## Restore it on a new machine
+## What a backup holds
 
-1. Install BigBrotr as the first time, with the old place as `--backup`, and copy `identity_key` into `secrets/`.
-2. Start the two engines alone, and look: `bigbrotr backup list`, then `bigbrotr restore <id> --dry-run`. The plan names
-   each month that lacks a file, and writes nothing.
-3. Run `bigbrotr restore <id>` in `tmux`: a restore that stops starts again at zero. It reads everything that it brings
-   back.
-4. Do what its first lines say, then `bigbrotr doctor --full`.
+| In it | Not in it |
+|---|---|
+| every event, with the relays that had it and when it was first seen | the secrets and the keys |
+| the relays, their checks and their history | the lookup tables: they are built again after a restore |
+| `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
 
-What was collected between the backup and now is asked from the relays again.
+**The key.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
+not this host, and that only you can read. Not to the disk of the backups: who takes that disk then has both. Here a USB
+stick, which you then take away:
 
-## When a part of it is damaged
-
-A damaged month costs that month and no other. The restore ends with exit code 3 and says so:
-
-```text
-✗ backup 2027-05-16T0911Z is restored, with 1 damaged month; next:
-damaged     events March 2026 · as in the backup 2027-05-15T0911Z
+<!-- test: run:install -->
+```sh
+install -m 600 secrets/identity_key /mnt/stick/identity_key
 ```
 
-An older backup stands in the place of the month when it has it whole. Else the month is empty:
+## How long backups stay
 
-```text
-damaged     sightings March 2026 · empty: no older backup has it whole
+35 days, and three stay longer: the newest one at any age, the newest that an upgrade made, and the newest with a tag of
+yours. Before a risky change, make one with a tag:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr backup run --tag before-change
 ```
 
-Until collect has asked the relays for that month again, an answer about it is "unknown", never "not seen". You do
-nothing for it.
+What you delete with `prune` leaves the backups 35 days after it left the disk. Whole months leave the disk at once, the
+rest when the daily work has written its month again. A tagged backup has it until a newer one takes its place, and the
+last proven one while the proof of a newer one is late.
 
-A few tables have no month, such as the list of relays. With one of them damaged the restore stops, leaves nothing of the
-backup in the engines, and names the command that restores the newest older backup.
+## Prove one now
 
-## After a restore the backups are off
-
-The old machine can still run, and only you know it. The restore says the two ways:
-
-```text
-backups     off after a restore: the target is the one of the old installation
-            its machine is gone: bigbrotr backup run --take-over
-            it still runs: another BIGBROTR_BACKUP_URL in .env for this one
+<!-- test: run:install -->
+```sh
+./bigbrotr backup verify
 ```
 
-Publishing is off too, for the same reason: `bigbrotr.toml.restored` says how to turn it on again.
+It reads every file of some parts of the newest backup against its checksum, restores them into an empty place, compares
+every row count and checks ids and signatures. The daily run does the same, so that every part has its turn once in 30 days.
+`--all` proves the whole backup now. A proof needs room on the disk for the part: `./bigbrotr status backup` names a part
+that waits for it.
+
+A failed proof names the part and the file that is damaged. The next backup, or `./bigbrotr backup run` now, writes that part
+new and whole. Your data is not touched. What a restore does with a damaged part: [Restore](restore.md#damaged).

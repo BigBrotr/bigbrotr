@@ -1129,9 +1129,16 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     Ok(End::Done)
 }
 
-/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job), then the ended days of the census that
-/// `relay_health_day` lacks.
+/// The ended days of the census that `relay_health_day` lacks, then the closed days that the statistics tables lack
+/// (docs/spec/statistics.md#day-job), of which `relay_census_day` reads the first. An error of the first holds back no day of
+/// the others.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
+    let health = Box::pin(health::run(with.in_turns(), now)).await;
+    if let Ok(Some(days)) = &health
+        && !days.is_empty()
+    {
+        tracing::info!(?days, "the health of the relays is written by day");
+    }
     let Some(report) = Box::pin(day::run(with.in_turns(), now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
@@ -1141,13 +1148,13 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     let days: Vec<_> = report.days.iter().map(|d| d.days).collect();
     tracing::info!(?days, closed = ?report.closed, "the statistics tables have more insert days");
     if report.waits && report.failed.is_empty() {
+        if let Err(error) = &health {
+            tracing::warn!(%error, "the health of the relays by day was not written");
+        }
         return Ok(End::Again(AFTER_THIS_TICK_MS));
     }
-    let Some(days) = Box::pin(health::run(with.in_turns(), now)).await? else {
+    if health?.is_none() {
         return Ok(End::Again(TAKEN_MS));
-    };
-    if !days.is_empty() {
-        tracing::info!(?days, "the health of the relays is written by day");
     }
     Ok(if report.failed.is_empty() {
         End::Done

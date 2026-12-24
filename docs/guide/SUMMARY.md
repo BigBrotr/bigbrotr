@@ -2,9 +2,29 @@
 
 [Documents](index.md)
 
-# Guides
+# Start
 
-- [Keep a backup, and restore it](backup.md)
+- [What it needs and what it costs](requirements.md)
+- [Try it small](try.md)
+- [Install](install.md)
+- [First answers](answers.md)
+- [Set up backup and alerts](setup.md)
+
+# Operate
+
+- [Operate](operate.md)
+- [The disk](disk.md)
+- [Backup](backup.md)
+- [Upgrade](upgrade.md)
+- [When something goes wrong](problems.md)
+- [Restore](restore.md)
+- [Take over an installation](handover.md)
+- [Remove an installation](remove.md)
+
+# Ask
+
+- [Has a relay this event?](presence.md)
+- [How many relays could have had it?](coverage.md)
 - [Questions and views](sql-questions.md)
 - [SQL recipes](sql-recipes.md)
 - [Reference analyses](reference-analyses.md)

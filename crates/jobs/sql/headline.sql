@@ -69,7 +69,10 @@ FROM (
   FROM bb.replication_summary WHERE kind = 1 AND has(months, month)
   UNION ALL
   SELECT 'relays_p50' AS name, month, relays_p50, month
-  FROM bb.replication_summary WHERE kind = 1 AND has(months, month)) AS h
+  FROM bb.replication_summary WHERE kind = 1 AND has(months, month)
+  UNION ALL
+  SELECT 'relays_answered' AS name, day, relays, of_all_time
+  FROM bb.relay_census_day WHERE scope = 'answered' AND dim = 'all' AND has(days, day)) AS h
 LEFT JOIN (SELECT month, covered, collected, low FROM bigbrotr.month_coverage WHERE month >= addMonths(this_month, -2)) AS c
        ON c.month = h.month
 WHERE has({names:Array(String)}, h.name) AND isFinite(h.value)
