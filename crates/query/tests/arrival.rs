@@ -175,7 +175,8 @@ async fn sliced_from_start() {
     assert_eq!(got.next, end);
 }
 
-// Property and source of truth: those of `sliced_from_start`, from its last cursor to the end of the data.
+// Property and source of truth: those of `sliced_from_start`, from its last cursor to the end of the data. The start of
+// the walk fits the budget of a visitor too, for whom the engine does not take the first epoch from the keys.
 #[tokio::test]
 async fn sliced_from_middle() {
     let db = rising().await;
@@ -183,6 +184,9 @@ async fn sliced_from_middle() {
     let (_, expected) = halves(&db).await;
     let f = by_arrival("", 500);
     let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let visitor = common::anonymous(&db).await;
+    let of_visitor = visitor.events(&f, None, budget(20_000)).await.unwrap();
+    assert_eq!(arrived(&of_visitor), arrived(&first));
     let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
     let got = walk(&db, &q, &f, Some(middle), 20_000).await;
     assert_eq!(got.items, expected);

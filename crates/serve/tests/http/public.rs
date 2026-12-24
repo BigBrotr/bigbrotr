@@ -667,3 +667,107 @@ fn strip(doc: &mut Value, name: &str) {
         _ => {}
     }
 }
+
+/// 60,000 more events of ten kinds, three of them restricted, in one part a table: some of `WRITER`, some to `RECEIVER`,
+/// some with `WORD`.
+async fn fill(db: &TempDb) {
+    let person = "hex(MD5(toString(n % 999)))";
+    let tags = format!(
+        "[['p', if(n % 7 = 0, '{RECEIVER}', lower({person}))], ['t', if(n % 11 = 0, '{MARK}', 'open')], ['e', '{}']]",
+        id(1)
+    );
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+             SELECT [1, 1, 1, 7, 7, 3, 4, 1059, 1111, 30078][1 + n % 10], if(n % 50 = 0, unhex('{WRITER}'), unhex(repeat({person}, 2))), \
+             {T0} - n * 3, unhex(repeat(hex(MD5(toString(n))), 2)), toFixedString('', 64), {tags}, \
+             if(n % 13 = 0, '{WORD}', 'other'), 5, 'full', {INS} FROM (SELECT number AS n FROM numbers(60000))"
+        ),
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, 'live', \
+         0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events"
+            .to_owned(),
+    ] {
+        run(db, &sql).await;
+    }
+    arrive(db, "created_at * 1000", "1").await;
+    rebuild(db, &ALL).await;
+    for table in [
+        "events",
+        "sightings",
+        "tags",
+        "by_author",
+        "by_time",
+        "by_arrival",
+        "id_index",
+    ] {
+        run(db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
+    }
+}
+
+// Property: no statement of a visitor is refused for a row policy, and none selects more than some granules over the same
+// one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
+// a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
+// costs less than the page. Source of truth: `SelectedMarks` of `system.query_log`, for each statement of the visitor's
+// user over the routes of this build, run again by the two users.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_statement_costs_a_visitor_more() {
+    const SOME: u64 = 12;
+    let db = record(true).await;
+    fill(&db).await;
+    let addr = serve(&db).await;
+    let more = [
+        "/v1/events?sort=arrived_ms".to_owned(),
+        "/v1/events?relay=wss://r1.example.com".to_owned(),
+        "/v1/events/count?by=kind".to_owned(),
+        format!("/v1/events?authors={WRITER}&kinds=1&with=relays"),
+        format!("/v1/events?%23p={RECEIVER}&authors={WRITER}"),
+        format!("/v1/events/count?%23p={RECEIVER}&by=day"),
+    ];
+    let more = more.map(|target| Request {
+        method: "GET",
+        target,
+        body: String::new(),
+    });
+    for (request, answer) in more.iter().zip(answers(addr, &more, None).await) {
+        assert_eq!(answer.status, 200, "{}: {}", request.target, answer.text());
+    }
+    answers(addr, &requests(), None).await;
+
+    let (reader, visitor) = (db.reader().await, db.reader_public().await);
+    let log = async |sql: &str| -> Vec<String> {
+        run(&db, "SYSTEM FLUSH LOGS query_log").await;
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let of_visitor =
+        format!("FROM system.query_log WHERE event_date >= today() - 1 AND user = '{visitor}'");
+    let refused = log(&format!(
+        "SELECT exception {of_visitor} AND exception_code = 497"
+    ))
+    .await;
+    assert_eq!(refused, [""; 0]);
+    let statements = log(&format!(
+        "SELECT DISTINCT query {of_visitor} AND type = 'QueryFinish' AND query_kind = 'Select' \
+         AND query NOT LIKE '%count() FROM %.events WHERE hasAllTokens%'"
+    ))
+    .await;
+    assert!(statements.len() > 100, "{}", statements.len());
+    for (n, sql) in statements.iter().enumerate() {
+        for user in [&reader, &visitor] {
+            let client = db.clickhouse_as(user);
+            let query = client.query(&sql.replace('?', "??"));
+            let query = query.with_setting("query_id", format!("{user}-{n}"));
+            query.execute().await.unwrap();
+        }
+    }
+    let dearer = log(&format!(
+        "SELECT concat(toString(maxIf(marks, user = '{visitor}') AS of_visitor), ' granules, not ', \
+                       toString(maxIf(marks, user = '{reader}') AS of_reader), ': ', any(query)) \
+         FROM (SELECT user, query, ProfileEvents['SelectedMarks'] AS marks, extract(query_id, '-([0-9]+)$') AS n \
+               FROM system.query_log WHERE event_date >= today() - 1 AND type = 'QueryFinish' \
+                 AND user IN ('{visitor}', '{reader}') AND query_id LIKE concat(user, '-%')) \
+         GROUP BY n HAVING of_visitor > of_reader + {SOME}"
+    ))
+    .await;
+    assert_eq!(dearer, [""; 0]);
+}
