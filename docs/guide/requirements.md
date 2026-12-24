@@ -11,7 +11,8 @@ and the traffic are the cost.
   the packages of [Docker itself](https://docs.docker.com/engine/install/).
 - Your user can run `docker` without `sudo`. Docker gives such a user the rights of root, so take one that you trust with
   them. BigBrotr runs as that user, and every file of it is yours.
-- Outgoing connections to relays, mostly on port 443. No port has to be open to the internet.
+- Outgoing connections to relays, mostly on port 443. No port has to be open to the internet, but 80 and 443 when you
+  give the [pages](operate.md#pages) a public name.
 - A clock that is right (`chrony` or `systemd-timesyncd`): the first sighting of an event is a time of your host.
 
 A hard disk is not supported: the engine writes and joins many files, and a disk with a moving head does not keep up.

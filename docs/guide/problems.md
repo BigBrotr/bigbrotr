@@ -12,8 +12,9 @@ Do not delete data to repair something. No step on this page needs it.
 |---|---|---|
 | `could not find an available, non-overlapping IPv6 address pool` | Docker is older than 27 | Docker 27 or newer, from the packages of [Docker itself](https://docs.docker.com/engine/install/) |
 | `Cannot read IPv6 setup for bridge` | the kernel has no IPv6, or `BIGBROTR_MTU` is below 1280 | in `.env`: `BIGBROTR_IPV6=false`, or a larger `BIGBROTR_MTU`; then apply |
-| `port is already allocated` | another program, or a second installation, has the port 8123 of this host | give this installation another one: `BIGBROTR_SQL_PORT` in `.env`, then apply |
-| `bind source path does not exist` | a file of `deploy/` was deleted | apply |
+| `port is already allocated`, or `address already in use` | another program, or a second installation, has the port 8123 or 7070 of this host | give this installation another one: `BIGBROTR_SQL_PORT` (8123) or `BIGBROTR_HTTP_PORT` (7070) in `.env`, then apply. The ports 80 and 443 of the profile `proxy` have no other: end the other program |
+| `Pool overlaps with other one on this address space` | another network of this host, or a second installation, has the addresses | a free range in `BIGBROTR_EDGE_SUBNET` of `.env`, for example `172.31.254.0/28`, then apply |
+| `bind source path does not exist` | a file of `deploy/` was deleted, a new version needs a secret file, or the profile `proxy` is new | apply: `config env` writes what is missing |
 | `compose file "deploy/compose.yaml" … is invalid` | the folder `deploy/` was deleted | `COMPOSE_FILE=compose.yaml ./bigbrotr config env`, then `docker compose up -d` |
 | `required variable BIGBROTR_MEM_… is missing a value` | the marked block of `.env` was deleted or cut | [Write the block again](#env-block) |
 | a folder that is not owned by your user | Docker made it as root, because a disk was not mounted or a folder was missing | is the disk mounted? Mount it and start again. If the folder is the right one, run the `chown` command that is printed, then apply |
@@ -31,6 +32,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | live is more than 5 seconds behind | a slow disk | move the data to an SSD: [The disk](disk.md#move) |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
+| `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d serve`, and `docker compose logs serve` has the reason |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart clickhouse maintain` |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
 | the text index stopped: not enough memory | the search did not fit into the memory of the database; collection goes on | in `bigbrotr.toml`, table `[search]`: `enabled = false`, then apply. To have it back: raise `memory` to what `./bigbrotr config check` names, set `true`, apply |

@@ -125,20 +125,24 @@ UTC, from the follow lists that you have by then. The first 20 of it, and no row
 
 ## New passwords { #passwords }
 
-`init` made a password for each user of the two databases, in `secrets/`. Nobody types them, and nobody has to change them.
-After a leak of the folder, make new ones, and also a new key for the backup target and new URLs for the messages, at their
-services.
+`init` made a password for each user of the two databases and a token for the pages, in `secrets/`. Nobody types them,
+and nobody has to change them. After a leak of the folder, make new ones, and also a new key for the backup target and
+new URLs for the messages, at their services.
 
-**ClickHouse.** Delete the files, and `init --secrets` writes new ones:
+**ClickHouse and the pages.** Delete the files, and `init --secrets` writes new ones. The tokens that you made for
+others end with them:
 
 <!-- test: run:install -->
 ```sh
-rm secrets/ch_*
+rm secrets/ch_* secrets/serve_*
 ./bigbrotr init --secrets
 ./bigbrotr config env
 docker compose down
 docker compose up -d
 ```
+
+A role reads its secrets at its start, so the block stops everything. To end only the open sessions of the pages: delete
+`secrets/serve_cookie_key`, then `./bigbrotr config env`, which writes a new one, and `docker compose restart serve`.
 
 **PostgreSQL.** The password also lives in the database, so a new file alone changes nothing, and no role can log in
 until the database has the new one:

@@ -1,10 +1,9 @@
 # BigBrotr
 
 BigBrotr discovers Nostr relays, checks them, archives the public events they serve together with their provenance
-(which relay had which event, first seen when), and serves all of it through a CLI, read-only SQL and exports. The HTTP
-API and the first web pages are written, and no installation starts them yet. It is open-source software that anyone
-self-hosts on one host: one Rust binary, ClickHouse as the store of record, PostgreSQL for coordination, Docker Compose.
-It sends no telemetry.
+(which relay had which event, first seen when), and serves all of it through web pages, an HTTP API, a CLI, read-only
+SQL and exports. It is open-source software that anyone self-hosts on one host: one Rust binary, ClickHouse as the store
+of record, PostgreSQL for coordination, Docker Compose. It sends no telemetry.
 
 - [Try it](docs/dev/try.html) in 10 minutes, or read first [what it needs and what it costs](docs/dev/requirements.html).
 - [Documents](docs/dev/index.html): install, configure and run BigBrotr, and the reference of each version.

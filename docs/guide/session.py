@@ -139,9 +139,9 @@ def engine_images(own, release, work):
 def guarded(line, own):
     """The line of a page, behind a look at what it takes: a line that removes images ends the session when one of them
     has no name of this run. `bash -e` goes on after `a && b` when `a` fails, so such a line gets an end of its own."""
-    if line == "./bigbrotr status":
-        # Until collect has given its first tick, some seconds after `up -d`, there is no answer: the page says to type it
-        # again. The line itself is typed last, so its error ends the session.
+    if line in ("./bigbrotr status", "./bigbrotr open"):
+        # Until collect has given its first tick, and serve listens, some seconds after `up -d`, there is no answer: the
+        # page says to type it again. The line itself is typed last, so its error ends the session.
         return ["for _ in {1..60}; do %s > /dev/null 2>&1 && break; sleep 1; done" % line, line]
     if "--rmi" not in line:
         return [line + " || exit" if "&&" in line else line]

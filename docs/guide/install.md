@@ -63,12 +63,12 @@ A file is generated or yours, never both.
 | File | What it is | Edit it |
 |---|---|---|
 | `bigbrotr.toml` | what is collected and stored; no command writes it again | yes |
-| `.env` | facts of this machine: the data folder, the user, the backup target | your lines; never the marked block |
-| `secrets/` | the passwords of the databases and the keys, one file each | only to add a file ([Set up](setup.md)) |
+| `.env` | facts of this machine: the data folder, the user, the ports, the backup target | your lines; never the marked block |
+| `secrets/` | the passwords of the databases, the keys and the tokens of the pages, one file each | only to add a file ([Set up](setup.md)) |
 | `compose.yaml` | the services of this release | never |
 | `deploy/` | written by `config env` | never |
 | `data/` | the two databases | never |
-| `local/` | your own alert rules for Prometheus, in `local/observe/rules/`; no command writes here | yes |
+| `local/` | your own alert rules for Prometheus (`local/observe/rules/`) and lines for Caddy (`local/caddy/`); no command writes here | yes |
 | `compose.override.yaml` | your own changes of a service, when you make them | yes |
 | `README` | what this folder is, for the next person | no |
 
@@ -78,9 +78,10 @@ check it you need the [GitHub CLI](https://cli.github.com) 2.68 or newer, logged
 say `Verification succeeded!`. That image brings `compose.yaml`, which names every other image by its digest, so there is
 nothing else to check. An error means: do not start it.
 
-**Two installations on one host** need two names and two ports. Give the second folder another name than the first: Docker
-knows an installation by it. Before the first start, write another port into `BIGBROTR_SQL_PORT` in its `.env`, then
-`./bigbrotr config env`.
+**Two installations on one host** need two names, other ports and another network. Give the second folder another name than
+the first: Docker knows an installation by it. Before the first start, change three lines of its `.env`, for example to
+`BIGBROTR_SQL_PORT=8124`, `BIGBROTR_HTTP_PORT=7071` and `BIGBROTR_EDGE_SUBNET=172.31.254.0/28`, then
+`./bigbrotr config env`. Only one of the two can have the profile `proxy`.
 
 Next: [First answers](answers.md), then [Set up backup and alerts](setup.md). An installation with no backup target and no
 alerts works, and nobody hears it when it stops.

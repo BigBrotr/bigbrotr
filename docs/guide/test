@@ -244,16 +244,18 @@ class Session(unittest.TestCase):
                 error = session.play(blocks, folder, {"PATH": os.environ["PATH"]}, None, "none:")
                 self.assertIn("page.md:1: the block exited 1", error or "no error")
 
-    def test_status_is_typed_again_until_the_first_tick(self):
-        # The source of truth: the page ("type it again"), and a command that fails two times, as before a first tick.
-        folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
-        folder.mkdir()
-        self.addCleanup(shutil.rmtree, folder.parent)
-        (folder / "bigbrotr").write_text("#!/bin/sh\necho x >> calls\n[ $(wc -l < calls) -gt 2 ]\n")
-        (folder / "bigbrotr").chmod(0o755)
-        error = session.play([("page.md:1", ["./bigbrotr status"])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
-        self.assertIsNone(error)
-        self.assertEqual((folder / "calls").read_text().count("x"), 4)
+    def test_the_first_answers_are_typed_again_until_a_role_gives_them(self):
+        # The source of truth: the pages ("type it again"), and a command that fails two times, as before a first tick.
+        for line in ("./bigbrotr status", "./bigbrotr open"):
+            with self.subTest(line):
+                folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
+                folder.mkdir()
+                self.addCleanup(shutil.rmtree, folder.parent)
+                (folder / "bigbrotr").write_text("#!/bin/sh\necho x >> calls\n[ $(wc -l < calls) -gt 2 ]\n")
+                (folder / "bigbrotr").chmod(0o755)
+                error = session.play([("page.md:1", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                self.assertIsNone(error)
+                self.assertEqual((folder / "calls").read_text().count("x"), 4)
 
 
 class Build(unittest.TestCase):

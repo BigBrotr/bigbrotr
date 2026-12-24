@@ -58,8 +58,9 @@ mv bigbrotr.toml.restored bigbrotr.toml
 `doctor` proves the result: `No check found a problem`, with a warning while the lookup tables are built, and later `The
 record is whole`. Until they are ready, a search that finds nothing says that it cannot answer, never "not found".
 
-No backup has the files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). Your old lines of
-`.env` are in the file `backups/<id>/config/env` of the target.
+No backup has the files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). The tokens that
+you made for others are gone too: [make new ones](operate.md#pages). Your old lines of `.env` are in the file
+`backups/<id>/config/env` of the target.
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.

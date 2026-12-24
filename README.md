@@ -4,14 +4,14 @@
 <p align="center"><b>Nostr Network Observatory</b></p>
 
 BigBrotr finds the relays of the Nostr network, checks them, and keeps the public events that they serve, with where and
-when each one was seen. You run it on your own machine, and you ask it: on the command line, in SQL, or in files that you
-export. The HTTP API and the first web pages are written, and no installation starts them yet.
+when each one was seen. You run it on your own machine, and you ask it: in a browser, on the command line, in SQL, over
+HTTP, or in files that you export.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
 - **Every relay with its history:** is it up, how fast is it, what does it serve, what did it delete.
 - **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
 - **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
-  name, and to GitHub when you upgrade.
+  name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.
 
 > **There is no release yet.** The first one is `0.1.0`, and the image in the commands below comes with it. Until `1.0.0` an
 > installation is for trying it: a later version may need new databases.
@@ -66,8 +66,9 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-In the first seconds `status` can say `unknown`, or that collect has written no status row yet: type it again. To try it
-small, answer the first question with the best 20 relays and the third with `7d`.
+In the first seconds `status` can say `unknown`, or that collect has written no status row yet: type it again.
+`./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
+best 20 relays and the third with `7d`.
 
 **Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. The image that ran `init` is the last
 thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.

@@ -24,13 +24,14 @@ Each first line is the answer. When something is wrong, the command to type stan
 For a script or a monitor of your own, `./bigbrotr status --json` has the verdict in `verdict.state`: `ok`, `warn`,
 `fail` or `unknown`.
 
-Three roles do the work: `collect` reads the relays, `census` checks them, and `maintain` has the backup, the alerts and the
-repairs. If one ends, Docker starts it again, and the others go on.
+Four roles do the work: `collect` reads the relays, `census` checks them, `maintain` has the backup, the alerts and the
+repairs, and `serve` has the pages and the API. If one ends, Docker starts it again, and the others go on.
 
 ## Change what is collected
 
-Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does: to set the key, take the `#`
-away and change the value. [Configuration keys](reference/configuration.md) lists them all. Then always the same two lines:
+Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does: to set the key, take
+the `#` away and change the value. [Configuration keys](reference/configuration.md) lists them all. Then always the same
+two lines:
 
 <!-- test: run:install -->
 ```sh
@@ -51,6 +52,25 @@ The same second line applies a change of `.env` or a new file in `secrets/`.
 - `./bigbrotr relay block nos.lol` stops all reads and checks of a relay, after you type its name. What it gave stays.
   `--dry-run` says what the block ends, and `./bigbrotr relay unblock nos.lol` ends the block.
 - A list of URLs in `relays` collects from those relays and from no other. `relay add` then prints the line for the list.
+
+## The pages { #pages }
+
+`serve` answers on this host only, at `http://127.0.0.1:7070`, and only to a token. `./bigbrotr open` prints the link with
+yours. When nothing answers there, it prints no link, ends with 1 and names the command that starts `serve`.
+
+`./bigbrotr token new alice` makes a token for another person or a program: it reads everything but the status and the
+configuration. Its last line is the command after which the token works. `token list` and `token remove` are the rest.
+
+**On the internet, with HTTPS.** You need a name that points to this host, and the ports 80 and 443 open. In `.env`:
+
+```text
+BIGBROTR_DOMAIN=bigbrotr.example.org
+COMPOSE_PROFILES=proxy
+```
+
+Then apply: Caddy gets the certificate by itself. Readers still need a token. To let everybody read without one, set
+`access = "public"` under `[serve]` in `bigbrotr.toml`; `./bigbrotr config check` says under `exposed` what a stranger then
+gets.
 
 ## Stop and start
 
@@ -76,8 +96,8 @@ Relays that refuse, close or answer nonsense are no errors. They are results, an
 ## Graphs
 
 [Metrics](reference/metrics.md) of every role are there for Prometheus. The line `COMPOSE_PROFILES=observe` in `.env`
-starts one beside the installation, with the alert rules in it. It opens no port: to see its pages at
-`http://127.0.0.1:9090`, write this into the file `compose.override.yaml` of the install folder, then apply:
+(`proxy,observe` for both) starts one beside the installation, with the alert rules in it. It opens no port: to see its
+pages at `http://127.0.0.1:9090`, write this into the file `compose.override.yaml` of the install folder, then apply:
 
 ```yaml
 services:
@@ -90,6 +110,7 @@ A Prometheus that you have reads the roles through ports that you open in the sa
 services:
   collect: {ports: ["127.0.0.1:9464:9464"]}
   census: {ports: ["127.0.0.1:9465:9465"]}
+  serve: {ports: ["127.0.0.1:9466:9466"]}
   maintain: {ports: ["127.0.0.1:9467:9467"]}
 ```
 
