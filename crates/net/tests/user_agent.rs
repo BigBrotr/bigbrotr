@@ -195,7 +195,7 @@ mod net {
         cargo
             .args(["test", "--workspace", "--locked", "--offline"])
             .args(["--test", "user_agent"])
-            .args(["--config", "profile.dev.package.bigbrotr-net.debug=0"])
+            .args(["--config", "profile.dev.package.bigbrotr-net.debug=1"])
             .arg("--target-dir")
             .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap())
             .args(["--", "--exact", "--nocapture"])
