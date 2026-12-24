@@ -294,7 +294,11 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
     let core = Query::new(store, coordination, collect, kinds, source).await?;
-    Ok(core.ranking(!config.rank.seeds.is_empty()))
+    let core = core.ranking(!config.rank.seeds.is_empty());
+    Ok(match config.publish.enabled {
+        true => core.with_own_events(),
+        false => core,
+    })
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.
@@ -316,10 +320,12 @@ pub(crate) fn about(config: &Config) -> About {
         contact: config.identity.contact.clone(),
         api: serves(Surface::Api),
         web: serves(Surface::Web),
+        relay: serves(Surface::Relay),
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
-        relay: false,
         nip85: config.rank.publish.enabled,
+        // the relay does not serve them yet (docs/spec/nip85.md#enable)
+        nip85_served: false,
         nip85_relays: !config.rank.publish.relays.is_empty(),
     }
 }

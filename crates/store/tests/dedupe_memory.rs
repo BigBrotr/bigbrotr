@@ -1,14 +1,16 @@
-//! The memory of the dedupe map (docs/spec/collect.md#dedupe-map). The measure is the
+//! The memory of the dedupe map and of the coverage read (docs/spec/collect.md#dedupe-map, #coverage-ram). The measure is the
 //! peak resident set of a process, so each measure runs in a process of its own: the test runs its own binary again
 //! with `MEASURE` set to the id count, and that run does the measure alone and writes the peak to stderr. No other
 //! test allocates beside it, and no memory that an earlier measure freed is used again unseen.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::dedupe::Recent;
+use bigbrotr_store::testkit::TempDb;
 
 /// The id count of a measure, set only in the process that measures.
 const MEASURE: &str = "BB_DEDUPE_MEMORY_IDS";
@@ -119,5 +121,35 @@ async fn map_stays_in_its_bytes() {
         t.case(format!("a map of {ids} ids"));
         let bound = MAP_PER_ID * ids + FIXED;
         t.ok(peak <= bound, format!("peak {peak} B, at most {bound} B"));
+    }
+}
+
+// Property: the read of the coverage at the start of collect holds a day of sessions, never the record: a million closed
+// sessions of a year ago, all of one window, leave their coverage and no more in RAM at any time. Source of truth: the
+// kernel's peak resident set of a process that does this alone, which 65 B for each session would take to 65 MB.
+#[tokio::test]
+async fn coverage_read_holds_no_old_session() {
+    if let Some(sessions) = measuring() {
+        let db = TempDb::new().await;
+        let sql = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, bytes, tls, status) \
+             SELECT number + 1, 1, 'anon', 'req', '{{}}', {FROM}, {FROM} + 60, toDateTime64({FROM}, 3) + 100, \
+               toDateTime64({FROM}, 3) + 200, 1000, 'none', 'ok' FROM numbers({sessions})"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+        let at = UNIX_EPOCH + Duration::from_secs(FROM + 365 * 86_400);
+        let (coverage, peak) = peak(db.store().coverage(at)).await;
+        let of = coverage.unwrap().of(RelayId(1), []);
+        assert_eq!(of.covered.len(), 1);
+        eprintln!("peak={peak}");
+        return;
+    }
+    let mut t = Cases::default();
+    for (sessions, peak) in measure("coverage_read_holds_no_old_session", &[1_000_000]) {
+        t.case(format!("{sessions} sessions"));
+        t.ok(
+            peak <= 2 * FIXED,
+            format!("peak {peak} B, at most {} B", 2 * FIXED),
+        );
     }
 }

@@ -188,7 +188,6 @@ async fn guard_closes_subscriptions() {
         acks_tx,
         tokio::sync::mpsc::unbounded_channel().0,
     ));
-    let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
     let shares = Shares::new(
         Sample {
@@ -199,7 +198,7 @@ async fn guard_closes_subscriptions() {
     );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-    let (read, listed) = admit::reads_at_start(&store).await;
+    let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
         read,
         listed,
@@ -566,6 +565,11 @@ fn id(n: u64) -> EventId {
     EventId(b)
 }
 
+const NEW: New = New {
+    created_at: 0,
+    unsure: false,
+};
+
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
     let s = shares.day.lock().unwrap();
@@ -588,17 +592,17 @@ fn no_other_counts_only_this_relay() {
     let now = 1_000 * 3_600_000;
     let methods = [Method::Live, Method::Req, Method::Neg];
     for n in 0..60_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
         let by = methods[usize::try_from(n % 3).unwrap()];
         shares.copy(RelayId(2), &id(n), by, None, now);
     }
     for n in 60_000..100_000 {
-        shares.copy(RelayId(3), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(3), &id(n), Method::Live, Some(NEW), now);
         shares.copy(RelayId(3), &id(n), Method::Live, None, now);
     }
     // History bodies: new, but by `req`, so in no share and not in the sample's total.
     for n in 100_000..200_000 {
-        shares.copy(RelayId(4), &id(n), Method::Req, Some(0), now);
+        shares.copy(RelayId(4), &id(n), Method::Req, Some(NEW), now);
     }
     let sampled = shares.day.lock().unwrap().ids.len();
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
@@ -611,6 +615,39 @@ fn no_other_counts_only_this_relay() {
     assert!(!alone(&shares).contains_key(&RelayId(1)));
 }
 
+// Property: an event that the record already has is in no share, once the chain has read its key. A body that a copy made
+// new stays, also when its id comes as unsure again after the dedupe map lost it: its first relay is only no longer
+// alone on it. Source of truth: docs/spec/flow.md#seen-on-no-other; the counts by hand, in both spans.
+#[test]
+fn a_stored_event_is_in_no_share() {
+    let every = Sample { every: 1, floor: 1 };
+    let shares = Shares::new(every, every);
+    let now = 1_000 * 3_600_000;
+    let created_at = u64::try_from(now / 1_000).unwrap();
+    let new = |unsure| Some(New { created_at, unsure });
+    let live = |relay, n, unsure| {
+        shares.copy(RelayId(relay), &id(n), Method::Live, new(unsure), now);
+    };
+    let of = |relay| {
+        [shares.of(now), shares.week(now)]
+            .map(|s| s.unwrap().get(&RelayId(relay)).copied().unwrap_or(0.0))
+    };
+    // Relay 1 sends 4 events that no map knows, relay 2 makes 4 new.
+    (0..4).for_each(|n| live(1, n, true));
+    (4..8).for_each(|n| live(2, n, false));
+    assert_eq!((of(1), of(2)), ([0.5; 2], [0.5; 2]));
+    // Three of relay 1's were stored, one of them also given by relay 3 meanwhile; the fourth is new.
+    shares.copy(RelayId(3), &id(0), Method::Req, None, now);
+    let read: Vec<_> = (0..4).map(|n| (id(n), n < 3)).collect();
+    shares.read(&read);
+    assert_eq!((of(1), of(2)), ([0.2; 2], [0.8; 2]), "1 and 4 of 5");
+    // The map lost two ids: relay 1 sends its own again, and relay 3 one of relay 2.
+    live(1, 3, true);
+    live(3, 4, true);
+    shares.read(&[(id(3), true), (id(4), true)]);
+    assert_eq!((of(1), of(2)), ([0.2; 2], [0.6; 2]), "1 and 3 of 5");
+}
+
 // Property: below the floor of sampled ids no relay has a share, even one alone on every body; at the floor it has.
 // The key of each process draws its own sample. Source of truth: docs/spec/flow.md#seen-on-no-other (fewer than 1,000
 // sampled ids: no share; a hash under a key of the process); the counts by hand.
@@ -620,7 +657,7 @@ fn no_other_floor_and_key() {
     let shares = Shares::default();
     // 30,000 / 64 = 469 sampled ids, far under 1,000.
     for n in 0..30_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
     let few = Shares::new(
@@ -631,18 +668,18 @@ fn no_other_floor_and_key() {
         SAMPLE,
     );
     for n in 0..9 {
-        few.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        few.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     assert!(
         few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
         "9 ids of 10"
     );
-    few.copy(RelayId(1), &id(9), Method::Live, Some(0), now);
+    few.copy(RelayId(1), &id(9), Method::Live, Some(NEW), now);
     assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
-        other.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        other.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     let (a, b) = (shares.day.lock().unwrap(), other.day.lock().unwrap());
     let both = a.ids.keys().filter(|k| b.ids.contains_key(k)).count();
@@ -660,11 +697,17 @@ fn no_other_of_the_last_24_hours() {
     let hour = 3_600_000;
     let start = 1_000 * hour;
     for n in 0..6 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), start);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), start);
     }
     for n in 6..8 {
-        shares.copy(RelayId(2), &id(n), Method::Live, Some(0), start + hour);
-        shares.copy(RelayId(3), &id(n + 2), Method::Live, Some(0), start + hour);
+        shares.copy(RelayId(2), &id(n), Method::Live, Some(NEW), start + hour);
+        shares.copy(
+            RelayId(3),
+            &id(n + 2),
+            Method::Live,
+            Some(NEW),
+            start + hour,
+        );
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
@@ -688,7 +731,7 @@ fn no_other_of_the_last_24_hours() {
         RelayId(5),
         &id(11),
         Method::Live,
-        Some(0),
+        Some(NEW),
         start + 24 * hour,
     );
     assert_eq!(shares.day.lock().unwrap().ids.len(), 5);
@@ -697,7 +740,13 @@ fn no_other_of_the_last_24_hours() {
     // One of 4 is exactly 25%: not above.
     let even = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     for r in 1..=4 {
-        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, Some(0), start);
+        even.copy(
+            RelayId(r),
+            &id(u64::from(r)),
+            Method::Live,
+            Some(NEW),
+            start,
+        );
     }
     assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
     let empty = Shares::default();
@@ -718,7 +767,12 @@ fn no_other_of_the_last_24_hours() {
 fn share_of_the_last_7_days() {
     let (hour, day) = (3_600_000, 86_400_000);
     let now = 20_000 * day;
-    let s = |ms: i64| Some(u64::try_from(ms / 1_000).unwrap());
+    let s = |ms: i64| {
+        Some(New {
+            created_at: u64::try_from(ms / 1_000).unwrap(),
+            unsure: false,
+        })
+    };
     let shares = Shares::new(SAMPLE, Sample { every: 1, floor: 1 });
     for n in 0..6 {
         shares.copy(RelayId(1), &id(n), Method::Req, s(now - 6 * day), now);
@@ -1063,7 +1117,6 @@ impl Role {
         let cold = writer.cold();
         let out = ChainOut {
             cold: writer.cold(),
-            acks: acks.clone(),
             times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay: wiring.cold_per_relay,
@@ -1086,7 +1139,7 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
-        let (read, listed) = admit::reads_at_start(&store).await;
+        let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,

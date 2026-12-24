@@ -1,8 +1,8 @@
 //! The readiness of collect (docs/spec/collect.md#start-stop-crash, "Ready"; docs/spec/deploy.md#monitoring): both
 //! engines answer and the last epoch was acknowledged in the last 30 s. One check for `bigbrotr health collect` and
 //! `/readyz`, with one text. A `batch` row has no time of its acknowledgement, so W stands for it: the admission stage
-//! moves W to 1 s before its clock every 500 ms, also with no event, while no report waits (`admit`). W is a time of
-//! collect's clock, and the check runs in its container.
+//! moves W to 1 s before its clock every 500 ms, also with no event (`admit`). W is a time of collect's clock, and the
+//! check runs in its container.
 
 use bigbrotr_store::Store;
 

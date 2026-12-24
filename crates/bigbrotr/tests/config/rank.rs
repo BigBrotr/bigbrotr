@@ -111,7 +111,7 @@ fn rank_publish_errors() {
             &secret[..],
             "publish-relays",
             8,
-            "comes with v0.9",
+            "the relay interface does not serve them yet",
         ),
         (
             "npub1x",
@@ -284,7 +284,7 @@ fn rank_publish_check_block() {
             &service,
         ];
         lines.extend([new].into_iter().filter(|l| !l.is_empty()));
-        lines.push("  served    no: the relay interface comes with v0.9");
+        lines.push("  served    no: the relay interface does not serve them yet");
         lines.extend(pushed);
         lines.push(floor);
         lines.into_iter().map(str::to_owned).collect::<Vec<_>>()

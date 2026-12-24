@@ -342,10 +342,9 @@ impl ImportWriter {
 
     /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3), so a run that waits for something else, as for the go-ahead of the
-    /// governor, takes turns in that wait too, or it holds up each prune. Beside a collect the first turn waits until
-    /// collect knows of the import (`collect_knows`), and so does the first one after such a pause. No prune removes a
-    /// row while the turn lasts: what a block takes from the record is read within its turn. An error ends the run, also
-    /// when a `prune --import` ended it: the job row is then no longer `running` (docs/spec/data.md#prune-import).
+    /// governor, takes turns in that wait too, or it holds up each prune. No prune removes a row while the turn lasts: what
+    /// a block takes from the record is read within its turn. An error ends the run, also when a `prune --import` ended
+    /// it: the job row is then no longer `running` (docs/spec/data.md#prune-import).
     pub async fn turn(&self) -> Result<Turn<'_>, Error> {
         let gate = self.pass_the_gate().await?;
         let runs: bool = self

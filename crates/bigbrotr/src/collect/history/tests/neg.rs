@@ -2020,13 +2020,14 @@ async fn forged_body_counted() {
 
 // neg::forged_sweep_counted (#2046). Property: the rejects of a request of the sweep reach the metric and the day of
 // the relay that served them, and no session row (the sweep has none); a forged body is no body, so the `wanted` rows
-// of its id stay until a valid body comes, then go after its sightings. Event E of 2023-10, below `since`, so no NEG
-// session wants it, has a `wanted` row on two NIP-77 replay relays: G holds only E with a false signature, F plays
-// `Hostile::ForgedCopy` and holds E. The sweep asks G first (the lower relay id, no bytes served on the plan's clock),
-// then F; the tap holds F's reports from its copy of E. Hostile: G serves a forged body of an asked id, F a forged
-// copy after the valid one. Race: the test reads the record while F's body is on its way. Oracles: the metric, the
-// board of the stage, `wanted`, `events`, `sightings` and `sessions FINAL` read with SQL of this test;
-// docs/spec/collect.md#sweep, #verification ("Where counters go"); the mode text of `Hostile::ForgedCopy`.
+// of its id stay until a valid body comes, then go after its sightings. Event E has a `wanted` row on two replay
+// relays: G holds only E with a false signature, F plays `Hostile::ForgedCopy` and holds E. No session of history runs,
+// as a relay in a session has no turn of the sweep: `since` is after the plan's clock, and both are of class `paged`,
+// which has no hourly revisit. So the sweep asks G first (the lower relay id, no bytes served), then F; the tap holds
+// F's reports from its copy of E. Hostile: G serves a forged body of an asked id, F a forged copy after the valid one.
+// Race: the test reads the record while F's body is on its way. Oracles: the metric, the board of the stage, `wanted`,
+// `events`, `sightings` and `sessions FINAL` read with SQL of this test; docs/spec/collect.md#sweep, #verification
+// ("Where counters go"); the mode text of `Hostile::ForgedCopy`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forged_sweep_counted() {
     let db = TempDb::new().await;
@@ -2049,6 +2050,7 @@ async fn forged_sweep_counted() {
     let (g, f) = (relays[0].0, relays[1].0);
     assert!(g < f, "the fetch asks G first only when its id is lower");
     for relay in [g, f] {
+        super::asks::write_class(&db, relay, Class::Paged).await;
         db.store()
             .want(relay, SystemTime::now(), &[e.id])
             .await
@@ -2060,7 +2062,7 @@ async fn forged_sweep_counted() {
         ..Wiring::default()
     };
     let before = crate::date::now_ms();
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let mut role = Role::start_with(&db, &relays, super::refetch::NO_HISTORY, wiring).await;
     let tapped = Arc::clone(&role.tapped);
     role.until("F's copy of E held", || async {
         !tapped.lock().unwrap().held_from.is_empty()
@@ -2099,7 +2101,7 @@ async fn forged_sweep_counted() {
     );
     assert_eq!(body_sigs(&db, &e.id).await, [hex::encode(e.sig)]);
     for relay in [g, f] {
-        assert!(rejected_by_method(&db, relay).await.is_empty());
+        assert!(super::asks::rows(&db, relay).await.is_empty());
     }
     assert_eq!(
         (times_asked(&net, 0, &e.id), times_asked(&net, 1, &e.id)),

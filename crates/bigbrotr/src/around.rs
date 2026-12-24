@@ -13,6 +13,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
@@ -588,6 +589,12 @@ fn ask<T>(
         let title = |e: bigbrotr_store::Error| e.problem().title;
         of_store.await.map_err(title)
     }))
+}
+
+/// The access mode of the relay interface, which serves the own events; `None`: it is off.
+fn served(config: &Config) -> Option<String> {
+    let is_on = config.serve.surfaces.contains(&Surface::Relay);
+    is_on.then(|| config.serve.access.as_str().to_owned())
 }
 
 /// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.

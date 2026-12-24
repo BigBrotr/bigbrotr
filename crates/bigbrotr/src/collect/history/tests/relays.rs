@@ -7,7 +7,10 @@ use std::net::SocketAddr;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, OTHER_SOCKETS, Reach};
 use bigbrotr_replay::fixtures;
 
+use super::neg::verdicts;
 use super::*;
+use crate::collect::flow::{Sample, Shares, Steer};
+use crate::collect::governor::Live;
 
 /// `relays = "discovered"` with a live budget of `live` and the history floor.
 fn discovered(live: usize) -> Wiring {
@@ -704,4 +707,78 @@ async fn one_actor_at_a_time() {
     for pair in rows.windows(2) {
         assert!(pair[0].2 <= pair[1].1, "two at once: {pair:?}");
     }
+}
+
+// Property: a relay that sends stored events again gives nothing new, so its share is 0 and its live subscription stays
+// open past the history guard, where the one of a relay alone on its new events closes. Source of truth:
+// docs/spec/flow.md#seen-on-no-other; 1,000 events that a run before stored from a third relay, sent again by the first
+// after the restart, when no map knows them, and 50 new ones of the second; the live subscriptions that the replay
+// relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stored_events_sent_again_keep_live_open() {
+    let db = TempDb::new().await;
+    let net = replay(3, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let [again, alone] = [relays[0].0, relays[1].0];
+    let now = u64::try_from(now_ms() / 1_000).unwrap();
+    let since = now + 86_400;
+    // A live subscription takes events of now: 21 times 50, each time from another second.
+    let mut stored: Vec<Event> = (0..21).flat_map(|k| synthetic_at(50, now + k)).collect();
+    let new = stored.split_off(1_000);
+
+    let mut before = Role::start(&db, &relays[2..], since).await;
+    let live = |i| net.live_subscriptions(i) == 1;
+    before
+        .until("the live of the run before", || async { live(2) })
+        .await;
+    stored.iter().for_each(|e| net.publish(2, e.clone()));
+    let admitted = before.verdicts.clone();
+    before
+        .until("the 1,000 events stored", || async {
+            verdicts(&admitted, "new") == 1_000
+        })
+        .await;
+    before.stop().await;
+
+    let every = Sample { every: 1, floor: 1 };
+    let wiring = Wiring {
+        shares: Shares::new(every, every),
+        ..Wiring::default()
+    };
+    let shares = wiring.shares.clone();
+    let mut role = Role::start_with(&db, &relays[..2], since, wiring).await;
+    role.until("both live", || async { live(0) && live(1) })
+        .await;
+    stored.iter().for_each(|e| net.publish(0, e.clone()));
+    new.iter().for_each(|e| net.publish(1, e.clone()));
+    let admitted = role.verdicts.clone();
+    role.until("every verdict", || async {
+        (verdicts(&admitted, "known"), verdicts(&admitted, "new")) == (1_000, 50)
+    })
+    .await;
+    let of = |relay| {
+        [shares.of(now_ms()), shares.week(now_ms())]
+            .map(|s| s.unwrap_or_default().get(&relay).copied().unwrap_or(0.0))
+    };
+    role.until("the shares", || async {
+        (of(again), of(alone)) == ([0.0; 2], [1.0; 2])
+    })
+    .await;
+
+    let mut steer = Steer::new(
+        role.pool.credit(),
+        Pool::new(0, 1, 0).credit(),
+        watch::channel(governor::State::START.neg).0,
+        Arc::clone(&role.actors),
+        shares,
+        u64::MAX,
+    );
+    steer.live(Live::NoOtherClosed, now_ms());
+    role.until(
+        "the live of the relay alone on its events closed",
+        || async { !live(1) },
+    )
+    .await;
+    assert!(live(0));
+    role.stop().await;
 }

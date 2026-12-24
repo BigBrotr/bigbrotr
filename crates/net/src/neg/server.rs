@@ -11,7 +11,7 @@ use negentropy::{
 
 use super::{FRAME_MAX, MESSAGE_MAX, NegError};
 
-/// What the server side holds at once. The default is the row "NIP-77 server" of docs/spec/config.md#constants.
+/// What the server side holds at once. `START` is the row "NIP-77 server" of docs/spec/config.md#constants.
 #[derive(Clone, Copy, Debug)]
 pub struct Caps {
     /// Records in the set of one session.
@@ -22,14 +22,12 @@ pub struct Caps {
     pub per_instance: usize,
 }
 
-impl Default for Caps {
-    fn default() -> Self {
-        Self {
-            records: 1_000_000,
-            per_connection: 2,
-            per_instance: 16,
-        }
-    }
+impl Caps {
+    pub const START: Caps = Caps {
+        records: 1_000_000,
+        per_connection: 2,
+        per_instance: 16,
+    };
 }
 
 /// Why no session opened. `count` is what the asked session would make, so it is above `cap`. The text is the reason
@@ -102,32 +100,22 @@ impl ServerSet {
         }
     }
 
-    /// A session of the connection `conn` over `records`, (`created_at`, id) in any order; a repeated record counts
-    /// against the cap and enters the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for
-    /// its open bound (docs/spec/collect.md#req-walk, rule 10). The first record is read once the session has its
-    /// place, so an iterator that reads the store costs nothing for a connection at its cap; no more than the cap
-    /// is held.
+    /// A session of the connection `conn` over `records`. The first record is read once the session has its place, so
+    /// an iterator that reads the store costs nothing for a connection at its cap.
     pub fn open(
         &self,
         conn: u64,
         records: impl IntoIterator<Item = (u64, EventId)>,
     ) -> Result<Session, Refused> {
-        let slot = self.slot(conn)?;
-        let cap = self.caps.records;
-        let records = records.into_iter();
-        let mut set = NegentropyStorageVector::with_capacity(records.size_hint().0.min(cap));
-        let mut count = 0;
-        for (at, id) in records.filter(|(at, _)| *at != u64::MAX) {
-            count += 1;
-            if count <= cap {
-                set.insert(at, Id::from_byte_array(id.0))?;
-            }
-        }
-        if count > cap {
-            return Err(Refused::Records { count, cap });
-        }
-        set.seal()?;
-        Ok(Session(Some((Negentropy::owned(set, FRAME_MAX)?, slot))))
+        self.seat(conn)?.open(records)
+    }
+
+    /// The place of a session of the connection `conn`, before its records are read; free again when it drops.
+    pub fn seat(&self, conn: u64) -> Result<Seat, Refused> {
+        Ok(Seat {
+            slot: self.slot(conn)?,
+            cap: self.caps.records,
+        })
     }
 
     fn slot(&self, conn: u64) -> Result<Slot, Refused> {
@@ -159,7 +147,39 @@ impl ServerSet {
     }
 }
 
-/// The place of one session among those of its connection and of the instance, until it drops.
+/// A place for a session among those of its connection and of the instance.
+pub struct Seat {
+    slot: Slot,
+    cap: usize,
+}
+
+impl Seat {
+    /// The session over `records`, (`created_at`, id) in any order; a repeated record counts against the cap and enters
+    /// the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for its open bound
+    /// (docs/spec/collect.md#req-walk, rule 10). No more than the cap is held.
+    pub fn open(
+        self,
+        records: impl IntoIterator<Item = (u64, EventId)>,
+    ) -> Result<Session, Refused> {
+        let Seat { slot, cap } = self;
+        let records = records.into_iter();
+        let mut set = NegentropyStorageVector::with_capacity(records.size_hint().0.min(cap));
+        let mut count = 0;
+        for (at, id) in records.filter(|(at, _)| *at != u64::MAX) {
+            count += 1;
+            if count <= cap {
+                set.insert(at, Id::from_byte_array(id.0))?;
+            }
+        }
+        if count > cap {
+            return Err(Refused::Records { count, cap });
+        }
+        set.seal()?;
+        Ok(Session(Some((Negentropy::owned(set, FRAME_MAX)?, slot))))
+    }
+}
+
+/// The place, until it drops.
 struct Slot {
     conn: u64,
     open: Arc<Mutex<Vec<u64>>>,

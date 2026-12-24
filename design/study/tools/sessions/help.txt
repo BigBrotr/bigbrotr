@@ -29,7 +29,10 @@ on your own machine.
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 {b}Data in and out:{/}
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -45,7 +48,7 @@ on your own machine.
 {b}Roles{/} (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
-  serve         HTTP API and web interface
+  serve         HTTP API, web interface and archive relay
   maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 {b}Global options:{/}

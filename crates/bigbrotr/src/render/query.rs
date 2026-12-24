@@ -227,7 +227,7 @@ mod tests {
             vec![]
         };
         serde_json::from_value(json!({
-            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "not_found": not_found,
+            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "restricted_kinds": [], "not_found": not_found,
             "missing": {}, "next": next, "plan": "id_index", "as_of_ms": 1_796_812_937_104_i64,
         }))
         .unwrap()
@@ -348,6 +348,7 @@ mod tests {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
+                "restricted_kinds": [],
                 "missing": {}, "plan": "by_time", "as_of_ms": 1,
             }))
             .unwrap()
@@ -369,7 +370,7 @@ mod tests {
         let doc = |by: &str, items: serde_json::Value| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
-                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "missing": {}, "plan": "kind_day",
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "kind_day",
                 "as_of_ms": 1,
             }))
             .unwrap()

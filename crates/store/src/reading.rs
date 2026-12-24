@@ -42,6 +42,11 @@ impl RowCount {
         COUNT.scope(self.clone(), request).await
     }
 
+    /// Counts `rows` of a work that is no statement and goes over that many records in memory.
+    pub fn add(&self, rows: u64) {
+        self.rows.fetch_add(rows, Ordering::Relaxed);
+    }
+
     /// The rows of the statements that ended so far.
     pub fn rows(&self) -> u64 {
         self.rows.load(Ordering::Relaxed)

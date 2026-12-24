@@ -86,7 +86,7 @@ use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::writer::{Hot, SessionMethod, WantedKeys};
+use bigbrotr_store::writer::{Acked, Hot, SessionMethod, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -242,8 +242,8 @@ pub(super) struct Parts {
     pub(super) neg: watch::Receiver<Neg>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`): while one waits, the sweep reads no page.
     pub(super) keys: watch::Receiver<WantedKeys>,
-    /// The closed sessions of each acknowledged epoch (`chain::run`).
-    pub(super) closed: mpsc::UnboundedReceiver<Vec<Closed>>,
+    /// What each acknowledged epoch tells (`chain::run`).
+    pub(super) acked: mpsc::UnboundedReceiver<Acked>,
 }
 
 /// The sweep of `wanted` (docs/spec/collect.md#sweep): where its pass reads next, and the session of each relay under
@@ -627,6 +627,7 @@ impl Runner {
                     }
                 }
                 Some(relay) = self.ended_rx.recv() => self.actor_ended(relay).await,
+                Some(acked) = self.parts.acked.recv() => self.acknowledged(acked),
                 Some((relay, addresses)) = self.looked_rx.recv() => self.looked(relay, addresses),
             }
         }
@@ -656,7 +657,9 @@ impl Runner {
     async fn step(&mut self) {
         // Before the step reads the credit and `neg`: one that comes later gives the next step.
         self.parts.neg.mark_unchanged();
-        self.acknowledged();
+        while let Ok(acked) = self.parts.acked.try_recv() {
+            self.acknowledged(acked);
+        }
         let now = (self.setup.clock)();
         self.now = now;
         let at = now_ms();
@@ -697,15 +700,14 @@ impl Runner {
         self.drain().await;
     }
 
-    /// Takes the sessions that the chain acknowledged since the last step. Before the read of the coverage they are in
-    /// the record that it reads, and one that comes twice changes nothing.
-    fn acknowledged(&mut self) {
-        while let Ok(closed) = self.parts.closed.try_recv() {
-            for s in closed {
-                self.sent.remove(&s.id);
-                if let Some(coverage) = &mut self.coverage {
-                    coverage.add(&s);
-                }
+    /// Takes what an acknowledged epoch tells. Before the read of the coverage its sessions are in the record that this
+    /// read takes, and one that comes twice changes nothing.
+    fn acknowledged(&mut self, acked: Acked) {
+        self.parts.shares.read(&acked.unsure);
+        for s in acked.closed {
+            self.sent.remove(&s.id);
+            if let Some(coverage) = &mut self.coverage {
+                coverage.add(&s);
             }
         }
     }

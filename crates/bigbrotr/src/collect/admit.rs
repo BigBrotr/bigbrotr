@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::permit::Permit;
+use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
@@ -37,17 +37,17 @@ use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
-use bigbrotr_store::dedupe::known::{self, Loose};
+use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream, UnsureBodies,
+    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::evidence::Evidence;
-use super::flow::Shares;
+use super::flow::{New, Shares};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
@@ -87,12 +87,9 @@ pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>
 
 type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
 
-/// The known read of the ids that a relay listed for a stretch of time: those with a stored body. As `Read` else.
-pub(super) type Listed = Arc<
-    dyn Fn((u64, u64), Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>>
-        + Send
-        + Sync,
->;
+/// The known read of the ids that a relay listed: those with a stored body. As `Read` else.
+pub(super) type Listed =
+    Arc<dyn Fn(Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>> + Send + Sync>;
 
 /// A mark of W on its way to a place on the channel of live (`Stage::mark`).
 type Marking = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -711,35 +708,36 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
     }
 }
 
-/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers. `loose` says
-/// where an id with no sighting is asked of `events`.
-pub(super) fn reads_of(store: Arc<Store>, loose: Loose, provenance: Provenance) -> (Read, Listed) {
-    let (of_listed, loose) = (Arc::clone(&store), Arc::new(loose));
+/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers. They take the
+/// store whole: each asks PostgreSQL for a running import, and its one connection answers in the order asked, so a long
+/// read of the history runner or a `wanted` row that waits would hold every copy of history, and its bytes with it.
+pub(super) fn reads_of(store: Store, provenance: Provenance) -> (Read, Listed) {
+    let store = Arc::new(store);
+    let of_listed = Arc::clone(&store);
     let failed = "known read failed; read again after the wait";
     let read: Read = Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
-        let (store, loose) = (Arc::clone(&store), Arc::clone(&loose));
+        let store = Arc::clone(&store);
         Box::pin(async move {
-            let known = || known::stored(&store, &loose, provenance, &keys);
+            let known = || known::stored(&store, provenance, &keys);
             let known = retry(keys.len(), failed, known).await;
             let levels = || fallback::resolve_levels(&store, &refetched);
             (known, retry(refetched.len(), failed, levels).await)
         })
     });
-    let listed: Listed = Arc::new(move |within: (u64, u64), ids: Vec<EventId>| {
+    let listed: Listed = Arc::new(move |ids: Vec<EventId>| {
         let store = Arc::clone(&of_listed);
         Box::pin(async move {
-            let known = || known::known_ids(&store, provenance, within, &ids);
+            let known = || known::known_ids(&store, provenance, &ids);
             retry(ids.len(), failed, known).await
         })
     });
     (read, listed)
 }
 
-/// The reads of a stage whose test starts it on `store`, as the role starts its own.
+/// The reads of a stage whose test starts it, as the role starts its own.
 #[cfg(test)]
-pub(super) async fn reads_at_start(store: &Arc<Store>) -> (Read, Listed) {
-    let loose = Loose::read(store).await.unwrap();
-    reads_of(Arc::clone(store), loose, Provenance::All)
+pub(super) fn reads_at_start(store: Store) -> (Read, Listed) {
+    reads_of(store, Provenance::All)
 }
 
 /// The `wanted` write and read of the role, each sent again until PostgreSQL answers. They take the store whole: its
@@ -882,7 +880,7 @@ pub(super) async fn stage(
                     Ok(()) => {
                         let ack = *acks.borrow_and_update();
                         if let Some(a) = ack {
-                            s.chain_read(a.unsure);
+                            acknowledged(&s.tally, &s.metrics, s.clock.now_ms(), &a);
                             s.confirm(a.w_ms);
                         }
                     }
@@ -941,6 +939,13 @@ pub(super) async fn stage(
     if let Some(sessions) = s.tally.sessions(s.clock.now_ms(), true) {
         sessions.log();
     }
+}
+
+/// An acknowledgement at `at_ms` on the tally, and on the metric the verdicts of the live copies that it brings.
+pub(super) fn acknowledged(tally: &stages::Tally, metrics: &AdmitMetrics, at_ms: i64, ack: &Ack) {
+    let (known, new) = tally.ack(at_ms, ack);
+    metrics.count("known", known);
+    metrics.count("new", new);
 }
 
 /// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
@@ -1049,7 +1054,7 @@ enum By {
     Read,
     /// The known read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A live copy of an id that the map lacks: no read, and the chain reads its key.
+    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain reads its key.
     Unchecked,
 }
 
@@ -1192,8 +1197,6 @@ struct Stage {
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
     held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
-    /// The live copies whose keys the chain has read (`Ack::unsure`).
-    unsure: UnsureBodies,
     shares: Shares,
     hub: Option<Hub>,
     refused: Option<mpsc::UnboundedSender<RelayId>>,
@@ -1234,7 +1237,6 @@ impl Stage {
             waiting: VecDeque::new(),
             held_bytes: 0,
             sessions: HashMap::new(),
-            unsure: UnsureBodies::default(),
             shares: admission.shares,
             hub: admission.hub,
             refused: admission.refused,
@@ -1515,9 +1517,9 @@ impl Stage {
     }
 
     /// One admitted copy: outside its session's filter it is counted and dropped; an id that the map knows goes to the
-    /// chain at once. A live copy of any other id waits for no read: it goes to the chain as `Seen::Unsure`, which reads
-    /// its key before the bodies of its epoch. A copy of history, or of the recovery after a reconnection, waits for the
-    /// known read.
+    /// chain at once. Any other copy with bytes of the live pool, of a live subscription or of a recovery, waits for no
+    /// read: it goes to the chain as `Seen::Unsure`, which reads its key before the bodies of its epoch. A copy of history
+    /// waits for the known read.
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
         let session = copy.session();
@@ -1546,15 +1548,15 @@ impl Stage {
                 open.weigh();
             }
         }
-        let live = copy.method() == Method::Live;
-        if live {
+        if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
         let id = copy.event().id;
         let seen = read_map(&self.map).lookup(&id);
         let refetch = self.hub.as_ref().is_some_and(|h| h.refetches(session));
         let unsure = seen == Seen::Unsure;
-        let read = refetch || (unsure && !live);
+        // A copy that waited here with bytes of the live pool would keep them from the live sockets for a read of history.
+        let read = refetch || (unsure && permit.kind() == PoolKind::History);
         open.pending += u32::from(read);
         let p = Pending {
             copy,
@@ -1746,7 +1748,7 @@ impl Stage {
                         list.ids.iter().filter(|id| !told(id)).copied().collect()
                     };
                     self.listing = Some(self.tag());
-                    let read = (self.listed)((list.window.t_from, list.window.t_to), left);
+                    let read = (self.listed)(left);
                     return Ok(Some(Box::pin(
                         async move { Answer::Listed(list, read.await) },
                     )));
@@ -2155,18 +2157,21 @@ impl Stage {
         by: By,
     ) -> Result<(), Closed> {
         let now = self.clock.now_ms();
+        let how = by.decided(seen);
         self.shares.copy(
             p.copy.relay(),
             &p.copy.event().id,
             p.copy.method(),
-            (seen == Seen::New).then_some(p.copy.event().created_at),
+            (seen == Seen::New).then_some(New {
+                created_at: p.copy.event().created_at,
+                unsure: how == Decided::Unsure,
+            }),
             now,
         );
-        let how = by.decided(seen);
         match how {
             Decided::Map | Decided::Read => self.metrics.count("known", 1),
             Decided::New => self.metrics.count("new", 1),
-            // The chain decides it (`chain_read`).
+            // The chain decides it (`acknowledged`).
             Decided::Unsure => {}
         }
         // Before the copy goes: the W that covers it goes after it.
@@ -2323,13 +2328,6 @@ impl Stage {
             }
         }
         Ok(())
-    }
-
-    /// The verdicts of the live copies that the chain read, which are `now` since its start.
-    fn chain_read(&mut self, now: UnsureBodies) {
-        let (known, new) = now.since(&std::mem::replace(&mut self.unsure, now));
-        self.metrics.count("known", known);
-        self.metrics.count("new", new);
     }
 
     fn done(&mut self, session: SessionId) {

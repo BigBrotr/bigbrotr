@@ -69,9 +69,14 @@ async fn damaged_month_is_asked_again() {
     let net = replay(2, corpus.clone(), Rate::off()).await;
     let urls = urls(&net);
 
-    let c = Collect::spawn(&history(&a, &urls, &day), &[], std::process::Stdio::null());
+    let c = Collect::spawn(
+        &history(&a, &urls, &day),
+        &["-v"],
+        std::process::Stdio::null(),
+    );
     let whole = 2 * corpus.len();
-    // The stop writes the rows of the oldest month, which wait in a buffer until then.
+    // The end of a session is a line at `debug` (docs/spec/code.md#logs). The stop writes the rows of the oldest month,
+    // which wait in a buffer until then.
     let asked = format!("\"status\":\"ok\",\"t_from\":{since},");
     wait_until(
         "both relays were asked down to the first day",

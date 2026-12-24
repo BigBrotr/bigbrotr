@@ -1,5 +1,7 @@
 //! The two halves of the dedupe map and the known read in the stage (docs/spec/collect.md#dedupe-map).
 
+use bigbrotr_store::ops::prune::{self, History, Month};
+
 use super::*;
 
 fn known_in(map: &SharedMap, e: &Event) -> bool {
@@ -331,4 +333,39 @@ async fn refetched_body_of_no_stored_id_writes_nothing() {
     while let Ok(item) = chain.try_recv() {
         assert!(!matches!(item, Item::Copy(..) | Item::Raised(..)));
     }
+}
+
+// Property: `prune --provenance` beside a collect that runs, which it does not pause, makes no stored body new: the reads
+// that the role took at its start know it after the prune as before. Race: the prune comes between two known reads.
+// Source of truth: docs/spec/collect.md#loose-months; the sightings and the bodies, read with SQL.
+#[tokio::test]
+async fn provenance_pruned_beside_a_running_role() {
+    let db = TempDb::new().await;
+    let mut run = Run::start(&db, 8, None, Vec::new()).await;
+    let r = relay(&db, "wss://a.example").await;
+    let e = &synthetic(1)[0];
+    let now = now_ms();
+    run.send(open(1, r, Method::Req, "{}", now)).await;
+    run.send(copy(e, r, 1, Method::Req, now)).await;
+    let sightings = "SELECT count() FROM sightings";
+    run.until("the body", || async { count(&db, sightings).await > 0 })
+        .await;
+    let (stage, chain, _) = run.stop();
+    stage.await.unwrap();
+    chain.await.unwrap().unwrap();
+
+    let (read, _) = reads_at_start(db.store_as("collect").await);
+    let known = HashSet::from([e.id]);
+    assert_eq!(read(vec![Key::of(e)], Vec::new()).await.0, known);
+    let action = prune::Action::Provenance {
+        month: Month::parse("2026-01").unwrap(),
+        since: History::LiveOnly,
+        sightings: Some(true),
+    };
+    let done = prune::apply(db.store(), action, Some("2026-01"), false).await;
+    assert!(done.unwrap().rows > 0);
+    assert_eq!(count(&db, sightings).await, 0);
+    let bodies = "SELECT count() FROM events";
+    assert_eq!(count(&db, bodies).await, 1);
+    assert_eq!(read(vec![Key::of(e)], Vec::new()).await.0, known);
 }

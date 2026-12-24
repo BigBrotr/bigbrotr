@@ -18,16 +18,15 @@ use bigbrotr_core::{Access, EventId, RelayId, unix_ms};
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
-use crate::coverage::Closed;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Change, CheckRow, Cold, Epoch, Hot, Retention, SampleRow, SessionRow, Stream, Transition,
-    Writer,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Retention, SampleRow, SessionRow, Stream,
+    Transition, Writer,
 };
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
-/// The total cold quota without a configuration: its upper bound (docs/spec/flow.md#permits).
+/// The total cold quota without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -105,8 +104,7 @@ pub struct Inputs {
     pub epoch: watch::Receiver<Duration>,
     /// The hot months that the scheduler sends.
     pub hot: watch::Receiver<Hot>,
-    /// The total cold quota in bytes: 1/8 of the rest of the collector share, at most `COLD_QUOTA_MAX`
-    /// (docs/spec/flow.md#permits).
+    /// The total cold quota in bytes: 1/8 of the rest of the collector share (docs/spec/flow.md#permits).
     pub cold_quota: u64,
     pub clock: Arc<dyn Clock>,
 }
@@ -131,9 +129,9 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// a slow chain costs delay, and collect waits only at the bound of one epoch. The end does not wait for the `wanted`
 /// keys that the writer holds for later epochs: their rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens
 /// with the length on the governor's channel at that moment. The writer publishes the seal time of the epoch in flight
-/// from its take to its acknowledgement (`Writer::chain_running`). `closed_sessions` gets the closed sessions of each
-/// epoch once it is acknowledged, before its `Ack`: with no reader of them history would not see its own sessions, so
-/// every chain says where they go. `Err(CollectLocked)` at once when another process
+/// from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
+/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says where
+/// it goes. `Err(CollectLocked)` at once when another process
 /// holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token: collect
 /// exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`,
 /// `Item::Sample`, `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer,
@@ -150,17 +148,17 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// let writer = store.collect_writer(store.collect_lock().await?).await?;
 /// let (_items, rx) = tokio::sync::mpsc::channel(1);
 /// let (acks, _) = tokio::sync::watch::channel(None);
-/// let (closed, _) = tokio::sync::mpsc::unbounded_channel();
-/// bigbrotr_store::chain::run(rx, writer, acks.clone(), closed.clone()).await?;
+/// let (told, _) = tokio::sync::mpsc::unbounded_channel();
+/// bigbrotr_store::chain::run(rx, writer, acks.clone(), told.clone()).await?;
 /// let (_items, rx) = tokio::sync::mpsc::channel(1);
-/// bigbrotr_store::chain::run(rx, writer, acks, closed).await
+/// bigbrotr_store::chain::run(rx, writer, acks, told).await
 /// # }
 /// ```
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
-    closed_sessions: mpsc::UnboundedSender<Vec<Closed>>,
+    told: mpsc::UnboundedSender<Acked>,
 ) -> Result<(), Error> {
     let Inputs {
         epoch: length,
@@ -193,12 +191,12 @@ pub async fn run(
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
-            let closed_sessions = closed_sessions.clone();
+            let told = told.clone();
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &mut sealed).await;
                 if ack.is_ok() {
                     // A scheduler that has ended reads nothing.
-                    let _ = closed_sessions.send(sealed.closed());
+                    let _ = told.send(std::mem::take(&mut w.last));
                 }
                 drop(sealed);
                 (w, ack)

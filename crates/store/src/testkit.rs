@@ -22,7 +22,7 @@ use tokio::sync::watch;
 
 use crate::chain::Clock;
 use crate::dedupe::fallback::Key;
-use crate::dedupe::known::{Loose, stored};
+use crate::dedupe::known::stored;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
@@ -528,9 +528,15 @@ impl TempDb {
             let code = code.trim();
             let named = rename(code, role, &user);
             if named == code
-                || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
-                    .iter()
-                    .any(|k| code.starts_with(k))
+                || ![
+                    "CREATE USER",
+                    "ALTER USER",
+                    "GRANT",
+                    "REVOKE",
+                    "CREATE ROW POLICY",
+                ]
+                .iter()
+                .any(|k| code.starts_with(k))
             {
                 continue;
             }
@@ -600,12 +606,11 @@ impl TempDb {
             id: EventId(b.id),
         };
         let keys: Vec<Key> = bodies.into_iter().map(key).collect();
-        let loose = Loose::read(&self.store).await.expect("the loose months");
-        let known = stored(&self.store, &loose, Provenance::All, &keys)
+        let known = stored(&self.store, Provenance::All, &keys)
             .await
             .expect("the known read");
         let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
-        assert!(lacks.is_empty(), "{loose:?} leaves out {lacks:?}");
+        assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
         let alone = ch
             .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
             .fetch_one::<u64>()
@@ -910,6 +915,8 @@ struct Names {
     profiles: Vec<String>,
     /// The database of each ClickHouse grant and the user that holds it: a grant outlives its database.
     grants: Vec<(String, String)>,
+    /// The database, the table and the name of each row policy, which outlives its database too.
+    policies: Vec<(String, String, String)>,
 }
 
 /// Whose names `Names::remove` removes.
@@ -940,7 +947,7 @@ impl Names {
     }
 
     async fn of_clickhouse(ch: &clickhouse::Client) -> Result<Names, String> {
-        let (clickhouse, users, profiles, grants) = tokio::try_join!(
+        let (clickhouse, users, profiles, grants, policies) = tokio::try_join!(
             ch.query("SELECT name FROM system.databases WHERE startsWith(name, 't_')")
                 .fetch_all(),
             ch.query("SELECT name FROM system.users WHERE startsWith(name, 't_')")
@@ -952,6 +959,11 @@ impl Names {
                  WHERE startsWith(database, 't_') AND user_name IS NOT NULL",
             )
             .fetch_all(),
+            ch.query(
+                "SELECT database, table, short_name FROM system.row_policies \
+                 WHERE startsWith(database, 't_')",
+            )
+            .fetch_all(),
         )
         .map_err(|e| e.to_string())?;
         Ok(Names {
@@ -960,10 +972,12 @@ impl Names {
             users,
             profiles,
             grants,
+            policies,
         })
     }
 
-    /// The databases that `database` takes, with the grants on them, and the users and profiles that `user` takes.
+    /// The databases that `database` takes, with the grants and the policies on them, and the users and profiles that
+    /// `user` takes.
     fn of(&self, database: impl Fn(&str) -> bool, user: impl Fn(&str) -> bool) -> Names {
         fn only<T: Clone>(all: &[T], take: impl Fn(&T) -> bool) -> Vec<T> {
             all.iter().filter(|x| take(x)).cloned().collect()
@@ -974,12 +988,13 @@ impl Names {
             users: only(&self.users, |u| user(u)),
             profiles: only(&self.profiles, |p| user(p)),
             grants: only(&self.grants, |(d, _)| database(d)),
+            policies: only(&self.policies, |(d, ..)| database(d)),
         }
     }
 
-    /// Drops the databases, the users and the profiles, and revokes the grants of the users that stay. PostgreSQL comes
-    /// first: the database there is what shows that a pair is at work (`leftovers`), so a removal that stops half way
-    /// is finished by the next one.
+    /// Drops the databases, the users, the profiles and the policies, and revokes the grants of the users that stay.
+    /// PostgreSQL comes first: the database there is what shows that a pair is at work (`leftovers`), so a removal that
+    /// stops half way is finished by the next one.
     async fn remove(
         &self,
         ch: &clickhouse::Client,
@@ -1022,6 +1037,13 @@ impl Names {
         for (user, on) in stay {
             sqls.push(format!("REVOKE {} FROM `{user}`", on.join(", ")));
         }
+        if !self.policies.is_empty() {
+            let policy = |(d, table, name): &(String, String, String)| {
+                format!("`{name}` ON `{d}`.`{table}`")
+            };
+            let policies: Vec<String> = self.policies.iter().map(policy).collect();
+            sqls.push(format!("DROP ROW POLICY IF EXISTS {}", policies.join(", ")));
+        }
         for sql in sqls {
             let done = ch.query_raw(&sql).execute().await;
             done.map_err(|e| format!("{sql}: {e}"))?;
@@ -1061,6 +1083,7 @@ async fn leftovers(
     let mut old: BTreeSet<&str> = databases
         .chain(there.postgres.iter().map(|(d, _)| d))
         .chain(there.grants.iter().map(|(d, _)| d))
+        .chain(there.policies.iter().map(|(d, ..)| d))
         .filter_map(|d| pair_of_database(d))
         .chain(there.users.iter().filter_map(|u| pair_of_user(u)))
         .chain(there.profiles.iter().filter_map(|p| pair_of_user(p)))

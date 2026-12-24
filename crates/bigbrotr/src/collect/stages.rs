@@ -237,7 +237,9 @@ struct Run {
     wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
-    /// The last `Ack::unsure`, a total of the chain of this run.
+    /// The last acknowledged epoch.
+    acked: Option<u64>,
+    /// Its `Ack::unsure`, a total of the chain of this run.
     unsure: UnsureBodies,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
@@ -407,10 +409,8 @@ impl Tally {
     }
 
     /// The tally for the run of the role that starts now, the first or one after a pause: this tally, without what the
-    /// parts of the run before told of their own state. The clean stop of a pause ends the flow first, so no
-    /// acknowledgement of its last epochs comes here: their live copies would wait for the first acknowledgement after
-    /// the resume, which would add the pause to their lag. The runner tells nothing at its stop either, so its windows
-    /// would stay open in the summary.
+    /// parts of the run before told of their own state: the totals of the new chain begin at 0, and the runner tells
+    /// nothing at its stop, so its windows would stay open in the summary.
     pub(super) fn next_run(&self) -> Tally {
         self.inner().run = Run::default();
         self.clone()
@@ -477,9 +477,13 @@ impl Tally {
     }
 
     /// An epoch acknowledged at `at_ms`: each live copy that its W covers is acknowledged now
-    /// (docs/spec/flow.md#metrics, the stage `record`).
-    pub(super) fn ack(&self, at_ms: i64, ack: &Ack) {
+    /// (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the live copies whose keys the chain read since
+    /// the last one were known, and how many new. An epoch told twice counts once.
+    pub(super) fn ack(&self, at_ms: i64, ack: &Ack) -> (u64, u64) {
         let mut t = self.inner();
+        if t.run.acked.replace(ack.epoch) == Some(ack.epoch) {
+            return (0, 0);
+        }
         let before = std::mem::replace(&mut t.run.unsure, ack.unsure);
         let (known, new) = ack.unsure.since(&before);
         t.by_read += known;
@@ -491,6 +495,7 @@ impl Tally {
             t.live.add(at_ms, lag(recv_ms, at_ms), n);
         }
         t.derived.add(at_ms, u64::from(ack.locators_ms), 1);
+        (known, new)
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
@@ -792,10 +797,10 @@ mod tests {
         Tally::new(1_700_000_000_000, "all", 1 << 30, String::new())
     }
 
-    /// An epoch with this W, a slowest locator step of 40 ms and no `Unsure` body.
+    /// An epoch with this W and a number of its own, a slowest locator step of 40 ms and no `Unsure` body.
     fn acked(w_ms: i64) -> Ack {
         Ack {
-            epoch: 1,
+            epoch: w_ms.unsigned_abs(),
             w_ms,
             rows: 0,
             chain_ms: 300,

@@ -36,7 +36,7 @@ use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::{Ack, ColdBytes};
+use bigbrotr_store::writer::ColdBytes;
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{oneshot, watch};
@@ -48,7 +48,7 @@ use super::rows::{Seen, Writing};
 use super::stages::{self, Reading, Tally};
 use crate::alerts::{Starts, maintain_seen};
 use crate::config::{self, Derived};
-use crate::date::{now_ms, unix_ms};
+use crate::date::unix_ms;
 use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
 use crate::status::stages::{MaintainSeen, NoOther};
@@ -155,6 +155,16 @@ struct First {
     relay: RelayId,
     bucket: i64,
     alone: bool,
+    /// `New::unsure`, until the chain says it (`Shares::read`).
+    unsure: bool,
+}
+
+/// The body that a copy made new.
+#[derive(Clone, Copy)]
+pub(super) struct New {
+    pub(super) created_at: u64,
+    /// The dedupe map did not know the id and no read has looked it up yet: the event can be a stored one.
+    pub(super) unsure: bool,
 }
 
 /// One bucket: its number since 1970, the sampled ids made new in it, and those still alone, by relay.
@@ -182,7 +192,7 @@ impl Shares {
         }
     }
 
-    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: the `created_at` of the body that it made new.
+    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: the body that it made new.
     /// Every copy that reaches admission comes here, whatever its method and its verdict. A body older than the week is
     /// not in the share of the week: a relay whose history is read first would get the first copy of every old event.
     pub(super) fn copy(
@@ -190,15 +200,29 @@ impl Shares {
         relay: RelayId,
         id: &EventId,
         method: Method,
-        new: Option<u64>,
+        new: Option<New>,
         now_ms: i64,
     ) {
-        let of_week = new.is_some_and(|created_at| {
-            let created_ms = i64::try_from(created_at).unwrap_or(0).saturating_mul(1_000);
+        let of_day = new.filter(|_| method == Method::Live);
+        let of_week = new.filter(|n| {
+            let created_ms = i64::try_from(n.created_at)
+                .unwrap_or(0)
+                .saturating_mul(1_000);
             created_ms > now_ms - WEEK.ms()
         });
-        lock(&self.day).copy(relay, id, new.is_some() && method == Method::Live, now_ms);
+        lock(&self.day).copy(relay, id, of_day, now_ms);
         lock(&self.week).copy(relay, id, of_week, now_ms);
+    }
+
+    /// What the chain read of the ids of an acknowledged epoch that came `New::unsure`, each with whether its body was
+    /// stored before.
+    pub(super) fn read(&self, ids: &[(EventId, bool)]) {
+        for sampled in [&self.day, &self.week] {
+            let mut s = lock(sampled);
+            for (id, stored) in ids {
+                s.read(id, *stored);
+            }
+        }
     }
 
     /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
@@ -239,8 +263,8 @@ fn lock(sampled: &Mutex<Sampled>) -> MutexGuard<'_, Sampled> {
 }
 
 impl Sampled {
-    /// A copy of `id` from `relay` at `now_ms`; `first`: it made new a body that the share counts.
-    fn copy(&mut self, relay: RelayId, id: &EventId, first: bool, now_ms: i64) {
+    /// A copy of `id` from `relay` at `now_ms`; `new`: the body that it made new, when the share counts it.
+    fn copy(&mut self, relay: RelayId, id: &EventId, new: Option<New>, now_ms: i64) {
         self.since_ms.get_or_insert(now_ms);
         if !self
             .key
@@ -249,10 +273,17 @@ impl Sampled {
         {
             return;
         }
-        if first {
-            self.first(relay, *id, now_ms.div_euclid(self.span.bucket_ms));
-        } else {
-            self.also(relay, id);
+        // An id can leave the dedupe map before the sample and come as new again: it keeps its first relay.
+        match new {
+            Some(new) if !self.ids.contains_key(id) => {
+                self.first(
+                    relay,
+                    *id,
+                    new.unsure,
+                    now_ms.div_euclid(self.span.bucket_ms),
+                );
+            }
+            _ => self.also(relay, id),
         }
     }
 
@@ -275,7 +306,7 @@ impl Sampled {
     }
 
     /// A sampled id that a copy of `relay` made new in `bucket`.
-    fn first(&mut self, relay: RelayId, id: EventId, bucket: i64) {
+    fn first(&mut self, relay: RelayId, id: EventId, unsure: bool, bucket: i64) {
         if self.buckets.back().is_none_or(|b| b.bucket < bucket) {
             self.buckets.push_back(Bucket {
                 bucket,
@@ -292,10 +323,6 @@ impl Sampled {
         let Some(b) = self.buckets.back_mut() else {
             return;
         };
-        // A body that the dedupe map made new twice (its id left the map) keeps its first relay.
-        if self.ids.contains_key(&id) {
-            return;
-        }
         b.new += 1;
         *b.alone.entry(relay).or_default() += 1;
         self.ids.insert(
@@ -304,8 +331,31 @@ impl Sampled {
                 relay,
                 bucket: b.bucket,
                 alone: true,
+                unsure,
             },
         );
+    }
+
+    /// The chain read the key of an id: one that waits for it stays when its body is new, and leaves the sample when it
+    /// was stored before. An id that a copy made new earlier stays: its body is the one that is stored.
+    fn read(&mut self, id: &EventId, stored: bool) {
+        let Some(f) = self.ids.get_mut(id).filter(|f| f.unsure) else {
+            return;
+        };
+        f.unsure = false;
+        if !stored {
+            return;
+        }
+        let f = *f;
+        self.ids.remove(id);
+        if let Some(b) = self.buckets.iter_mut().find(|b| b.bucket == f.bucket) {
+            b.new = b.new.saturating_sub(1);
+            if f.alone
+                && let Some(n) = b.alone.get_mut(&f.relay)
+            {
+                *n = n.saturating_sub(1);
+            }
+        }
     }
 
     /// A copy of a sampled id from `relay`: when another relay made it new, that relay is no longer alone on it.
@@ -488,12 +538,11 @@ impl Steer {
     }
 }
 
-/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, the
-/// acknowledgements of its chain, and the two values of the governor's L: the times of the last chains
-/// (`Writer::chain_times`) and the time at which the chain took the epoch in flight (`Writer::chain_running`).
+/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, and the two values
+/// of the governor's L: the times of the last chains (`Writer::chain_times`) and the time at which the chain took the
+/// epoch in flight (`Writer::chain_running`).
 pub(super) struct ChainOut {
     pub(super) cold: watch::Receiver<ColdBytes>,
-    pub(super) acks: watch::Receiver<Option<Ack>>,
     pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     /// The most of these cold bytes that one relay may hold and still be read.
@@ -561,8 +610,6 @@ pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
     pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The acknowledgements of the chain: each gives the tally its W and its slowest locator.
-    pub(super) acks: watch::Receiver<Option<Ack>>,
     /// The time at which the chain took the epoch in flight.
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     pub(super) rows: Writing,
@@ -859,7 +906,6 @@ impl Flow {
     ) -> (Writing, Result<Schema, Cow<'static, str>>) {
         let store = Arc::new(store);
         let mut cold_open = true;
-        let mut acks_open = true;
         let mut look = tokio::time::interval(memory::EVERY);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.on_cold();
@@ -878,15 +924,6 @@ impl Flow {
                 changed = self.cold.changed(), if cold_open => match changed {
                     Ok(()) => self.on_cold(),
                     Err(_) => cold_open = false,
-                },
-                changed = self.acks.changed(), if acks_open => match changed {
-                    Ok(()) => {
-                        let ack = *self.acks.borrow_and_update();
-                        if let Some(a) = ack {
-                            self.summary.tally.ack(now_ms(), &a);
-                        }
-                    }
-                    Err(_) => acks_open = false,
                 },
             }
         }

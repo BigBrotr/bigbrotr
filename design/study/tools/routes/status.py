@@ -270,8 +270,7 @@ def chain_facts(mode="ok"):
               "the credit halves above 50 %; <code>ChainSlow</code> above 50 % for 10 min"))
     return facts([
         ("chain time", chain[0], chain[1]),
-        ("repeated bodies", q("0.02", "%"), "bodies already written that the dedupe map did not know; "
-         "<code>RepeatedBodies</code> above 1 %"),
+        ("repeated bodies", q("0.02", "%"), "a richer body written over a stored one"),
         ("dedupe map", f"{q('99.6', '%')} of the events received of a known id resolved in RAM", "since collect started; target 99 %"),
         ("read pauses", f"{n(0)} in the last {q(10, 'min')}", None)])
 

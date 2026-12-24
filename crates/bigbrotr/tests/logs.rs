@@ -325,8 +325,8 @@ async fn epoch_line_is_debug() {
 
 // Property: what one relay does is at `debug`: 50 history sessions, then 10 relays that close their socket and 10 whose
 // live session a clean stop ends, give no line at `info` or above but the one of each minute, and the counts of these
-// lines, with that of the stop, are the sessions of the run: started, ended by status, live ones that broke off by
-// cause. Each session has its row in the record, but one that the stop ended before its first request.
+// lines, with that of the stop, are the sessions of the run: started, ended by the status of their row, live ones that
+// broke off by cause. Each session has its row in the record, but one that the stop ended before its first request.
 // Source of truth: docs/spec/code.md#logs, collect.md#sessions; the `sessions` rows of the record, and the `debug` lines
 // of the same run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -391,20 +391,21 @@ async fn relay_events_are_debug() {
     };
     let (opens, ends) = (ids("session open"), ids("session end"));
     assert_eq!(started, u64::try_from(opens.len()).unwrap());
-    let rows = "SELECT DISTINCT id FROM sessions";
-    let rows: Vec<u64> = db.clickhouse().query(rows).fetch_all().await.unwrap();
-    assert!(rows.iter().all(|id| opens.contains_key(id)), "{rows:?}");
-    // The stop comes while history runs: a session that it ends before its first request says nothing of its relay.
-    for id in opens.keys().filter(|id| !rows.contains(id)) {
-        let end = ends[id];
-        assert_eq!(
-            (&end["status"], &end["messages"]),
-            (&"interrupted".into(), &0.into()),
-            "{end}"
-        );
+    let rows = "SELECT id, toString(status) FROM sessions FINAL";
+    let rows: Vec<(u64, String)> = db.clickhouse().query(rows).fetch_all().await.unwrap();
+    let rows = BTreeMap::from_iter(rows);
+    assert!(rows.keys().all(|id| opens.contains_key(id)), "{rows:?}");
+    let mut statuses = BTreeMap::new();
+    for id in opens.keys() {
+        let status = rows.get(id).cloned().unwrap_or_else(|| {
+            // The stop comes while history runs: a session that it ends before its first request says nothing of its
+            // relay.
+            assert_eq!(ends[id]["messages"], 0, "{}", ends[id]);
+            "interrupted".to_owned()
+        });
+        *statuses.entry(status).or_default() += 1;
     }
-    let ended = told("ended");
-    assert_eq!(ended, of("session end", "status", false));
+    assert_eq!(told("ended"), statuses);
     let want = [("interrupted", 10), ("ok", 10)].map(|(s, n)| (s.to_owned(), n));
     assert_eq!(of("session end", "status", true), BTreeMap::from(want));
     let broke = told("live_interrupted");
