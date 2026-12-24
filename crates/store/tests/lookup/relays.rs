@@ -303,11 +303,11 @@ fn answered(relay: u32, host: u32, at: i64) -> [Chk; 2] {
     ]
 }
 
-/// The refused answers of docs/spec/census.md#refused among `rows`: HTTP 429 or 403 on the upgrade, 503 with
-/// `Retry-After`, or a `read` closed `rate-limited`.
+/// The refused answers of docs/spec/census.md#refused among `rows`: HTTP 401, 402, 403, 429 or 451 on the
+/// upgrade, 503 with `Retry-After`, or a `read` closed `rate-limited`.
 fn is_refused(c: &Chk) -> bool {
     match (c.kind, c.status, c.reason, c.http) {
-        ("open", "fail", "http", Some(429 | 403)) => true,
+        ("open", "fail", "http", Some(401 | 402 | 403 | 429 | 451)) => true,
         ("open", "fail", "http", Some(503)) => c.retry_after.is_some(),
         ("read", "fail", "rate-limited", _) => true,
         _ => false,
