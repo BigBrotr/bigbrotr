@@ -121,11 +121,11 @@ fn seconds(release: &Release) {
             })
             .collect();
         took.sort_by(f64::total_cmp);
-        println!("./bigbrotr {}: {took:.2?} s", args.join(" "));
+        eprintln!("./bigbrotr {}: {took:.2?} s", args.join(" "));
     }
     let id = release.container("reader");
     let used = docker(&["stats", "--no-stream", "--format", "{{.MemUsage}}", &id]);
-    println!("the service reader at rest: {used}");
+    eprintln!("the service reader at rest: {used}");
 }
 
 /// Property: in the service `reader` nothing can be written: a command that writes finds no password for it, and with

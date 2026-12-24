@@ -535,12 +535,12 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
     s.push('\n');
     if let Some(l) = doc.listed.as_ref().filter(|l| !l.add.is_empty()) {
         let (noun, line) = if l.add.len() == 1 {
-            ("relay", "this line")
+            ("this relay", "this line")
         } else {
-            ("relays", "these lines")
+            ("these relays", "these lines")
         };
         s.push_str(&format!(
-            "{} collect reads [collect] relays in {}, a list of {} URLs. To collect the new {noun},\n  add {line} to \
+            "{} collect reads [collect] relays in {}, a list of {} URLs. To collect {noun},\n  add {line} to \
              that list:\n",
             style.attention(),
             inert_line(&l.file),

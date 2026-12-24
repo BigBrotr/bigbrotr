@@ -531,7 +531,7 @@ $ ./bigbrotr relay add 'wss://Relay.Example.org/' wss://nos.lol https://relay.ex
 · wss://nos.lol             already known: relay 17, active
 ✗ https://relay.example.com rejected: scheme must be ws or wss (R1)
 1 added · 1 known · 1 rejected
-! collect reads [collect] relays in bigbrotr.toml, a list of 100 URLs. To collect the new relay,
+! collect reads [collect] relays in bigbrotr.toml, a list of 100 URLs. To collect this relay,
   add this line to that list:
     "wss://relay.example.org",
   then: bigbrotr config env && docker compose up -d
