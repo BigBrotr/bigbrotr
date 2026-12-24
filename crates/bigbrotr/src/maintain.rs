@@ -176,6 +176,7 @@ async fn run(
         silent_ms: None,
         evaluated_ms: None,
         lag,
+        behind: None,
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

@@ -1249,6 +1249,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
+  since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is
   updated  timestamptz NOT NULL
 );
 

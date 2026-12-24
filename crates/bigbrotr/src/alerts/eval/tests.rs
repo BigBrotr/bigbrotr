@@ -7,7 +7,7 @@ use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
-use crate::alerts::tests::calm;
+use crate::alerts::tests::{calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs, role_rows};
 use crate::date::unix_ms;
 use crate::status::read;
@@ -639,7 +639,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -725,6 +725,12 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
         |i| i.record_parts_broken = Some(2),
         |i| i.record_parts_broken = None,
         |i| i.record_parts_broken = Some(0),
+    ),
+    (
+        "DerivedLag",
+        |i| i.behind = whole_but(&[("tags", 90_000_000)]),
+        |i| i.behind = None,
+        |i| i.behind = whole_but(&[]),
     ),
     (
         "ScrubFailed",

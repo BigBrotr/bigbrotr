@@ -1077,6 +1077,20 @@ async fn checkpoint_rows() {
         updated: t(DAY_START),
     };
     derived::put(pg, &d).await.unwrap();
+    // `since` is the first of the writes that are not `ok`.
+    let again = Derived {
+        state: derived::State::Failed,
+        updated: t(DAY_START + 60),
+        ..d.clone()
+    };
+    derived::put(pg, &again).await.unwrap();
+    assert_eq!(
+        dump(pg, "derived").await,
+        [
+            "(relay_day,20796,2,3,0,\"{202611,202612}\",20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
+             00:01:00+00\")"
+        ]
+    );
     let done = Derived {
         canon_removed: None,
         kept_months: vec![],
@@ -1087,7 +1101,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day

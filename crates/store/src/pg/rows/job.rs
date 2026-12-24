@@ -577,6 +577,9 @@ pub struct TargetRoom {
     /// About the bytes in 30 days, when each day writes as much as the days since the oldest backup; null before the
     /// backups span a day.
     pub in_30_days_bytes: Option<u64>,
+    /// The days that a backup is kept, `[resources] backups` of the run; null when it did not read the configuration, and
+    /// then it removed no backup for its age.
+    pub kept_days: Option<u32>,
 }
 
 /// How a `backup run` or a `backup verify` ended, for its row.
@@ -861,6 +864,10 @@ pub struct JobsDone {
     /// The start of the newest backup run that is `done`, of those that ended by the time of the read, as for
     /// `BackupFacts::done_at`.
     pub backup: Option<SystemTime>,
+    /// The derived tables that are not whole, statistics and read indexes, each since when, the oldest first.
+    pub incomplete: Vec<(String, SystemTime)>,
+    /// The oldest mark of an insert day whose rows a read index can lack.
+    pub marked_since: Option<SystemTime>,
 }
 
 /// The facts of `Coordination::jobs_done`, in one statement.
@@ -875,7 +882,11 @@ async fn jobs_done(
             "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1) AND done_ins > 0), \
                     (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
                     (SELECT max(started) FROM job \
-                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6)",
+                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6), \
+                    ARRAY(SELECT tbl FROM derived WHERE state <> 'ok' ORDER BY coalesce(since, updated), tbl), \
+                    ARRAY(SELECT coalesce(since, updated) FROM derived WHERE state <> 'ok' \
+                          ORDER BY coalesce(since, updated), tbl), \
+                    (SELECT min(since) FROM marked_day)",
             &[&tables, &COMPACT, &WAITS_SINCE, &BACKUP, &BACKUP_RUN, &now],
         )
         .await
@@ -884,6 +895,11 @@ async fn jobs_done(
         day: get(&row, 0, at)?,
         waits_since: json(&row, 1, at)?.and_then(|v| v.as_i64()),
         backup: get(&row, 2, at)?,
+        incomplete: get::<Vec<String>>(&row, 3, at)?
+            .into_iter()
+            .zip(get::<Vec<SystemTime>>(&row, 4, at)?)
+            .collect(),
+        marked_since: get(&row, 5, at)?,
     })
 }
 
