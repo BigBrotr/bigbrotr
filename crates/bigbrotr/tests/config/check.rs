@@ -240,9 +240,9 @@ fn shares_match_spec() {
 // Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
 // file with its line as origin, and applied by this build; 0, a negative number, 1,001, a string and a float are each
 // one `type` error on the key (exit 2). The collect plan holds the cold quota of
-// one relay: 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
-// docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the start value
-// of the pace).
+// one relay in a lane: 1/16 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and
+// #defaults, docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the
+// start value of the pace).
 #[test]
 fn new_connections_pace_is_checked() {
     let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
@@ -266,7 +266,7 @@ fn new_connections_pace_is_checked() {
     assert!(row["not_applied"].is_null(), "{row}");
     let plan = &doc["collect"];
     let total = plan["cold_total_bytes"].as_u64().unwrap();
-    assert_eq!(plan["cold_per_relay_bytes"].as_u64().unwrap(), total / 8);
+    assert_eq!(plan["cold_per_relay_bytes"].as_u64().unwrap(), total / 16);
 
     let (code, doc) = check(
         &named("pace-7", &format!("{head}new_connections_per_second = 7\n")),

@@ -41,7 +41,7 @@ use bigbrotr_net::actor::status::{LiveFilter, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
-use bigbrotr_store::writer::ColdBytes;
+use bigbrotr_store::writer::{ColdBytes, Lanes};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use tokio::sync::{mpsc, watch};
@@ -493,7 +493,7 @@ pub(super) struct Rows {
     board: Board,
     actors: Actors,
     shares: Shares,
-    cold: watch::Receiver<ColdBytes>,
+    cold: Lanes<watch::Receiver<ColdBytes>>,
     /// The start of the run of refused rounds of each relay, Unix ms, at the last read of the rows.
     refused_since: Mutex<HashMap<i32, i64>>,
     /// By host, one relay of each host whose pause was that of the 403 rule at the last read of the rows.
@@ -509,7 +509,7 @@ impl Rows {
         board: Board,
         actors: Actors,
         shares: Shares,
-        cold: watch::Receiver<ColdBytes>,
+        cold: Lanes<watch::Receiver<ColdBytes>>,
     ) -> Rows {
         let rows = Rows {
             coordination,
@@ -642,7 +642,8 @@ impl Rows {
         let rows: HashMap<i32, &Listed> = rows.iter().map(|l| (l.row.tick.relay, l)).collect();
         self.write_pauses(at, &rows, snapshots.keys().copied())
             .await;
-        let cold = self.cold.borrow().clone();
+        let cold = Lanes::each(|lane| self.cold.of(lane).borrow().clone());
+        let cold_of = |relay| cold.both().iter().filter_map(|c| c.relays.get(relay)).sum();
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted_of().clone();
         let revisit = self.board.revisit_of().clone();
@@ -654,8 +655,8 @@ impl Rows {
             .filter_map(|(relay, s)| {
                 let key = i32::try_from(relay.0).ok()?;
                 let ours = Ours {
-                    cold: cold.relays.get(relay).copied().unwrap_or(0),
-                    pinned: cold.pinned.get(relay).copied(),
+                    cold: cold_of(relay),
+                    pinned: cold.live.pinned.get(relay).copied(),
                     invalid: invalid.remove(relay),
                     spots: spots.remove(relay),
                     judged: judged.get(relay).copied(),
@@ -1043,7 +1044,7 @@ pub(super) mod tests {
                 Board::default(),
                 Actors::default(),
                 Shares::default(),
-                watch::channel(ColdBytes::default()).1,
+                Lanes::each(|_| watch::channel(ColdBytes::default()).1),
             )
             .await;
             Collecting(rows)
@@ -1145,7 +1146,7 @@ pub(super) mod tests {
             board,
             Actors::default(),
             Shares::default(),
-            watch::channel(ColdBytes::default()).1,
+            Lanes::each(|_| watch::channel(ColdBytes::default()).1),
         )
         .await;
         let shut = snapshot(Socket::Refused, Outcome::Refused(Refusal::Http(403)));

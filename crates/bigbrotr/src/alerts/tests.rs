@@ -566,7 +566,7 @@ fn conditions_at_start_values() {
             "ChainSlow",
             |i| i.chain = Some(0.51),
             |i| i.chain = Some(0.5),
-            "chain 51% of the epoch",
+            "chain of history 51% of its epoch",
         ),
         (
             "CommitSlow",

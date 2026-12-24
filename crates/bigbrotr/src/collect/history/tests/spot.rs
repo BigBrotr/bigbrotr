@@ -391,21 +391,24 @@ async fn walk_check_unread_covers_nothing() {
         .await
         .unwrap();
     role.hold_chain.send_replace(false);
+    let caught = |rows: &[(String, u64, u64, u64, u64, i64)]| {
+        rows.iter()
+            .position(|(status, ..)| status == "inconsistent")
+    };
     role.until("a later walk of 2023-11 caught W", || async {
-        let rows = asked_november(&db, w, "req").await;
-        rows.iter().any(|r| r.0 != "interrupted")
+        caught(&asked_november(&db, w, "req").await).is_some()
     })
     .await;
     role.stop().await;
 
-    // More than one walk can end before the grant is back.
     let rows = asked_november(&db, w, "req").await;
-    let refused = rows.iter().take_while(|r| r.0 == "interrupted").count();
-    assert!(refused > 0, "{rows:?}");
-    for (_, t_from, t_to, ..) in &rows[..refused] {
+    // The window can be asked again before the grant is back: that walk proves nothing either.
+    let unread = &rows[..caught(&rows).unwrap()];
+    assert!(!unread.is_empty(), "{rows:?}");
+    for (status, t_from, t_to, ..) in unread {
+        assert_eq!(status, "interrupted");
         assert_eq!(t_from, t_to, "covers nothing");
     }
-    assert_eq!(rows[refused].0, "inconsistent");
 }
 
 /// Whether a session waits for a lock on `wanted` that the session of `db` holds.
@@ -1776,12 +1779,30 @@ async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], sta
 // request log of the replay relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn walk_replaced_version_is_no_violation() {
-    list_of_the_newest(ReplayClass::Paged, "req", &[0, 10_002, 30_315], "ok").await;
-    list_of_the_newest(ReplayClass::Paged, "req", &[1], "inconsistent").await;
+    Box::pin(list_of_the_newest(
+        ReplayClass::Paged,
+        "req",
+        &[0, 10_002, 30_315],
+        "ok",
+    ))
+    .await;
+    Box::pin(list_of_the_newest(
+        ReplayClass::Paged,
+        "req",
+        &[1],
+        "inconsistent",
+    ))
+    .await;
 }
 
 pub(super) async fn set_of_the_newest() {
     let nip77 = || ReplayClass::Nip77(Nip77::default());
-    list_of_the_newest(nip77(), "neg", &[0, 10_002, 30_315], "ok").await;
-    list_of_the_newest(nip77(), "neg", &[1], "inconsistent").await;
+    Box::pin(list_of_the_newest(
+        nip77(),
+        "neg",
+        &[0, 10_002, 30_315],
+        "ok",
+    ))
+    .await;
+    Box::pin(list_of_the_newest(nip77(), "neg", &[1], "inconsistent")).await;
 }

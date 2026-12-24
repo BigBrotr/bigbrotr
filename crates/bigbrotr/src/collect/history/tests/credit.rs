@@ -51,8 +51,7 @@ async fn starts_at_its_first_credit() {
     );
     let opened = || tapped.lock().unwrap().opened.clone();
     let steps = || steps.load(Ordering::SeqCst);
-    let cold = ColdBytes::default();
-    steer.credit(&cold, Some(governor::Neg::Hold));
+    steer.credit(false, Some(governor::Neg::Hold));
     // The plan tells the tally the relays with work left after it read the credit.
     tokio::time::timeout(DEADLINE, async {
         while summary(&role).0 != 2 {
@@ -64,12 +63,12 @@ async fn starts_at_its_first_credit() {
     assert_eq!((steps(), opened()), (1, Vec::new()));
 
     steer.wanted.set(CREDIT);
-    steer.credit(&cold, Some(governor::Neg::Hold));
+    steer.credit(false, Some(governor::Neg::Hold));
     role.until("the paged relay starts", || async { !opened().is_empty() })
         .await;
     assert_eq!((steps(), opened()), (2, vec![(paged, 2)]));
 
-    steer.credit(&cold, Some(governor::Neg::MayStart));
+    steer.credit(false, Some(governor::Neg::MayStart));
     role.until("November of both", || async {
         let w = written(&db).await;
         [paged, nip77]
@@ -98,7 +97,7 @@ fn credit_in_each_step(runner: &mut Runner, stepped: mpsc::UnboundedSender<()>) 
     runner.setup.every = HOUR;
     runner.setup.clock = Arc::new(move || {
         wanted.set(CREDIT);
-        steer.credit(&ColdBytes::default(), None);
+        steer.credit(false, None);
         let _ = stepped.send(());
         UNIX_EPOCH + Duration::from_secs(START_S)
     });

@@ -28,7 +28,6 @@ pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: if guard == Disk::Collection {
             Live::Closed
         } else {

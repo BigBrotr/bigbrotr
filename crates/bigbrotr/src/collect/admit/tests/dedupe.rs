@@ -1,6 +1,7 @@
 //! The two halves of the dedupe map and the known read in the stage (docs/spec/collect.md#dedupe-map).
 
 use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::writer::UnsureBodies;
 
 use super::*;
 
@@ -115,67 +116,114 @@ async fn evicted_id_changes_no_record() {
     assert!(small.1 > large.1, "the small map lost ids: {small:?}");
 }
 
-// dedupe::open_epoch_id_stays, in the stage. Property: while the row of an id waits in the chain, the id stays in the
-// map however many ids come after it, so a second copy is only a sighting. An acknowledgement whose W is not above the
-// last W sent before the copy does not free it: that epoch was sealed before the chain took the copy. Nor does one while
-// the relay of the copy has a cold row received at or before the copy (its `pinned`). The first acknowledgement past
-// both does, and a cold row of the relay received after the copy, or of another relay, does not hold it. Source of
-// truth: the order of the channel of the chain (a W goes after the rows that it covers, docs/spec/flow.md#epoch), the
-// `pinned` rule of docs/spec/flow.md#cold-wait, and docs/spec/collect.md#dedupe-map ("The two halves"). Race: the
-// acknowledgement of the epoch that was in flight when the copy came. Hostile: a cold row received in the same
-// millisecond as the copy.
+// dedupe::open_epoch_id_stays, in the stage. Property: while the row of an id waits in the chain of its lane, the id
+// stays in the map however many ids come after it, so a second copy is only a sighting. An acknowledgement whose W is
+// not above the last W sent before the copy does not free it: that epoch was sealed before the chain took the copy. Nor
+// does one of the other lane, whose chain never had the copy, nor one while the relay of the copy has a cold row
+// received at or before the copy (its `pinned`). The first acknowledgement of its lane past all three does, and a cold
+// row of the relay received after the copy, or of another relay, does not hold it. Source of truth: the order of the
+// channel of the chain (a W goes after the rows that it covers, docs/spec/flow.md#epoch), the `pinned` rule of
+// docs/spec/flow.md#cold-wait, and docs/spec/collect.md#dedupe-map ("The two halves"). Race: the acknowledgement of the
+// epoch that was in flight when the copy came. Hostile: a cold row received in the same millisecond as the copy.
 #[tokio::test]
 async fn open_epoch_id_stays() {
     let (a, b) = (RelayId(1), RelayId(2));
-    let (items, mut chain) = mpsc::channel(64);
-    let (cold_tx, cold) = watch::channel(ColdBytes::default());
-    let map: SharedMap = Arc::new(RwLock::new(Recent::new(2 * 64)));
-    let admission = Admission {
-        cold,
-        map: Arc::clone(&map),
-        ..bare()
-    };
-    let mut s = Stage::new(items, admission);
-    let events = synthetic(8);
-    for (n, relay) in [(3, a), (4, b)] {
-        let opened = s.report(open(n, relay, Method::Req, "{}", 500)).await;
-        assert!(opened.is_ok());
-    }
-    // Ids whose bodies are stored fill the young half before each acknowledgement, so it turns as soon as it may.
-    let mut others = events[1..].iter();
-    let mut turned = |s: &mut Stage, w_ms: i64| {
-        stored(&map, others.next().unwrap());
-        s.confirm(w_ms);
-        known_in(&map, &events[0])
-    };
-
-    s.advance(1_000).await.ok().unwrap();
-    let first = copy(&events[0], a, 3, Method::Req, 1_500);
-    s.report(first).await.ok().unwrap();
-    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
-    s.answered(Default::default()).await.ok().unwrap();
-    assert!(turned(&mut s, 1_000), "the id goes to the old half");
-    assert!(turned(&mut s, 1_000), "sealed before the copy came");
-    let second = copy(&events[0], b, 4, Method::Req, 1_600);
-    s.report(second).await.ok().unwrap();
-    s.advance(2_000).await.ok().unwrap();
-    cold_tx.send_modify(|c| {
-        c.pinned.insert(a, 1_500);
-    });
-    assert!(turned(&mut s, 2_000), "the copy waits in a cold buffer");
-    cold_tx.send_modify(|c| {
-        c.pinned.insert(a, 1_501);
-        c.pinned.insert(b, 1_000);
-    });
-    assert!(turned(&mut s, 2_000), "the second copy took it along");
-    assert!(!turned(&mut s, 2_000), "the row is written");
-    let mut seen = Vec::new();
-    while let Ok(item) = chain.try_recv() {
-        if let Item::Copy(c, how, _) = item {
-            seen.push((c.relay(), matches!(how, Seen::Known { .. })));
+    for (lane, other, method) in [
+        (Lane::Live, Lane::Bulk, Method::Live),
+        (Lane::Bulk, Lane::Live, Method::Req),
+    ] {
+        let (items, mut chain) = testkit::rows();
+        let cold_tx = Lanes::each(|_| watch::Sender::new(ColdBytes::default()));
+        let map: SharedMap = Arc::new(RwLock::new(Recent::new(2 * 64)));
+        let admission = Admission {
+            cold: Lanes::each(|lane| cold_tx.of(lane).subscribe()),
+            map: Arc::clone(&map),
+            ..bare()
+        };
+        let mut s = Stage::new(items, admission);
+        let events = synthetic(8);
+        for (n, relay) in [(3, a), (4, b)] {
+            let opened = s.report(open(n, relay, method, "{}", 500)).await;
+            assert!(opened.is_ok());
         }
+        // Ids whose bodies are stored fill the young half before each acknowledgement, so it turns as soon as it may.
+        let mut others = events[1..].iter();
+        let mut turned = |s: &mut Stage, lane: Lane, w_ms: i64| {
+            stored(&map, others.next().unwrap());
+            s.confirm(lane, w_ms);
+            known_in(&map, &events[0])
+        };
+
+        s.advance(1_000).await.ok().unwrap();
+        let first = copy(&events[0], a, 3, method, 1_500);
+        s.report(first).await.ok().unwrap();
+        if lane == Lane::Bulk {
+            assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
+            s.answered(Default::default()).await.ok().unwrap();
+        }
+        assert!(turned(&mut s, lane, 1_000), "the id goes to the old half");
+        assert!(turned(&mut s, lane, 1_000), "sealed before the copy came");
+        let second = copy(&events[0], b, 4, method, 1_600);
+        s.report(second).await.ok().unwrap();
+        s.advance(2_000).await.ok().unwrap();
+        assert!(turned(&mut s, other, 2_000), "an epoch of the other lane");
+        cold_tx.of(lane).send_modify(|c| {
+            c.pinned.insert(a, 1_500);
+        });
+        assert!(
+            turned(&mut s, lane, 2_000),
+            "the copy waits in a cold buffer"
+        );
+        cold_tx.of(lane).send_modify(|c| {
+            c.pinned.insert(a, 1_501);
+            c.pinned.insert(b, 1_000);
+        });
+        assert!(turned(&mut s, lane, 2_000), "the second copy took it along");
+        assert!(!turned(&mut s, lane, 2_000), "the row is written");
+        let mut seen = Vec::new();
+        while let Some(item) = chain.try_recv() {
+            if let Item::Copy(c, how, _) = item {
+                seen.push((c.relay(), matches!(how, Seen::Known { .. })));
+            }
+        }
+        assert_eq!(seen, [(a, false), (b, true)], "{lane:?}");
     }
-    assert_eq!(seen, [(a, false), (b, true)]);
+}
+
+// Property: each body that a chain read counts once in the verdicts, though every acknowledgement brings the totals of
+// its lane since the start and the last one of a run can come twice: an epoch of history that read none is no new start
+// of the totals of live. Source of truth: the totals by hand, 3 read and 1 known, then 5 and 2.
+#[test]
+fn verdicts_of_each_lane_count_once() {
+    let (tally, metrics) = (stages::Tally::default(), AdmitMetrics::default());
+    for (lane, epoch, asked, known) in [
+        (Lane::Live, 1, 3, 1),
+        (Lane::Bulk, 2, 0, 0),
+        (Lane::Live, 3, 3, 1),
+        (Lane::Bulk, 4, 0, 0),
+        (Lane::Live, 5, 5, 2),
+        (Lane::Live, 5, 5, 2),
+        (Lane::Bulk, 4, 0, 0),
+    ] {
+        let ack = Ack {
+            epoch,
+            w_ms: 0,
+            rows: 0,
+            chain_ms: 0,
+            copies: 0,
+            unsure: UnsureBodies {
+                asked,
+                known,
+                repeated: 0,
+            },
+            locators_ms: 0,
+        };
+        acknowledged(&tally, &metrics, 0, lane, &ack);
+    }
+    assert_eq!(
+        (verdicts(&metrics, "known"), verdicts(&metrics, "new")),
+        (2, 3)
+    );
 }
 
 // Property: an id that came and was stored while a known read ran is not in the answer of that read, so the map keeps it
@@ -189,7 +237,7 @@ async fn read_in_flight_keeps_what_came() {
     let (e, others) = (&events[0], &events[1..]);
     for need in [false, true] {
         let map: SharedMap = Arc::new(RwLock::new(Recent::new(2 * 64)));
-        let (items, mut chain) = mpsc::channel(64);
+        let (items, mut chain) = testkit::rows();
         let admission = Admission {
             map: Arc::clone(&map),
             ..bare()
@@ -217,7 +265,9 @@ async fn read_in_flight_keeps_what_came() {
             stored(&map, more);
             let w = 2_000 + i64::try_from(n).unwrap();
             s.advance(w).await.ok().unwrap();
-            s.confirm(w);
+            for lane in Lane::ALL {
+                s.confirm(lane, w);
+            }
         }
         assert!(known_in(&map, e), "need {need}");
         if let Some(read) = listing {
@@ -228,7 +278,7 @@ async fn read_in_flight_keeps_what_came() {
             s.answered(Default::default()).await.ok().unwrap();
         }
         let mut seen = Vec::new();
-        while let Ok(item) = chain.try_recv() {
+        while let Some(item) = chain.try_recv() {
             if let Item::Copy(_, how, _) = item {
                 seen.push(how == Seen::Unsure);
             }
@@ -239,7 +289,9 @@ async fn read_in_flight_keeps_what_came() {
         for more in &others[..2] {
             stored(&map, more);
             s.advance(s.w_ms + 1).await.ok().unwrap();
-            s.confirm(s.w_ms);
+            for lane in Lane::ALL {
+                s.confirm(lane, s.w_ms);
+            }
         }
         assert!(!known_in(&map, e), "need {need}");
     }
@@ -252,7 +304,7 @@ async fn read_in_flight_keeps_what_came() {
 #[tokio::test(start_paused = true)]
 async fn few_copies_wait_for_the_next_read() {
     let relay = RelayId(1);
-    let (items, _chain) = mpsc::channel(2_000);
+    let (items, _chain) = testkit::rows();
     let admission = Admission {
         queue_max: 2_000,
         ..bare()
@@ -330,7 +382,7 @@ async fn refetched_body_of_no_stored_id_writes_nothing() {
     assert!(!known_in(&map, pruned));
     let came: Vec<EventId> = hub.state().came.iter().map(|b| b.id).collect();
     assert_eq!(came, [pruned.id]);
-    while let Ok(item) = chain.try_recv() {
+    while let Some(item) = chain.try_recv() {
         assert!(!matches!(item, Item::Copy(..) | Item::Raised(..)));
     }
 }

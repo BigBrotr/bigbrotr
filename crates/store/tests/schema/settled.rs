@@ -681,7 +681,7 @@ async fn tables_match_data_md() {
         ),
         (
             "  ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples\n  \
-             n        integer NOT NULL,             -- sightings in rows",
+             n        integer NOT NULL,             -- entries in rows",
             "  n        integer NOT NULL,\n  ins      integer NOT NULL,",
             &[
                 "epoch_journal: columns epoch, ins, n, rows, m, samples in the migrated table only",

@@ -30,8 +30,8 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
-use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
+use bigbrotr_store::testkit::{self, Chains, TempDb};
+use bigbrotr_store::writer::{Ack, ColdBytes, Hot, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
@@ -42,10 +42,9 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
-use super::super::flow::{self, Acting, Actors, Shares, Steer};
+use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
-use super::super::neg_tests::Brisk;
 use super::super::relays::Sockets;
 use super::super::rows::Rows;
 use super::*;
@@ -537,7 +536,7 @@ struct Role {
     /// The dedupe map of the stage.
     map: admit::SharedMap,
     account: Account,
-    acks: watch::Receiver<Option<Ack>>,
+    acks: Lanes<watch::Receiver<Option<Ack>>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
     keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
     /// The hot months that the runner gives the chain: the months of its open windows.
@@ -551,11 +550,11 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
-    /// While true, nobody reads the channel of the stage to the chain: it fills, and the stage waits in the middle of
-    /// a report.
+    /// While true, nobody reads the rows that the stage sends to the chains: they pile up, and the stage takes no
+    /// report of history.
     hold_items: watch::Sender<bool>,
-    /// That channel.
-    items: mpsc::WeakSender<Item>,
+    /// The rows that wait there.
+    queued: watch::Receiver<usize>,
     /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
     deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -577,7 +576,7 @@ struct Role {
     table: Table,
     asks: Asks,
     shares: flow::Shares,
-    cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
+    cold: Lanes<watch::Receiver<ColdBytes>>,
     /// The permit pool of the actors.
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
@@ -605,10 +604,12 @@ impl Role {
         since: u64,
         wiring: Wiring,
     ) -> Role {
-        let mut writer = db.writer().await;
-        super::super::repair(db.store(), &mut writer).await.unwrap();
+        let mut writers = testkit::short(db.writers().await);
+        super::super::repair(db.store(), &mut writers.live)
+            .await
+            .unwrap();
         let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
-        writer.live_gaps(&listed).await.unwrap();
+        writers.live.live_gaps(&listed).await.unwrap();
         let flagged: BTreeSet<RelayId> = db
             .store()
             .probes(&listed)
@@ -618,25 +619,30 @@ impl Role {
             .filter(|p| p.probe.broad_filters_refused == Some(true))
             .map(|p| p.relay)
             .collect();
-        let (told, acked) = mpsc::unbounded_channel();
-        let mut clock: Arc<dyn chain::Clock> = Arc::new(Brisk);
         if let Some(keys) = wiring.wanted_limit {
-            writer = writer.with_wanted_limit(keys);
-            clock = Arc::new(OneStatement::default());
+            writers.bulk = writers
+                .bulk
+                .with_wanted_limit(keys)
+                .with_inputs(chain::Inputs {
+                    clock: Arc::new(OneStatement::default()),
+                    ..chain::Inputs::default()
+                });
         }
-        let writer = writer.with_inputs(chain::Inputs {
-            clock,
-            ..chain::Inputs::default()
-        });
-        let keys = writer.wanted_keys();
+        let keys = writers.bulk.wanted_keys();
         let waiting = keys.clone();
         let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
         let store = Arc::new(db.store_on("collect", &pg).await);
-        let (items, mut items_rx) = mpsc::channel::<Item>(512);
-        let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
+        let (items, mut items_rx) = testkit::rows();
+        let queued = items_rx.queued();
+        let Chains {
+            rows: to_chain,
+            acks,
+            cold,
+            acked,
+            run: chain,
+        } = testkit::chains(writers);
         let (hold_chain, mut held) = watch::channel(wiring.hold_chain);
         let (hold_items, mut unread) = watch::channel(false);
-        let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
         let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sent = Arc::clone(&deletes);
@@ -646,7 +652,7 @@ impl Role {
             loop {
                 if !*held.borrow() {
                     while let Some(i) = queue.pop_front() {
-                        if to_chain.send(i).await.is_err() {
+                        if to_chain.send(i).is_err() {
                             return;
                         }
                     }
@@ -669,9 +675,6 @@ impl Role {
                 }
             }
         });
-        let (acks_tx, acks) = watch::channel(None);
-        let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx, told));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
@@ -1015,7 +1018,6 @@ impl Role {
                 bigbrotr_store::transfer::Received::default(),
                 watch::channel(governor::ChainTimes::default()).1,
                 watch::channel(None).1,
-                watch::channel(governor::EPOCH_MIN).0,
                 watch::channel(serde_json::Value::Null).1,
                 bigbrotr_store::metrics::StoreMetrics::default(),
             )
@@ -1036,7 +1038,7 @@ impl Role {
                     {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().neg.push((state.neg, step));
-                        steer.credit(&ColdBytes::default(), Some(state.neg));
+                        steer.credit(false, Some(state.neg));
                     }
                 }
             }));
@@ -1111,7 +1113,7 @@ impl Role {
             spot_checks,
             hold_chain,
             hold_items,
-            items: to_stage,
+            queued,
             deletes,
             hold_neg_end,
             hold_finals,
@@ -1207,7 +1209,7 @@ impl Role {
     /// `step`, then the next epoch: time for the work that the step gave out.
     async fn step_and_epoch(&mut self) {
         self.step().await;
-        let acks = self.acks.clone();
+        let acks = self.acks.bulk.clone();
         let w = acks.borrow().map(|a| a.w_ms);
         self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
             .await;
@@ -1242,7 +1244,8 @@ impl Role {
     {
         let waited = tokio::time::timeout(DEADLINE, async {
             while !probe().await {
-                let _ = tokio::time::timeout(Duration::from_millis(200), self.acks.changed()).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(200), changed(&mut self.acks)).await;
             }
         })
         .await;
@@ -1422,7 +1425,7 @@ async fn history_covers_replay() {
         if done(&written(&db).await) && !*role.hold_chain.borrow() {
             break;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(200), role.acks.changed()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(200), changed(&mut role.acks)).await;
     }
     role.until(
         "a sighting of each id on each relay, and each body",
