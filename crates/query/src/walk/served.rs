@@ -131,6 +131,10 @@ impl Reads<'_> {
     /// Reads `part` from now on: its walk starts at the start, and the budget goes on.
     fn turn_to(&mut self, part: &Part) {
         self.is_served = true;
+        self.q = match part.share {
+            Share::Open => self.asked,
+            _ => self.asked.whole(),
+        };
         self.share = part.share.clone();
         (self.first, self.at, self.full, self.held) = (None, None, None, 0);
     }

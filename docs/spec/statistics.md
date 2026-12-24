@@ -1046,20 +1046,21 @@ Release: v0.4 (first set)
 ```sql
 CREATE TABLE bigbrotr.author_relay (
   pk8 FixedString(8), relay UInt32, ins UInt16,
+  restricted UInt8,                      -- 1: the pairs of the restricted kinds
   n   UInt64                             -- new (event, relay) pairs of this author
-) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
+) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins, restricted)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 INSERT INTO bigbrotr.author_relay
-SELECT toFixedString(substring(pubkey, 1, 8), 8) AS pk8, relay, mi, count()
+SELECT toFixedString(substring(pubkey, 1, 8), 8) AS pk8, relay, mi, has({restricted}, kind) AS of_party, count()
 FROM bigbrotr.day_pairs               -- the author of each pair is in day_pairs: no join, no key set
 WHERE mi BETWEEN {d1} AND {d2} AND readded = 0 AND kind != 1059   -- authors only
   AND pubkey != toFixedString('', 32)                             -- a pair with no body row has no author
-GROUP BY pk8, relay, mi;
+GROUP BY pk8, relay, mi, of_party;
 ```
 
-The author comes first in the key because the main read is "relays of an author"; "authors of a relay" was measured fast enough on this key. Pairs of kind 1059 events are left out, so every `pk8` is an author ([README.md#vocabulary](README.md#vocabulary)). `bb.author_relay` gives beside the events of each (author, relay) its `first_insert_day`, the smallest `ins` of the key, at no cost: a first sighting time in milliseconds per (author, relay) would more than double the table, from 3.4 B to about 8 B a row (+1.6 to 2.3 GB on the 390.3 M rows of the test corpus, estimate from the measured bytes of `first_seen`), and is not kept. Questions: q-40, q-42, q-80 (by relay), q-86. Needs: provenance `all`. Measured (on the earlier definition, with the kind 1059 pairs): 390.3 M rows, 1.34 GB; 2.97 s per day; rebuild 704.7 s, 40.0 GB; relays of an author 4–5 ms (direct 68 ms); distinct authors of a large relay 0.14 s (direct 130.5 s). The author of each pair comes from `events` in the day pass, one slice at a time (188 M rows read on the replay day, measured on the first design, where this step read them).
+The pairs of the restricted kinds have rows of their own, so that the row policy of a reader without a token can leave them out ([security.md#public-mode](security.md#public-mode)); every other read sums both. The author comes first in the key because the main read is "relays of an author"; "authors of a relay" was measured fast enough on this key. Pairs of kind 1059 events are left out, so every `pk8` is an author ([README.md#vocabulary](README.md#vocabulary)). `bb.author_relay` gives beside the events of each (author, relay) its `first_insert_day`, the smallest `ins` of the key, at no cost: a first sighting time in milliseconds per (author, relay) would more than double the table, from 3.4 B to about 8 B a row (+1.6 to 2.3 GB on the 390.3 M rows of the test corpus, estimate from the measured bytes of `first_seen`), and is not kept. Questions: q-40, q-42, q-80 (by relay), q-86. Needs: provenance `all`. Measured (on the earlier definition, with the kind 1059 pairs): 390.3 M rows, 1.34 GB; 2.97 s per day; rebuild 704.7 s, 40.0 GB; relays of an author 4–5 ms (direct 68 ms); distinct authors of a large relay 0.14 s (direct 130.5 s). The author of each pair comes from `events` in the day pass, one slice at a time (188 M rows read on the replay day, measured on the first design, where this step read them).
 
 Release: v0.4 (first set)
 

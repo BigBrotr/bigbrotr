@@ -28,6 +28,10 @@ pub struct AuthorDoc {
     pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
     pub follows: Option<u64>,
+    // docs/spec/security.md#public-mode.
+    /// The restricted kinds, which no number of this document counts, stored or not, because the request has no token;
+    /// `[]` with one.
+    pub restricted_kinds: Vec<u16>,
     /// Every stored event of the key is a kind 1059 gift wrap: no author, and in no author statistic.
     pub gift_wrap_key: bool,
     /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.

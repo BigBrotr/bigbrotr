@@ -10,6 +10,7 @@ pub mod denominator;
 mod doors;
 mod error;
 pub mod filter;
+mod hidden;
 mod installation;
 pub mod live;
 pub mod meta;
@@ -59,6 +60,7 @@ pub use installation::{Frame, Installation};
 pub use party::Party;
 pub use plan::{Path, Plan};
 
+use doors::{USE_SQL, refused};
 use filter::invalid;
 use party::{Part, Share};
 use search::Question;
@@ -124,6 +126,9 @@ pub struct Query {
     hides_paths: bool,
     /// The events that the installation signs are among those that a relay serves.
     serves_own: bool,
+    /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
+    /// kinds (docs/spec/security.md#public-mode).
+    whole: Option<Arc<Query>>,
 }
 
 impl Query {
@@ -148,6 +153,7 @@ impl Query {
             limits_in_profile: false,
             hides_paths: false,
             serves_own: false,
+            whole: None,
         })
     }
 
@@ -166,18 +172,28 @@ impl Query {
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
             serves_own: self.serves_own,
+            whole: self.whole.clone(),
         }
     }
 
     /// This core, whose ClickHouse user is `reader_public`, for callers without a token: it hides the paths, and it
-    /// sends no limit with a statement, because the profile holds them and refuses each setting.
+    /// sends no limit with a statement, because the profile holds them and refuses each setting. `operator` is the core
+    /// of `reader`, which has the rows that the engine hides from this one.
     #[must_use]
-    pub fn anonymous(self) -> Query {
+    pub fn anonymous(self, operator: &Query) -> Query {
         Query {
             limits_in_profile: true,
             hides_paths: true,
+            whole: Some(Arc::new(operator.hiding_paths())),
             ..self
         }
+    }
+
+    /// The core that reads every row, with the budget of the request in the settings of each statement. For what the
+    /// caller may have of the rows that the engine hides from its own user: the events of a proven party, the word for an
+    /// id that is hidden, and a statistic over all events, which names nobody.
+    fn whole(&self) -> &Query {
+        self.whole.as_deref().unwrap_or(self)
     }
 
     /// This core, for an installation that signs events for the network: a relay serves them too.
@@ -234,7 +250,9 @@ impl Query {
             items: None,
             matching_at_most: None,
             skipped_kinds: self.skipped(f),
+            restricted_kinds: self.left_out(&f.kinds),
             not_found: None,
+            restricted: None,
             missing: Missing::default(),
             read_to: None,
             page: Page {
@@ -243,8 +261,8 @@ impl Query {
                 as_of_ms: self.as_of().await?,
             },
         };
-        if is_never_stored(f, &doc.skipped_kinds) {
-            doc.missing = not_collected("items");
+        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+            doc.missing = Missing(vec![("items".to_owned(), word)]);
             return Ok(doc);
         }
         let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
@@ -258,7 +276,12 @@ impl Query {
         }
         doc.page.plan = page.plan.as_str().to_owned();
         doc.matching_at_most = page.matching_at_most;
-        doc.not_found = page.not_found;
+        if let Some(not_found) = page.not_found {
+            let split = self.split_hidden(not_found, Rest::of(budget)).await;
+            let fix = || vec![USE_SQL.to_owned()];
+            let split = split.map_err(|e| refused(e, Sought::Event, Some(budget), fix()))?;
+            (doc.not_found, doc.restricted) = (Some(split.0), Some(split.1));
+        }
         doc.missing = self.unknown_marks(&page.items);
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
@@ -301,15 +324,16 @@ impl Query {
             complete_to: None,
             cut: None,
             skipped_kinds: self.skipped(f),
+            restricted_kinds: self.left_out(&f.kinds),
             missing: Missing::default(),
             plan: plan.as_str().to_owned(),
             as_of_ms: self.as_of().await?,
         };
-        if is_never_stored(f, &doc.skipped_kinds) {
-            doc.missing = not_collected("count");
+        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+            doc.missing = Missing(vec![("count".to_owned(), word)]);
         } else {
             let reads = walk::Reads::new(self, plan, budget, question);
-            let counted = reads.count(f, by, path).await?;
+            let counted = reads.count(&self.open_part(f), by, path).await?;
             doc.count = Some(counted.count);
             doc.basis = counted.basis;
             doc.items = counted.items;
@@ -518,13 +542,17 @@ fn first_plan(fixed: Option<Plan>, f: &Filter) -> Plan {
     })
 }
 
-/// Whether every kind that `f` asks for is `skipped`: an empty answer would read as "none exist".
-fn is_never_stored(f: &Filter, skipped: &[u16]) -> bool {
-    !f.kinds.is_empty() && f.kinds.len() == skipped.len()
-}
-
-fn not_collected(field: &str) -> Missing {
-    Missing(vec![(field.to_owned(), MissingWord::NotCollected)])
+/// The word when every kind that `f` asks for is `skipped`, or `restricted` for the caller: an empty answer would read as
+/// "none exist".
+fn no_kind_left(f: &Filter, skipped: &[u16], restricted: &[u16]) -> Option<MissingWord> {
+    let is_out = |kind: &u16| skipped.contains(kind) || restricted.contains(kind);
+    if f.kinds.is_empty() || !f.kinds.iter().all(is_out) {
+        return None;
+    }
+    Some(match restricted.is_empty() {
+        true => MissingWord::NotCollected,
+        false => MissingWord::RestrictedKind,
+    })
 }
 
 /// The answer of a lookup of `what` as an error of the core.

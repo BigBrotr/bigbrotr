@@ -1006,7 +1006,8 @@ changes since the last bigbrotr config env
 exposed
   pages, api    to anyone, read-only: the record as it is stored
                 with a token only: the status and configuration pages,
-                the path of a relay with a secret path
+                the path of a relay with a secret path,
+                direct messages and private app data (kinds 4, 78, 1059, 30078)
                 never on this port: SQL, /metrics
   one request   at most 20 M rows, 5 s, 1 GB
   one address   200 M rows a minute, 4 requests at once

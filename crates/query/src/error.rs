@@ -145,6 +145,8 @@ pub enum ReadError {
     NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
+    /// `401 restricted-kind`: the event is of a kind that a caller without a token does not get.
+    RestrictedKind,
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
@@ -305,6 +307,12 @@ impl ReadError {
                 ),
                 vec!["ask again after the next statistics job".to_owned()],
             ),
+            ReadError::RestrictedKind => ProblemDoc::new(
+                ProblemType::RestrictedKind,
+                "This event needs a token".to_owned(),
+                "restricted_kind: events of this kind are shown only with a token".to_owned(),
+                vec!["log in".to_owned(), "send Authorization: Bearer <token>".to_owned()],
+            ),
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
@@ -394,6 +402,7 @@ impl ReadError {
             | ReadError::CutNotKept { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
+            | ReadError::RestrictedKind
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }

@@ -409,6 +409,8 @@ struct EventsPage<'a> {
     count: Count,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
+    /// Those of an event that needs a token.
+    restricted: Vec<String>,
     count_json: String,
     is_first: bool,
     first: String,
@@ -445,7 +447,7 @@ impl<'a> EventsPage<'a> {
         EventsPage {
             page: page(base, address, filter, as_of_ms, &json),
             title: title(&json, Some(filter.sort)),
-            notice: skipped(list),
+            notice: skipped(list).or_else(|| restricted(list)),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
             table: Html::of(&Table {
@@ -455,6 +457,7 @@ impl<'a> EventsPage<'a> {
                 has_author: filter.authors.len() != 1,
             }),
             not_found: list.not_found.iter().flatten().cloned().collect(),
+            restricted: list.restricted.iter().flatten().cloned().collect(),
             count_json: address.to("/v1/events/count", &uncounted, &[]),
             is_first: cursor.is_none(),
             first: address.to(PATH, &["cursor"], &[]),
@@ -519,12 +522,22 @@ impl<'a> EventsPage<'a> {
         state::unknown(words)
     }
 
-    fn not_found_shown(&self) -> impl Iterator<Item = String> {
-        self.not_found.iter().take(SHOWN).map(|text| short(text))
+    /// `Not stored here: a, b and 3 more`, each list of names with its words.
+    fn names(&self) -> [(&'static str, Vec<String>, usize); 2] {
+        [
+            ("Not stored here", &self.not_found),
+            ("Shown only with a token", &self.restricted),
+        ]
+        .map(|(words, names)| {
+            let shown = names.iter().take(SHOWN).map(|text| short(text)).collect();
+            (words, shown, names.len().saturating_sub(SHOWN))
+        })
     }
 
-    fn not_found_left(&self) -> usize {
-        self.not_found.len().saturating_sub(SHOWN)
+    /// The kinds that the list and the count leave out for a reader without a token; empty with one.
+    fn left_out(&self) -> String {
+        let kinds = self.list.restricted_kinds.iter().map(u16::to_string);
+        kinds.collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -578,6 +591,21 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     let notice = Notice {
         lead: format!("{what} not collected by this installation (level skip)"),
         lines: vec![Html::text(&line)],
+        ..Notice::default()
+    };
+    Some(notice.into())
+}
+
+/// The notice in the place of the list, for a filter whose every kind needs a token.
+fn restricted(list: &EventsDoc) -> Option<Html> {
+    if list.items.is_some() || list.restricted_kinds.is_empty() {
+        return None;
+    }
+    let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
+                are any.";
+    let notice = Notice {
+        lead: "Events of these kinds are shown only with a token".to_owned(),
+        lines: vec![Html::text(line)],
         ..Notice::default()
     };
     Some(notice.into())
@@ -773,6 +801,36 @@ mod tests {
             page.contains(lead) && page.contains("id=\"list\""),
             "{page}"
         );
+    }
+
+    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
+    // filter of such kinds alone has no list, and the page does not say that none is stored. With a token no word of it is
+    // there. Source of truth: docs/spec/security.md#public-mode.
+    #[test]
+    fn a_visitor_reads_what_is_left_out() {
+        let visitor = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4, 78];
+            doc.restricted = Some(vec!["ab".repeat(32)]);
+        };
+        let page = page_of("since=1", visitor, Count::Not);
+        let line = "The kinds 4, 78 (private messages and the data of applications) are left out, stored or not";
+        assert!(
+            page.contains(line) && page.contains("Shown only with a token: "),
+            "{page}"
+        );
+        let none = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4];
+            doc.items = None;
+        };
+        let page = page_of("kinds=4", none, Count::Not);
+        let lead = "Events of these kinds are shown only with a token";
+        assert!(page.contains(lead), "{page}");
+        assert!(
+            !page.contains("id=\"list\"") && !page.contains("not collected"),
+            "{page}"
+        );
+        let page = page_of("kinds=1", |_| {}, Count::Not);
+        assert!(!page.contains("only with a token"), "{page}");
     }
 
     // Property: a list by arrival is at its end only on the empty page that gives its own cursor back; every other page

@@ -47,7 +47,7 @@ pub(crate) async fn listed(db: &TempDb) {
     for sql in [
         format!("INSERT INTO write_relay_span VALUES {}", list.join(", ")),
         format!(
-            "INSERT INTO author_relay VALUES (unhex('{key}'), 1, {D}, 1200), (unhex('{key}'), 4, {D}, 7)"
+            "INSERT INTO author_relay VALUES (unhex('{key}'), 1, {D}, 0, 1200), (unhex('{key}'), 4, {D}, 0, 7)"
         ),
         "INSERT INTO relay_declared VALUES (1, 100, 60, 10, 5), (4, 100, 10, 10, 5)".to_owned(),
         format!(

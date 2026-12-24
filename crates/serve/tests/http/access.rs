@@ -393,8 +393,8 @@ async fn paid_relays() -> TempDb {
              FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
-            "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
-             (unhex('{keys}'), 3, {INS}, 5)"
+            "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 0, 1), (unhex('{keys}'), 2, {INS}, 0, 5), \
+             (unhex('{keys}'), 3, {INS}, 0, 5)"
         ),
         format!(
             "INSERT INTO current VALUES (10002, unhex('{author}'), '', ({AT}, bitNot(toFixedString(unhex('{list}'), 32))), 1)"
@@ -665,6 +665,29 @@ fn settled(doc: Value) -> Value {
     }
 }
 
+/// `doc` of a request without a token as one with a token has it: the kinds that it says it leaves out are all the
+/// restricted ones, since no filter of these requests names a kind, and with a token none.
+fn without_left_out(mut doc: Value) -> Value {
+    match &mut doc {
+        Value::Object(fields) => {
+            if let Some(kinds) = fields.get_mut("restricted_kinds") {
+                assert_eq!(*kinds, json!([4, 78, 1059, 30078]));
+                *kinds = json!([]);
+            }
+            for value in fields.values_mut() {
+                *value = without_left_out(value.take());
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                *item = without_left_out(item.take());
+            }
+        }
+        _ => {}
+    }
+    doc
+}
+
 /// `doc` as a caller gets it who may not see a secret path: `/…` in place of the path, no links to its relay, and a set
 /// of relays in the order of what it shows.
 fn hidden(doc: Value) -> Value {
@@ -725,6 +748,7 @@ async fn public_hides_secret_paths() {
         if holds(&all) {
             named.push(what);
         }
+        let anonymous: Vec<Value> = anonymous.into_iter().map(without_left_out).collect();
         for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
             if what == "list" || what == "events" {
                 // The list of the author is an event: its bytes are what the signature covers, for every caller.

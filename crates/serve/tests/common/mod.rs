@@ -83,6 +83,15 @@ async fn open_to_all(db: &TempDb, user: &str) -> App {
     App::public(access(), operator, visitor, installation).limited(HOUR)
 }
 
+/// A serve in `public` mode as an installation runs it: `reader` for a token, `reader_public` for a request without one.
+pub(crate) async fn public(db: &TempDb) -> App {
+    let operator = Box::pin(query(db, &db.reader().await)).await;
+    let anonymous = Box::pin(query(db, &visitor(db).await)).await;
+    let mut installation = Box::pin(installation(&db.postgres_url())).await;
+    installation.about.access_mode = AccessMode::Public;
+    App::public(access(), operator, anonymous, installation).limited(HOUR)
+}
+
 /// The user of the requests without a token, `reader_public`, with its whole profile but for the time: that of a statement
 /// on the shared server is no property of an answer.
 pub(crate) async fn visitor(db: &TempDb) -> String {

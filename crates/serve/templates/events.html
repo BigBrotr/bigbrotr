@@ -20,9 +20,11 @@
   <p class="say">{{ self.unknown("not counted") }}: the exact count needs more than one request budget. The list below is right without it.</p>
   {%- when Count::Not %}
   {%- endmatch %}
-  {%- if !not_found.is_empty() %}
-  <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
+  {%- for (words, shown, left) in self.names() %}
+  {%- if !shown.is_empty() %}
+  <p class="say">{{ words }}: {% for text in shown %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if left > 0 %} and {{ fmt::number(left) }} more{% endif %}.</p>
   {%- endif %}
+  {%- endfor %}
   {%- if *rows == 0 %}
   <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
@@ -30,6 +32,9 @@
   {%- endif %}
   {%- if let Some(read_to) = self.read_to() %}
   <p class="cap">The request ended here, at its budget or at the size of one answer: every event of the filter with a <code>created_at</code> after {{ read_to }} is on this page or on one before it.</p>
+  {%- endif %}
+  {%- if !list.restricted_kinds.is_empty() %}
+  <p class="cap">The kinds {{ self.left_out() }} (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token.</p>
   {%- endif %}
   <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{% match self.total() %}{% when Some(total) %}events {{ fmt::number(1u8) }} to {{ fmt::number(rows) }} of {{ fmt::number(total) }}{% when None %}{{ fmt::number(rows) }} on this page{% endmatch %}{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}

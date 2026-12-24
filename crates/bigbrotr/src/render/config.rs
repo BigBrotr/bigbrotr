@@ -424,7 +424,8 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         let lines = vec![
             "to anyone, read-only: the record as it is stored".to_owned(),
             format!("with a token only: {operators}"),
-            "the path of a relay with a secret path".to_owned(),
+            "the path of a relay with a secret path,".to_owned(),
+            restricted_events(),
             "never on this port: SQL, /metrics".to_owned(),
         ];
         (label, lines)

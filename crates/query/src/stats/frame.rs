@@ -58,6 +58,15 @@ impl<'q> Reads<'q> {
         }
     }
 
+    /// The same reads over every stored event, also of the kinds that a reader without a token does not get: only for a
+    /// number over all events, which names nobody.
+    pub(super) fn whole(self) -> Reads<'q> {
+        Reads {
+            q: self.q.whole(),
+            ..self
+        }
+    }
+
     /// The reads of a part of a document that takes no period.
     pub(super) fn of_part(q: &'q Query, rest: Rest) -> Reads<'q> {
         let fix = &[USE_SQL];

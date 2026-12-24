@@ -72,7 +72,7 @@ impl App {
         installation: Installation,
     ) -> App {
         App {
-            anonymous: Some(Arc::new(anonymous.anonymous())),
+            anonymous: Some(Arc::new(anonymous.anonymous(&operator))),
             ..App::private(access, operator, installation)
         }
     }

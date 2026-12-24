@@ -782,6 +782,8 @@ fn end_of((at, id): &Group) -> Key {
 /// The reads of one request on one path, with the rows its estimates have taken from the budget.
 pub(crate) struct Reads<'q> {
     q: &'q Query,
+    /// The core that was asked: `q` is its core of `reader` while a part is read that only a party gets.
+    asked: &'q Query,
     /// The path that is read or estimated now.
     plan: Plan,
     /// The path of the first slice.
@@ -900,6 +902,7 @@ impl<'q> Reads<'q> {
     ) -> Reads<'q> {
         Reads {
             q,
+            asked: q,
             plan,
             first: None,
             budget,

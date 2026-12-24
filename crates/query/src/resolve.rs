@@ -249,6 +249,7 @@ impl Known for Record<'_> {
             .map_err(|e| self.refused(e, Sought::Event))?
             .is_empty();
         if !is_found {
+            self.q.unless_hidden(id, self.rest).await?;
             self.q.missed(&before).await?;
         }
         Ok(is_found)

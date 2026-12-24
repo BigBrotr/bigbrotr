@@ -149,7 +149,9 @@ impl Step {
     /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts).
     pub(in crate::stats) fn part(&self) -> Option<&'static str> {
         match self.table {
-            "author_relay" => Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins)"),
+            "author_relay" => {
+                Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins, restricted)")
+            }
             "author_counts" => Some("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, ins)"),
             "delay_first" => Some(
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
@@ -573,7 +575,12 @@ pub(in crate::stats) async fn fill(
     let days = [("d1", d1.into()), ("d2", d2.into())];
     match step.fill {
         Fill::File(file) => {
-            let params = [&days[..], &[("into", rows.into.into())]].concat();
+            let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
+            let of_file = [
+                ("into", rows.into.into()),
+                ("restricted", restricted.into()),
+            ];
+            let params = [&days[..], &of_file].concat();
             send(job, session, file, &params).await
         }
         Fill::Range {

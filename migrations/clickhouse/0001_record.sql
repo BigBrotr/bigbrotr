@@ -804,8 +804,9 @@ CREATE TABLE IF NOT EXISTS author_relay (
   pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
   relay UInt32         COMMENT 'Canonical relay.',
   ins   UInt16         COMMENT 'Insert day.',
+  restricted UInt8     COMMENT '1: the pairs of the restricted kinds, which a reader without a token does not get.',
   n     UInt64         COMMENT 'New (event, relay) pairs of this author, no kind 1059 event.'
-) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
+) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins, restricted)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1588,6 +1589,23 @@ ALTER USER reader_public SETTINGS PROFILE 'bb_public';
 GRANT SELECT ON bigbrotr.* TO reader_public;
 GRANT SELECT ON bb.* TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
+
+-- The events of the restricted kinds are not for a reader without a token (docs/spec/security.md#public-mode). The engine
+-- adds the condition to each read of this user, also through a view, so no route can forget it. A user with no policy
+-- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A table
+-- with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
+CREATE ROW POLICY OR REPLACE restricted ON
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_time, bigbrotr.by_author,
+    bigbrotr.by_arrival, bigbrotr.samples, bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions,
+    bigbrotr.list_span, bigbrotr.day_bodies, bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new,
+    bigbrotr.day_tags, bigbrotr.month_bodies, bigbrotr.month_events, bigbrotr.absence_pairs,
+    bigbrotr.author_month_work, bigbrotr.selective_absence_author
+  USING kind NOT IN ({restricted_kinds}) TO reader_public;
+CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.author_relay USING restricted = 0 TO reader_public;
+-- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
+CREATE ROW POLICY OR REPLACE closed ON
+    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_keys, bigbrotr.prune_kept
+  USING 0 TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a

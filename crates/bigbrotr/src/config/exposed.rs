@@ -76,7 +76,8 @@ pub(crate) const MARKED: [&str; 2] = [
     "stored, with their marks",
 ];
 
-/// The events that the archive relay gives to a party of them alone (docs/spec/api.md#restricted-events), in words.
+/// The events that the archive relay gives to a party of them alone (docs/spec/api.md#restricted-events), and the pages
+/// and the API only with a token (docs/spec/api.md#without-a-token), in words.
 pub(crate) fn restricted_events() -> String {
     let kinds: Vec<String> = RESTRICTED.iter().map(|kind| kind.0.to_string()).collect();
     format!(

@@ -81,6 +81,9 @@ problem_types! {
     TokenScope = "token-scope", 403,
         "The token has the scope `read`, and an operator resource needs the scope that `needs` names.",
         "Use a token with that scope.";
+    RestrictedKind = "restricted-kind", 401,
+        "The event is of a restricted kind (`restricted_kind`): a private message, a gift wrap or the data of an application. A public installation shows it only with a token.",
+        "Send `Authorization: Bearer <token>`, or log in at `/login`.";
     NotFound = "not-found", 404,
         "Nothing has this name, and the index is complete; `what` says what is absent.",
         "Check the identifier.";

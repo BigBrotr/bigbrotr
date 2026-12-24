@@ -1,0 +1,526 @@
+//! What a public installation says of the restricted kinds without a token (docs/spec/security.md#public-mode).
+
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use bigbrotr_core::doc::RouteAccess;
+use bigbrotr_core::kinds::RESTRICTED;
+use bigbrotr_core::nip19::{self, Coordinate, Input};
+use bigbrotr_core::{Kind, PubKey};
+use bigbrotr_serve::settings::Surface;
+use bigbrotr_serve::{http, web};
+use bigbrotr_store::testkit::TempDb;
+use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
+
+use super::openapi::document;
+use crate::common::{Answer, READ, public, send_from, start, visitor};
+use crate::record::fixture::{A2, A3, Ev, insert_events, tag};
+use crate::record::{A1, ALL, INS, T0, arrive, database, rebuild, run};
+
+/// The author of every restricted event, and of a note.
+const WRITER: &str = A1;
+/// The receiver of every one, and of the note.
+const RECEIVER: &str = A2;
+/// The words that only a restricted event has.
+const MARK: &str = "of-a-party";
+
+/// The id of the event number `n`: no part of another id or key, also not one that starts between two bytes.
+fn id(n: usize) -> String {
+    format!("{n:02x}ab").repeat(16)
+}
+
+/// Two notes, a deletion request and a profile; with `private` also an event of each restricted kind, newer than they are;
+/// then a note that arrives last, so that the time of the data is that of an open event.
+fn events(private: bool) -> Vec<Ev> {
+    let event = |n: usize, kind: u16, pubkey: &'static str, tags: Vec<Vec<String>>| Ev {
+        id: id(n),
+        pubkey,
+        kind,
+        created_at: T0 + 1_000 * u64::try_from(n).unwrap() + 7,
+        level: "full",
+        tags,
+    };
+    let to = || tag(&["p", RECEIVER]);
+    let mut events = vec![
+        event(1, 1, WRITER, vec![to(), tag(&["t", "open"])]),
+        event(2, 1, A3, vec![to(), tag(&["e", &id(1)])]),
+        event(3, 0, WRITER, vec![]),
+        event(4, 5, A3, vec![tag(&["e", &id(2)])]),
+    ];
+    for (n, kind) in RESTRICTED.iter().enumerate().filter(|_| private) {
+        let tags = vec![
+            to(),
+            tag(&["d", MARK]),
+            tag(&["t", MARK]),
+            tag(&["e", &id(1)]),
+        ];
+        events.push(event(0x20 + n, kind.0, WRITER, tags));
+    }
+    events.push(event(0x30, 1, A3, vec![]));
+    events
+}
+
+fn hidden() -> Vec<Ev> {
+    let is_hidden = |e: &Ev| RESTRICTED.contains(&Kind(e.kind));
+    events(true).into_iter().filter(is_hidden).collect()
+}
+
+/// A record of `events(private)`, each on relay 1, with its locators, its arrival and the statistics tables of its
+/// authors.
+async fn record(private: bool) -> TempDb {
+    let db = database().await;
+    run(&db, &insert_events(&events(private))).await;
+    let of = "SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events";
+    let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+         VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
+            .to_owned(),
+        format!("INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) {of}"),
+        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+         FROM events GROUP BY pubkey, kind"
+            .to_owned(),
+        format!(
+            "INSERT INTO author_relay SELECT substring(pubkey, 1, 8), 1, ins, kind IN ({restricted}) AS r, count() \
+             FROM events GROUP BY ALL"
+        ),
+        "INSERT INTO current SELECT kind, pubkey, if(kind = 30078, tags[2][2], ''), max((created_at, bitNot(id))), 1 \
+         FROM events WHERE kind IN (0, 30078) GROUP BY ALL"
+            .to_owned(),
+        format!("INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{A3}'), '', {T0})", id(2)),
+        "INSERT INTO kind_day SELECT toDate(created_at), kind, ins, count(), sum(content_len), 0 FROM events GROUP BY ALL"
+            .to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    arrive(&db, "created_at * 1000", "1").await;
+    rebuild(&db, &ALL).await;
+    // each statistic has its last day, so that every route answers
+    run(
+        &db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT name, {INS}, 1, (SELECT max(version) FROM relay_canon), [], 'ok', now64(3) FROM system.tables \
+             WHERE database = currentDatabase() AND name NOT IN (SELECT tbl FROM derived_state)"
+        ),
+    )
+    .await;
+    db
+}
+
+/// The API and the pages over `db`, as a public installation serves them.
+async fn serve(db: &TempDb) -> SocketAddr {
+    let app = Arc::new(public(db).await);
+    start(app, http::api(), web::with_api(web::pages())).await
+}
+
+/// The parameters by which a request can aim at an event, each with a value that finds every restricted one of `hidden`.
+fn aims() -> Vec<(&'static str, Value)> {
+    let hidden = hidden();
+    let all = |of: fn(&Ev) -> String| -> Value { hidden.iter().map(of).collect() };
+    let data = hidden.iter().find(|e| e.kind == 30_078).unwrap();
+    let least = hidden.iter().map(|e| e.created_at).min().unwrap();
+    vec![
+        ("ids", all(|e| e.id.clone())),
+        (
+            "coordinates",
+            json!([format!("30078:{}:{MARK}", data.pubkey)]),
+        ),
+        ("authors", json!([WRITER])),
+        ("kinds", hidden.iter().map(|e| e.kind).collect()),
+        ("#p", json!([RECEIVER])),
+        ("#t", json!([MARK])),
+        ("since", json!(least)),
+        ("arrived_since", json!(least)),
+    ]
+}
+
+/// Whether the parameter `name` is for a list by arrival alone.
+fn by_arrival(name: &str) -> bool {
+    name == "arrived_since"
+}
+
+/// The requests of a route of `/v1` or of a page: its path alone and with each parameter of `aims` that it takes.
+struct Request {
+    method: &'static str,
+    target: String,
+    body: String,
+}
+
+fn requests() -> Vec<Request> {
+    let hidden = hidden();
+    let document = document();
+    let data = hidden.iter().find(|e| e.kind == 30_078).unwrap();
+    let address = nip19::encode(&Input::Address(Coordinate {
+        kind: Kind(data.kind),
+        pubkey: PubKey(hex::decode(data.pubkey).unwrap().try_into().unwrap()),
+        d: MARK.to_owned(),
+    }));
+    let ids: Vec<String> = hidden
+        .iter()
+        .map(|e| e.id.clone())
+        .chain([address])
+        .collect();
+    let text = |value: &Value| match value {
+        Value::Array(list) => {
+            let list = list
+                .iter()
+                .map(|v| v.as_str().map_or(v.to_string(), str::to_owned));
+            list.collect::<Vec<_>>().join(",")
+        }
+        one => one.to_string(),
+    };
+    let mut requests = Vec::new();
+    let surfaces = [Surface::Api, Surface::Web];
+    for (path, access) in bigbrotr_serve::marks(&surfaces) {
+        if access == RouteAccess::Ops {
+            continue;
+        }
+        let fill = |id: &str| {
+            path.replace("{relay}", "wss/r1.example.com")
+                .replace("{pubkey}", WRITER)
+                .replace("{id}", id)
+                .replace("{sha256}", id)
+                .replace("{build}/{*file}", "0/style.css")
+        };
+        let targets: Vec<String> = match path.contains("{id}") {
+            true => ids.iter().map(|id| fill(id)).collect(),
+            false => vec![fill(&ids[0])],
+        };
+        for target in &targets {
+            assert!(!target.contains('{'), "a value for a part of {path}");
+            let get = |target: String| Request {
+                method: "GET",
+                target,
+                body: String::new(),
+            };
+            let is_page = !path.starts_with("/v1");
+            let methods = &document["paths"][&path];
+            let is_read = is_page || methods["get"].is_object();
+            assert!(is_read || methods["post"].is_object(), "a method of {path}");
+            if is_read {
+                requests.push(get(target.clone()));
+            }
+            let takes: BTreeSet<&str> = methods["get"]["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p["name"].as_str().unwrap())
+                .collect();
+            // a page has no list of its parameters, and leaves out one that it does not know
+            for (name, value) in aims() {
+                let known = if name.starts_with('#') { "tags" } else { name };
+                if is_page || takes.contains(known) {
+                    let of = format!("{}={}", name.replace('#', "%23"), text(&value));
+                    let sort = if by_arrival(name) {
+                        "&sort=arrived_ms"
+                    } else {
+                        ""
+                    };
+                    requests.push(get(format!("{target}?{of}{sort}")));
+                }
+            }
+            if takes.contains("format") {
+                requests.push(get(format!("{target}?format=csv")));
+            }
+            if is_page || takes.contains("q") {
+                for id in &ids {
+                    requests.push(get(format!("{target}?q={id}")));
+                }
+            }
+            if methods["post"].is_object() {
+                for (name, value) in aims() {
+                    let mut body = json!({ name: value });
+                    if by_arrival(name) {
+                        body["sort"] = json!("arrived_ms");
+                    }
+                    requests.push(Request {
+                        method: "POST",
+                        target: target.clone(),
+                        body: body.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    requests
+}
+
+/// Each of `requests` as `token`, a few at once, each from an address of its own.
+async fn answers(addr: SocketAddr, requests: &[Request], token: Option<&str>) -> Vec<Answer> {
+    let header = token.map(|token| format!("authorization: Bearer {token}"));
+    let ask = |(n, request): (usize, &Request)| {
+        let from = IpAddr::V4(Ipv4Addr::new(127, 0, 1, u8::try_from(n % 200).unwrap() + 1));
+        let headers = header.clone();
+        let (method, target, body) = (request.method, request.target.clone(), request.body.clone());
+        async move {
+            let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+            send_from(from, addr, method, &target, &headers, &body).await
+        }
+    };
+    stream::iter(requests.iter().enumerate().map(ask))
+        .buffered(4)
+        .collect()
+        .await
+}
+
+/// What `text` says of a restricted event that `asked` does not hold: an id, the time of one, or its words.
+fn told(text: &str, asked: &str) -> Vec<String> {
+    let of = |e: Ev| [e.id, e.created_at.to_string(), format!("30078:{WRITER}")];
+    let words = hidden().into_iter().flat_map(of).chain([MARK.to_owned()]);
+    words
+        .filter(|word| text.contains(word.as_str()) && !asked.contains(word.as_str()))
+        .collect()
+}
+
+// Property: no route and no page of the router, asked by its path, by id, coordinate, author, `p` and `t` tag, kind, time and
+// arrival, tells a request without a token of a restricted event, and an id of one, its coordinate and a filter of its
+// kinds alone get the word of the refusal, never "not found". With a token each parameter gives them. Source of truth: the route table and the OpenAPI document of the
+// code, and docs/spec/security.md#public-mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_restricted_event_without_a_token() {
+    let db = record(true).await;
+    let addr = serve(&db).await;
+    let requests = requests();
+    let asked = |r: &Request| format!("{} {} {}", r.method, r.target, r.body);
+    let anonymous = answers(addr, &requests, None).await;
+    let mut refused = 0;
+    for (request, answer) in requests.iter().zip(&anonymous) {
+        let (asked, text) = (asked(request), answer.text());
+        assert!(
+            answer.status < 500 && answer.status != 429,
+            "{asked}: {text}"
+        );
+        assert_eq!(told(text, &asked), Vec::<String>::new(), "{asked}: {text}");
+        if request.target.starts_with("/v1/events/")
+            && !request.target.contains("/count")
+            && request.method == "GET"
+        {
+            assert_eq!(answer.status, 401, "{asked}: {text}");
+            assert_eq!(
+                answer.json()["type"],
+                "/docs/problems#restricted-kind",
+                "{asked}"
+            );
+            refused += 1;
+        }
+    }
+    // the event and its relays, by four ids and one coordinate, and with a parameter that aims at a time
+    assert!(refused >= 10, "{refused}");
+
+    let of_lists: Vec<Request> = requests
+        .into_iter()
+        .filter(|r| r.target.starts_with("/v1/events?") || !r.body.is_empty())
+        .filter(|r| !r.target.contains("/count"))
+        .collect();
+    let with_token = answers(addr, &of_lists, Some(READ)).await;
+    let of_list = |path: &str| -> usize {
+        let all = of_lists.iter().zip(&with_token);
+        let of = all.filter(|(r, _)| {
+            r.target.starts_with(path) && (r.target.contains('?') || !r.body.is_empty())
+        });
+        of.filter(|(r, answer)| {
+            let text = answer.text();
+            let ids: Vec<String> = hidden().into_iter().map(|e| e.id).collect();
+            let has = ids
+                .iter()
+                .filter(|id| text.contains(&format!("\"id\":\"{id}\"")))
+                .count();
+            assert!(answer.status == 200, "{}: {text}", asked(r));
+            has == ids.len()
+        })
+        .count()
+    };
+    // every parameter but the coordinate, which names one event
+    assert_eq!(of_list("/v1/events?"), aims().len() - 1);
+    assert_eq!(of_list("/v1/events/query"), aims().len() - 1);
+
+    let list = |body: Value| async move {
+        let request = [Request {
+            method: "POST",
+            target: "/v1/events/query".to_owned(),
+            body: body.to_string(),
+        }];
+        answers(addr, &request, None).await.remove(0).ok()
+    };
+    let kinds: Vec<u16> = RESTRICTED.map(|k| k.0).to_vec();
+    let of_kinds = list(json!({ "kinds": kinds })).await;
+    assert_eq!(of_kinds["items"], Value::Null);
+    assert_eq!(of_kinds["missing"], json!({ "items": "restricted_kind" }));
+    let unknown = "ab".repeat(32);
+    let named = list(json!({ "ids": [id(0x20), unknown, id(1)] })).await;
+    assert_eq!(named["items"].as_array().unwrap().len(), 1);
+    assert_eq!(named["not_found"], json!([unknown]));
+    assert_eq!(named["restricted"], json!([id(0x20)]));
+    assert_eq!(named["restricted_kinds"], json!(kinds));
+    // the kind stands in a coordinate, so one that no event has gets the same answer, and a guess tells nothing
+    let (coordinate, none) = (
+        format!("30078:{WRITER}:{MARK}"),
+        format!("30078:{WRITER}:none"),
+    );
+    let named = list(json!({ "coordinates": [coordinate, none] })).await;
+    assert_eq!(named["items"], json!([]));
+    assert_eq!(named["not_found"], json!([]));
+    assert_eq!(named["restricted"], json!([coordinate, none]));
+}
+
+// Property: no table and no view gives the anonymous user of the engine a row of a restricted event, or its id, coordinate
+// or words, though the operator's user finds them in each locator and each view of the events. Source of truth: the list of
+// the tables and views that the engine gives, and the events of this file.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_restricted_event_without_a_token_by_sql() {
+    let db = &record(true).await;
+    let names: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine != 'Dictionary' \
+             AND NOT match(create_table_query, '\\\\{[a-z_]+:') ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut froms: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    for e in hidden() {
+        froms.push(format!("bb_event_by_id(id = '{}')", e.id));
+        froms.push(format!("bb_sightings_of(id = '{}')", e.id));
+        froms.push(format!(
+            "bb_events_of(author = '{WRITER}', kinds = [{}])",
+            e.kind
+        ));
+    }
+    assert!(froms.len() > 100, "{}", froms.len());
+    let (reader, public) = (db.reader().await, visitor(db).await);
+    // an id in hex, as a view gives it, and its first bytes, as each table has them
+    let words = hidden().into_iter().flat_map(|e| {
+        let first = format!("unhex('{}')", &e.id[..8]);
+        [format!("'{}'", e.id), first]
+    });
+    let words = words.chain([format!("'30078:{WRITER}'"), format!("'{MARK}'")]);
+    let any: Vec<String> = words
+        .map(|word| format!("position(r, {word}) > 0"))
+        .collect();
+    let any = any.join(" OR ");
+    let places = async |user: &str| -> Vec<String> {
+        let mut places = Vec::new();
+        let read = |froms: &[String]| {
+            let of = |from: &String| {
+                let name = from.replace('\'', "\\'");
+                format!(
+                    "SELECT '{name}' AS place FROM (SELECT formatRowNoNewline('TSV', *) AS r FROM {from}) WHERE {any} LIMIT 1"
+                )
+            };
+            let sql: Vec<String> = froms.iter().map(of).collect();
+            let engine = db.clickhouse_as(user);
+            async move {
+                let sql = sql.join(" UNION ALL ");
+                let read = engine.query(&sql).fetch_all::<String>().await;
+                read.unwrap_or_else(|e| panic!("{sql}: {e}"))
+            }
+        };
+        let mut reads = stream::iter(froms.chunks(6).map(read)).buffered(4);
+        while let Some(read) = reads.next().await {
+            places.extend(read);
+        }
+        places
+    };
+    assert_eq!(places(&public).await, Vec::<String>::new());
+    let seen = places(&reader).await;
+    // the bodies, the locators, the current versions and the views over them
+    assert!(seen.len() > 20, "{seen:?} hold them for a token");
+}
+
+// Property: without a token a count that names an author, a receiver, a tag, an id or a text, the document of an author, an
+// event that they cite and a list are the same on a record with restricted events and on one without them, and say which
+// kinds they leave out. With a token each count has them, and the statistics by kind have them for everybody.
+// Source of truth: the same requests on the two records, and the events of this file.
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_do_not_tell() {
+    let (with, without) = tokio::join!(record(true), record(false));
+    let (with, without) = (serve(&with).await, serve(&without).await);
+    let p = "%23p";
+    let count = "/v1/events/count";
+    let of_people = [
+        format!("{count}?{p}={RECEIVER}"),
+        format!("{count}?{p}={RECEIVER}&by=kind"),
+        format!("{count}?{p}={RECEIVER}&kinds=1,4&by=day"),
+        format!("{count}?authors={WRITER}"),
+        format!("{count}?authors={WRITER}&by=month"),
+        format!("{count}?authors={WRITER}&{p}={RECEIVER}"),
+        format!("{count}?ids={},{}", id(1), id(0x20)),
+        format!("{count}?%23t={MARK}"),
+        format!("/v1/authors/{WRITER}"),
+        format!("/v1/events?{p}={RECEIVER}"),
+        format!("/v1/events?authors={WRITER}&limit=1"),
+        format!("/v1/events/{}", id(1)),
+        format!("{count}?coordinates=30078:{WRITER}:{MARK}"),
+        format!("{count}?since=2020-01-01&by=kind"),
+    ];
+    let get = |target: &str| Request {
+        method: "GET",
+        target: target.to_owned(),
+        body: String::new(),
+    };
+    let requests: Vec<Request> = of_people.iter().map(|t| get(t)).collect();
+    let settled = |answer: &Answer| {
+        let mut doc = answer.ok();
+        // the clock of the presence
+        strip(&mut doc, "at_ms");
+        doc
+    };
+    let same = [
+        answers(with, &requests, None).await,
+        answers(without, &requests, None).await,
+    ];
+    let all = json!(RESTRICTED.map(|k| k.0));
+    for ((target, with), without) in of_people.iter().zip(&same[0]).zip(&same[1]) {
+        let doc = settled(with);
+        assert_eq!(doc, settled(without), "{target}");
+        if !target.starts_with("/v1/events/01") {
+            let left_out = if target.contains("kinds=1,4") {
+                json!([4])
+            } else {
+                all.clone()
+            };
+            assert_eq!(doc["restricted_kinds"], left_out, "{target}");
+        }
+    }
+    let number = |answer: &Answer| answer.ok()["count"].as_u64();
+    let anonymous: Vec<Option<u64>> = same[0].iter().map(number).collect();
+    assert_eq!(anonymous[..4], [Some(2), Some(2), Some(2), Some(2)]);
+    let with_token = answers(with, &requests, Some(READ)).await;
+    let with_token: Vec<Option<u64>> = with_token.iter().map(number).collect();
+    assert_eq!(with_token[..4], [Some(6), Some(6), Some(3), Some(6)]);
+
+    // the statistics by kind name nobody, and stay whole; the events are of days after the cut
+    let of_kinds = [
+        get("/v1/stats/events?kinds=4&since=2026-11-01&until=2026-12-31"),
+        get("/v1/stats/events?since=2026-11-01&until=2026-12-31"),
+    ];
+    let whole = [
+        answers(with, &of_kinds, None).await,
+        answers(with, &of_kinds, Some(READ)).await,
+    ];
+    let whole = whole.map(|of| of.iter().map(settled).collect::<Vec<_>>());
+    assert_eq!(whole[0], whole[1]);
+    assert_eq!(whole[0][0]["items"].as_array().unwrap().len(), 1);
+    let only = [get(&format!("{count}?kinds=4&authors={WRITER}"))];
+    let only = answers(with, &only, None).await.remove(0).ok();
+    assert_eq!(
+        (&only["count"], &only["missing"]),
+        (&Value::Null, &json!({ "count": "restricted_kind" }))
+    );
+}
+
+/// Takes the field `name` out of every object of `doc`.
+fn strip(doc: &mut Value, name: &str) {
+    match doc {
+        Value::Object(fields) => {
+            fields.remove(name);
+            fields.values_mut().for_each(|value| strip(value, name));
+        }
+        Value::Array(list) => list.iter_mut().for_each(|value| strip(value, name)),
+        _ => {}
+    }
+}

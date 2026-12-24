@@ -134,7 +134,7 @@ pub(crate) async fn anonymous(db: &TempDb) -> Query {
     let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
     run(db, &time).await;
     let q = open_as(db, &user, discovered, KindPolicy::all(Level::Full)).await;
-    q.anonymous()
+    q.anonymous(&query(db).await)
 }
 
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {

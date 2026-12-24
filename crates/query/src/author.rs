@@ -219,6 +219,7 @@ impl<'a> Author<'a> {
             kinds: events.map(|_| kinds.into_iter().map(|(k, ..)| k).collect()),
             events,
             follows,
+            restricted_kinds: self.q.left_out(&[]),
             gift_wrap_key,
             last: "90d".to_owned(),
             relay_list,

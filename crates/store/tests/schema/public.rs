@@ -1,6 +1,9 @@
 //! The anonymous reader `reader_public`: its reads, and its budget, which the engine holds with no setting from the
 //! client (docs/spec/api.md#sql-limits, docs/spec/api.md#budget).
 
+use std::collections::BTreeMap;
+
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::migrations::{CLICKHOUSE, statements};
 use bigbrotr_store::testkit::TempDb;
 
@@ -289,7 +292,7 @@ async fn operator_scans_stop_no_public_read() {
     assert_eq!(answer, Ok(vec!["500000".to_owned()]));
 }
 
-// Property: the schema file gives `reader_public` the profile, the workload, the login and the grants of the
+// Property: the schema file gives `reader_public` the profile, the workload, the login, the grants and the row policies of the
 // specification, word for word but for the password and the CPU share, which `migrate` writes. Source of truth: the
 // SQL block of docs/spec/api.md#sql-limits.
 #[test]
@@ -315,6 +318,7 @@ fn public_reader_is_the_one_of_the_spec() {
             .map(|s| {
                 s.replace("BY {password:String}", "BY '…'")
                     .replace("{public_threads:UInt64}", "7")
+                    .replace("{restricted_kinds}", "4, 78, 1059, 30078")
             })
             .collect()
     };
@@ -327,6 +331,145 @@ fn public_reader_is_the_one_of_the_spec() {
         .map(|(block, _)| block)
         .unwrap();
     let file = public(CLICKHOUSE[0].sql);
-    assert_eq!(file.len(), 8, "{file:#?}");
+    assert_eq!(file.len(), 11, "{file:#?}");
     assert_eq!(file, public(block));
+}
+
+/// The columns whose bytes are no id and no key: hashes of documents, certificates and settings, signatures, a country.
+/// Any other `FixedString` counts as a name.
+const NO_NAME: [&str; 13] = [
+    "cert",
+    "config_hash",
+    "country",
+    "doc",
+    "doc_norm",
+    "doc_norm_ref",
+    "doc_norm_relay",
+    "fingerprint",
+    "name",
+    "seeds_hash",
+    "sha256",
+    "sig",
+    "spki",
+];
+
+/// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
+/// it tells that a person has an event of a restricted kind.
+const OPEN: [(&str, &str); 15] = [
+    ("author_counts", "counts of kinds 1, 7 and 1984"),
+    ("checks", "the id of a probe event of this installation"),
+    ("deletion", "the targets that a public kind 5 or 62 names"),
+    ("rank", "the ranking over kind 3"),
+    ("rank_follows", "kind 3"),
+    ("rank_nodes", "kinds 3 and 10000"),
+    (
+        "rank_runs",
+        "the seeds of the ranking and the key of its service",
+    ),
+    ("rank_seeds", "the seeds of the ranking"),
+    ("rank_targets", "kind 3"),
+    (
+        "sessions",
+        "ids that a relay did not serve, of any kind: no kind, key or tag is beside them, and no route reads them",
+    ),
+    (
+        "transitions",
+        "no gone row is written for a restricted kind (docs/spec/collect.md#audit)",
+    ),
+    ("write_relay_span", "kind 10002"),
+    ("zap_invoice", "kind 9735"),
+    ("zap_month", "kind 9735"),
+    ("zap_signer_month", "kind 9735"),
+];
+
+// Property: the anonymous reader gets no row of a restricted kind from any table that holds a kind beside an id, a key or a
+// tag, and every row of the other kinds; `reader` gets them all. A table with an id or a key and no kind gives it no row,
+// or only those that are marked as open, or stands in `OPEN` with its reason: a new table is red until it does. Source of
+// truth: the columns that the engine lists, one row of each kind written here, and docs/spec/security.md#public-mode.
+#[tokio::test]
+async fn policy_on_each_table() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let columns: Vec<(String, String, String)> = ch
+        .query(
+            "SELECT c.table, c.name, c.type FROM system.columns AS c INNER JOIN system.tables AS t \
+             ON t.database = c.database AND t.name = c.table \
+             WHERE c.database = currentDatabase() AND t.engine LIKE '%MergeTree' ORDER BY c.table, c.position",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut tables: BTreeMap<String, (bool, bool, bool)> = BTreeMap::new();
+    for (table, name, kind) in columns {
+        let has = tables.entry(table).or_default();
+        has.0 |= name == "kind" && kind.contains("UInt16");
+        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str());
+        has.2 |= name == "restricted";
+    }
+    let (reader, public) = (db.reader().await, db.reader_public().await);
+    let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
+    let (mut hidden, mut open) = (0, Vec::new());
+    for (table, (has_kind, has_name, has_mark)) in tables {
+        if !has_name {
+            continue;
+        }
+        let of = |user: String, sql: String| {
+            let (db, table) = (&db, &table);
+            async move {
+                let rows = read(db, &user, &sql).await;
+                rows.unwrap_or_else(|e| panic!("{table}: {e}"))
+            }
+        };
+        let (column, values, want) = if has_kind {
+            (
+                "kind",
+                format!("SELECT arrayJoin([1, 30023, {restricted}])"),
+                vec!["1", "30023"],
+            )
+        } else if has_mark {
+            (
+                "restricted",
+                "SELECT arrayJoin([0, 1])".to_owned(),
+                vec!["0"],
+            )
+        } else {
+            let first = ch.query(
+                "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? AND position = 1",
+            );
+            let first: String = first.bind(&table).fetch_one().await.unwrap();
+            let insert = format!(
+                "INSERT INTO `{table}` (`{first}`) SELECT defaultValueOfTypeName(toTypeName(`{first}`)) \
+                                  FROM `{table}` RIGHT JOIN (SELECT 1 AS one) AS o ON 1 = 0"
+            );
+            ch.query(&insert)
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("{insert}: {e}"));
+            let rows = of(
+                public.clone(),
+                format!("SELECT toString(count()) FROM `{table}`"),
+            )
+            .await;
+            if rows != ["0"] {
+                open.push(table);
+            }
+            continue;
+        };
+        // the key of a table can be the same for all these rows, and an insert keeps one row of a key
+        let insert =
+            format!("INSERT INTO `{table}` (`{column}`) SETTINGS optimize_on_insert = 0 {values}");
+        ch.query(&insert)
+            .execute()
+            .await
+            .unwrap_or_else(|e| panic!("{insert}: {e}"));
+        let sql = format!(
+            "SELECT DISTINCT toString(`{column}`) FROM `{table}` ORDER BY toUInt16(`{column}`)"
+        );
+        assert_eq!(of(public.clone(), sql.clone()).await, want, "{table}");
+        let all = of(reader.clone(), sql).await;
+        assert!(all.len() > want.len(), "{table}: {all:?}");
+        hidden += 1;
+    }
+    assert!(hidden > 20, "{hidden}");
+    assert_eq!(open, OPEN.map(|(table, _)| table));
 }
