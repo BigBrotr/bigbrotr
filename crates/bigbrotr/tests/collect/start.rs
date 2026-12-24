@@ -301,9 +301,10 @@ async fn clean_stop_is_no_fault() {
 
 // Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
 // live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
-// row is deleted; the `open` row is closed `interrupted` and covers nothing. Source of truth:
-// docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session is what it
-// covers; `open` covers nothing yet); the seeded rows of this test.
+// row is deleted; the `open` row is closed `interrupted` and covers nothing. After the clean stop of that start
+// `collect_span` has the times of every session: of the one that the start closed, and of those that the stop ended.
+// Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session
+// is what it covers; `open` covers nothing yet), docs/spec/data.md#collect-span; the seeded rows of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_after_unclean_stop() {
     let db = TempDb::new().await;
@@ -339,6 +340,32 @@ async fn repair_after_unclean_stop() {
         .unwrap()
         .get(0);
     assert_eq!(relay_rows, 3);
+
+    let read = async |from: &str| -> Vec<(u32, i64, i64)> {
+        let sql = format!(
+            "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+             GROUP BY relay ORDER BY relay"
+        );
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0
+    );
+    let rows = read(
+        "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL SELECT relay, at, at \
+         FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0",
+    )
+    .await;
+    assert!(rows.iter().any(|r| r.2 > s.w_ms), "{rows:?}");
+    assert_eq!(
+        read("SELECT relay, first_at AS a, last_at AS b FROM collect_span").await,
+        rows
+    );
 }
 
 // Property: a stop between the writes of the repair loses no part of it. A stop inside the completion of a cut epoch

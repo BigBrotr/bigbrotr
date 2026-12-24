@@ -1077,14 +1077,15 @@ CREATE TABLE bigbrotr.collect_span (
 SETTINGS storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
-SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM bigbrotr.sessions GROUP BY relay;
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM bigbrotr.sessions
+WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_checks TO bigbrotr.collect_span SQL SECURITY NONE AS
 SELECT relay, min(at) AS first_at, max(at) AS last_at FROM bigbrotr.checks
 WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 ```
 
-- **Kept at insert.** Each insert into `sessions` or `checks` writes its addresses here too, whoever sends it: collect, the census, the close of the open sessions at a start, a restore that asks a lost month again. The rows of the census, and the `live` rows of collect, say nothing here. A least and a greatest time are right for a row that came twice, so the reason against a view for a sum ([statistics.md#rejected](statistics.md#rejected)) does not hold.
+- **Kept at insert.** Each insert into `sessions` or `checks` writes its addresses here too, whoever sends it: collect, the census, the close of the open sessions at a start. The rows of the census, and the `live` rows of collect, say nothing here. Neither does the row that a restore writes for a lost month ([#lost-month](#lost-month)): its times are the end of the month and the end of the record, and no relay was read then. A least and a greatest time are right for a row that came twice, so the reason against a view for a sum ([statistics.md#rejected](statistics.md#rejected)) does not hold.
 - **An open session has only its start here.** Its row has no end yet, and a live session goes on for a day: a relay that is read at this moment can have a `last_at` of yesterday. So "read since T" is `last_at` at or after T, or a session of the address that is open (`sessions FINAL`, `status = 'open'`), as `covered_window.sql` asks it. A session that a crash left open counts as open until the next start of collect closes it, at the time up to which its rows are acknowledged ([#sessions](#sessions)).
 - **A read** takes `min(first_at)` and `max(last_at)` by `relay`, because merges come late. A comparison with a time needs neither: one row of the address with `last_at` at or after T, or `first_at` at or before it, is enough. The address is that of `sessions.relay`; a reader maps it to its canonical relay ([#canonical](#canonical)).
 - **Who writes.** The two views alone. They write with the rights of no user (`SQL SECURITY NONE`), so the right to insert into `sessions` or `checks` is enough, and no writer has `INSERT` on this table.
