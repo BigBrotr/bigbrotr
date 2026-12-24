@@ -386,10 +386,15 @@ pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 
 type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 
-/// Doctor with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
-/// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`.
+/// `doctor --full` with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
+/// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`. Without
+/// `--full` the closure of the days reads `batch` before the record, and the hold would come too early for the race.
 async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
-    doctor_at_batch_as(db, another_store(db).await, Args::waiting(wait)).await
+    let args = Args {
+        full: true,
+        ..Args::waiting(wait)
+    };
+    doctor_at_batch_as(db, another_store(db).await, args).await
 }
 
 /// `doctor_at_batch` with `args` and with `store`, whose ClickHouse user can be another one.
