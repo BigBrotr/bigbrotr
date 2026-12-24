@@ -667,6 +667,32 @@ fn estimated_file(
     file.ok_or_else(|| file_error(global, &checked.errors, without).print(out))
 }
 
+// docs/spec/cli.md#file-with-an-error.
+/// The file of a command that only reads the databases, which no error in it stops: the command goes by the keys of the
+/// file when each could be read, else by the copy that the last `config env` wrote, on which the installation runs,
+/// else by the defaults, and one line of the log names the error.
+fn file_to_read(global: &Global) -> (config::Config, config::Derived) {
+    let seeds = config::seeds::Seeds::load();
+    let mut checked = config::check(&global.config, date::today(), seeds.clone());
+    let of_file = checked.readable();
+    let (config, by) = match of_file {
+        Some(config) => (config, "its other keys"),
+        None => match deploy::copy_of(&checked) {
+            Some(config) => (config, "the copy that the installation runs on"),
+            None => (config::defaults().clone(), "the defaults"),
+        },
+    };
+    if let Some(error) = checked.error() {
+        let (file, error) = (global.config.display(), &error.message);
+        tracing::warn!(%file, %error, "the file has an error: this answer goes by {by}");
+    }
+    let memory = config.memory.unwrap_or_else(|| config.layout().smallest());
+    let seeds = seeds.and_then(Result::ok);
+    let seeds = seeds.unwrap_or_else(config::seeds::Seeds::none);
+    let derived = config::Derived::of(&config, memory, date::today(), &seeds);
+    (config, derived)
+}
+
 /// The failure of a command that a file with `errors` stops; `without`: what it cannot do.
 fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Failure {
     let file = global.config.display();

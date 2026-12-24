@@ -46,7 +46,7 @@ pub(crate) fn author(args: &AuthorArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let npub = encode(&Input::Author(key));
-    on_core("author", global, out, async |core| {
+    on_core(global, out, async |core| {
         let doc = core.author(&key, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
         Ok(out.document(&doc, |style| render::author::author(&doc, &npub, style)))
@@ -59,15 +59,12 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    let (config, keys) = match crate::checked_file(global, out, "rank does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, derived) = crate::file_to_read(global);
     let limit = args.page.limit.unwrap_or(PAGE);
     with_core(&config, out, async |core| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, keys.split.rank, out).await;
+            let doc = estimate(&core, from, limit, derived.split.rank, out).await;
             let doc = doc.map_err(|e| unranked(&e))?;
             unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
             return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));
@@ -160,7 +157,7 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    on_core("coverage", global, out, async |core| {
+    on_core(global, out, async |core| {
         out.pages(
             &args.page,
             async |after| {
@@ -218,18 +215,9 @@ fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
 }
 
 /// Runs `ask` on the query core, as `reader` when the URL names no user.
-fn on_core(
-    command: &str,
-    global: &Global,
-    out: &Out,
-    ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
-) -> u8 {
+fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let without = format!("{command} does not run");
-    let (config, _) = match crate::checked_file(global, out, &without) {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, _) = crate::file_to_read(global);
     with_core(&config, out, ask)
 }
 
@@ -243,7 +231,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     };
     let newest = Newest::ToNow(now_ms);
     let later = newest.end(&filter).map(|end| (end, filter.after(end)));
-    on_core("query", global, out, async |core| {
+    on_core(global, out, async |core| {
         if args.count {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
@@ -338,10 +326,7 @@ pub(crate) fn about(config: &Config) -> About {
 
 /// `meta`: what this installation is and has, with the limits of a request with a token.
 pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
-    let (config, _) = match crate::checked_file(global, out, "meta does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, _) = crate::file_to_read(global);
     with_core(&config, out, async |core| {
         let budget = Budget::OPERATOR;
         let limits = meta::limits(budget, None, None);
@@ -422,7 +407,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let budget = Budget::OPERATOR;
-    on_core("stats", global, out, async |core| match &ask {
+    on_core(global, out, async |core| match &ask {
         Ask::Events(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::events(&core, ask, after, budget).await
@@ -526,7 +511,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
 
 /// `stats` with no question.
 fn stats_index(global: &Global, out: &Out) -> u8 {
-    on_core("stats", global, out, async |core| {
+    on_core(global, out, async |core| {
         let doc = stats::index(&core, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
         if !out.style().tty && !out.style().quiet && !out.json() {

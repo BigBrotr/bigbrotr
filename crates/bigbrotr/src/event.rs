@@ -47,10 +47,7 @@ pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
     let config = if args.raw || args.relays {
         Config::default()
     } else {
-        match crate::checked_file(global, out, "event does not run") {
-            Ok((config, _)) => config,
-            Err(code) => return code,
-        }
+        crate::file_to_read(global).0
     };
     with_core(&config, out, async |core| {
         match read(&core, &input, args, crate::date::now_ms()).await? {

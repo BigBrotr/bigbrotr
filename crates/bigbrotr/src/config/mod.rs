@@ -510,6 +510,8 @@ pub(crate) struct Checked {
     pub(crate) valid: Option<(Config, Derived)>,
     /// The file when its one error is a seed list that cannot be read (`sound`).
     no_seeds: Option<(Config, FromKeys)>,
+    /// The keys of a file with an error when each of them could be read: what is wrong is what they give together.
+    refused: Option<Config>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
     /// The file as it was read; empty when it was not.
@@ -527,6 +529,19 @@ impl Checked {
     pub(crate) fn sound(self) -> Option<(Config, FromKeys)> {
         let valid = self.valid.map(|(config, derived)| (config, derived.keys));
         valid.or(self.no_seeds)
+    }
+
+    /// The keys for a command that only reads the databases, with the error that stops the roles and does not stop it: a
+    /// build that ships no seed list is none. `None`: a key could not be read.
+    pub(crate) fn readable(&mut self) -> Option<Config> {
+        let valid = self.valid.take().map(|(config, _)| config);
+        let no_seeds = self.no_seeds.take().map(|(config, _)| config);
+        valid.or(no_seeds).or_else(|| self.refused.take())
+    }
+
+    /// The first error that is not a seed list that cannot be read.
+    pub(crate) fn error(&self) -> Option<&Finding> {
+        self.errors.iter().find(|e| e.rule != NO_SEEDS)
     }
 
     /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
@@ -595,13 +610,18 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
         return file.finish(Some((config, derived)));
     }
     let but_seeds = file.errors.iter().all(|e| e.rule == NO_SEEDS);
-    let no_seeds = config.memory.filter(|_| but_seeds).map(|memory| {
-        let keys = FromKeys::of(&config, memory, file.today);
-        (config, keys)
-    });
-    Checked {
-        no_seeds,
-        ..file.finish(None)
+    match config.memory.filter(|_| but_seeds) {
+        Some(memory) => {
+            let keys = FromKeys::of(&config, memory, file.today);
+            Checked {
+                no_seeds: Some((config, keys)),
+                ..file.finish(None)
+            }
+        }
+        None => Checked {
+            refused: Some(config),
+            ..file.finish(None)
+        },
     }
 }
 
@@ -864,6 +884,7 @@ impl File {
             publish_key: None,
             valid,
             no_seeds: None,
+            refused: None,
         }
     }
 

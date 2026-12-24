@@ -247,10 +247,13 @@ fn with_target(i: &Inputs) -> bool {
 }
 
 /// The value of an engine that started again more than once in 10 min (start value). One restart is that of an upgrade or
-/// of a new limit.
+/// of a new limit. The value names the key, because `status` shows of a fix only its commands.
 fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
     let n = restarts.filter(|n| *n > 1)?;
-    Some(format!("{service}: {n} restarts in 10 min"))
+    Some(format!(
+        "{service} started again {n} times in 10 min, most often for lack of memory: raise {service} in \
+         [resources.memory_parts]"
+    ))
 }
 
 /// How many addresses `RelayMapCycle` names.

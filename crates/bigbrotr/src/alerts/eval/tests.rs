@@ -893,7 +893,10 @@ fn an_engine_that_starts_again() {
     let change = &e.changes[0];
     assert_eq!(
         change.row.value.as_deref(),
-        Some("postgres: 2 restarts in 10 min")
+        Some(
+            "postgres started again 2 times in 10 min, most often for lack of memory: raise postgres in \
+             [resources.memory_parts]"
+        )
     );
     assert!(
         change

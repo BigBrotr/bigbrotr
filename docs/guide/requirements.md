@@ -39,6 +39,21 @@ The best 20 relays have about 65 % of the events of the network.
 A disk of 250 GB is the smallest, not a comfortable one: the first size fills it in about one month after its history is
 there, and then history stops ([The disk](disk.md)). The table below has what makes it last longer.
 
+## How much memory
+
+`init` proposes the smallest memory that holds your relays, with a live connection to each. More makes it faster.
+
+| Relays | Memory | What we know of this size |
+|---|---|---|
+| 1 | 3 GB | it ran for 3 minutes beside test relays, and no service ran out |
+| 20 | 3 GB | computed: it lies between the two sizes that ran |
+| 100 | 4 GB | it ran for 3 minutes beside test relays, and no service ran out |
+| 1,000 | 5 GB | computed: with more memory allowed, the services held 2.2 GB in the first half hour |
+| 2,000 | 7 GB | computed: with more memory allowed, an installation with days of events held 2.9 GB |
+
+No size has run for days at its smallest memory yet. When a service runs out, an alert names it and the key that gives it
+more.
+
 ## How to pay less
 
 | What is short | What to change | What you lose |

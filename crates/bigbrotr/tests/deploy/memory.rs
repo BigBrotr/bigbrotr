@@ -177,11 +177,12 @@ fn killed_backends_are_one_alert() {
     let [alert] = &named(&alerts[1])[..] else {
         panic!("{:?}", alerts[1]);
     };
-    assert_eq!(alert["value"], "postgres: 2 restarts in 10 min");
+    let value = "postgres started again 2 times in 10 min, most often for lack of memory: raise postgres in \
+                 [resources.memory_parts]";
+    assert_eq!(alert["value"], value);
     let said = release.bigbrotr(&["status"]);
-    assert!(said.contains("PostgresRestarts"), "{said}");
     assert!(
-        said.contains("postgres in [resources.memory_parts]"),
+        said.contains(&format!("PostgresRestarts: {value}")),
         "{said}"
     );
 }
