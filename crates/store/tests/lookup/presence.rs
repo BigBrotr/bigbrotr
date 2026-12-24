@@ -336,8 +336,8 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         .filter_map(|r| case_table(rec, e, r, t).map(|a| (relay_url(r), a)))
         .collect();
     let id = event_id(&e.id);
-    // the pages; one case in four reads them 5 items at a time through the cursors
-    // Every page is cut from the same read of the words of every relay, so most cases take all of them as one.
+    // the pages: one case in four reads them word by word, 20 items at a time through the cursors; as every page is cut
+    // from the same read of the words of every relay, the others take all of them as one
     let each: (&[&[PresenceWord]], usize) = if n.is_multiple_of(4) {
         (&BY_WORD, 20)
     } else {
