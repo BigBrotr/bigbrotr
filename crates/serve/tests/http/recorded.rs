@@ -60,6 +60,11 @@ pub(crate) async fn events(db: &TempDb, n: u32) {
         ),
     )
     .await;
+    located(db).await;
+}
+
+/// The locators and the arrival of the events of `db`, all of the insert day `D`.
+pub(crate) async fn located(db: &TempDb) {
     run(
         db,
         &format!(

@@ -94,9 +94,10 @@ pub(crate) fn later(doc: &CountDoc, since: Option<u64>) -> Option<String> {
         ("events are", "them")
     };
     Some(format!(
-        "{} {events} dated in the future and not in this list; --since {} shows {them}",
+        "{} {events} dated later than now and not in this list; --since {} --until {} shows {them}",
         thousands(n),
-        since?
+        since?,
+        u64::MAX
     ))
 }
 
