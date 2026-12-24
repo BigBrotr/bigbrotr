@@ -18,9 +18,10 @@ use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_store::alias::{Step, Verdict};
 use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 
+use crate::part::{Unit, Use};
 use crate::validate::Outcome;
 
-pub(crate) use run::Entry;
+pub(crate) use run::{Entry, First};
 pub use run::{PASS_MS, Tester};
 
 /// The events that a `REQ` of step 3 asks for, and the ids that its answer keeps.
@@ -82,6 +83,16 @@ pub trait Asks: Sync {
         sides: [Side<'_>; 2],
         until: i64,
     ) -> impl Future<Output = Result<Option<[Answer; 2]>, Held>> + Send;
+
+    /// Opens a unit of the rest of `host` for `what`, to hold as long as its connections; `None`: there is no room now.
+    fn unit(&self, _host: &str, _what: Use) -> Option<Unit> {
+        Some(Unit::default())
+    }
+
+    /// The hosts whose part of the hour has no room for a unit.
+    fn full(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The ids of the hosts of which a NIP-11 document changed since the last call.
     fn changed(&self) -> HashSet<u32>;

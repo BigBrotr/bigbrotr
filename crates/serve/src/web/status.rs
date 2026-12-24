@@ -283,21 +283,19 @@ fn word<T: Serialize>(value: &T) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-/// `heartbeat off · how: https://…`: a fact of the first screen, an address of the documentation as a link.
+/// A fact of the first screen. `how: https://…`, which the command writes for a page of the documentation, is a link.
 fn fact(fact: &str) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"{{ before }}<a href="{{ address }}">{{ address }}</a>"#,
+        source = r#"how: <a href="{{ address }}">{{ address }}</a>"#,
         ext = "html"
     )]
-    struct Linked<'a> {
-        before: &'a str,
+    struct How<'a> {
         address: &'a str,
     }
-    match fact.find("https://bigbrotr.com/docs/") {
-        Some(at) if !fact.get(at..).unwrap_or_default().contains(' ') => {
-            let (before, address) = fact.split_at(at);
-            Html::of(&Linked { before, address })
+    match fact.strip_prefix("how: ") {
+        Some(address) if address.starts_with("https://") && !address.contains(' ') => {
+            Html::of(&How { address })
         }
         _ => marked(fact),
     }
@@ -440,11 +438,10 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, Option<u32>); 4] {
+    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, Option<u32>); 3] {
         let r = &c.relays;
         [
             (Lens::Ok, "up", r.up),
-            (Lens::Part, "flaky", r.flaky),
             (Lens::Down, "down", r.down),
             (Lens::Unknown, "unknown", r.unknown),
         ]

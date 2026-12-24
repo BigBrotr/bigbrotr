@@ -8,8 +8,7 @@ Options:
                              every relay of the registry [collected, known]
       --state <STATE>        State words, comma-separated [active, dormant,
                              alias, blocked]
-      --health <HEALTH>      Health words, comma-separated [up, flaky, down,
-                             unknown]
+      --health <HEALTH>      Health words, comma-separated [up, down, unknown]
       --socket <SOCKET>      Socket states of collect, comma-separated; shows
                              the socket columns [probe, connected, backoff,
                              refused, revisit]

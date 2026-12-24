@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use bigbrotr_core::pace::host_interval_s;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::unix_ms;
@@ -32,12 +31,13 @@ use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use bigbrotr_store::writer::IpInfoRow;
 use futures_util::future::{BoxFuture, join_all};
 
-use crate::checks::{GET_GAP, HOST_GAP, Net, active_on, document, system_time};
+use crate::checks::{Net, active_on, document, system_time};
 use crate::installation::Installation;
 use crate::judge::Judge;
 use crate::monitor::clean;
 use crate::nip11;
 use crate::nip66::{self, AGE_MAX_S, LIFE_S, Limits, Observed, Publish, REPORT};
+use crate::part::Share;
 use crate::places::Editions;
 use crate::validate::{self, Budget};
 
@@ -312,7 +312,10 @@ impl Monitor {
                 health: r.health,
                 last: judge.last(r.id),
                 interval: Duration::from_secs(
-                    host_interval_s(active.get(&r.host).copied().unwrap_or(1)).into(),
+                    net.parts
+                        .plan(active.get(&r.host).copied().unwrap_or(1))
+                        .interval_s
+                        .into(),
                 ),
                 socket: statuses.get(r.url.as_str()).map(|s| s.tick.socket),
                 collect_runs,
@@ -387,9 +390,9 @@ async fn declared<R: Resolve + Sync>(
     let mut get = Fetch::new(HttpUrl::nip11(url), NIP11, DOCUMENT_MAX);
     loop {
         let to = get.url().relay().clone();
-        let turn = net.host_turn(&to, GET_GAP).await;
+        let turn = net.get_turn(&to).await;
         let at = system_time(clock.now_ms());
-        if validate::budget(net, &to, at).await != Budget::Dial {
+        if validate::budget(net, &to, at, Share::Outside).await != Budget::Dial {
             return None;
         }
         let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));
@@ -581,7 +584,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
     /// checks do not wait for, as it stays open.
     async fn open(&self) -> Result<Opened, Shut> {
         let net = self.net;
-        let turn = net.host_turn(self.url, HOST_GAP).await;
+        let turn = net.host_turn(self.url).await;
         let now = self.clock.now_ms();
         let late = || Shut::Until(now.saturating_add(LATE_MS));
         // A live dial waits for the next hour with the turn in its hand: the table says before whether it would.
@@ -590,7 +593,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
         }
         let (at, kept) = (system_time(now), (LIVE_PER_RELAY, LIVE_PER_HOST));
         let budget = match validate::room(net, self.url, at, kept).await {
-            Budget::Dial => validate::budget(net, self.url, at).await,
+            Budget::Dial => validate::budget(net, self.url, at, Share::Outside).await,
             none => none,
         };
         match budget {

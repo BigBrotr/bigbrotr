@@ -500,7 +500,6 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
     let health = [
         some("up", r.up),
-        some("flaky", r.flaky),
         some("down", r.down),
         some("unknown", r.unknown.filter(|n| *n > 0)),
         some("refuse", r.refusing),

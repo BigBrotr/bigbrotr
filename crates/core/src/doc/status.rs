@@ -285,8 +285,6 @@ pub struct CensusStatus {
 pub struct CensusRelays {
     /// The active relays that answered the last rounds.
     pub up: Option<u32>,
-    /// The active relays that answered only some of the last rounds.
-    pub flaky: Option<u32>,
     /// The active relays that could not be reached from this installation in the last rounds.
     pub down: Option<u32>,
     /// The active relays with no recent answer to judge.

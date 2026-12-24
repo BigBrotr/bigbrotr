@@ -2105,7 +2105,7 @@ def sparks_html(rows, uid):
     body = []
     rows = sorted(rows, key=lambda r: (r[4] is None, -(r[4] or 0)))
     for k, (relay, state, method, vals, last) in enumerate(rows):
-        st = {"active": "ok", "flaky": "part", "down": "down"}[state]
+        st = {"active": "ok", "down": "down"}[state]
         lastc = ('<td class="num" data-k="24 h"><span class="unk">no session</span></td>' if last is None
                  else f'<td class="num" data-k="24 h">{n(last)}</td>')
         body.append(f'<tr><td class="lead">{fmt.relay(relay)}</td><td class="state {st} r">{signs.state_sign(st)}{esc(state)}</td>'

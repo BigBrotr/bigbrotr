@@ -25,11 +25,11 @@ async fn installed(now: i64) -> (TempDb, pages::Env) {
                     (2, now(), 'backoff', 14, to_timestamp({}), 'dns', NULL, NULL, false), \
                     (3, now(), 'refused', 1, NULL, 'http', to_timestamp({}), to_timestamp({}), false); \
              UPDATE relay SET health = 'down' WHERE id = 2; \
-             INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-             VALUES (2, to_timestamp({}), 'active', 'active', 'down', 'dns'), \
-                    (2, to_timestamp({}), 'active', 'active', 'flaky', 'dns'), \
-                    (2, to_timestamp({}), 'active', 'active', 'down', 'dns'), \
-                    (2, to_timestamp({}), 'active', 'active', 'down', 'timeout'); \
+             INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
+             VALUES (2, to_timestamp({}), 'active', 'active', 'up', 'failed', 'round'), \
+                    (2, to_timestamp({}), 'active', 'active', 'up', 'answered', 'round'), \
+                    (2, to_timestamp({}), 'active', 'active', 'up', 'failed', 'round'), \
+                    (2, to_timestamp({}), 'active', 'active', 'down', 'failed', 'round'); \
              INSERT INTO role_status (role, at, state, since, fields) \
              VALUES ('census', now() + interval '1 hour', 'running', now(), '{{}}')",
             (now + HOUR) / 1000,
@@ -136,7 +136,7 @@ async fn socket_filter() {
         let (day, time) = (record::date(since), record::time(since));
         assert_eq!(
             lines[2],
-            format!("  down since {day} {} UTC · dns", &time[..5])
+            format!("  it does not answer since {day} {} UTC · dns", &time[..5])
         );
         assert_eq!(lines[3], "1 matching", "{shown}");
     }

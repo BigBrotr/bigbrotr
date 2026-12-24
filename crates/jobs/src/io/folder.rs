@@ -272,7 +272,7 @@ pub const TABLES: [Table; 8] = [
             col(
                 "health",
                 "VARCHAR",
-                "up, flaky, down or unknown; NULL when the URL has no state yet.",
+                "up, down or unknown; NULL when the URL has no state yet.",
             ),
             col(
                 "round_outcome",
@@ -631,11 +631,6 @@ pub const TABLES: [Table; 8] = [
                 "probe_event",
                 "VARCHAR",
                 "write, stored, retained: id of the probe event.",
-            ),
-            col(
-                "probe_slot",
-                "VARCHAR",
-                "h or d: the slot of the probe event.",
             ),
             col(
                 "probe_age_s",

@@ -377,16 +377,6 @@
           "format": "uint32",
           "minimum": 0
         },
-        "flaky": {
-          "title": "Flaky",
-          "description": "The active relays that answered only some of the last rounds.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
         "refusing": {
           "title": "Refusing",
           "description": "The active relays that refuse this installation.",
@@ -420,7 +410,6 @@
       },
       "required": [
         "up",
-        "flaky",
         "down",
         "unknown",
         "refusing",

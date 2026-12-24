@@ -281,8 +281,8 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
             .find(|item| item.value.as_deref() == Some(word));
         item.map_or(0, |item| item.relays)
     };
-    let (up, flaky, down) = (of(Health::Up), of(Health::Flaky), of(Health::Down));
-    if up + flaky + down == 0 {
+    let (up, down) = (of(Health::Up), of(Health::Down));
+    if up + down == 0 {
         return None;
     }
     let total = if collects {
@@ -309,24 +309,22 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
     };
     #[derive(Template)]
     #[template(
-        source = r#"{% for (lens, word, n) in words %}{% if !loop.first %}&nbsp;· {% endif %}<a href="/relays?health={{ word }}">{{ lens }} {{ fmt::number(n) }}</a>{% endfor %}"#,
+        source = r#"<a href="/relays?health=down">{{ lens }} {{ fmt::number(down) }}</a>"#,
         ext = "html"
     )]
-    struct Words {
-        words: [(Html, &'static str, u64); 2],
+    struct Down {
+        lens: Html,
+        down: u64,
     }
-    let word = |lens, health: Health, n| (state::lens(lens, health.as_str()), health.as_str(), n);
     Some(Tile {
         label: Html::text("Relays up, now"),
         href: "/relays?health=up".to_owned(),
         value: fmt::number(up),
         lines: vec![
             total,
-            Html::of(&Words {
-                words: [
-                    word(Lens::Part, Health::Flaky, flaky),
-                    word(Lens::Down, Health::Down, down),
-                ],
+            Html::of(&Down {
+                lens: state::lens(Lens::Down, Health::Down.as_str()),
+                down,
             }),
         ],
     })

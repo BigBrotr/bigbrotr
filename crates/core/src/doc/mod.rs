@@ -106,12 +106,11 @@ pub use relay::{
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
     Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
     Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck,
-    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
-    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
-    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
-    RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
-    SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
-    WriteProbe, YesNoUnknown,
+    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received, Refused,
+    RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc, RelayCountsFormat,
+    RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy, RelaysDoc, RelaysFormat,
+    RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts, SeenOnNoOther, SelfLink,
+    SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage, WriteProbe, YesNoUnknown,
 };
 pub use stats::{
     AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
@@ -489,7 +488,6 @@ pub enum RelayState {
 #[serde(rename_all = "lowercase")]
 pub enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }
@@ -498,7 +496,6 @@ impl Health {
     pub fn as_str(self) -> &'static str {
         match self {
             Health::Up => "up",
-            Health::Flaky => "flaky",
             Health::Down => "down",
             Health::Unknown => "unknown",
         }

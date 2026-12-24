@@ -44,7 +44,6 @@ pub(super) struct Check {
     aaaa: Vec<String>,
     verify: String,
     probe_event: Option<String>,
-    probe_slot: String,
     probe_age_s: Option<u32>,
     conformance: Vec<String>,
     rule_version: u8,
@@ -75,7 +74,7 @@ pub(super) fn select(rows: &str) -> String {
                  toString(tcp_v4) AS tcp_v4, toString(tcp_v6) AS tcp_v6, CAST(cdn AS String) AS cdn, events, \
                  CAST(server AS Nullable(String)) AS server, arrayMap(x -> toString(x), a) AS a, \
                  arrayMap(x -> toString(x), aaaa) AS aaaa, toString(verify) AS verify, \
-                 lower(hex(probe_event)) AS probe_event, toString(probe_slot) AS probe_slot, probe_age_s, \
+                 lower(hex(probe_event)) AS probe_event, probe_age_s, \
                  arrayMap(x -> CAST(x AS String), conformance) AS conformance, rule_version, cert, \
                  CAST(ip_edition AS Nullable(String)) AS ip_edition \
                FROM checks {rows}) AS c \
@@ -170,9 +169,6 @@ impl Check {
             phases_ms: open.then(|| self.phases()),
             events: self.events.filter(|_| of(CheckType::Read)),
             probe_event: self.probe_event.clone().filter(|_| probe),
-            probe_slot: given(probe, &self.probe_slot)
-                .map(|s| word(&s, AT))
-                .transpose()?,
             probe_age_s: self.probe_age_s.filter(|_| probe),
             software: None,
             version: None,
@@ -257,7 +253,6 @@ fn probe(i: CheckItem) -> ProbeCheck {
         reason_text: i.reason_text,
         ms: i.ms,
         probe_event: i.probe_event,
-        probe_slot: i.probe_slot,
         probe_age_s: i.probe_age_s,
     }
 }

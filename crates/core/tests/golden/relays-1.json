@@ -23,6 +23,7 @@
       "state_reason": "validated",
       "health": "up",
       "down_since_ms": null,
+      "failing": null,
       "collected": true,
       "live": {
         "socket": "connected",
@@ -98,6 +99,7 @@
       "state_reason": "down-7d",
       "health": "unknown",
       "down_since_ms": null,
+      "failing": null,
       "collected": false,
       "live": null,
       "class": null,

@@ -1098,7 +1098,7 @@ SELECT state, count() AS relays FROM bb.relay GROUP BY state ORDER BY relays DES
 | network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Network of the address; import for the pseudo relay of an import. |
 | state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State from the latest relay_state_log row; NULL when the address has none. |
 | state_reason | Nullable(String) | Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health from the latest relay_state_log row; NULL when the address has none. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health from the latest relay_state_log row; NULL when the address has none. |
 | round_outcome | Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) | Outcome of the latest census round that changed it; NULL when no round wrote a row. |
 | alias_of | Nullable(String) | The canonical relay of the target when state = alias, else NULL. |
 | discovered_at | DateTime64(3) | When the address entered the registry, UTC milliseconds. |
@@ -1154,7 +1154,7 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay =
 | status | Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) | Result of the check. |
 | reason | Nullable(String) | Why it failed or was skipped, from a closed list; NULL when ok. |
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health of the relay after its latest check; NULL when only its host was checked. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health of the relay after its latest check; NULL when only its host was checked. |
 
 ## bb.relay_cover
 
@@ -1280,7 +1280,7 @@ SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE
 | open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed, milliseconds; NULL with none. |
 | read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed, milliseconds; NULL with none. |
 | state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State at the end of the day; NULL when it had none. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health at the end of the day; NULL when it had none. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health at the end of the day; NULL when it had none. |
 | doc | Nullable(String) | The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none. |
 | doc_norm | Nullable(String) | Hash of the same document without the fields that change at each read, lower-case hex; NULL with none. |
 

@@ -15,6 +15,7 @@ mod door;
 mod event;
 mod evidence;
 mod nip11;
+mod others;
 mod page;
 mod pages;
 pub(crate) mod registry;
@@ -51,8 +52,8 @@ pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
 pub use page::EventRelayFilter;
 pub use pages::{CheckFilter, SessionFilter};
-pub use registry::{Collect, Relays};
-pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
+pub use registry::{Collect, Relays, silent};
+pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
 pub use relays::{RelayFilter, Requires, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.

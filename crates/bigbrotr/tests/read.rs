@@ -357,8 +357,8 @@ async fn refusal_lines() {
         ),
         (
             "wss://big.example",
-            "pace\tchecked every 60 min, not 30: host big.example has 40 active relays (host ceiling 60 new \
-             connections an hour)"
+            "pace\tchecked every 7.5 h, not every 30 min: host big.example has 40 active relays (the census opens at \
+             most 10 new connections an hour to a host)"
                 .to_owned(),
         ),
     ];

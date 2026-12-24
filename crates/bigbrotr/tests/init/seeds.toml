@@ -86,7 +86,7 @@ memory = "6GB"                       # the whole installation; computed need for
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
 # geohash_precision = 4              # a cell of about 39 × 20 km
 # [resources]

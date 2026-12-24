@@ -4,11 +4,12 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::Class;
 use bigbrotr_core::doc::{Health, Network, RelayState};
+use bigbrotr_core::pace::{HostPlan, host_part};
 use bigbrotr_core::relay_state::{self, Relay, Words};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{Class, RelayId};
 use tokio_postgres::Row as PgRow;
 
 use crate::census_reads::{Word, get};
@@ -23,6 +24,13 @@ use crate::{Error, Store, pg_error};
 pub struct Collect {
     pub runs: bool,
     pub relays: Relays,
+}
+
+impl Collect {
+    /// The plan of the census for a host with `active` active relays (docs/spec/census.md#host-part).
+    pub(super) fn host_plan(&self, active: u64) -> HostPlan {
+        HostPlan::of(active, host_part(self.runs))
+    }
 }
 
 /// The value of `[collect] relays`.
@@ -75,8 +83,8 @@ pub(super) struct Registered {
     pub(super) attempts: i32,
     pub(super) next_attempt_ms: Option<i64>,
     pub(super) last_error: Option<String>,
-    /// The first row of the newest run of `down` rows of `relay_state_log`, for a relay in health `down`.
-    pub(super) down_since_ms: Option<i64>,
+    /// The first failed round of an `active` or `dormant` relay with no answered round after it (`SILENT_SINCE`).
+    pub(super) silent_since_ms: Option<i64>,
     pub(super) seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     pub(super) auth_required: bool,
@@ -96,13 +104,13 @@ impl Registered {
     /// answers: `relay_state::words`, the one rule.
     pub(super) fn words(
         &self,
-        refused_403_only: bool,
+        refused_no_only: bool,
         cf_mitigated: bool,
         now_ms: i64,
     ) -> Option<Words> {
         let run = Relay {
             refused_since_ms: self.refused_since_ms,
-            refused_403_only,
+            refused_no_only,
             cf_mitigated,
             ..Relay::validated(now_ms)
         };
@@ -114,11 +122,11 @@ impl Registered {
 pub(crate) const STATE_REASON: &str = "SELECT g.reason FROM relay_state_log g \
      WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
 
-/// The start of the newest run of `down` rows of the relay `r`.
-const DOWN_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
-     WHERE g.relay = r.id AND g.health = 'down' \
+/// The first failed round of the relay `r` with no answered or `limited` one after it.
+const SILENT_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
+     WHERE g.relay = r.id AND g.round_outcome = 'failed' \
        AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
-                            WHERE x.relay = r.id AND x.health IS DISTINCT FROM 'down'), '-infinity')";
+                            WHERE x.relay = r.id AND x.round_outcome IN ('answered', 'limited')), '-infinity')";
 
 /// `SELECT` of the columns that `registered` reads, from every relay `r` with a host.
 fn select() -> String {
@@ -132,7 +140,7 @@ fn select() -> String {
          LEFT JOIN relay_status s ON s.relay = r.id \
          LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped' \
          LEFT JOIN LATERAL ({STATE_REASON}) l ON true \
-         LEFT JOIN LATERAL ({DOWN_SINCE}) d ON r.health = 'down'"
+         LEFT JOIN LATERAL ({SILENT_SINCE}) d ON r.state IN ('active', 'dormant')"
     )
 }
 
@@ -176,27 +184,30 @@ pub(super) async fn candidates(store: &Store) -> Result<u64, Error> {
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-/// Since when the `active` relay `id` has been `flaky` or `down` without a break, from `relay_state_log`: the first
-/// row of its newest run of such rows. `None` when no row puts it there.
-pub(super) async fn unwell_since(store: &Store, id: u32) -> Result<Option<i64>, Error> {
-    let at = "read the start of the flaky or down run of a relay";
-    let id = i32::try_from(id).unwrap_or(i32::MAX);
-    let since: Option<SystemTime> = store
-        .postgres_run(Again::Always, |c| async move {
-            c.query_one(
-                "SELECT min(g.at) FROM relay_state_log g \
-                 WHERE g.relay = $1 AND g.health IN ('flaky', 'down') \
-                   AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
-                                        WHERE x.relay = $1 AND (x.health IS NULL OR x.health NOT IN ('flaky', 'down'))), \
-                                       '-infinity')",
-                &[&id],
-            )
-            .await
-            .map_err(pg_error(at))
+/// The `active` relays of `ids` that gave no answer since a failed round, each with its health: the relays that
+/// `ListedRelayDown` names (docs/spec/flow.md#alerts).
+pub async fn silent(store: &Store, ids: &[RelayId]) -> Result<Vec<(RelayId, Health)>, Error> {
+    let at = "read the relays that do not answer";
+    let ids: Vec<i32> = ids.iter().filter_map(|r| i32::try_from(r.0).ok()).collect();
+    let rows = store
+        .postgres_run(Again::Always, |c| {
+            let ids = ids.clone();
+            async move {
+                let sql = format!(
+                    "SELECT r.id, r.health FROM relay r JOIN LATERAL ({SILENT_SINCE}) d ON d.at IS NOT NULL \
+                     WHERE r.id = ANY($1) AND r.state = 'active' ORDER BY r.id"
+                );
+                c.query(&sql, &[&ids]).await.map_err(pg_error(at))
+            }
         })
-        .await
-        .and_then(|r| get(&r, 0, at))?;
-    Ok(since.map(unix_ms))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let id: i32 = get(r, 0, at)?;
+            let id = RelayId(u32::try_from(id).unwrap_or_default());
+            Ok((id, get::<Word<Health>>(r, 1, at)?.0))
+        })
+        .collect()
 }
 
 fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
@@ -225,7 +236,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         attempts: get(r, 19, at)?,
         next_attempt_ms: ms(20)?,
         last_error: get(r, 21, at)?,
-        down_since_ms: ms(22)?,
+        silent_since_ms: ms(22)?,
         revisit_reason: get(r, 23, at)?,
     })
 }

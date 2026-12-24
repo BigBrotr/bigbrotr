@@ -37,7 +37,7 @@ async fn home_numbers_are_fields() {
     let day =
         format!("INSERT INTO active_authors (period, start, n, as_of) VALUES ('day', {D}, 4, {D})");
     let db = world_with(&[both(), day]).await;
-    let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'flaky' ELSE health END";
+    let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'down' ELSE health END";
     db.postgres().batch_execute(health).await.unwrap();
     // a word of the census holds while the census runs and has checked the relay
     let runs = "UPDATE role_status SET at = now() WHERE role = 'census'";
@@ -108,7 +108,7 @@ async fn home_numbers_are_fields() {
             count(&up["total"]),
             count(&up["addresses"])
         ),
-        format!("flaky {} · down {}", health("flaky"), health("down")),
+        format!("down {}", health("down")),
         format!("2026-12-09: {} keys signed an event", count(&of_day)),
         coverage,
         shown.join(" · "),

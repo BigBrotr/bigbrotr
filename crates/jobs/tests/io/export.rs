@@ -2894,7 +2894,7 @@ const TEXTS: [(&str, &str, &str, &str); 14] = [
         "url relay",
         "reason_text retry_after cf_mitigated via server",
         "type host status reason family ip tcp_v4 tcp_v6 cdn doc doc_norm a aaaa cname ns ptr cert verify tls_version \
-         ip_edition probe_event probe_slot conformance",
+         ip_edition probe_event conformance",
     ),
     ("events", "", "", "id pubkey tags content sig level"),
     ("sightings", "url relay", "", "id method access"),

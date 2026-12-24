@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
@@ -17,6 +18,7 @@ use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor;
+use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::ops::{doctor, repair};
@@ -25,7 +27,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous};
+use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous, RelayDown};
 use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
@@ -467,7 +469,16 @@ impl Maintain<'_> {
         let mut listed = Vec::new();
         if let Some(urls) = &self.listed {
             registry.retain(|r| urls.contains(r.url.as_str()));
-            listed = registry.iter().map(|r| (r.id.0, r.health)).collect();
+            let ids: Vec<RelayId> = registry.iter().map(|r| r.id).collect();
+            let silent = lookup::silent(self.store, &ids).await;
+            let silent = silent.map_err(|e| e.to_string())?.into_iter();
+            let word = lookup::silent_word;
+            listed = silent
+                .map(|(relay, health)| RelayDown {
+                    relay: relay.0,
+                    word: word(health),
+                })
+                .collect();
         }
         let collected = registry
             .iter()

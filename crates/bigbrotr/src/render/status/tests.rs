@@ -799,7 +799,7 @@ fn largest_first_screen() -> StatusDoc {
     census.clock_offset_s = Some(-1_815_125_760);
     let c = &mut census.relays;
     let most = Some(u32s);
-    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
+    (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);
@@ -863,7 +863,7 @@ fn largest_census() -> CensusStatusDoc {
     (a.limited_rounds_24h, a.limited_relays_24h) = (LARGEST, LARGEST);
     (doc.dormant.addresses, doc.dormant.addresses_cdn) = (LARGEST, LARGEST);
     for n in &mut doc.networks {
-        (n.up, n.flaky, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST, LARGEST);
+        (n.up, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST);
         (n.refusing, n.dormant, n.open_p50_ms) = (LARGEST, LARGEST, Some(u32::MAX));
     }
     let day = &mut doc.last_24h;

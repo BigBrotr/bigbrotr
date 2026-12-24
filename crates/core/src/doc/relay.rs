@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
 use crate::num::float;
-use crate::relay_state::{CheckReason, Words};
+use crate::relay_state::{CheckReason, Failing, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
@@ -132,8 +132,10 @@ pub struct RelayItem {
     pub state_reason: String,
     /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
     pub health: Option<Health>,
-    /// Since when `health` is `down`; null for any other health.
+    /// The first failed round of a relay that is `down`, with no answer since; null for any other health.
     pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
     /// Collect reads the relay now.
     pub collected: bool,
     /// What collect asked the relay for; null for a relay that is not collected.
@@ -355,6 +357,13 @@ pub struct RelayDoc {
     pub state_reason: String,
     /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
     pub health: Option<Health>,
+    /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
+    pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
+    // docs/spec/census.md#seen-by.
+    /// Of a relay that is `down`: the other monitors that saw it up in the last 24 h. Null for any other relay.
+    pub seen_up_by: Option<u64>,
     /// This installation collects events from the relay.
     pub collected: bool,
     pub class: Option<Class>,
@@ -514,8 +523,8 @@ pub struct PaceFields {
     /// The interval of the check of this relay and the facts of its host that set it.
     pub interval_s: u32,
     // docs/spec/census.md#cadence.
-    /// The interval before the ceiling of the host, in seconds: 1800 for an `active` relay that is up or flaky, a step
-    /// of the retry ladder for a `down` one, 86400 for a `dormant` relay and for one that refuses for 7 days.
+    /// The interval before the ceiling of the host, in seconds: 1800 for an `active` relay that is not down, a step of
+    /// the retry ladder for a `down` one, 86400 for a `dormant` relay and for one that refuses for 7 days.
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,
@@ -714,7 +723,7 @@ pub struct ReadCheck {
 /// The three facts of the write probe, each the latest row of its check type; null when that check has no row yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WriteProbe {
-    /// `retained`: the previous probe event of the slot is still served, with its age.
+    /// `retained`: the probe event of the day before is still served, with its age.
     pub retained: Option<ProbeCheck>,
     /// `write`: the relay's answer to the new probe event.
     pub accepted: Option<ProbeCheck>,
@@ -737,17 +746,8 @@ pub struct ProbeCheck {
     pub ms: Option<u64>,
     /// The id of the probe event, lower-case hex.
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     /// `retained`: the age of the event found; null for the other two.
     pub probe_age_s: Option<u32>,
-}
-
-/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after. A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ProbeSlot {
-    H,
-    D,
 }
 
 /// The NIP-11 fields as the relay states them, and the conformance errors of the rules.
@@ -1212,7 +1212,6 @@ pub struct CheckItem {
     pub events: Option<u32>,
     /// `write`, `stored`, `retained`: the id of the probe event, lower-case hex.
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     /// `retained`: the age of the probe event that was asked for, in seconds.
     pub probe_age_s: Option<u32>,
     /// `nip11`: the software that the relay names.

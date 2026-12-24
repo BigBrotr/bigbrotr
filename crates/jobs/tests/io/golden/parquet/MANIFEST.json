@@ -289,11 +289,6 @@
           "meaning": "write, stored, retained: id of the probe event."
         },
         {
-          "name": "probe_slot",
-          "type": "VARCHAR",
-          "meaning": "h or d: the slot of the probe event."
-        },
-        {
           "name": "probe_age_s",
           "type": "UINTEGER",
           "meaning": "retained: age of the previous probe event in seconds."
@@ -418,7 +413,7 @@
         {
           "name": "health",
           "type": "VARCHAR",
-          "meaning": "up, flaky, down or unknown; NULL when the URL has no state yet."
+          "meaning": "up, down or unknown; NULL when the URL has no state yet."
         },
         {
           "name": "round_outcome",
@@ -1055,17 +1050,17 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 17588,
+      "bytes": 17515,
       "rows": null,
       "created_at": null,
-      "sha256": "ffc3247df653c4906206ffe5d9745de84927c58d2206608fc01d858dd42a2f0e"
+      "sha256": "55257e7ff382145871dded9a6beb35771d69c804bca0385f074ef2be3ed66d14"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 16838,
+      "bytes": 16547,
       "rows": 8,
       "created_at": null,
-      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
+      "sha256": "50615b6c35a6b27bcdddb3a0273001c2fbb53d0d14606f8e07b3ac7834674d2b"
     },
     {
       "path": "events/month=1970-01/part-0000.parquet",

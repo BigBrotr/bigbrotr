@@ -6,7 +6,7 @@
 //! Pace: a list of more than one URL opens its connections one every census gap of `[resources]
 //! new_connections_per_second` (`Net::new` paces the one table of the process, docs/spec/census.md#pace, rule 6), so
 //! a list of thousands of URLs never opens them at once beside collect and the census; one URL waits for no turn. The
-//! URLs of one host go one after the other, `HOST_GAP` apart, at most `PARALLEL` hosts at once, as in a pass of the
+//! URLs of one host go one after the other, `CLI_GAP` apart, at most `PARALLEL` hosts at once, as in a pass of the
 //! census. The wait for a turn is outside the timeouts of an attempt (`net::dial`), so no attempt fails for it.
 
 use std::collections::{BTreeMap, HashSet};
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_census::checks::{HOST_GAP, Net, PARALLEL};
+use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::{Network, RelayUrl, typed};
@@ -316,7 +316,7 @@ fn item(input: &str, url: Option<&RelayUrl>, result: AddResult) -> AddItem {
     }
 }
 
-/// The URLs of one host, one after the other, `HOST_GAP` apart after an attempt that dialled.
+/// The URLs of one host, one after the other, `CLI_GAP` apart after an attempt that dialled.
 async fn host<R: Resolve + Sync>(
     net: &Net<R>,
     writes: &Coordination,
@@ -327,7 +327,7 @@ async fn host<R: Resolve + Sync>(
     let mut dialed = false;
     for (i, input, url) in urls {
         if dialed {
-            let gap = i64::try_from(HOST_GAP.as_millis()).unwrap_or(i64::MAX);
+            let gap = i64::try_from(CLI_GAP.as_millis()).unwrap_or(i64::MAX);
             clock.until(clock.now_ms().saturating_add(gap)).await;
         }
         let (item, dial) = one(net, writes, clock, &input, &url).await?;
@@ -364,7 +364,7 @@ async fn one<R: Resolve + Sync>(
     let at_ms = clock.now_ms();
     let outcome = validate::attempt(net, url, at_ms).await;
     let dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
-    let written = validate::written(attempts, &outcome, at_ms);
+    let written = validate::written(attempts, None, &outcome, at_ms);
     if let Some(v) = &written
         && !writes.relay_added(url, clock, v).await?
     {

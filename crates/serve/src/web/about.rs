@@ -21,8 +21,6 @@ use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/about";
 const JSON: &str = "/v1/meta";
-/// The page of the project for the operators of relays (docs/spec/config.md#identity).
-const OPERATORS: &str = "https://bigbrotr.com/operators";
 
 pub(super) async fn about(
     visit: Visit,
@@ -120,6 +118,12 @@ impl<'a> AboutPage<'a> {
 
     fn of_registry(&self) -> bool {
         self.doc.collection.scope == CollectionOf::Registry
+    }
+
+    /// The page of the project for the operators of relays, which each connection names (docs/spec/config.md#identity).
+    fn operators(&self) -> Option<&str> {
+        let (_, names) = self.agent.split_once("(+")?;
+        names.split([';', ')']).next()
     }
 
     /// The target of a link to the contact: a `nostr:` contact is text, no browser opens it.

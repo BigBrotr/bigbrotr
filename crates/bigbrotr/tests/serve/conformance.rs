@@ -83,7 +83,7 @@ async fn world(db: &TempDb) -> [String; 2] {
     let relays = [
         R::active(1, "wss://relay.example.com", 1, "up"),
         R::active(2, "wss://quiet.example.com", 2, "down"),
-        R::active(3, "wss://third.example.com", 3, "flaky"),
+        R::active(3, "wss://third.example.com", 3, "up"),
     ];
     record::registry(db, &relays, now).await;
     tick(db).await;
@@ -92,6 +92,12 @@ async fn world(db: &TempDb) -> [String; 2] {
         record::answered(1, 1, now - 5 * MIN),
         record::answered(1, 1, now - 2 * HOUR),
         record::refused_round(2, 2, now - 5 * MIN, 503),
+        // it answers now and then: up, with a failed check
+        [
+            record::Chk::census("open", 3, 3, now - 2 * HOUR, "fail").reason("timeout"),
+            record::Chk::census("read", 3, 3, now - 2 * HOUR, "skip").reason("dependency"),
+        ],
+        record::answered(3, 3, now - 5 * MIN),
     ];
     record::checks(db, &rounds.concat()).await;
     record::status(db, 1, ("connected", now), None, None).await;

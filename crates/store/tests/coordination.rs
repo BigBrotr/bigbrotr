@@ -1079,6 +1079,7 @@ async fn request_and_refusal_counts() {
     let answers = [
         (Refusal::Http(429), "429"),
         (Refusal::Http(403), "403"),
+        (Refusal::Http(402), "402"),
         (Refusal::Http(503), "503"),
         (Refusal::ClosedRateLimited, "rate-limited"),
         (Refusal::Notice, "notice"),
@@ -1102,7 +1103,7 @@ async fn request_and_refusal_counts() {
     assert_eq!(day_counts(&db, a).await, (day, 3, each.clone()));
     assert_eq!(day_counts(&db, b).await, (day, 3, each.clone()));
     let sums = c.host(host, at).await.unwrap();
-    assert_eq!((sums.requests_day, sums.refusals_day), (6, 10));
+    assert_eq!((sums.requests_day, sums.refusals_day), (6, 12));
 
     // A relay id above the key range, and one with no registry row.
     for gone in [RelayId(u32::MAX), RelayId(1_000_000)] {
@@ -1134,7 +1135,7 @@ async fn request_and_refusal_counts() {
     let mut after = each;
     after["rate-limited"] = json!(21);
     assert_eq!(day_counts(&db, a).await, (day, 23, after));
-    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 30);
+    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 32);
 }
 
 // Property: a count goes to the day of its own time, and a count of a day before the row's day adds to the row's day:
