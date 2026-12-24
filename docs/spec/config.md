@@ -555,9 +555,9 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 | Key | Type | Set it when | From |
 |---|---|---|---|
-| `clickhouse` | `"auto"`, or a size of at least `"1GiB"` | a query or a merge runs out of memory, and collect has more than it uses | v0.6 |
+| `clickhouse` | `"auto"`, or a size of at least `"1GiB"` | a query or a merge runs out of memory, or the alert `ClickHouseRestarts` fires | v0.6 |
 | `collect` | `"auto"`, or a size of at least `"790MB"` | history shall be faster, or ClickHouse shall have the rest | v0.6 |
-| `postgres` | `"auto"`, or a size of at least `"192MiB"` | the alert `EngineDrops` names it: the kernel ends its connections | v0.6 |
+| `postgres` | `"auto"`, or a size of at least `"192MiB"` | the alert `PostgresRestarts` fires: the kernel ends its processes | v0.6 |
 | `serve` | `"auto"`, or a size of at least `"64MiB"` | many readers reconcile large sets with the archive relay | v0.6 |
 | `census` | `"auto"`, or a size of at least `"32MiB"` | it is killed for its memory, or the machine is very small | v0.6 |
 | `maintain` | `"auto"`, or a size of at least `"32MiB"` | the ranking needs more than `memory` / 16 | v0.6 |

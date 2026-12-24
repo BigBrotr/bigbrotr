@@ -499,8 +499,13 @@ impl Maintain<'_> {
             .filter(|r| r.state == RelayState::Active)
             .filter_map(|r| i32::try_from(r.id.0).ok())
             .collect();
+        // An engine that does not give its start is no error of the tick: the rules of the others go on.
+        let postgres_started_ms = self.coordination.postgres_started_ms().await;
+        let clickhouse_started_ms = engine.of(self.store.clickhouse_started_ms()).await;
         let beside = Beside {
             engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
+            postgres_started_ms: postgres_started_ms.ok().flatten(),
+            clickhouse_started_ms: clickhouse_started_ms.and_then(Result::ok),
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
