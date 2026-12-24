@@ -2718,7 +2718,7 @@ async fn goes_on_after_a_stop() {
     let (repeat, text) = here.import(&dump, Some("y")).await.unwrap();
     assert_eq!((repeat.exit_code(), &repeat), (3, &named));
     assert!(
-        text.starts_with("✓ nothing to do: this file (sha256 "),
+        text.starts_with("! nothing to do: this file (sha256 "),
         "{text}"
     );
 

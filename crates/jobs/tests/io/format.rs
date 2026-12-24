@@ -57,7 +57,7 @@ fn golden_manifest_validates() {
             .collect();
         assert_eq!(sums.lines().collect::<Vec<_>>(), listed);
         let mut there = files(&folder);
-        there.retain(|f| !["MANIFEST.json", "SHA256SUMS"].contains(&f.as_str()));
+        there.retain(|f| !["MANIFEST.json", "MANIFEST.sig", "SHA256SUMS"].contains(&f.as_str()));
         let paths: Vec<&str> = manifest["files"]
             .as_array()
             .unwrap()
@@ -244,13 +244,20 @@ const ELSEWHERE: [(&str, &str, &str); 20] = [
 ];
 
 // Property: each column of a record table that a folder holds is in its file, under its own name or the one of the list
-// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence.
-// Source of truth: the columns of a migrated database.
+// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence. The
+// file of the requests, which are rows of `events`, has the columns of the file of events. Source of truth: the columns
+// of a migrated database.
 #[tokio::test]
 async fn no_column_is_left_out_in_silence() {
     let db = TempDb::new().await;
     let mut listed = ELSEWHERE.to_vec();
-    for table in &TABLES {
+    let columns_of = |name: &str| {
+        let table = TABLES.iter().find(|t| t.name == name).unwrap();
+        let columns = table.parquet.iter().map(|c| (c.name, c.kind));
+        columns.collect::<Vec<_>>()
+    };
+    assert_eq!(columns_of("requests"), columns_of("events"));
+    for table in TABLES.iter().filter(|t| t.name != "requests") {
         let columns: Vec<String> = db
             .clickhouse()
             .query("SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? ORDER BY position")
@@ -475,6 +482,13 @@ fn dictionary_is_the_files() {
     for form in FORMS {
         let folder = golden(form);
         let text = std::fs::read_to_string(folder.join("SCHEMA.md")).unwrap();
+        let stated = manifest(&folder);
+        // The lines of a file with no row have no keys.
+        let is_empty = |path: &String| {
+            let files = stated["files"].as_array().unwrap();
+            let file = files.iter().find(|f| f["path"] == **path);
+            path.ends_with(".jsonl.zst") && file.is_some_and(|f| f["rows"] == 0)
+        };
         for section in text.split("\n## ").skip(1) {
             let table = section.lines().next().unwrap();
             let says: Vec<String> = section
@@ -488,7 +502,7 @@ fn dictionary_is_the_files() {
                 .collect();
             for path in files(&folder)
                 .iter()
-                .filter(|f| f.starts_with(&format!("{table}/")))
+                .filter(|f| f.starts_with(&format!("{table}/")) && !is_empty(f))
             {
                 let columns = if path.ends_with(".parquet") {
                     let of = format!(

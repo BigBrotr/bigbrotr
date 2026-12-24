@@ -2936,9 +2936,9 @@ pub(crate) async fn with_secret_paths() -> TempDb {
 
 /// Each column of text of a folder with what keeps a secret path out of it in a public one: the columns that name a relay
 /// have `/…` for it (`sql/urls.sql`), and the words of a relay are NULL where they can name one (`sql/texts.sql`). In the
-/// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events`, what an
-/// author signed, which stays (docs/spec/data.md#export).
-const TEXTS: [(&str, &str, &str, &str); 14] = [
+/// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events` and
+/// `requests`, what an author signed, which stays (docs/spec/data.md#export).
+const TEXTS: [(&str, &str, &str, &str); 15] = [
     (
         "relays",
         "url relay alias_of",
@@ -2962,6 +2962,7 @@ const TEXTS: [(&str, &str, &str, &str); 14] = [
          ip_edition probe_event conformance",
     ),
     ("events", "", "", "id pubkey tags content sig level"),
+    ("requests", "", "", "id pubkey tags content sig level"),
     ("sightings", "url relay", "", "id method access"),
     ("stats/delay_first", "", "", "late"),
     ("stats/kind_day", "", "", "name nip family"),
