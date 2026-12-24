@@ -1156,8 +1156,8 @@ bigbrotr 0.3.0 · collect · config ./bigbrotr.toml (3c41e0a2)
 store     clickhouse 26.8 at 127.0.0.1:9000 · postgres 18 at 127.0.0.1:5432 · schema ok
 collect   20 relays from the list · networks clearnet · since all
           kinds default full · encrypted lean · ephemeral skip · provenance all
-resources memory 6 GB → collect 1.08 GB · sockets 20 live + 20 history × 464 KiB · message pool 64 MiB
-          live pool 62 MB · history credit 0 → 123 MB · dedupe map 62 MB · bandwidth 5 MB/s
+resources memory 3 GB → collect 0.83 GB · sockets 20 live + 20 history × 464 KiB · message pool 64 MiB
+          live pool 30 MB · history credit 0 → 60 MB · dedupe map 30 MB · bandwidth 5 MB/s
 relays    class   n   history
           nip77   7   NIP-77 ids, then bodies once
           paged   11  REQ pages back to the oldest event

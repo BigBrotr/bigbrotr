@@ -1536,7 +1536,7 @@ Release: v0.3
 <a id="example-shared"></a>
 ### A shared machine
 
-A strong machine that runs other services, with a small footprint: `bigbrotr init --relays seeds:100`. The computed need is 5.2 GB, written as `"6GB"`, the smallest supported memory ([Shares](#shares)). The lever is memory: it defaults to the need, never to a share of the RAM. A shared machine that gives BigBrotr `"7GB"` with `"discovered"` runs 1,225 relays live and 587 on the daily revisit; `config check` names them.
+A strong machine that runs other services, with a small footprint: `bigbrotr init --relays seeds:100`. The computed need is 3.1 GB, written as `"4GB"` ([Shares](#shares)). The lever is memory: it defaults to the need, never to a share of the RAM. A shared machine that gives BigBrotr `"5GB"` with `"discovered"` runs 1,411 relays live and 401 on the daily revisit; `config check` names them.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
