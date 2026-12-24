@@ -83,6 +83,11 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     if !style.tty || listing.more {
         return s;
     }
+    let end = doc.until.filter(|_| !items.is_empty() && !by_arrival);
+    let end = end.map(created);
+    if let Some(end) = end.filter(|end| end != AFTER_9999) {
+        let _ = writeln!(s, "newest first, from {end} UTC back");
+    }
     if doc.items.is_none() {
         let _ = writeln!(
             s,
@@ -125,9 +130,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     s
 }
 
-/// What a list of the newest events leaves out: the events dated after now, counted in `doc`, and how to see them from
-/// `since`, in the lines of a terminal. `None` without one.
-pub(crate) fn later(doc: &CountDoc, since: Option<u64>, style: &Style) -> Option<String> {
+/// What a list of the newest events leaves out: the events dated after its `end`, counted in `doc`, and how to see them,
+/// in the lines of a terminal. `None` without one.
+pub(crate) fn later(doc: &CountDoc, end: u64, style: &Style) -> Option<String> {
     let n = doc.count.filter(|n| *n > 0)?;
     let (events, them) = if n == 1 {
         ("event is", "it")
@@ -135,9 +140,10 @@ pub(crate) fn later(doc: &CountDoc, since: Option<u64>, style: &Style) -> Option
         ("events are", "them")
     };
     let said = format!(
-        "{} {events} dated later than now and not in this list; --since {} --until {} shows {them}",
+        "{} {events} dated later than {} UTC, where this list ends; --since {} --until {} shows {them}",
         thousands(n),
-        since?,
+        created(end),
+        end.saturating_add(1),
         u64::MAX
     );
     Some(match style.tty {
@@ -311,6 +317,7 @@ mod tests {
         // The budget ended the page: also when it has an event, and when its last event is where it stopped; not when it
         // has as many as it was asked for.
         let ended = |doc: EventsDoc, to: u64| EventsDoc {
+            until: None,
             read_to: Some(to),
             ..doc
         };

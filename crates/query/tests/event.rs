@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{EventDoc, EventRequest, GroupBy, Marks, MissingWord, Re
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
-use bigbrotr_query::{Query, in_a_slot};
+use bigbrotr_query::{Newest, Query, in_a_slot};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -597,7 +597,10 @@ async fn known_again_after_a_refetch() {
             let doc = get(&q, 1).await;
             let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
             let list = filter(&format!(r#"{{"ids": ["{}"]}}"#, id(1)));
-            let page = q.events(&list, None, ANSWER).await.unwrap();
+            let page = q
+                .events(&list, Newest::OfAnyDate, None, ANSWER)
+                .await
+                .unwrap();
             let item = page.items.unwrap()[0].marks;
             let is_known = [
                 doc.references.is_some(),
@@ -612,8 +615,9 @@ async fn known_again_after_a_refetch() {
 }
 
 // Property: the reads of one request run one statement at a time, in the one slot that it has: the event with its marks
-// and its references, a count with its coverage and its citation, a list with the marks of its items, an author. Source of
-// truth: `reading::in_a_slot`, which stops at a second statement; that it does is seen with two counts at once.
+// and its references, each of the two parts of an event page, a count with its coverage and its citation, a list with the
+// marks of its items, an author. Source of truth: `reading::in_a_slot`, which stops at a second statement; that it does is
+// seen with two counts at once.
 #[tokio::test]
 async fn one_slot_has_one_statement() {
     let db = database().await;
@@ -634,8 +638,11 @@ async fn one_slot_has_one_statement() {
             let doc = q.count(&f, by, ANSWER).await.unwrap();
             assert_eq!(doc.count, Some(2));
         }
-        let doc = q.events(&f, None, ANSWER).await.unwrap();
+        let doc = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(doc.items.unwrap().len(), 2);
+        let found = q.event_found(&input(1), None, ANSWER).await.unwrap();
+        q.event_marked(&found).await.unwrap();
+        q.event_seen(&found, 5).await.unwrap();
         q.author(&PubKey(bytes(A1)), ANSWER).await.unwrap();
     })
     .await;

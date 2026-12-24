@@ -4,7 +4,7 @@
   <h1>{{ page.title }}</h1>
 </div>
 {{ field }}
-<p class="hint">{% if collects %}Never paste a secret key (<code>nsec</code>).{% else %}A relay URL or a host name opens its page. Events and authors are not collected: this installation runs only the census.{% endif %}</p>
+<p class="hint">Never paste a secret key (<code>nsec</code>).</p>
 {%- if !tiles.is_empty() %}
 <div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="The headline numbers">
   {%- for tile in tiles -%}

@@ -100,7 +100,7 @@ impl Query {
         let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
         let (mut doc, day) = doc.await.map_err(refused)?;
-        let place = author.place(day, doc.one_time_key, refused).await?;
+        let place = author.place(day, &doc, refused).await?;
         place.into_document(&mut doc);
         // Last, so that a count that takes the time of the request takes it from no other part.
         match author.months(doc.one_time_key).await.map_err(refused)? {

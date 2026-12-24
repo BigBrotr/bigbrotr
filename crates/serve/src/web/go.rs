@@ -328,11 +328,11 @@ impl GoPage {
             },
             title: Title {
                 kind: answer.title().to_owned(),
-                facts: vec![match answer.status() {
-                    StatusCode::OK => fmt::said("HTTP 200"),
-                    StatusCode::NOT_FOUND => fmt::said("HTTP 404"),
-                    _ => fmt::said("HTTP 400"),
-                }],
+                facts: match answer.status() {
+                    StatusCode::OK => Vec::new(),
+                    StatusCode::NOT_FOUND => vec![fmt::said("HTTP 404")],
+                    _ => vec![fmt::said("HTTP 400")],
+                },
                 ..Title::default()
             }
             .into(),

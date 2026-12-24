@@ -47,6 +47,25 @@ async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
     (page, tags)
 }
 
+// Property: the page of an event asks the views of its presence and of its sightings once each, the longest reads that it
+// makes. Source of truth: the statements that ClickHouse logged for two requests.
+#[tokio::test]
+async fn event_page_reads_each_view_once() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for _ in 0..2 {
+        page(addr, &format!("/events/{}", id(NOTE))).await;
+    }
+    for view in ["bb_presence_of", "bb_sightings_of"] {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND query LIKE '%.{view}(id = %' AND query NOT LIKE '%query_log%'"
+        );
+        let asked: Vec<String> = db.query_log(&sql, 2).await;
+        assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
+    }
+}
+
 // Property (`web::event_presence_line`): the line of the presence and its meter say the counts of the document, each
 // write relay that did not serve the event stands in the first line with its own word and its own date, the tables have
 // the relays of each word with their proof, and the page gives its address at this instant. Source of truth: the
@@ -85,6 +104,9 @@ async fn event_presence_line() {
         by("not_provable")
     );
     assert!(answer.contains(&line), "{line}: {answer}");
+    // on a phone the cell has its label in place of the header of the column
+    let mut labels = shown.iter().filter_map(|t| t.get("data-k"));
+    assert!(labels.any(|label| label == "how it is known:"));
     let meter = shown.iter().find(|t| t.is("meter")).unwrap();
     assert_eq!(
         meter.get("aria-label"),
@@ -96,7 +118,7 @@ async fn event_presence_line() {
     for relay in [
         "· absent as of 2026-12-01 on wss://r5.example",
         "· not asked on wss://r9.example",
-        "· not collected by this installation on wss://not.collected.example",
+        "· not read by this installation on wss://not.collected.example",
     ] {
         assert!(answer.contains(relay), "{relay}: {answer}");
     }

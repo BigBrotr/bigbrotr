@@ -1,7 +1,7 @@
 //! The page of one event (docs/spec/web.md#event): whether it is on the write relays of its author, which relays had
 //! it, when and with which proof, and the event as stored. Each block prints one document of the query core.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::Path;
@@ -9,15 +9,15 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     EventDoc, EventPresence, EventRelay, GoneByCause, Missing, PresenceWord, Proof, RemovalCause,
-    Sought, Stored, TransitionState, UnknownByReason, UnknownReason,
+    Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{Time, created_day};
-use bigbrotr_core::url::{RelayUrl, canonical, escape};
+use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
 use bigbrotr_query::missing::{self, Part as Origin, Reason};
-use bigbrotr_query::{Budget, EventRelayFilter, Filter, Query, ReadError};
+use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
 use super::blocks::{Notice, Source, Title};
@@ -48,7 +48,7 @@ const VALUES: usize = 20;
 const SIGNED: usize = 16_384;
 /// The items of one page of relays, the most that a page has.
 const RELAYS: u16 = 500;
-/// The write relays with a read of their own, beside those that the page lists anyway.
+/// The declared write relays on the page beside those that it lists anyway: a list can declare any number.
 const DECLARED: usize = 10;
 
 /// `/events/{id}`, and with `presence` the list of its relays with these words.
@@ -81,16 +81,18 @@ pub(super) async fn event(
         let ms = t.resolve(bigbrotr_core::time::Axis::Clock, now_ms());
         i64::try_from(ms).unwrap_or(i64::MAX)
     });
-    let doc = visit.query().event(&asked, at_ms, visit.budget()).await?;
     let page = match list {
-        Some(asked) => super::event_relays::page(&visit, &doc, at_ms, words, &asked).await?,
+        Some(page) => {
+            let doc = visit.query().event(&asked, at_ms, visit.budget()).await?;
+            super::event_relays::page(&visit, &doc, at_ms, words, &page).await?
+        }
         None => {
             let view = View {
                 address: asked,
                 is_whole: whole.is_some(),
                 tables: tables.unwrap_or_default(),
             };
-            Box::pin(one(&visit, doc, &view)).await?
+            Box::pin(one(&visit, at_ms, &view)).await?
         }
     };
     Ok(page.into_response())
@@ -103,18 +105,21 @@ struct View {
     tables: Tables,
 }
 
-async fn one(visit: &Visit, doc: EventDoc, view: &View) -> Result<Html, Problem> {
+async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Problem> {
     let (q, budget) = (visit.query(), visit.budget());
-    let id = event_id(&doc.event.id).ok_or_else(Problem::internal)?;
-    let author = event_id(&doc.event.pubkey).ok_or_else(Problem::internal)?;
+    let found = q.event_found(&view.address, at_ms, budget).await?;
+    let author = event_id(found.pubkey()).ok_or_else(Problem::internal)?;
     let author = PubKey(author.0);
-    let of_author = async {
-        let list = relay_list(q, &doc, budget).await?;
-        Ok::<_, ReadError>((list, q.profile(&author, budget).await?))
+    // the presence of an event is its one long read: the short ones stand beside it
+    let marked = async {
+        let doc = q.event_marked(&found).await?;
+        Ok::<_, ReadError>((doc, q.profile(&author, budget).await?))
     };
-    let (seen, of_author) = visit.both(relays(q, &id, &doc, budget), of_author).await;
-    let (seen, (list, profile)) = (seen?, of_author?);
-    let declared = declared(q, &id, &doc, &seen.items, list, budget).await?;
+    let (seen, marked) = visit.both(q.event_seen(&found, RELAYS), marked).await;
+    let (seen, (doc, profile)) = (seen?, marked?);
+    let (doc, seen) = seen.complete(doc);
+    let ends_unseen = seen.items.last().is_some_and(|i| i.sightings.is_empty());
+    let declared = declared(&seen);
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
         Some(p) => (p.at_ms, None),
@@ -122,7 +127,7 @@ async fn one(visit: &Visit, doc: EventDoc, view: &View) -> Result<Html, Problem>
     };
     let known = Beside {
         seen: &seen.items,
-        is_all: seen.is_all,
+        is_all: !seen.has_more || ends_unseen,
         declared: &declared,
         person: &person,
         unrecorded,
@@ -160,64 +165,6 @@ pub(super) fn same_instant(at_ms: i64) -> Option<Time> {
     u64::try_from(at_ms).ok().map(Time::At)
 }
 
-/// The first relays of an event.
-struct Seen {
-    items: Vec<EventRelay>,
-    /// Whether every relay with a sighting is one of them.
-    is_all: bool,
-}
-
-/// The first relays of the event, whatever their word: those with a sighting stand before the others.
-async fn relays(
-    q: &Query,
-    id: &EventId,
-    doc: &EventDoc,
-    budget: Budget,
-) -> Result<Seen, ReadError> {
-    let Some(presence) = &doc.presence else {
-        return Ok(Seen {
-            items: Vec::new(),
-            is_all: true,
-        });
-    };
-    let all = EventRelayFilter::Words(vec![
-        PresenceWord::Served,
-        PresenceWord::Announced,
-        PresenceWord::Absent,
-        PresenceWord::Unknown,
-    ]);
-    let at = same_instant(presence.at_ms);
-    let doc = q.event_relays(id, at, &all, RELAYS, None, budget).await?;
-    let ends_unseen = doc.items.last().is_some_and(|i| i.sightings.is_empty());
-    Ok(Seen {
-        is_all: doc.next.is_none() || ends_unseen,
-        items: doc.items,
-    })
-}
-
-/// The write relays of the list that held at `created_at`, by their URL.
-async fn relay_list(
-    q: &Query,
-    doc: &EventDoc,
-    budget: Budget,
-) -> Result<BTreeMap<String, RelayUrl>, ReadError> {
-    let Some(write) = &doc.write_relays else {
-        return Ok(BTreeMap::new());
-    };
-    let list = Filter::of_parameters(&[("ids".to_owned(), write.relay_list.clone())], now_ms())?;
-    let list = q.events(&list, None, budget).await?;
-    let tags = list
-        .items
-        .iter()
-        .flatten()
-        .filter_map(|item| item.event.tags.as_ref());
-    Ok(tags
-        .flatten()
-        .filter_map(|tag| write_relay(tag))
-        .map(|url| (url.as_str().to_owned(), url))
-        .collect())
-}
-
 /// The declared write relays of the author that the page names.
 #[derive(Default)]
 struct Declared {
@@ -234,32 +181,19 @@ struct Named {
     is_secret: bool,
 }
 
-/// Each relay of `list` with its item: from `seen`, else read by itself, because the list can have another address of a
-/// relay that `seen` has.
-async fn declared(
-    q: &Query,
-    id: &EventId,
-    doc: &EventDoc,
-    seen: &[EventRelay],
-    list: BTreeMap<String, RelayUrl>,
-    budget: Budget,
-) -> Result<Declared, ReadError> {
-    let at_ms = doc.presence.as_ref().map_or(0, |p| p.at_ms);
+/// The declared relays of `seen`, each once: two addresses of one relay are one relay.
+fn declared(seen: &FirstRelays) -> Declared {
     let mut declared = Declared::default();
-    let mut reads = 0;
-    for (text, url) in list {
-        let item = match seen.iter().find(|item| item.relay == text) {
-            Some(item) => Some(item.clone()),
-            None if reads == DECLARED => {
+    let mut beside = 0;
+    for (url, item) in &seen.declared {
+        let is_listed = |item: &EventRelay| seen.items.iter().any(|i| i.relay == item.relay);
+        if !item.as_ref().is_some_and(is_listed) {
+            if beside == DECLARED {
                 declared.more += 1;
                 continue;
             }
-            None => {
-                reads += 1;
-                on(q, id, at_ms, url.clone(), budget).await?
-            }
-        };
-        // two addresses of one relay are one relay
+            beside += 1;
+        }
         let relay = item
             .as_ref()
             .map_or_else(|| url.shown(), |item| item.relay.clone());
@@ -267,42 +201,12 @@ async fn declared(
         if !declared.relays.iter().any(known) {
             declared.relays.push(Named {
                 relay,
-                item,
+                item: item.clone(),
                 is_secret: url.secret_path(),
             });
         }
     }
-    Ok(declared)
-}
-
-/// The URL of a tag of a kind 10002 that declares a relay for writes (NIP-65).
-fn write_relay(tag: &[String]) -> Option<RelayUrl> {
-    let is_relay = tag.first().is_some_and(|name| name == "r");
-    let is_write = tag.get(2).is_none_or(|marker| marker == "write");
-    let url = tag.get(1).filter(|_| is_relay && is_write)?;
-    canonical(url).ok()
-}
-
-async fn on(
-    q: &Query,
-    id: &EventId,
-    at_ms: i64,
-    relay: RelayUrl,
-    budget: Budget,
-) -> Result<Option<EventRelay>, ReadError> {
-    let filter = EventRelayFilter::Relay(relay);
-    let doc = q.event_relays(id, same_instant(at_ms), &filter, 1, None, budget);
-    match doc.await {
-        Ok(doc) => Ok(doc.items.into_iter().next()),
-        // collect did not read it up to that instant
-        Err(
-            ReadError::NotFound {
-                what: Sought::Relay,
-            }
-            | ReadError::RelayWaits { .. },
-        ) => Ok(None),
-        Err(e) => Err(e),
-    }
+    declared
 }
 
 /// Why the document has no presence.
@@ -523,7 +427,8 @@ fn write(context: &Context, named: &Named) -> Write {
     let why = match item {
         // one answer for a secret URL, whether this installation collects the relay or not
         None if named.is_secret => "not said, because its path can be a secret",
-        None => "not collected by this installation",
+        // it is no relay of the registry, or collect has not read it up to that time
+        None => "not read by this installation",
         Some(item) => item.reason.map_or("", reason),
     };
     let (said, proof) = match (presence, absent_ms, first) {

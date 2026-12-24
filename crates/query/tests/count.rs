@@ -6,9 +6,11 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, MissingWord};
-use bigbrotr_query::KindsSoFar;
+use bigbrotr_query::{KindsSoFar, ReadError};
+use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, fixture};
 use common::{
@@ -536,8 +538,8 @@ async fn a_bounded_count_equals_the_count() {
 }
 
 // Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
-// index within a budget that no count fits, in the same order, and within a tenth of the counts. Source of truth: a direct query over
-// `events`.
+// index within a budget that no count fits, in the same order, and within a tenth of the counts. No state of a locator
+// changes them. Source of truth: a direct query over `events`.
 #[tokio::test]
 async fn the_largest_kinds() {
     let db = database().await;
@@ -560,6 +562,16 @@ async fn the_largest_kinds() {
     let of =
         |k: &KindsSoFar| -> Vec<(u16, u64)> { k.kinds.iter().map(|k| (k.kind, k.count)).collect() };
     assert_eq!((of(&few), few.is_about), (vec![(7, 30), (1, 20)], false));
+    // a locator that waits for its repair, as each does on the first day, takes no number away
+    for locator in ALL {
+        marked_day::mark(db.postgres(), locator, INS, SystemTime::now())
+            .await
+            .unwrap();
+    }
+    let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
+    let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));
+    assert!(waits, "{counted:?}");
+    assert_eq!(q.largest_kinds(2, ANSWER).await.unwrap(), few);
 
     run(&db, &insert(100, 100_000, "if(number % 10 < 7, 1, 7)")).await;
     rebuild(&db, &ALL).await;

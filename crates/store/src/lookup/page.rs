@@ -3,12 +3,12 @@
 //! with its session and the alias URL that it came by.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    Cost, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord, Presence,
-    PresenceCounts, PresenceWord, Proof, ProofSession, Provenance, RelaySighting, RetentionProof,
-    Transition, UnknownByReason, UnknownReason,
+    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord,
+    NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession, Provenance,
+    RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -313,9 +313,12 @@ impl Sessions {
 /// The key of a row of `bb.sightings_of`.
 type RowKey = (String, String, String, Option<u16>);
 
-/// The alias URL of each row of `bb.sightings_of` for `body` whose first sighting came by another URL of the relay than
+/// The alias URL of each row of `bb.sightings_of` for the event of this id and time whose first sighting came by another URL of the relay than
 /// its own: the view gives the relay alone.
-async fn aliases(reads: &Reads<'_>, body: &Body) -> Result<BTreeMap<RowKey, String>, Error> {
+async fn aliases(
+    reads: &Reads<'_>,
+    (id, created_at): (&str, u64),
+) -> Result<BTreeMap<RowKey, String>, Error> {
     let rows: Vec<(String, String, String, Option<u16>, String)> = reads
         .query(&format!(
             "WITH urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) \
@@ -325,9 +328,8 @@ async fn aliases(reads: &Reads<'_>, body: &Body) -> Result<BTreeMap<RowKey, Stri
              FROM bigbrotr.sightings AS s \
              INNER JOIN urls AS a ON a.id = s.relay \
              INNER JOIN urls AS r ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-             WHERE s.created_at = {} AND s.id = unhex('{}') \
-             GROUP BY own, how, access, import_id HAVING came_by != own",
-            body.created_at, body.id
+             WHERE s.created_at = {created_at} AND s.id = unhex('{id}') \
+             GROUP BY own, how, access, import_id HAVING came_by != own"
         ))
         .fetch_all()
         .await
@@ -372,27 +374,12 @@ pub(super) async fn relays(
     }
     doc.presence = Some(summary(&answers)?);
     let rows = seen(reads, &body.id).await?;
-    let mut sightings: HashMap<&str, Vec<&Row>> = HashMap::new();
-    for row in rows.iter().filter(|r| r.first_seen_ms <= at_ms) {
-        sightings.entry(&row.relay).or_default().push(row);
-    }
-    let of = |relay: &str| sightings.get(relay).map_or(&[][..], Vec::as_slice);
-    let is_asked = |a: &&Answer| match filter {
+    let sightings = Sightings::new(&rows, at_ms);
+    let mut page = sorted(reads, &sightings, &answers).await?;
+    page.retain(|(_, a)| match filter {
         EventRelayFilter::Words(words) => words.contains(&a.word),
         EventRelayFilter::Relay(_) => one.as_ref() == Some(&a.relay),
-    };
-    let numbers = numbers(reads, &answers).await?;
-    let key = |a: &Answer| {
-        let first_seen_ms = of(&a.relay).first().map(|r| r.first_seen_ms);
-        let number = numbers.get(&a.relay).copied().unwrap_or_default();
-        (first_seen_ms, RelayPlace::of(&a.relay, number))
-    };
-    let mut page: Vec<(Key, &Answer)> = answers
-        .iter()
-        .filter(is_asked)
-        .map(|a| (key(a), a))
-        .collect();
-    page.sort_by(|a, b| order(&a.0, &b.0));
+    });
     if let Some(after) = &place.after {
         page.retain(|(k, _)| order(k, after).is_gt());
     }
@@ -402,16 +389,124 @@ pub(super) async fn relays(
     if let (true, Some((last, _))) = (has_more, page.last()) {
         doc.next = Some(place.next(last.clone()));
     }
+    let page: Vec<&Answer> = page.into_iter().map(|(_, a)| a).collect();
+    doc.items = items(reads, (&body.id, body.created_at), &sightings, &page).await?;
+    Ok(doc)
+}
+
+/// The first relays of an event, whatever their word: those with a sighting before the others, as a page of its relays
+/// with every word lists them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirstRelays {
+    pub items: Vec<EventRelay>,
+    /// Whether more relays follow.
+    pub has_more: bool,
+    /// The write relays that the author declared for the time of the event, by their URLs, each with its item: `None`
+    /// for one that collect did not read up to the instant, and for one that the reader does not see.
+    pub declared: Vec<(RelayUrl, Option<EventRelay>)>,
+}
+
+impl NamesRelays for FirstRelays {
+    fn hide_paths(&mut self) {
+        let declared = self
+            .declared
+            .iter_mut()
+            .filter_map(|(_, item)| item.as_mut());
+        for item in self.items.iter_mut().chain(declared) {
+            item.hide_paths();
+        }
+    }
+}
+
+/// The first `limit` relays of `event` and its `declared` ones, from the rows of the two views.
+pub(super) async fn first(
+    reads: &Reads<'_>,
+    event: &EventBody,
+    (rows, answers): (&[Row], &[Answer]),
+    at_ms: i64,
+    limit: usize,
+    declared: Vec<(RelayUrl, String)>,
+) -> Result<FirstRelays, LookupError> {
+    let sightings = Sightings::new(rows, at_ms);
+    let sorted = sorted(reads, &sightings, answers).await?;
+    let names: HashSet<&str> = declared.iter().map(|(_, relay)| &**relay).collect();
+    let (first, others) = sorted.split_at(limit.min(sorted.len()));
+    let others = others.iter().filter(|(_, a)| names.contains(&*a.relay));
+    let page: Vec<&Answer> = first.iter().chain(others).map(|(_, a)| *a).collect();
+    let mut items = items(reads, (&event.id, event.created_at), &sightings, &page).await?;
+    let item = |url: &RelayUrl, relay: &str| {
+        let item = items.iter().find(|item| item.relay == relay);
+        item.filter(|_| reads.door.finds(url).is_ok()).cloned()
+    };
+    let declared = declared
+        .iter()
+        .map(|(url, relay)| (url.clone(), item(url, relay)));
+    let declared = declared.collect();
+    items.truncate(first.len());
+    Ok(FirstRelays {
+        items,
+        has_more: first.len() < sorted.len(),
+        declared,
+    })
+}
+
+/// The sightings of an event up to one instant by relay, the first seen first.
+struct Sightings<'r>(HashMap<&'r str, Vec<&'r Row>>);
+
+impl<'r> Sightings<'r> {
+    fn new(rows: &'r [Row], at_ms: i64) -> Sightings<'r> {
+        let mut of: HashMap<&str, Vec<&Row>> = HashMap::new();
+        for row in rows.iter().filter(|r| r.first_seen_ms <= at_ms) {
+            of.entry(&row.relay).or_default().push(row);
+        }
+        Sightings(of)
+    }
+
+    fn of(&self, relay: &str) -> &[&'r Row] {
+        self.0.get(relay).map_or(&[], Vec::as_slice)
+    }
+
+    fn first_ms(&self, relay: &str) -> Option<i64> {
+        self.of(relay).first().map(|r| r.first_seen_ms)
+    }
+}
+
+/// `answers` in the order of the pages, each with its key.
+async fn sorted<'a>(
+    reads: &Reads<'_>,
+    sightings: &Sightings<'_>,
+    answers: &'a [Answer],
+) -> Result<Vec<(Key, &'a Answer)>, LookupError> {
+    let numbers = numbers(reads, answers).await?;
+    let key = |a: &Answer| {
+        let number = numbers.get(&a.relay).copied().unwrap_or_default();
+        (
+            sightings.first_ms(&a.relay),
+            RelayPlace::of(&a.relay, number),
+        )
+    };
+    let mut sorted: Vec<(Key, &Answer)> = answers.iter().map(|a| (key(a), a)).collect();
+    sorted.sort_by(|a, b| order(&a.0, &b.0));
+    Ok(sorted)
+}
+
+/// The item of each relay of `page` for the event of this id and time.
+async fn items(
+    reads: &Reads<'_>,
+    event: (&str, u64),
+    sightings: &Sightings<'_>,
+    page: &[&Answer],
+) -> Result<Vec<EventRelay>, LookupError> {
     let listed: Vec<&Row> = page
         .iter()
-        .flat_map(|(_, a)| of(&a.relay))
+        .flat_map(|a| sightings.of(&a.relay))
         .copied()
         .collect();
     let sessions = Sessions::of(reads, &listed).await?;
     let aliases = if listed.is_empty() {
         BTreeMap::new()
     } else {
-        aliases(reads, body).await?
+        aliases(reads, event).await?
     };
     let sighting = |r: &&Row| -> Result<RelaySighting, LookupError> {
         let key = (
@@ -430,24 +525,21 @@ pub(super) async fn relays(
             alias: aliases.get(&key).cloned(),
         })
     };
-    for ((first_seen_ms, _), a) in page {
-        let sightings = of(&a.relay)
-            .iter()
-            .map(sighting)
-            .collect::<Result<_, _>>()?;
-        doc.items.push(EventRelay {
+    let item = |a: &&Answer| {
+        let sightings = sightings.of(&a.relay);
+        Ok(EventRelay {
             relay: a.relay.clone(),
             presence: a.word,
             reason: a.reason,
             absent_as_of_ms: a.absent_as_of_ms,
-            first_seen_ms,
-            sightings,
+            first_seen_ms: sightings.first().map(|r| r.first_seen_ms),
+            sightings: sightings.iter().map(sighting).collect::<Result<_, _>>()?,
             // no audit writes one before v0.5
             transitions: Vec::new(),
             proof: a.proof.clone(),
-        });
-    }
-    Ok(doc)
+        })
+    };
+    page.iter().map(item).collect()
 }
 
 /// The registry numbers of the relays of `answers` with a secret path: the others stand by their URLs alone.
@@ -480,9 +572,7 @@ async fn collected(
 ) -> Result<String, LookupError> {
     reads.door.finds(url)?;
     let url = url.as_str().to_owned();
-    let relays = reads
-        .canonical_relays(&BTreeSet::from([url.clone()]))
-        .await?;
+    let relays = reads.canonical_relays(&[&url]).await?;
     let relay = relays.get(&url).unwrap_or(&url);
     let found = answers.iter().find(|a| a.relay == *relay);
     found.map(|a| a.relay.clone()).ok_or(LookupError::NoRelay)

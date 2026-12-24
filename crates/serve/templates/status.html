@@ -151,7 +151,7 @@ no run yet
   <div class="head"><h2 id="h-roles">Roles</h2><span class="aside">since when each one runs</span></div>
   <dl class="facts">
   {%- for role in roles -%}
-  <dt><code>{{ role.name }}</code></dt><dd class="w">{{ role.since }}<span class="note">last sign of life {{ role.age }} ago</span></dd>
+  <dt><code>{{ role.name }}</code></dt><dd class="w">{{ role.since }}<span class="note">last sign of life {{ role.age }} ago{% if role.prunes %}&nbsp;· waits for a prune{% endif %}</span></dd>
   {%- endfor -%}
   </dl>
   {%- if self.is_config_unknown() %}

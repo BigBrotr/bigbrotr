@@ -68,7 +68,6 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             alone: true,
             place: Some(Place::Status),
             as_of_ms: Some(doc.as_of_ms),
-            no_events: doc.seen.is_none(),
             script: refresh,
             json: context.json(JSON.to_owned()).into_iter().collect(),
             cli: Some("bigbrotr status".to_owned()),
@@ -83,14 +82,11 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             .any(|alert| Some(&alert.name) == doc.verdict.reason.as_ref()),
         firing,
         collect: r.collect.as_ref().map(|c| {
-            let prunes = c.held_by.as_deref() == Some(PRUNE);
-            (
-                Tick {
-                    prunes,
-                    ..tick(c.state, c.heartbeat_age_s)
-                },
-                c,
-            )
+            let tick = Tick {
+                prunes: prunes(c),
+                ..tick(c.state, c.heartbeat_age_s)
+            };
+            (tick, c)
         }),
         census: r
             .census
@@ -176,6 +172,13 @@ struct Role {
     name: &'static str,
     since: Html,
     age: Html,
+    /// A prune has it wait, so that sign can be old.
+    prunes: bool,
+}
+
+/// Whether a prune has collect wait.
+fn prunes(collect: &CollectStatus) -> bool {
+    collect.held_by.as_deref() == Some(PRUNE)
 }
 
 fn roles(doc: &StatusDoc) -> Vec<Role> {
@@ -184,11 +187,13 @@ fn roles(doc: &StatusDoc) -> Vec<Role> {
         name,
         since: fmt::instant(since_ms, To::Second),
         age: fmt::quantity(&fmt::count(age_s), "s"),
+        prunes: false,
     };
     let of = [
-        r.collect
-            .as_ref()
-            .map(|c| role("collect", c.since_ms, c.heartbeat_age_s)),
+        r.collect.as_ref().map(|c| Role {
+            prunes: prunes(c),
+            ..role("collect", c.since_ms, c.heartbeat_age_s)
+        }),
         r.census
             .as_ref()
             .map(|c| role("census", c.since_ms, c.heartbeat_age_s)),

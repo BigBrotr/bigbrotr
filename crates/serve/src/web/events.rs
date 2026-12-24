@@ -18,7 +18,7 @@ use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::resolve::is_secret;
-use bigbrotr_query::{Budget, EventSort, Filter, ReadError};
+use bigbrotr_query::{Budget, EventSort, Filter, Newest, ReadError};
 
 use super::address::Address;
 use super::blocks::{Add, Notice, Source, Title, Tone};
@@ -116,19 +116,8 @@ pub(super) async fn events(
     };
     let (q, budget) = (visit.query(), visit.budget());
     let is_first = asked.cursor.is_none();
-    let end = asked.filter.newest_to(now_ms).filter(|_| is_first);
-    // The pages after this one and the document end where this page does.
-    let address = Address(end.map_or_else(
-        || own.0.clone(),
-        |end| {
-            let until = ("until".to_owned(), end.to_string());
-            own.0.iter().cloned().chain([until]).collect()
-        },
-    ));
-    let filter = Filter {
-        until: end.or(asked.filter.until),
-        ..asked.filter.clone()
-    };
+    let newest = Newest::ToNow(now_ms);
+    let end = newest.end(&asked.filter).filter(|_| is_first);
     let few = Budget {
         max_rows_to_read: COUNT_ROWS.min(budget.max_rows_to_read),
         max_time: budget.max_time / COUNT_SHARE,
@@ -138,7 +127,7 @@ pub(super) async fn events(
         let count = q.count_to(&asked.filter.after(end), COUNTED + 1, few).await;
         Some((end, count))
     };
-    let rows = q.events(&filter, asked.cursor.as_ref(), budget);
+    let rows = q.events(&asked.filter, newest, asked.cursor.as_ref(), budget);
     let (list, later) = visit.both(rows, later).await;
     let search = q.search_state().await?;
     let form = Form::new(&own, &asked.filter, search);
@@ -150,6 +139,11 @@ pub(super) async fn events(
             | ReadError::SearchBuilding { .. }),
         ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
         Err(e) => return Err(e.into()),
+    };
+    // what the counts and the recipes of this page read
+    let filter = Filter {
+        until: list.until,
+        ..asked.filter
     };
     let later = match later {
         Some((end, count)) => Later::of(end, count, &own)?,
@@ -176,11 +170,10 @@ pub(super) async fn events(
     };
     let behind = match total {
         None | Some(Total::Collected(_)) => None,
-        Some(_) => Some(q.behind(&asked.filter, few).await?.said(None)),
+        Some(_) => Some(q.behind(&filter, few).await?.said(None)),
     };
     let asked = Shown {
         own: &own,
-        address: &address,
         filter: &filter,
         is_first,
         total,
@@ -191,10 +184,16 @@ pub(super) async fn events(
     Ok(Html::of(&page).into_response())
 }
 
+/// Whether the reader asked for some of the events: how many stand on a page is no filter.
+fn is_filtered(own: &Address) -> bool {
+    let of_page = |name: &str| ["limit", "cursor"].contains(&name);
+    own.0.iter().any(|(name, _)| !of_page(name))
+}
+
 /// The events that collect has written, for the list with no filter: the status holds their number, so that nobody
 /// counts the archive for a page.
 async fn collected(app: &App, own: &Address) -> Option<u64> {
-    if own.0.iter().any(|(name, _)| name != "limit") {
+    if is_filtered(own) {
         return None;
     }
     let status = app.installation.status().await.ok()?;
@@ -628,8 +627,7 @@ fn row(context: &Context, item: &EventItem) -> Row {
 struct Shown<'a> {
     /// The parameters of the reader.
     own: &'a Address,
-    /// The same with the end of the list, for the next page and the document.
-    address: &'a Address,
+    /// Its filter, with the end that the list has.
     filter: &'a Filter,
     is_first: bool,
     total: Option<Total>,
@@ -660,6 +658,7 @@ struct EventsPage<'a> {
     /// The exact count, for a number that is a bound.
     count_json: Option<String>,
     is_first: bool,
+    is_filtered: bool,
     first: String,
     sizes: Vec<(&'static str, String)>,
     next: Option<String>,
@@ -673,22 +672,28 @@ impl<'a> EventsPage<'a> {
     fn new(base: Page, asked: &'a Shown<'a>, form: Form, list: &'a EventsDoc) -> EventsPage<'a> {
         let Shown {
             own,
-            address,
             filter,
             is_first,
             total,
             behind,
             later,
         } = asked;
-        let json = base.context.json(address.to(JSON, &[], &[]));
+        let json = base.context.json(own.to(JSON, &[], &[]));
         let is_by_arrival = form.is_by_arrival;
-        let cursor = address.values("cursor").next();
+        let cursor = own.values("cursor").next();
         let next = list.page.next.as_deref();
         let items = list.items.as_ref();
         let is_empty = items.is_some_and(Vec::is_empty);
         let as_of_ms = list.page.as_of_ms;
         let is_bound = matches!(total, Some(Total::MoreThan(_) | Total::AtMost(_)));
-        let count = address.to("/v1/events/count", &["cursor", "sort", "limit"], &[]);
+        // a count has no end of its own
+        let until = list
+            .until
+            .filter(|_| !own.has("month"))
+            .map(|t| t.to_string());
+        let until = until.as_deref().map(|until| ("until", until));
+        let without = ["cursor", "sort", "limit"];
+        let count = own.to("/v1/events/count", &without, until.as_slice());
         EventsPage {
             title: title(json.clone(), Some(filter.sort)),
             notice: skipped(list),
@@ -703,11 +708,12 @@ impl<'a> EventsPage<'a> {
             not_found: list.not_found.iter().flatten().cloned().collect(),
             count_json: base.context.json(count).filter(|_| is_bound),
             is_first: *is_first,
-            first: address.to(PATH, &["cursor"], &[]),
+            is_filtered: is_filtered(own),
+            first: own.to(PATH, &["cursor"], &[]),
             sizes: SIZES
                 .map(|n| (n, own.to(PATH, &["cursor"], &[("limit", n)])))
                 .to_vec(),
-            next: next.map(|next| address.to(PATH, &[], &[("cursor", next)])),
+            next: next.map(|next| own.to(PATH, &[], &[("cursor", next)])),
             is_at_end: is_by_arrival && is_empty && next.is_some() && next == cursor,
             source: Source {
                 json: json.clone(),
@@ -1105,7 +1111,6 @@ mod tests {
         let form = Form::new(&address, &filter, SearchSurface::Ready);
         let asked = Shown {
             own: &address,
-            address: &address,
             filter: &filter,
             is_first: !address.has("cursor"),
             total,
@@ -1270,7 +1275,7 @@ mod tests {
     }
 
     // Property: the list of the events that are dated later names no moving end, so its link shows them also tomorrow.
-    // Source of truth: `Filter::newest_to`, which gives a filter with an end none.
+    // Source of truth: `Newest::end`, which gives a filter with an end none.
     #[test]
     fn the_later_events_have_a_link_that_stays() {
         let own = address("kinds=1&limit=50");
@@ -1282,7 +1287,7 @@ mod tests {
         assert_eq!(later.words(), "3 events are");
         let query = later.href.split_once('?').unwrap().1;
         let shown = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
-        assert_eq!(shown.newest_to(1_798_104_233_000), None);
+        assert_eq!(Newest::ToNow(1_798_104_233_000).end(&shown), None);
         assert!(Later::of(1_000, Ok(Some(0)), &own).unwrap().is_none());
     }
 

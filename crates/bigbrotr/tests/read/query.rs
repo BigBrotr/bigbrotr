@@ -122,8 +122,16 @@ async fn query_flags_equal_filter() {
             None,
         ),
         (
-            &["--authors", &author, "--tag", "t=salt, pepper=2"],
-            format!(r##"{{"authors":["{author}"],"#t":["salt, pepper=2"]}}"##),
+            // with an end: the one that a list gets without it moves with each minute, between two commands too
+            &[
+                "--authors",
+                &author,
+                "--tag",
+                "t=salt, pepper=2",
+                "--until",
+                "2100-01-01",
+            ],
+            format!(r##"{{"authors":["{author}"],"#t":["salt, pepper=2"],"until":"2100-01-01"}}"##),
             &[3, 4, 5],
             None,
         ),

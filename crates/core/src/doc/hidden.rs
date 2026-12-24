@@ -2,9 +2,9 @@
 //! `ops` token. What an event holds stays as its author signed it.
 
 use super::{
-    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, DeletionComplianceDoc, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OverlapDoc, RelayDoc, RelayReachDoc, RelaysDoc,
-    SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
+    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, DeletionComplianceDoc, EventRelay,
+    EventRelaysDoc, EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OverlapDoc, RelayDoc,
+    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -77,11 +77,17 @@ impl NamesRelays for Nip11VersionDoc {
     }
 }
 
+impl NamesRelays for EventRelay {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+        hide_all(self.sightings.iter_mut().filter_map(|s| s.alias.as_mut()));
+    }
+}
+
 impl NamesRelays for EventRelaysDoc {
     fn hide_paths(&mut self) {
         for item in &mut self.items {
-            hide(&mut item.relay);
-            hide_all(item.sightings.iter_mut().filter_map(|s| s.alias.as_mut()));
+            item.hide_paths();
         }
     }
 }

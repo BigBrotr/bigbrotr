@@ -37,7 +37,7 @@ impl Query {
     /// the limits are those of SQL (docs/spec/api.md#budget).
     pub async fn event_scan(&self, id: &EventId, since: u64) -> Result<EventDoc, ReadError> {
         let refused = |e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]);
-        let mut doc = lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
+        let mut doc = lookup::event_scan(&self.store, id, since)
             .await
             .map_err(refused)?
             .doc;

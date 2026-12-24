@@ -213,7 +213,6 @@ struct Covered {
 struct HomePage {
     page: Page,
     field: Html,
-    collects: bool,
     tiles: Vec<Tile>,
     so_far: Option<SoFar>,
     /// The last complete day, and the keys that signed an event in it.
@@ -287,7 +286,6 @@ impl HomePage {
                 ..base
             },
             field: go::field("", Some("Open an event, an author, a relay or a kind")),
-            collects: known.collects,
             tiles: tiles.into_iter().flatten().collect(),
             so_far,
             day: known.day.clone(),
@@ -390,7 +388,7 @@ fn keys_tile(context: &Context, month: &str, keys: u64) -> Tile {
     }
 }
 
-/// `None` with the census off and before its first round: it has seen no relay, which is no zero.
+/// `None` while the census judges no relay, which is no zero: it is off or gone, or its first round has not ended.
 fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
     let of = |health: Health| {
         let word = health.as_str();

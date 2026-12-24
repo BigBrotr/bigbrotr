@@ -400,9 +400,7 @@ impl ReadError {
             } => ProblemDoc::new(
                 ProblemType::NoStatus,
                 format!("{writer} has written no status row yet"),
-                format!(
-                    "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
-                ),
+                format!("{writer} writes the first one about 10 s after its start"),
                 start(writer).to_vec(),
             ),
             ReadError::Status { why, writer } => {

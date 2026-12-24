@@ -2,14 +2,21 @@
 //! checked some relays, and what each page says of it, over a socket.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::unix_ms;
-use bigbrotr_serve::{http, web};
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_serve::http::{self, App};
+use bigbrotr_serve::web;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::common::{OPS, app, asked, get, start, tick};
+use crate::common::{
+    HOUR, OPS, access, app, asked, get, installation, private, query, query_storing, start, tick,
+    visitor,
+};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{self, AUTHOR, D};
 use crate::status::{ROLES, collect};
@@ -202,7 +209,8 @@ async fn author_of_today_has_a_name() {
         // r3 is a read relay
         "Declares 2 write relays r1.example · waits.example How many",
         "7 events seen",
-        "Not here: the kinds of its events, the relays that had its events (not yet: after the next closed day). They",
+        "Not here: the kinds of its events, the relays that had its events, its followers and other counts, \
+         the followers that it gained and lost (not yet: after the next closed day). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -257,7 +265,7 @@ async fn list_ends_at_now() {
     assert_eq!(shown.len(), 6, "{shown:?}");
     assert!(!shown.contains(&ahead), "{shown:?}");
     let text = words(within(&all, "list"));
-    assert!(text.contains("6 events match"), "{text}");
+    assert!(text.contains("6 events 1 event is dated later"), "{text}");
     assert!(text.contains("1 event is dated later than"), "{text}");
     let link = all.iter().find(|t| t.text == "show it").unwrap();
     let later = page(get(addr, link.get("href").unwrap()).await);
@@ -326,10 +334,104 @@ async fn nothing_is_no_zero() {
     }
     let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
     assert_eq!(events.unwrap().get("aria-disabled"), Some("true"));
+    let list = get(addr, "/events").await;
+    let text = words(within(&tags(list.text()), "list"));
+    assert!(text.contains("No event is stored here."), "{text}");
 
     recorded::events(&db, 3).await;
-    let page = get(addr, "/").await;
-    let text = words(&tags(page.text()));
+    let page = tags(get(addr, "/").await.text());
+    let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
+    assert_eq!(events.unwrap().get("href"), Some("/events"));
+    let text = words(&page);
     assert!(text.contains("kind 1 (short text note) 3"), "{text}");
     assert!(!text.contains("No event is stored yet"), "{text}");
+}
+
+// Property: the first page of a new installation in public mode answers a visitor, who reads as `reader_public` with its
+// profile: before collect has written anything, and after its first row, while maintain has yet to repair the locators,
+// whose days it marks at its first start. Source of truth: a record as `migrate` and the first tick of maintain leave it.
+#[tokio::test]
+async fn visitor_of_a_new_installation() {
+    let db = TempDb::new().await;
+    let operator = query(&db, &db.reader().await).await;
+    let anonymous = query(&db, &visitor(&db).await).await;
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about).limited(HOUR);
+    let pages = web::with_api(web::pages());
+    let addr = start(Arc::new(app), http::api(), pages).await;
+    for path in ["/", "/events", "/coverage", "/about"] {
+        let page = get(addr, path).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.text());
+    }
+    governor::upsert(db.postgres(), &tick()).await.unwrap();
+    for locator in [
+        Locator::IdIndex,
+        Locator::Tags,
+        Locator::ByTime,
+        Locator::ByAuthor,
+    ] {
+        marked_day::mark(db.postgres(), locator, D.into(), SystemTime::now())
+            .await
+            .unwrap();
+    }
+    let home = get(addr, "/").await;
+    assert_eq!(home.status, 200, "{}", home.text());
+}
+
+// Property: an installation that reads no relay says so on each page that would count something of one, and promises no
+// time for a number that never comes: one that holds the events of an import, and one that runs only the census. Source
+// of truth: docs/spec/web.md#states ("Monitor only", "Imported data only") over the rows written here.
+#[tokio::test]
+async fn reads_no_relay() {
+    let db = TempDb::new().await;
+    recorded::canon_loader(&db).await;
+    recorded::events(&db, 3).await;
+    let client = db.postgres();
+    client.batch_execute("DELETE FROM batch").await.unwrap();
+    let store = db.store_as(&db.reader().await).await;
+    let core = query_storing(&db, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(private(&db, core).await, http::api(), pages).await;
+    let read = async |path: &str| {
+        let page = asked(addr, path, OPS).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.text());
+        words(&tags(page.text()))
+    };
+    let home = read("/").await;
+    for says in [
+        "holds imported events and reads no relay",
+        "kind 1 (short text note) 3",
+    ] {
+        assert!(home.contains(says), "{says}: {home}");
+    }
+    let list = read("/events").await;
+    assert!(
+        list.contains("nothing collected yet") && list.contains("3 events"),
+        "{list}"
+    );
+    let coverage = read("/coverage").await;
+    assert!(
+        coverage.contains("This installation reads no relay"),
+        "{coverage}"
+    );
+
+    // the events of the import are a place, on each page but a home that has none
+    governor::upsert(client, &tick()).await.unwrap();
+    for path in ["/", "/coverage", "/status"] {
+        let page = tags(asked(addr, path, OPS).await.text());
+        let events = page.iter().find(|t| t.text == "Events" && t.name == "a");
+        assert_eq!(events.unwrap().get("href"), Some("/events"), "{path}");
+    }
+
+    client.batch_execute(ROLES).await.unwrap();
+    let census = read("/").await;
+    assert!(
+        census.contains("checks relays and collects no events"),
+        "{census}"
+    );
+    for page in [home, coverage, census, read("/coverage").await] {
+        for promise in ["00:30", "come back", "opens its page"] {
+            assert!(!page.contains(promise), "{promise}: {page}");
+        }
+    }
 }

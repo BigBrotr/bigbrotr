@@ -4,6 +4,7 @@
 use bigbrotr_core::doc::{CountGroup, GroupBy, KindCount, Sought};
 
 use crate::doors::{Rest, USE_SQL, refused};
+use crate::plan::{Path, Table};
 use crate::{Budget, Filter, Query, ReadError};
 
 /// Up to so many rows the kinds are counted: it takes a tenth of a second.
@@ -26,7 +27,11 @@ impl Query {
             max_rows_to_read: COUNTED.min(budget.max_rows_to_read),
             ..budget
         };
-        match self.count(&every, Some(GroupBy::Kind), few).await {
+        // The bodies, through no locator: one that waits for its repair, as each does on the first day and after an unclean
+        // stop, has no answer for a count, and the home needs one.
+        let bodies = Some(Path::new(Table::Events, &every));
+        let counted = self.count_by(&every, Some(GroupBy::Kind), bodies, few);
+        match counted.await {
             Ok(doc) => {
                 let kinds = doc
                     .items

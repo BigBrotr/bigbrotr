@@ -37,6 +37,10 @@ pub struct EventsDoc {
     /// nothing of a request that arrived later, and an item that arrived later has null (`not_yet`). Null before the
     /// first closed day, and with no item.
     pub marks_to: Option<String>,
+    // docs/spec/api.md#newest.
+    /// Unix seconds: the list has no event with a later `created_at`. The `until` of the filter, or with none 15 minutes
+    /// after the request for the first page. Null: the list has no such end.
+    pub until: Option<u64>,
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,
