@@ -7,6 +7,7 @@ use bigbrotr_query::status::ScreenLine;
 use super::form::DOT;
 use super::inert::{columns, wide};
 use super::mark::Mark;
+use crate::caller::named;
 use crate::cli::Style;
 
 /// The columns of a line on a terminal; a wider terminal gets more columns of a table, and no longer lines.
@@ -281,7 +282,7 @@ impl Layout<'_> {
     fn fix(&mut self, indent: usize, commands: &[String]) {
         for (i, command) in commands.iter().enumerate() {
             if !self.style.tty {
-                self.line(&format!("fix\t{command}"));
+                self.line(&format!("fix\t{}", named(command)));
                 continue;
             }
             let head = if i == 0 { "fix: " } else { "" };
@@ -291,7 +292,7 @@ impl Layout<'_> {
 
     fn text(&mut self, head: &str, sentence: &str) {
         if !self.style.tty {
-            self.line(&format!("{}\t{sentence}", head.trim()));
+            self.line(&format!("{}\t{}", head.trim(), named(sentence)));
             return;
         }
         let at = width(head);
@@ -404,10 +405,10 @@ fn add(lines: &mut Vec<String>, item: &str, between: &str, columns: usize) {
 }
 
 /// A sentence broken between its words into lines of `columns`; a longer word is broken where the line ends, so
-/// nothing of a command is lost.
+/// nothing of a command is lost. A command has the name that the person typed before a line is measured.
 pub(crate) fn words(sentence: &str, columns: usize) -> Vec<String> {
     let mut parts = Vec::new();
-    for word in sentence.split(' ') {
+    for word in named(sentence).split(' ') {
         let mut part = String::new();
         let mut used = 0;
         for (piece, w) in pieces(word) {

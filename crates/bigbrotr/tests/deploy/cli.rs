@@ -362,7 +362,7 @@ fn restore_sets_each_user_from_its_file() {
     let (code, text) = ended(&restore().output().unwrap());
     assert_eq!(code, Some(2), "restore with ch_census missing: {text}");
     assert!(
-        text.contains("secret file /work/secrets/ch_census: missing"),
+        text.contains("secret file /run/bigbrotr/secrets/ch_census: missing"),
         "{text}"
     );
     secret(&dir, "ch_census", &kept);
@@ -372,7 +372,7 @@ fn restore_sets_each_user_from_its_file() {
     std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(code, Some(2), "restore with ch_reader of mode 0000: {text}");
     assert!(
-        text.contains("secret file /work/secrets/ch_reader: mode 0000: "),
+        text.contains("secret file /run/bigbrotr/secrets/ch_reader: mode 0000: "),
         "{text}"
     );
     let passwords = passwords(&dir);
@@ -392,7 +392,7 @@ fn restore_sets_each_user_from_its_file() {
             .unwrap()
     };
     let (first, second) = (spawn(restore()), spawn(restore()));
-    let no_file = spawn(verify(&["-c", "/work/no-such.toml"]));
+    let no_file = spawn(verify(&["-c", "/run/bigbrotr/no-such.toml"]));
     let ends = [first, second].map(|child| ended(&child.wait_with_output().unwrap()));
     refused(
         "a -c that names no file, beside a restore",
@@ -482,4 +482,12 @@ fn restore_sets_each_user_from_its_file() {
             "a {kind} of the project is left"
         );
     }
+}
+
+/// The commands that read, on the release stack: the cases and their truths are those of reader.rs.
+#[test]
+fn reads_at_once() {
+    let release = super::stack::Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    release.up();
+    super::reader::cases(&release);
 }

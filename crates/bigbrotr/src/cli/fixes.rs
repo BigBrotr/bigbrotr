@@ -50,7 +50,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
 ];
 
 /// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml).
-const SERVICES: [&str; 10] = [
+const SERVICES: [&str; 11] = [
     "clickhouse",
     "postgres",
     "migrate",
@@ -58,6 +58,7 @@ const SERVICES: [&str; 10] = [
     "census",
     "serve",
     "maintain",
+    "reader",
     "prometheus",
     "caddy",
     "cli",

@@ -2,6 +2,7 @@
 
 mod alerts;
 mod around;
+mod caller;
 mod census;
 mod cli;
 mod collect;
@@ -49,6 +50,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
+use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
@@ -77,7 +79,8 @@ fn main() -> ExitCode {
         Err(e) => return ExitCode::from(usage(e)),
     };
     logs::init(&cli.global, cli.command.role().is_some());
-    let out = Out::new(&cli.global);
+    caller::follow();
+    let out = Out::new(&cli.global).of_strangers(cli.command.shows_strangers());
     if let Some(role) = cli.command.role() {
         out.role(role);
     }
@@ -93,10 +96,12 @@ fn usage(mut e: clap::Error) -> u8 {
     suggest_command(&mut e);
     let whole = e.to_string();
     let detail = no_secret(&whole);
-    if detail == whole {
-        let _ = e.print();
-    } else {
-        eprint!("{detail}");
+    // clap colours its own text for a terminal, where nobody but the person who ran the static binary sees it.
+    match caller::named(&detail) {
+        text if text == whole => {
+            let _ = e.print();
+        }
+        text => eprint!("{text}"),
     }
     let wrong = read::no_question(&e).unwrap_or_else(|| {
         Failure::usage(
@@ -260,6 +265,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
+        Command::Wait => ended(caller::wait(out), out),
     }
 }
 
@@ -446,9 +452,10 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
-/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
-/// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
-/// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
+/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, and the PostgreSQL user
+/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in
+/// `migrations::migrate`: the test kit runs that for every test database, and SQL users are global on the shared engine
+/// (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = match machine(&cmd, global, out) {
@@ -493,7 +500,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         }
         .map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS, machine).await?;
+            let secrets = Facts::default().secrets;
+            set_users(&store, &secrets, &USERS, machine).await?;
+            set_reader(&store, &secrets, POSTGRES_READER).await?;
         }
         Ok(report)
     });
@@ -753,7 +762,12 @@ fn with_store<T>(
             let store = Store::connect(&ch, &pg)
                 .await
                 .map_err(|e| Failure::store(&e))?;
-            work(store).await
+            // The reads of a person who went away end with it.
+            work(match user {
+                User::Reader => store.ending_dropped_reads(),
+                _ => store,
+            })
+            .await
         })
         .map_err(|failure| failure.print(out))
 }
