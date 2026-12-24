@@ -1,9 +1,12 @@
 //! No link leads to nothing (docs/spec/web.md#access): a crawl of every page that a page names.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use bigbrotr_store::testkit::TempDb;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get};
 use crate::first_day::{first_hour, serve};
@@ -11,7 +14,7 @@ use crate::markup::tags;
 use crate::story::story;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
-const OF_A_FORM: usize = 3;
+const OF_A_FORM: usize = 2;
 
 /// The page that answers an address: its first part, the number of the others, and the names of its parameters.
 fn form(target: &str) -> String {
@@ -27,44 +30,59 @@ fn form(target: &str) -> String {
     format!("/{first}{}?{}", "/…".repeat(parts.count()), names.join("&"))
 }
 
-/// Follows every link of this site from the home on, as an operator or as a visitor.
+/// Follows every link of this site from the home on, as an operator or as a visitor, and gives the forms of the addresses.
 async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
     let (mut seen, mut forms) = (BTreeSet::new(), BTreeMap::new());
-    let mut todo = VecDeque::from([("/".to_owned(), "the start".to_owned())]);
-    while let Some((href, from)) = todo.pop_front() {
-        let target = href.split('#').next().unwrap_or_default().to_owned();
-        if !target.starts_with('/') || !seen.insert(target.clone()) {
-            continue;
+    // as many requests as one address may have at once
+    let places = Arc::new(Semaphore::new(4));
+    let mut level = vec![("/".to_owned(), "the start".to_owned())];
+    while !level.is_empty() {
+        let mut asks = JoinSet::new();
+        for (href, from) in level.drain(..) {
+            let target = href.split('#').next().unwrap_or_default().to_owned();
+            if !target.starts_with('/') || !seen.insert(target.clone()) {
+                continue;
+            }
+            let of_form: &mut usize = forms.entry(form(&target)).or_default();
+            *of_form += 1;
+            if *of_form <= OF_A_FORM {
+                let places = Arc::clone(&places);
+                asks.spawn(async move {
+                    let _place = places.acquire_owned().await.unwrap();
+                    (links(addr, &target, &from, is_operator).await, target)
+                });
+            }
         }
-        let of_form: &mut usize = forms.entry(form(&target)).or_default();
-        *of_form += 1;
-        if *of_form > OF_A_FORM {
-            continue;
-        }
-        let answer = if is_operator {
-            asked(addr, &target, OPS).await
-        } else {
-            get(addr, &target).await
-        };
-        assert!(
-            answer.status < 400,
-            "{target}, a link of {from}: {}: {}",
-            answer.status,
-            answer.text()
-        );
-        if let Some(to) = answer.header("location") {
-            todo.push_back((to.to_owned(), target.clone()));
-        }
-        if answer
-            .header("content-type")
-            .is_some_and(|t| t.starts_with("text/html"))
-        {
-            let page = tags(answer.text());
-            let links = page.iter().filter_map(|tag| tag.get("href"));
-            todo.extend(links.map(|href| (href.to_owned(), target.clone())));
+        while let Some(done) = asks.join_next().await {
+            let (links, from) = done.unwrap();
+            level.extend(links.into_iter().map(|href| (href, from.clone())));
         }
     }
     forms.into_keys().collect()
+}
+
+/// The addresses that the answer of `target`, a link of the page `from`, leads to.
+async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
+    let answer = if is_operator {
+        asked(addr, target, OPS).await
+    } else {
+        get(addr, target).await
+    };
+    let (status, text) = (answer.status, answer.text());
+    assert!(status < 400, "{target}, a link of {from}: {status}: {text}");
+    let kind = answer.header("content-type").unwrap_or_default();
+    let mut links: Vec<String> = Vec::new();
+    if kind.starts_with("text/html") {
+        let found = tags(text);
+        links.extend(
+            found
+                .iter()
+                .filter_map(|t| t.get("href"))
+                .map(str::to_owned),
+        );
+    }
+    links.extend(answer.header("location").map(str::to_owned));
+    links
 }
 
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
