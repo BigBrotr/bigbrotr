@@ -1109,7 +1109,7 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         let name = format!("../../target/{}", crate::testkit::fresh_name());
         std::fs::write(folder.join(&name), b"x").unwrap();
-        std::fs::set_permissions(folder.join(&name), std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(folder.join(&name), std::fs::Permissions::from_mode(0o0)).unwrap();
         let closed = of(folder).read_into(&name, Vec::new()).await;
         std::fs::remove_file(folder.join(&name)).unwrap();
         assert!(
