@@ -22,7 +22,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
+use bigbrotr_store::ops::prune::{self, Action, Month, Poorer, PruneDoc, statistics};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
@@ -2132,6 +2132,101 @@ async fn statistics_after_a_restore() {
     let (started, _) = until_idle(&mut m, day(2) + 15 * MINUTE_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
     assert_eq!(logged_days().await, [first + 2]);
+}
+
+// maintain::statistics_of_a_removed_month (#2751). Property: the statistics of a month that `keep` removed are the same in
+// each table before a backup and after its restore into new engines, also what the month got again after its removal,
+// which counts in `readded` alone, and the checks of the ids that `samples` lost with it. The backup names the copy of the
+// month as a partition like any other, and proves it. A second removal of the month on the new host changes nothing
+// either. Source of truth: the rows of the tables of the first host, read with SQL; the events written here.
+#[tokio::test]
+async fn statistics_of_a_removed_month() {
+    const GONE: &str = "2026-01";
+    let day = |n: i64| JUNE_2026 + n * DAY_MS;
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    // January to May: `keep` never removes the three newest months of the record.
+    let old = synthetic_at(6, second(-130));
+    let jobs: &'static [Job] = TABLE
+        .into_iter()
+        .filter(|job| ["statistics", "rebuilds"].contains(&job.name))
+        .collect::<Vec<Job>>()
+        .leak();
+    let month = Month::parse(GONE).unwrap();
+    // The rows of January in each table that keeps them: the days of the tables are in them.
+    let january = async |db: &TempDb| -> BTreeMap<&str, Vec<String>> {
+        let mut rows = BTreeMap::new();
+        for table in &statistics::TABLES {
+            let sql = format!(
+                "SELECT toValidUTF8(toString(tuple(*))) AS r FROM {} WHERE {} = 202601 ORDER BY r SETTINGS final = 1",
+                table.table, table.month
+            );
+            let of: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+            rows.insert(table.table, of);
+        }
+        rows
+    };
+    let readded = async |db: &TempDb| -> (u64, u64) {
+        let sql = "SELECT toUInt64(sum(n)), toUInt64(sum(readded)) FROM kind_day FINAL WHERE toYYYYMM(day) = 202601";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+
+    let a = TempDb::new().await;
+    let kept = s3(&a).await;
+    admin(&a, 0).await;
+    let on_a = relay(&a, "a").await;
+    let mut blocks = vec![seen(&old, on_a)];
+    blocks.extend([-100, -70, -40, -20].map(|n| seen(&synthetic_at(5, second(n)), on_a)));
+    Box::pin(import_at(&a, day(-1) + 12 * HOUR_MS, blocks)).await;
+    let asked = format!(
+        "INSERT INTO samples VALUES ({}, 1, unhex('{}'), {}, 1, 'known', 'served', {}, {})",
+        on_a.0,
+        hex::encode(old[0].id.0),
+        old[0].created_at,
+        second(-130) + 3_600,
+        day(-1) / DAY_MS,
+    );
+    a.clickhouse().query(&asked).execute().await.unwrap();
+    let mut m = with_table(&a, &no_target(), jobs, 1).await;
+    until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    let counted = january(&a).await;
+    for table in ["kind_day", "relay_day", "author_day", "seen_day", "id_checks"] {
+        assert!(!counted[table].is_empty(), "{table}: {counted:?}");
+    }
+
+    prune::keep(a.store(), month).await.unwrap();
+    assert_eq!(january(&a).await, counted);
+    // Two events of January come again.
+    Box::pin(import_at(&a, day(0) + 12 * HOUR_MS, [seen(&old[..2], on_a)])).await;
+    until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
+    let before = january(&a).await;
+    assert_eq!(readded(&a).await, (6, 2));
+    assert_ne!(before, counted);
+
+    let b = on_a_new_host(&a, &kept).await;
+    let copies = "SELECT count() FROM prune_stats WHERE row = ''";
+    let of = async |db: &TempDb| -> u64 { db.clickhouse().query(copies).fetch_one().await.unwrap() };
+    assert!(of(&b).await > 0);
+    assert_eq!(of(&b).await, of(&a).await);
+    let mut m = with_table(&b, &no_target(), jobs, 1).await;
+    let (_, later) = until_idle(&mut m, day(1) + 20 * MINUTE_MS).await;
+    until_idle(&mut m, later + 10 * MINUTE_MS).await;
+    let after = january(&b).await;
+    for (table, before) in &before {
+        assert_eq!(after[table], *before, "{table}");
+    }
+
+    prune::keep(b.store(), month).await.unwrap();
+    let every: Vec<&str> = before.keys().copied().collect();
+    let job = m.jobs.with.job(b.store());
+    let now = at(day(1) + 40 * MINUTE_MS);
+    let again = tables::run(job, &every, tables::Removed::Keep, now, m.jobs.with.k());
+    let again = Box::pin(again).await.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    let after = january(&b).await;
+    for (table, before) in &before {
+        assert_eq!(after[table], *before, "{table} after the second removal");
+    }
+    kept.clean().await;
 }
 
 /// Every byte that a signing leaves in the database and in the status row, as text and in hex.

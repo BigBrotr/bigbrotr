@@ -547,6 +547,7 @@ fn before() -> Value {
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
         "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0,
                   "damaged": 0 },
+        "not_counted_by": [],
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
     })
@@ -596,6 +597,10 @@ fn prunes() -> Vec<Reference> {
         json!({ "months": [], "samples_months": [202_412], "bytes": 41_000_000, "rows": 9_412 });
     let mut bad = dry.clone();
     bad["held"]["damaged"] = json!(1);
+    let not_built = with(
+        dry.clone(),
+        json!({ "not_counted_by": ["kind_day", "relay_day", "author_day"] }),
+    );
     vec![
         of(
             "prune/before",
@@ -604,6 +609,11 @@ fn prunes() -> Vec<Reference> {
         ),
         of("prune/before-dry-run", &format!("{month} --dry-run"), dry),
         of("prune/before-damaged", &format!("{month} --dry-run"), bad),
+        of(
+            "prune/before-not-counted",
+            &format!("{month} --dry-run"),
+            not_built,
+        ),
         of(
             "prune/before-none",
             &format!("{month} --confirm=2025-01"),

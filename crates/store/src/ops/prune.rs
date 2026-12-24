@@ -444,6 +444,9 @@ pub struct PruneDoc {
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
+    /// The statistics tables that are not built, as after a restore, when the plan removes whole months: they never count
+    /// what goes now. Empty for another form.
+    pub not_counted_by: Vec<String>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
@@ -608,12 +611,14 @@ async fn act(
             return Err(stopped.error(&action));
         }
         let held = HeldDoc::read(store).await?;
-        return Ok(action.doc(plans, held, true, Vec::new(), None));
+        let not_counted_by = not_counted_by(store, &plans).await?;
+        return Ok(action.doc(plans, held, not_counted_by, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
     let finished = finish_earlier(store, &lock, hooks.bound).await?;
     let mut plans = action.plans(store).await?;
+    let not_counted_by = not_counted_by(store, &plans).await?;
     let stopped = carry_out(store, &lock, &mut plans, &mut hooks).await?;
     lock.release().await?;
     if let Some(stopped) = stopped {
@@ -625,7 +630,18 @@ async fn act(
         Some(crate::disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
-    Ok(action.doc(plans, held, false, finished, free))
+    Ok(action.doc(plans, held, not_counted_by, false, finished, free))
+}
+
+/// The statistics tables that lose what `plans` remove, because they are not built.
+async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
+    let of: Vec<_> = plans.iter().flat_map(|plan| plan.statistics().removed()).collect();
+    if of.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut waiting = statistics::not_whole(store).await?;
+    waiting.retain(|name| statistics::TABLES.iter().any(|t| t.table == *name && of.contains(&t.of)));
+    Ok(waiting.into_iter().map(str::to_owned).collect())
 }
 
 /// What `keep` removed.
@@ -1072,6 +1088,7 @@ impl Action {
         &self,
         plans: Vec<Plan>,
         held: Option<HeldDoc>,
+        not_counted_by: Vec<String>,
         dry_run: bool,
         finished: Vec<u64>,
         free_bytes: Option<u64>,
@@ -1104,6 +1121,7 @@ impl Action {
             rows: plans.iter().map(|p| p.rows).sum(),
             bytes: plans.iter().map(|p| p.bytes).sum(),
             held,
+            not_counted_by,
             id: None,
             finished,
             rebuilds,

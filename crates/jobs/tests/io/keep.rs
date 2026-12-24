@@ -1306,6 +1306,55 @@ async fn waits_for_the_go_ahead() {
     rig.holds_all_but(&["202601"]).await;
 }
 
+// Property: a month that is due stays while a statistics table waits for its rebuild, as each one after a restore, and while
+// a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month once both are over.
+// Under a disk guard, where no rebuild runs, the month goes all the same. Source of truth: docs/spec/data.md#prune-stats, the
+// rows of `derived` and the lock written here.
+#[tokio::test]
+async fn waits_for_the_statistics() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    let announced = rig.announced().await;
+    let pg = rig.db.postgres();
+    let built = async |sql: &str| {
+        let sql = format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) VALUES ('relay_day', {sql}, now()) \
+             ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, state = EXCLUDED.state"
+        );
+        pg.batch_execute(&sql).await.unwrap();
+    };
+    let waits = async |tables: &[&str]| {
+        let round = rig.round(&keep, JULY + DAY).await;
+        assert_eq!(round.waits.as_deref(), Some(tables));
+        assert_eq!(round.removed, None);
+        assert_eq!(rig.announced().await, announced);
+        rig.holds_all_but(&[]).await;
+    };
+    built("0, 1, 0, 0, 'rebuilding'").await;
+    waits(&["relay_day"]).await;
+    built("20795, 1, 0, 0, 'failed'").await;
+    waits(&["relay_day"]).await;
+    built("20795, 1, 0, 0, 'ok'").await;
+    pg.batch_execute("SELECT pg_advisory_lock(hashtext('day_pass')::bigint)")
+        .await
+        .unwrap();
+    waits(&[]).await;
+    pg.batch_execute("SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)")
+        .await
+        .unwrap();
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+
+    built("0, 1, 0, 0, 'rebuilding'").await;
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let guarded = Job {
+        disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+        ..rig.job()
+    };
+    let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
+    assert_eq!(round.unwrap().unwrap().removed.unwrap().0, month("2026-02"));
+}
+
 /// Writes a fresh `governor` row, with no disk guard.
 async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
     let row = row::Governor {

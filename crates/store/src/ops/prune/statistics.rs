@@ -97,6 +97,12 @@ pub(super) struct Months<'a> {
 }
 
 impl Months<'_> {
+    /// Of what a month goes.
+    pub(super) fn removed(&self) -> Vec<Of> {
+        let all = [Of::Events, Of::Sightings, Of::Samples];
+        all.into_iter().filter(|&of| !self.of(of).is_empty()).collect()
+    }
+
     fn of(&self, of: Of) -> &[u32] {
         match of {
             Of::Events => self.events,
@@ -279,13 +285,13 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
     delete(store, &format!("tbl = '{table}' AND month IN {months:?}")).await
 }
 
-/// The tables that do not count every row of a closed day yet: none before their first job, those that lost rows or wait
-/// for a rebuild, and those whose last job failed. What a removal takes from the record now, they never count.
+/// The tables that wait for a rebuild, as each one after a restore, or whose last job failed: what a removal takes from
+/// the record now, they never count. A table with no checkpoint had no job yet and lost nothing.
 pub async fn not_whole(store: &Store) -> Result<Vec<&'static str>, Error> {
     let mut waiting = Vec::new();
     for table in &TABLES {
         let row = derived::get(store.postgres(), table.table).await?;
-        if !row.is_some_and(|row| row.state == State::Ok && row.done_ins > 0) {
+        if row.is_some_and(|row| row.state != State::Ok || row.done_ins == 0) {
             waiting.push(table.table);
         }
     }

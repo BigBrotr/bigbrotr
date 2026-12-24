@@ -70,6 +70,7 @@ Release: v0.1
 | `config_log`, `prune_log`, `imports` | ClickHouse | record | a collect start or reload; a prune or `keep` action; an import run | — | — | v0.1, v0.3, v0.4 |
 | `kind_lists` | ClickHouse | record | one list of kinds that live subscriptions name ([#small-record](#small-record)) | — | — | v0.3 |
 | `prune_kept` | ClickHouse | record | an event that `prune --import` kept with no sighting ([#prune-kept](#prune-kept)) | ≪ 1 | — | v0.4 |
+| `prune_stats` | ClickHouse | record | a statistics row of a month that was removed ([#prune-stats](#prune-stats)) | ≪ 1 | — | v0.4 |
 | `headline_log` | ClickHouse | record | one headline value as this installation showed it after one closed insert day ([#small-record](#small-record)) | — | — | v0.4 |
 | `kinds` | ClickHouse | derived | one kind of the shipped kind registry: its name, defining NIP and family ([#kind-registry](#kind-registry)) | — | — | v0.4 |
 | `rounds`, `checks` | ClickHouse | record | census facts, and the outcome of each new connection of collect ([#census-tables](#census-tables)) | — | — | v0.3 (`open`, `read`), v0.5 (other check types) |
@@ -724,6 +725,20 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
 ORDER BY (ins, created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+-- The statistics rows of the months that a removal took from the record, copied before it (#prune-stats)
+CREATE TABLE bigbrotr.prune_stats (
+  month UInt32                 CODEC(ZSTD(3)), -- the removed month as a partition value: YYYYMM, 0, 1
+  tbl   LowCardinality(String) CODEC(ZSTD(3)), -- the statistics table
+  at    UInt64                 CODEC(ZSTD(3)), -- the copy that the row is of: its time in ms; the newest whole one counts
+  row   String                 CODEC(ZSTD(3)), -- a row of the table, as the text of a tuple; empty: the copy is whole
+  done  UInt16                 CODEC(ZSTD(3)), -- the insert day of the row; of the last row, the last one that the copy counts
+  canon UInt32                 CODEC(ZSTD(3)), -- in the last row: the oldest relay map version of the rows
+  rows  UInt64                 CODEC(ZSTD(3))  -- in the last row: how many rows the copy has
+) ENGINE = MergeTree
+PARTITION BY month
+PRIMARY KEY (tbl, at) ORDER BY (tbl, at, row)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- One row per import run
 CREATE TABLE bigbrotr.imports (
   id        UInt16 CODEC(LZ4),             -- the src value of its sightings; PostgreSQL sequence import_id, never reused
@@ -753,7 +768,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 **`kind_lists`.** With the default levels a live subscription lists the known kinds, up to 2,000 ([collect.md#live-filter](collect.md#live-filter)), too many for the `filter` of each session row. So the row names the list and this table holds its kinds. The name comes from the kinds, so one set of kinds has one name, and a list written again is the same row; readers use `FINAL`. collect writes its two lists (`known` and `public`) as the user `collect` at each start and at each daily read of the kinds of the record, before a subscription names them. A session row whose name has no row here says only that its kinds are not known.
 
-Release: `config_log` v0.1; `kind_lists` v0.3; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports`, `prune_kept` and `headline_log` v0.4
+Release: `config_log` v0.1; `kind_lists` v0.3; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports`, `prune_kept`, `prune_stats` and `headline_log` v0.4
 
 <a id="census-tables"></a>
 ## Census record tables
@@ -1600,6 +1615,7 @@ Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2)
 |---|---|---|
 | `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured on the test corpus: 78 months and partition `0` have rows; partition `1` is empty) |
 | `sightings`, `transitions`, `prune_kept` | `mon(created_at)` | at most 242 |
+| `prune_stats` | the removed month | at most 242 |
 | `checks` | `toYYYYMM(at)` | one per month of census |
 | `samples` | `toYYYYMM(asked_at)` | one per month of collect |
 | all others | none | — |
@@ -1975,7 +1991,7 @@ Tests: `prune::import_removes_one_run`, `prune::import_confirm`, `prune::import_
 
 | Step | What it does | `prune_log` after it |
 |---|---|---|
-| 0 | take the lock; a form that removes events takes the pause of collect and waits until its writer has stopped ([collect.md#prune-pause](collect.md#prune-pause)); write the row: a new `id`, one above every `id` of `prune_log` (the lock makes it unique: no sequence), the arguments, `state = 'running'` | `running`, step 0 |
+| 0 | take the lock; a form that removes whole months copies their statistics rows ([#prune-stats](#prune-stats)); a form that removes events takes the pause of collect and waits until its writer has stopped ([collect.md#prune-pause](collect.md#prune-pause)); write the row: a new `id`, one above every `id` of `prune_log` (the lock makes it unique: no sequence), the arguments, `state = 'running'` | `running`, step 0 |
 | 1 | the forms that name events by key (`kind`, `author`, `id`, `import`, and `level` for the marked events): write the keys into `prune_keys` with `run` = the `id`; `import` also names the events that stay ([#prune-kept](#prune-kept)); the other forms skip it | `running`, step 1 |
 | 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies; for the marked events, their lowered rows | `running`, step 2 |
 | 3 | remove the events (by partition or by the keys); for `--to`, delete the richer rows (nothing for the marked events) | `running`, step 3 |
@@ -1993,13 +2009,22 @@ Test `prune::restart_after_crash` (the gate, from v0.3; [code.md#release-tests](
 
 **Rewrites under a full disk.** The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal ([flow.md#disk](flow.md#disk)). The collection guard is the go-ahead `stop` of a fresh `governor` row, or free space under 4/3 of the engine refusal that maintain wrote into the table, so a prune with collect stopped reads it too. The room of a rewrite is the room of the next partition that its steps rewrite. Before step 1 of a form by key no key is written, so its room is that of the smallest partition of `events` that the selection finds, which holds more than the `sightings` partition and the `transitions` partition of its month: a run that cannot reach its events does not delete the rows that point to them. Before step 0 a rewrite with no room exits 1 with the problem `prune-no-room` and writes no row. Before each partition of a step it checks again: with no room it stops, frees the pause of collect, its row stays `running` at its last step, and `prune` exits 1 with the same problem, which names the row and its step. Not enough disk is an error of the environment that a retry with room gets past ([cli.md#exit-codes](cli.md#exit-codes)): the next prune or start of maintain with room goes on from there, and a step that runs again writes only the copies still missing (tests `prune::level_on_a_full_disk`, `prune::stop_for_room_keeps_the_row`, `prune::level_writes_only_missing_copies`, `governor::prune_under_history_guard`). The action on marked events is no rewrite: it has a smaller room of its own ([#marked-level](#marked-level)). Large lightweight deletes slow reads until the next merge (engine documentation), so each rewrite of a partition with deleted rows follows its delete under the governor.
 
-**What a prune does not remove.** Statistics count what was observed. The forms that remove whole months (`--before`, `--provenance`, `keep`) remove rows from the record and the locators, never from the statistics tables: a small disk keeps years of counts (the statistics take 40.8 B per event, measured, against 364 B for the record at the default levels, estimate, [#projection](#projection)). A rebuild copies the rows of those months unchanged ([statistics.md#rebuild](statistics.md#rebuild)). `prune` prints "statistics keep these rows; `bigbrotr rebuild <table> --drop-removed` removes them". The partial forms (`--kinds`, `--author`, `--id`, `--to`) leave the month in the record, so the counts stay until the next rebuild, which computes the touched months again from the record; `prune` prints "statistics keep these rows until the next rebuild". An import is not an observation: `prune --import N` starts a rebuild of every statistics table at once, and that rebuild has no row of import N ([statistics.md#rules](statistics.md#rules)).
+**What a prune does not remove.** Statistics count what was observed. The forms that remove whole months (`--before`, `--provenance`, `keep`) remove rows from the record and the locators, never from the statistics tables: a small disk keeps years of counts (the statistics take 40.8 B per event, measured, against 364 B for the record at the default levels, estimate, [#projection](#projection)). A rebuild takes the rows of those months from their copy in the record ([#prune-stats](#prune-stats)). `prune` prints "statistics keep these rows; `bigbrotr rebuild <table> --drop-removed` removes them". The partial forms (`--kinds`, `--author`, `--id`, `--to`) leave the month in the record, so the counts stay until the next rebuild, which computes the touched months again from the record; `prune` prints "statistics keep these rows until the next rebuild". An import is not an observation: `prune --import N` starts a rebuild of every statistics table at once, and that rebuild has no row of import N ([statistics.md#rules](statistics.md#rules)).
+
+<a id="prune-stats"></a>**The statistics of a removed month are record.** Once the events of a month are gone, nothing can count them again. So before `prune --before`, `prune --provenance` and `keep` write their `prune_log` row, they copy the rows of these months into the record table `prune_stats`: those of each statistics table that keeps a removed month ([statistics.md#rebuild](statistics.md#rebuild), step 5), of `prune --provenance` only the tables that count sightings. The copy holds each row as text, says that it is whole with its last row, and names the last insert day that it counts. From then on every rebuild takes the removed months from the copy and from nowhere else. So a statistics table can always be built again from the record alone, also after a broken part, on a new disk for the derived tables and after a restore, and a backup holds the copy as it holds each record table, a month at a time.
+
+- A copy never changes: what comes again in a removed month counts in `readded` ([below](#prune)), and a rebuild reads it from the record. When a removal takes that month again, its new copy holds these counts too and takes the place of the old one.
+- A table that is not built holds no rows to copy: the copy that it has stays, and a month that goes while it has none is counted by nobody. So `keep` waits until every such table is `ok`, but for a disk guard ([config.md#keep](config.md#keep)), and `prune` names the tables that wait.
+- One day can lack: the one that the day job counts while a person runs `prune`. `keep` waits for its end.
+- `bigbrotr rebuild <table> --drop-removed` deletes the copies of the months that the person confirmed, and so no rebuild and no later backup brings them back.
+
+Tests: `prune::statistics::a_month_goes_into_the_record`, `prune::statistics::the_newest_copy_counts`, `maintain::jobs::tests::statistics_of_a_removed_month`.
 
 **Re-added rows of a removed month.** A month removed as a whole stays removed for the statistics. A body or a pair whose `created_at` month was removed (`prune_log`), and that arrives again later (a client sends an old kind 0 again, a history sync of a new relay), counts only in the `readded` column of `kind_day` and `relay_day`, never a second time on top of the kept count ([statistics.md#day-job](statistics.md#day-job)). The presence rule answers `served` from such a sighting ([#presence](#presence)).
 
 **`keep` by a size** counts all ClickHouse data of the installation on disk: record, locators and statistics, the size that the user sees on the disk ([config.md#keep](config.md#keep)). maintain reads it from `system.parts` (`bytes_on_disk` of the active parts of the `bigbrotr` database) and removes the oldest month that is not small while the sum is above the size. The rows of removed months that `id_index`, `tags`, `by_time` and `by_author` still hold do not count for a removal, because the rebuild of these locators frees them; under a disk guard, which keeps rebuilds stopped ([flow.md#disk](flow.md#disk)), they count. No prune starts a rebuild of `by_arrival`, so its rows always count.
 
-**The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. A `samples` month goes with the record months it describes and needs no marker, because no answer reads a sample as absence; a rebuild of `id_checks` finds the removed months by its own rows ([statistics.md#id-checks](statistics.md#id-checks)). After a prune `maintain` rebuilds the locators of the touched months.
+**The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. A `samples` month goes with the record months it describes and needs no marker, because no answer reads a sample as absence; a rebuild of `id_checks` finds the removed months by their copies ([statistics.md#id-checks](statistics.md#id-checks)). After a prune `maintain` rebuilds the locators of the touched months.
 
 Test (v0.5): right after `prune --before`, `prune --provenance` and one `keep` round, every statistics table equals its value before; after a rebuild the rows of the removed months still do in every table that copies them, a table made from other tables equals a build from them, and every other row equals a build from the record as it is ([statistics.md#rebuild](statistics.md#rebuild), step 5); after `prune --kinds` and `prune --kinds --to lean`, every statistics table equals its value before until a rebuild, and a build from the record after it; no row is lost in a crash between the two steps of `--to` ([restart after a crash](#prune-restart)); an old event of a removed month that arrives again adds to `readded` only; and the presence rule answers `unknown` with the reason `removed` for each pruned window. Test (v0.4): after `prune --import N`, every statistics table equals a build from a record that never had import N.
 

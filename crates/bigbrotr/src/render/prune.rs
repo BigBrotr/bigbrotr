@@ -210,6 +210,17 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             ],
         );
     }
+    if !doc.not_counted_by.is_empty() {
+        let n = number(doc.not_counted_by.len());
+        let tables = counted(style, n, "statistics table is", "statistics tables are");
+        s.row(
+            "wait",
+            &[
+                vec![format!("{tables} not built yet {}", style.attention())],
+                vec!["what goes now, no statistic will count: let maintain build them first".to_owned()],
+            ],
+        );
+    }
     // History asks for none of these months again.
     if let Some(since) = &doc.since {
         let since = inert(since);

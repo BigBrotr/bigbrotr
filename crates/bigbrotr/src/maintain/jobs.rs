@@ -1120,6 +1120,10 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    if let Some(tables) = round.waits {
+        tracing::info!(?tables, "the removal of a month waits: the statistics do not hold all of it yet");
+        return Ok(End::Again(TAKEN_MS));
+    }
     if let Some((month, _)) = round.removed {
         tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
     }
