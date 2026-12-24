@@ -212,7 +212,7 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
                 "census",
                 false,
                 "off",
-                "no relay is checked: the health of each one is unknown",
+                "no relay is checked, so this installation measures no health",
             ),
         },
         flag(

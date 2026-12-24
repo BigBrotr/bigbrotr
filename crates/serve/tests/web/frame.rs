@@ -231,8 +231,9 @@ fn allows(robots: &str, target: &str) -> bool {
 
 // Property (`web::robots_and_noindex`): in `private` mode `/robots.txt` closes everything, without a token, and every
 // answer says so in its header; in `public` mode the two agree on the pages of events and keys, and the sitemap holds
-// the open pages and one page per collected relay with no secret path, as absolute addresses. Source of truth: the
-// table of docs/spec/web.md#crawlers and the registry written here.
+// the open pages and one page per collected relay with no secret path, as absolute addresses, each only when this serve
+// has the page. Source of truth: the table of docs/spec/web.md#crawlers, the registry written here, and the answer of
+// each address.
 #[tokio::test]
 async fn robots_and_noindex() {
     let db = TempDb::new().await;
@@ -311,25 +312,37 @@ async fn robots_and_noindex() {
         assert_eq!(answer.header("x-robots-tag"), tag, "{target}");
     }
 
+    // Every page of the table, those that this serve does not have yet as a stand-in.
+    let mut pages = web::pages();
+    for path in open.iter().map(String::as_str).chain(["/relays/{relay}"]) {
+        if !pages.marks().iter().any(|(mounted, _)| mounted == path) {
+            pages = pages.public(path, on_get(async || ""));
+        }
+    }
+    let whole = start(public(&db, None).await, http::api(), pages).await;
+    let relays = ["/relays/wss/a.example/x&y", "/relays/wss/b.example"];
+    let wanted: Vec<&str> = open.iter().map(String::as_str).chain(relays).collect();
+    assert_eq!(sitemap(whole).await, wanted);
+    let mut there = Vec::new();
+    for path in wanted {
+        if get(addr, path).await.status != 404 {
+            there.push(path);
+        }
+    }
+    assert_eq!(sitemap(addr).await, there);
+}
+
+/// The paths of the sitemap of the serve at `addr`, whose addresses are all of this serve.
+async fn sitemap(addr: SocketAddr) -> Vec<String> {
     let map = get(addr, "/sitemap.xml").await;
     assert_eq!(
         (map.status, map.header("content-type")),
         (200, Some("application/xml; charset=utf-8"))
     );
-    let map = tags(map.text());
-    let addresses: Vec<&str> = map
-        .iter()
-        .filter(|t| t.name == "loc")
-        .map(|t| t.text.as_str())
-        .collect();
-    let relays = ["/relays/wss/a.example/x&y", "/relays/wss/b.example"];
-    let wanted: Vec<String> = open
-        .iter()
-        .map(String::as_str)
-        .chain(relays)
-        .map(|path| format!("http://serve{path}"))
-        .collect();
-    assert_eq!(addresses, wanted);
+    let tags = tags(map.text());
+    let addresses = tags.iter().filter(|t| t.name == "loc");
+    let paths = addresses.map(|t| t.text.strip_prefix("http://serve").unwrap().to_owned());
+    paths.collect()
 }
 
 // Property (`web::cache_headers`): a browser keeps a public page for a minute and asks again with its tag, which stays

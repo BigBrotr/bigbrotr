@@ -271,7 +271,7 @@ fn keys_tile(month: &str, keys: u64) -> Tile {
     }
 }
 
-/// `None` before the first round of the census: it has seen no relay, which is no zero.
+/// `None` with the census off and before its first round: it has seen no relay, which is no zero.
 fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
     let of = |health: Health| {
         let word = health.as_str();

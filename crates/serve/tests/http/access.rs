@@ -1335,7 +1335,7 @@ async fn an_unread_answer_is_open() {
 // Property: the two large answers that read no table are among the requests at once of an address too: with all of them
 // open, `/openapi.json` and `/docs` are refused, also to a client that reads its answer, and a token gets them. Without
 // it one address stops serve with some hundred requests whose answers it does not read. Source of truth:
-// docs/spec/api.md#access (at most 4 requests at once), here with none.
+// docs/spec/api.md#access (at most 4 requests at once), here with none, and the 64 KiB of an unread answer there.
 #[tokio::test]
 async fn the_reference_is_one_of_the_requests_at_once() {
     let db = TempDb::unmigrated().await;
@@ -1345,7 +1345,18 @@ async fn the_reference_is_one_of_the_requests_at_once() {
     };
     let app = limited(&db, limits, Trust::default()).await;
     let pages = web::with_api(web::pages());
+    let paths: Vec<String> = pages.marks().iter().map(|(path, _)| path.clone()).collect();
     let addr = start(app, http::api(), pages).await;
+    // Every other page of an anonymous reader is refused too, or it is small.
+    for target in paths.iter().filter(|path| !path.contains('{')) {
+        let page = get(addr, target).await;
+        let is_small = page.body.len() <= 64 * 1024;
+        assert!(
+            page.status == 429 || is_small,
+            "{target}: {}",
+            page.body.len()
+        );
+    }
     for target in ["/openapi.json", "/docs"] {
         let refused = get(addr, target).await;
         assert_eq!(refused.status, 429, "{target}: {}", refused.text());

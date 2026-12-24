@@ -44,6 +44,10 @@ impl Pages {
         self
     }
 
+    pub(super) fn mounted(&self) -> Mounted {
+        Mounted(self.marks.iter().map(|(path, _)| path.clone()).collect())
+    }
+
     /// Each path that is mounted, with its mark, in the order of the mounts.
     pub fn marks(&self) -> &[(String, RouteAccess)] {
         &self.marks
@@ -75,6 +79,16 @@ pub struct Routes {
 /// The routes of `/v1` as its index lists them, in each request; none without the surface `api`.
 #[derive(Clone, Default)]
 pub(crate) struct Listed(pub(crate) Arc<[IndexRoute]>);
+
+/// The paths of the pages as the router has them, in each request: `/relays/{relay}`.
+#[derive(Clone)]
+pub(crate) struct Mounted(Arc<[String]>);
+
+impl Mounted {
+    pub(crate) fn has(&self, path: &str) -> bool {
+        self.0.iter().any(|mounted| mounted == path)
+    }
+}
 
 impl Routes {
     /// Serves `handler` to every caller, at the path and the method of its annotation: `public(__path_event, event)`
