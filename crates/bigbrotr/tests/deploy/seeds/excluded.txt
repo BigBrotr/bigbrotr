@@ -1,0 +1,4 @@
+# The relays of this fixture whose operator asked to leave: a host by its name, and one by a URL.
+
+gone.example  # 2027-01-02 #1201
+wss://left.example/nostr  # 2027-01-03 #1202
