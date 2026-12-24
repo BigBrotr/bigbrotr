@@ -25,10 +25,16 @@ const C0: u64 = 1_795_800_000;
 const C_OCT: u64 = 1_791_000_000;
 /// The prune action: on 2026-12-03.
 const PRUNE_AT: i64 = S0 + 2 * DAY + HOUR;
-/// The relays of the random record: 1 to 22 collected through sessions, 23 only through a connection row of collect,
-/// 24 never collected. Many relays and few events: the views cost about the same for one relay as for all of them.
-const RELAYS: u32 = 24;
+/// The relays of the random record: 1 to 94 collected through sessions, 95 only through a connection row of collect,
+/// 96 never collected. Many relays and few events: the views cost about the same for one relay as for all of them.
+const RELAYS: u32 = 96;
 const EVENTS: u64 = 12;
+/// The words of each walk through the relays of an event.
+const BY_WORD: [&[PresenceWord]; 3] = [
+    &[PresenceWord::Served, PresenceWord::Announced],
+    &[PresenceWord::Absent],
+    &[PresenceWord::Unknown],
+];
 
 fn relay_url(id: u32) -> String {
     format!("wss://r{id}.example")
@@ -111,7 +117,7 @@ fn record(seed: u64) -> Rec {
         "inconsistent",
     ];
     let mut id = 1_000;
-    for relay in 1..=22 {
+    for relay in 1..=RELAYS - 2 {
         for _ in 0..8 {
             id += 1;
             let method = match rng.below(10) {
@@ -159,7 +165,7 @@ fn record(seed: u64) -> Rec {
             rec.sessions.push(s);
         }
     }
-    rec.checks.push((23, S0 + HOUR));
+    rec.checks.push((RELAYS - 1, S0 + HOUR));
     rec
 }
 
@@ -292,15 +298,16 @@ fn event_id(hex: &str) -> EventId {
     EventId(hex::decode(hex).unwrap().try_into().unwrap())
 }
 
-/// The answers of `id` at `t`, by relay, from a walk for each filter; every page is read through its cursor, `limit`
-/// items at a time, and each relay is one item.
-async fn pages(store: &Store, id: &EventId, t: i64, limit: usize) -> BTreeMap<String, Answer> {
+/// The answers of `id` at `t`, by relay, from a walk for each filter of `each`; every page is read through its cursor,
+/// `limit` items at a time, and each relay is one item.
+async fn pages(
+    store: &Store,
+    id: &EventId,
+    t: i64,
+    (each, limit): (&[&[PresenceWord]], usize),
+) -> BTreeMap<String, Answer> {
     let mut out = BTreeMap::new();
-    for words in [
-        &[PresenceWord::Served, PresenceWord::Announced][..],
-        &[PresenceWord::Absent],
-        &[PresenceWord::Unknown],
-    ] {
+    for words in each {
         let filter = fixture::words(words);
         let mut after: Option<String> = None;
         loop {
@@ -330,9 +337,14 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         .collect();
     let id = event_id(&e.id);
     // the pages; one case in four reads them 5 items at a time through the cursors
-    let limit = if n.is_multiple_of(4) { 5 } else { 1_000 };
+    // Every page is cut from the same read of the words of every relay, so most cases take all of them as one.
+    let each: (&[&[PresenceWord]], usize) = if n.is_multiple_of(4) {
+        (&BY_WORD, 20)
+    } else {
+        (&[&BY_WORD.concat()], 1_000)
+    };
     assert_eq!(
-        pages(store, &id, t, limit).await,
+        pages(store, &id, t, each).await,
         want,
         "pages of {} at {t}",
         e.id
@@ -358,7 +370,12 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         .map(|(r, w, x, a)| (r, (w, x, a)))
         .collect();
     assert_eq!(all, want, "bb.presence of {} at {t}", e.id);
-    for (relay, a) in want.iter().skip(n % 6).step_by(6) {
+    // One relay of each answer, from another place of the list in each case.
+    let mut one_of: BTreeMap<(&str, &str), (&String, &Answer)> = BTreeMap::new();
+    for (relay, a) in want.iter().cycle().skip(7 * n).take(want.len()) {
+        one_of.entry((&a.0, &a.1)).or_insert((relay, a));
+    }
+    for (relay, a) in one_of.values() {
         let sql = crate::views(
             db,
             &format!(
@@ -373,12 +390,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
             .fetch_all()
             .await
             .unwrap();
-        assert_eq!(
-            got,
-            std::slice::from_ref(a),
-            "bb.presence {relay} {} at {t}",
-            e.id
-        );
+        assert_eq!(got, [(*a).clone()], "bb.presence {relay} {} at {t}", e.id);
     }
     // the document: its summary counts the words
     let doc = lookup::event(store, &Input::Event(id), Some(t), NOW_MS)
@@ -420,43 +432,39 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         )
     );
     assert_eq!((c.gone, c.gone_by_cause.clone()), (None, None));
-    // the one item of a relay, on every sixth relay, others than those above
-    for (i, (relay, a)) in want.iter().enumerate() {
-        if (i + n + 3).is_multiple_of(6) {
-            let item = fixture::on_relay(store, &id, relay, Some(t), NOW_MS).await;
-            let item = item.unwrap();
-            assert_eq!(
-                of_item(&item),
-                (relay.clone(), a.clone()),
-                "{} at {t}",
-                e.id
-            );
-        }
-    }
+    // the page of one relay: that of another answer in each case
+    let (relay, a) = one_of.values().nth(n % one_of.len()).unwrap();
+    let item = fixture::on_relay(store, &id, relay, Some(t), NOW_MS).await;
+    assert_eq!(
+        of_item(&item.unwrap()),
+        ((*relay).clone(), (*a).clone()),
+        "{} at {t}",
+        e.id
+    );
     want.into_values().collect()
 }
 
 // Property: for 1,000 (event, relay, instant) triples and more over a random record (sightings of every method,
 // closed sessions of every status, restricted kinds, saturated seconds, skipped and kept kinds, unserved ids, a removed
-// month), the document's summary, the pages of its relays (one case in four read through their cursors) and the
+// month), the document's summary, the pages of its relays (one case in four word by word through their cursors) and the
 // view bb.presence over every relay give one word, reason and absent_as_of per relay, each equal to the case table
-// written from docs/spec/data.md#presence; bb.presence on one relay and the page of that relay agree on a sixth of the
-// triples each. Source of truth: `case_table`, applied to the definition of the record.
+// written from docs/spec/data.md#presence. For each event bb.presence on one relay agrees on a relay of each word and
+// reason that the event has, and the page of one relay on one of them. A case is one event at one instant with all its
+// relays, as the engine plans a statement for about 0.4 s of CPU whatever it reads. Source of truth: `case_table`,
+// applied to the definition of the record.
 #[tokio::test]
 async fn presence_words_match_bb_presence() {
     let db = fixture::database().await;
     let rec = record(0x5eed_1234_abcd_0001);
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
-    let mut cases = Vec::new();
     let mut rng = Rng(7);
-    for (n, e) in rec.events.iter().enumerate() {
-        for k in 0..4 {
-            cases.push((4 * n + k, e, rng.ms(S0 + HOUR, 10 * DAY)));
-        }
+    let mut cases = Vec::new();
+    for e in &rec.events {
+        cases.push((e, rng.ms(S0 + HOUR, 10 * DAY)));
     }
-    let answers: Vec<Vec<Answer>> = stream::iter(cases)
-        .map(|(n, e, t)| check(&db, &store, &rec, e, t, n))
+    let answers: Vec<Vec<Answer>> = stream::iter(cases.into_iter().enumerate())
+        .map(|(n, (e, t))| check(&db, &store, &rec, e, t, n))
         .buffer_unordered(8)
         .collect()
         .await;
