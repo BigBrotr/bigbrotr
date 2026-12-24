@@ -1060,15 +1060,18 @@ async fn signals_from_engine() {
 }
 
 // Property: a tick that cannot read ClickHouse halves the credit (no signal is no proof of calm), still writes the
-// row with P, M and L unknown, and names the reason.
+// row with P, M and L unknown, and names the reason; `/readyz` of collect gives that reason too (docs/spec/deploy.md#ready),
+// where the ticks before say that both engines answer.
 // Source of truth: the transient engine error row of docs/spec/code.md (the governor lowers the credit); the
 // ClickHouse database is dropped for real, so every read of the governor fails.
 #[tokio::test]
 async fn engine_unreadable_halves() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    let metrics = metrics::StoreMetrics::default();
+    let (mut g, _w) = new_governor(&pool, metrics.clone());
     let t = raise_credit(&mut g, &pool, &db, 2_000).await;
+    assert_eq!(metrics.engines.answer(), Ok(()));
     let before = pool.credit().get();
     let known = row::read(db.postgres()).await.unwrap().unwrap();
 
@@ -1080,6 +1083,8 @@ async fn engine_unreadable_halves() {
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
+    let why = metrics.engines.answer().unwrap_err();
+    assert!(why.contains("read the governor signals"), "{why}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!((r.at, r.p, r.m, r.l), (time(t), None, None, None));
     assert_eq!(r.disk_free, known.disk_free, "the last read, not 0");

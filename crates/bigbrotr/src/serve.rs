@@ -17,7 +17,7 @@ use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{Every, TICK};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
@@ -143,7 +143,7 @@ async fn run(
     trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
-    (since, engines): (SystemTime, Engines),
+    (since, engines): (SystemTime, LastLook),
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));

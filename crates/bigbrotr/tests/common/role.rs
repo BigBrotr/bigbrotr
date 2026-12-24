@@ -398,6 +398,25 @@ pub(crate) async fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
 }
 
 /// The address of the endpoints, from the log line of the role.
+/// `bigbrotr health <role>` in a process beside the role that listens at `at`, with no variable but that address, so it
+/// can ask no engine: its exit code and its stderr. It prints nothing on stdout.
+pub(crate) fn health(role: &str, at: SocketAddr) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["health", role])
+        .env_clear()
+        .env("BIGBROTR_METRICS_LISTEN", at.to_string())
+        .output()
+        .unwrap();
+    assert!(out.stdout.is_empty(), "{out:?}");
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// The exit code and the line of `health` when nothing listens at `at`.
+pub(crate) fn nothing_at(role: &str, at: SocketAddr) -> (Option<i32>, String) {
+    let line = format!("{role} is not ready: nothing answers at {at}\n");
+    (Some(1), line)
+}
+
 pub(crate) async fn listening(c: &Collect) -> SocketAddr {
     wait_until("the endpoints listen", c, || async {
         c.count("metrics endpoints listen") > 0

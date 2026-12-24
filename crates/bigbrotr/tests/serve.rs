@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::testkit::TempDb;
 use common::closed_port;
-use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url, wait_until};
+use common::role::{
+    Collect as Role, clickhouse_url, get, health, listening, postgres_url, wait_until,
+};
 use serde_json::Value;
 
 mod common;
@@ -503,12 +505,12 @@ async fn serve_starts_and_stops() {
                 }
             }
         }
-        assert_eq!(get(listening(&role).await, "/readyz").await.unwrap().0, 200);
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        assert_eq!(
-            folder.run(&["health", "serve"], &env),
-            (Some(0), String::new(), String::new())
-        );
+        let port = listening(&role).await;
+        wait_until("the first look at the engines", &role, || async {
+            get(port, "/readyz").await.unwrap().0 == 200
+        })
+        .await;
+        assert_eq!(health("serve", port), (Some(0), String::new()));
         let (status, log) = role.signal(signal).await;
         assert_eq!(status.code(), Some(exit), "{log}");
         assert_eq!(status_row(&db).await.unwrap().0, "stopped");
@@ -825,28 +827,13 @@ async fn serve_warns_what_stands_open() {
     }
 }
 
-/// Property: `health serve` exits 1 with one line when an engine does not answer, and on the database of a later release,
-/// where serve exits 2. While it runs it holds the schema lock under its name; an announced migration takes the lock from it, and it
-/// answers on. Source of truth: docs/spec/deploy.md#upgrade (the start table, steps 1 and 2) and #monitoring.
+/// Property: while serve runs it holds the schema lock under its name; an announced migration takes the lock from it, and it
+/// answers on and stays ready. On the database of a later release it exits 2. Source of truth: docs/spec/deploy.md#upgrade
+/// (the start table, steps 1 and 2) and #ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_and_the_schema() {
     let db = TempDb::new().await;
     let (folder, env) = installed(&db, "").await;
-    let health = |more: &[(&'static str, &str)]| {
-        let env = with(&env, more);
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let (code, stdout, stderr) = folder.run(&["health", "serve"], &env);
-        assert_eq!(
-            (stdout.as_str(), stderr.lines().count()),
-            ("", 1),
-            "{stderr}"
-        );
-        assert!(stderr.starts_with("serve is not ready: "), "{stderr}");
-        code
-    };
-    let closed = "postgres://bigbrotr:bigbrotr@127.0.0.1:9/none";
-    assert_eq!(health(&[("BIGBROTR_POSTGRES_URL", closed)]), Some(1));
-
     let (role, addr, _) = serving(&env).await;
     let held = async || {
         db.postgres()
@@ -874,6 +861,8 @@ async fn serve_and_the_schema() {
     })
     .await;
     assert_eq!(status_of(addr, "/openapi.json", &ops()), 200);
+    let port = listening(&role).await;
+    assert_eq!(health("serve", port), (Some(0), String::new()));
     db.postgres()
         .batch_execute("DELETE FROM migration_announce")
         .await
@@ -893,7 +882,6 @@ async fn serve_and_the_schema() {
         .execute()
         .await
         .unwrap();
-    assert_eq!(health(&[]), Some(1));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (code, _, stderr) = folder.run(&["serve"], &env);
     assert_eq!(code, Some(2), "{stderr}");

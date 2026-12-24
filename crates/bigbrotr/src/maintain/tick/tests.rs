@@ -6,7 +6,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
@@ -82,7 +82,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         silent_ms: None,
         evaluated_ms: None,
         lag: Lag::default(),
-        engines: Engines::default(),
+        engines: LastLook::default(),
         unproven: None,
         jobs: Jobs::new(
             &[],

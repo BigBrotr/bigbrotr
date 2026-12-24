@@ -2,14 +2,14 @@
 //! run and at each 10 s tick, `stopped` at a clean stop. It has a task and PostgreSQL connections of its own: a long
 //! round, a slow host or a held chain never makes the row stale, and a write that hangs holds up no round and no
 //! answer. It goes on while the run pauses for a `migrate`: the role lives. Each tick is also the look of the role at
-//! its engines (`Engines`), whose answer is `/readyz`.
+//! its engines (`LastLook`), whose answer is `/readyz`.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::Clock;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
@@ -65,7 +65,7 @@ impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
     pub(crate) async fn run(
         self,
         mut ticks: impl Clock,
-        engines: Engines,
+        engines: LastLook,
         mut stop: oneshot::Receiver<()>,
     ) {
         loop {

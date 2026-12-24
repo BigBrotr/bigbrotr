@@ -15,7 +15,9 @@ use serde_json::Value;
 mod common;
 
 use common::proxy::Proxy;
-use common::role::{Collect, clickhouse_admin_url, env, get, listening, wait_until};
+use common::role::{
+    Collect, clickhouse_admin_url, env, get, health, listening, nothing_at, wait_until,
+};
 
 /// `bigbrotr <args>` with the environment `env`, to its end.
 fn bigbrotr(args: &[&str], env: &[(&str, String)]) -> Output {
@@ -27,13 +29,6 @@ fn bigbrotr(args: &[&str], env: &[(&str, String)]) -> Output {
         .unwrap()
 }
 
-/// The exit code of `bigbrotr health maintain` and its line on stderr, with nothing on stdout.
-fn health(env: &[(&str, String)]) -> (Option<i32>, String) {
-    let out = bigbrotr(&["health", "maintain"], env);
-    assert!(out.stdout.is_empty(), "{out:?}");
-    (out.status.code(), String::from_utf8(out.stderr).unwrap())
-}
-
 /// A field of the status row of maintain, as text.
 async fn field(db: &TempDb, sql: &str) -> Option<String> {
     let sql = format!("SELECT ({sql})::text FROM role_status WHERE role = 'maintain'");
@@ -41,11 +36,10 @@ async fn field(db: &TempDb, sql: &str) -> Option<String> {
     row.and_then(|r| r.get(0))
 }
 
-// maintain::endpoints. Property: with no maintain, `bigbrotr health maintain` exits 1 with one line, also beside a row
-// of a run whose last tick is seconds old. A maintain that runs is ready with its first tick still open (another
-// session holds `alert_state`, which it reads): `/healthz` and `/readyz` answer 200, `health maintain` exits 0, and a
-// scrape has a series per alert rule. While ClickHouse does not answer both say so at once; with it back both are ready
-// again. A second maintain on the port exits 1 with the address and writes no status row. After a clean stop `health
+// maintain::endpoints. Property: a maintain that runs is ready with its first tick still open (another session holds
+// `alert_state`, which it reads): `/healthz` and `/readyz` answer 200, `health maintain` exits 0, and a scrape has a
+// series per alert rule. After a tick that ClickHouse did not answer both say so, with the cause; with it back both are
+// ready again. A second maintain on the port exits 1 with the address and writes no status row. After a clean stop `health
 // maintain` exits 1. No answer holds a password. Source of truth: docs/spec/deploy.md#ready,
 // docs/spec/cli.md#short-commands (`health`), the lock and the proxy of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -61,17 +55,6 @@ async fn endpoints() {
         "BIGBROTR_CLICKHOUSE_URL",
         format!("{login}@{}/{name}", proxy.addr),
     ));
-    let gone = "maintain is not ready: it does not run\n";
-    assert_eq!(health(&env), (Some(1), gone.to_owned()));
-
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO role_status (role, at, state, since, fields) \
-             VALUES ('maintain', now(), 'running', now(), '{}')",
-        )
-        .await
-        .unwrap();
-    assert_eq!(health(&env), (Some(1), gone.to_owned()));
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE alert_state")
         .await
@@ -84,7 +67,7 @@ async fn endpoints() {
     })
     .await;
     assert_eq!(get(at, "/healthz").await.unwrap().0, 200);
-    assert_eq!(health(&env), (Some(0), String::new()));
+    assert_eq!(health("maintain", at), (Some(0), String::new()));
     db.postgres().batch_execute("COMMIT").await.unwrap();
     wait_until("the first tick", &maintain, || async {
         let scrape = get(at, "/metrics").await.unwrap().1;
@@ -111,9 +94,12 @@ async fn endpoints() {
     assert_eq!(field(&db, "since").await, since);
 
     proxy.set(false);
-    let (status, reason) = get(at, "/readyz").await.unwrap();
-    assert_eq!(status, 503, "{reason}");
-    let (code, line) = health(&env);
+    wait_until("not ready", &maintain, || async {
+        get(at, "/readyz").await.unwrap().0 == 503
+    })
+    .await;
+    let (_, reason) = get(at, "/readyz").await.unwrap();
+    let (code, line) = health("maintain", at);
     assert_eq!(code, Some(1), "{line}");
     // The end of each line is the error of the connection that was cut, which the client words by its moment.
     for said in [&reason, &line] {
@@ -136,14 +122,14 @@ async fn endpoints() {
         get(at, "/readyz").await == ready
     })
     .await;
-    assert_eq!(health(&env).0, Some(0));
+    assert_eq!(health("maintain", at).0, Some(0));
 
     let (ended, log) = maintain.term().await;
     assert_eq!(ended.code(), Some(0), "{log}");
     let row: Value =
         serde_json::from_str(&field(&db, "to_jsonb(role_status)").await.unwrap()).unwrap();
     assert_eq!(row["state"], "stopped");
-    assert_eq!(health(&env), (Some(1), gone.to_owned()));
+    assert_eq!(health("maintain", at), nothing_at("maintain", at));
 }
 
 /// Writes one event of `days` days ago for each of `ages`, by the import writer.

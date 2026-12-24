@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Request, StatusCode};
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -149,15 +150,17 @@ fn role_at(role: Role, addr: SocketAddr, of_wrapper: bool) -> String {
 async fn asked(role: Role, at: &str) -> Result<(), String> {
     let not = |why: &str| Err(format!("{} is not ready: {why}", role.name()));
     let ask = async {
-        let request = hyper::Request::get(format!("http://{at}/readyz")).body(Full::default());
+        let request = Request::get(format!("http://{at}/readyz")).body(Full::default());
         let client = crate::https::client().map_err(Some)?;
         let answer = client.request(request.map_err(|e| Some(e.to_string()))?);
         let answer = answer.await.map_err(|_| None)?;
-        let is_ready = answer.status() == hyper::StatusCode::OK;
+        if answer.status() == StatusCode::OK {
+            return Ok(Ok(()));
+        }
         let body = Limited::new(answer.into_body(), LINE_MAX).collect().await;
         let body = body.map_err(|_| None)?.to_bytes();
-        let line = String::from_utf8_lossy(&body).trim_end().to_owned();
-        Ok::<_, Option<String>>(if is_ready { Ok(()) } else { Err(line) })
+        let line = String::from_utf8_lossy(&body);
+        Ok::<_, Option<String>>(Err(line.lines().next().unwrap_or_default().to_owned()))
     };
     match timeout(CLIENT_WAIT, ask).await {
         Ok(Ok(said)) => said,
@@ -196,7 +199,7 @@ fn listen_addr(text: Option<&str>, port: u16) -> Option<SocketAddr> {
 struct State {
     registry: Registry,
     role: Role,
-    engines: Engines,
+    engines: LastLook,
 }
 
 /// Serves until `stop`, then closes the port and gives each connection in flight `STOP_WAIT` to end.

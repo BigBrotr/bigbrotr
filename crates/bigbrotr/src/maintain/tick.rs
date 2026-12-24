@@ -17,7 +17,7 @@ use bigbrotr_store::applied::{ENGINES, LOADED};
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -97,7 +97,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
     /// The last look at the engines, which `/readyz` gives.
-    pub(crate) engines: Engines,
+    pub(crate) engines: LastLook,
     /// Why the schema is not known to be that of this binary: read at each tick of a hold of `lock` until it is.
     pub(crate) unproven: Option<String>,
     pub(crate) jobs: Jobs,

@@ -15,7 +15,7 @@ use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::engines::Engines;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -123,7 +123,7 @@ async fn run(
     config: &config::Config,
     keys: config::FromKeys,
     (ch, pg): (&str, &str),
-    (secret, courier, lag, engines): (Option<Nip85Secret>, Courier, Lag, Engines),
+    (secret, courier, lag, engines): (Option<Nip85Secret>, Courier, Lag, LastLook),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;

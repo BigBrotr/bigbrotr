@@ -9,7 +9,7 @@ use crate::governor::ROW_FRESH;
 
 /// The last look of a role at its engines. Clones share it.
 #[derive(Clone, Debug, Default)]
-pub struct Engines(Arc<Mutex<Option<Look>>>);
+pub struct LastLook(Arc<Mutex<Option<Look>>>);
 
 #[derive(Debug)]
 struct Look {
@@ -18,7 +18,7 @@ struct Look {
     why: Option<String>,
 }
 
-impl Engines {
+impl LastLook {
     /// The role looked now: both engines answered it, or why one did not.
     pub fn looked<T>(&self, answered: Result<T, String>) {
         self.looked_at(Instant::now(), answered.err());
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn a_look_holds_for_three_ticks() {
         let (role, asked) = {
-            let engines = Engines::default();
+            let engines = LastLook::default();
             (engines.clone(), engines)
         };
         let start = Instant::now();

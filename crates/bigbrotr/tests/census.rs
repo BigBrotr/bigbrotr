@@ -930,19 +930,14 @@ mod status {
 
 mod health {
 
+    use super::common::role::{health, nothing_at};
     use super::*;
-
-    /// `bigbrotr health census` as the census service runs it: exit code and stderr.
-    fn health(db: &TempDb) -> (Option<i32>, String) {
-        let out = bigbrotr(&["health", "census"], &env(db));
-        (out.status.code(), String::from_utf8(out.stderr).unwrap())
-    }
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
     // from its start, the URL of its list among them, `active` `unknown`; a relay that is not in the list counts as
-    // `unknown` whatever word its row has, because this census does not measure it; `health census` says not
-    // ready, with one line, while no census runs, and it and `/readyz` say ready beside one that has stored no round;
-    // SIGTERM exits 0. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
+    // `unknown` whatever word its row has, because this census does not measure it; `health census` and `/readyz` say
+    // ready beside a census that has stored no round; SIGTERM exits 0, and `health census` then says not ready, with one
+    // line. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
     // (REVOKE INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census
     // rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#ready; docs/spec/census.md#scope (a listed URL enters
     // `active` `unknown`); `SELECT state, count(*) FROM relay GROUP BY 1` before the role starts.
@@ -950,11 +945,6 @@ mod health {
     async fn metrics_and_ready_before_a_round() {
         let db = TempDb::new().await;
         let mut counts = seed(&db).await;
-        assert_eq!(
-            health(&db),
-            (Some(1), "census is not ready: it does not run\n".into())
-        );
-
         db.revoke_insert_from("census", "rounds").await;
         let role = census(&db);
         let addr = listening(&role).await;
@@ -993,8 +983,11 @@ mod health {
                 .count(),
             counts.len()
         );
-        assert_eq!(get(addr, "/readyz").await, (200, "ready\n".to_owned()));
-        assert_eq!(health(&db), (Some(0), String::new()));
+        until("the first look at the engines", || async {
+            get(addr, "/readyz").await == (200, "ready\n".to_owned())
+        })
+        .await;
+        assert_eq!(health("census", addr), (Some(0), String::new()));
         // A round that the role closed meanwhile is committed at the stop.
         db.grant_insert_to("census", "rounds").await;
         let (status, log) = role.term().await;
@@ -1005,10 +998,7 @@ mod health {
             holder(&db).await.is_none()
         })
         .await;
-        assert_eq!(
-            health(&db),
-            (Some(1), "census is not ready: it does not run\n".into())
-        );
+        assert_eq!(health("census", addr), nothing_at("census", addr));
     }
 }
 
