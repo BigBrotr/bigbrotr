@@ -426,7 +426,7 @@ mod monitor {
             ("ws", port(&edge, 1), Some(b), R::Http, Some((b, "testcdn"))),
             ("wss", tls, Some(b), R::Tls, Some((b, "testcdn"))),
             ("ws", port(&edge, 0), Some(b), R::PortClosed, None),
-            ("ws", port(&edge, 1), None, R::Dns, None),
+            ("ws", port(&edge, 1), None, R::NoName, None),
         ];
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();

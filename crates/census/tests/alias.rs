@@ -17,9 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_census::alias::{self, Answer, Asks, Held, Side, Tester};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::validate::{self, Outcome};
-use bigbrotr_core::RelayId;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
+use bigbrotr_core::{Event, Kind, RelayId};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -639,9 +639,17 @@ async fn second_comparison() {
     assert_eq!(alias::measure(&asks, sides, None, T0).await, Err(held));
 }
 
+/// `n` generated events of a kind that the comparison asks for.
+fn notes(n: usize) -> Vec<Event> {
+    let events = fixtures::synthetic(8 * n).into_iter();
+    let notes: Vec<Event> = events.filter(|e| e.kind == Kind(1)).take(n).collect();
+    assert_eq!(notes.len(), n);
+    notes
+}
+
 fn config(hostile: Vec<Hostile>) -> Config {
     Config {
-        corpus: fixtures::synthetic(60),
+        corpus: notes(60),
         relays: 0,
         rate: Rate::off(),
         hostile,
@@ -1732,10 +1740,10 @@ async fn comparisons_share_an_address() {
     assert!((2..=4).contains(&most), "{most}");
 }
 
-/// `n` events of the generated corpus on each relay of `ports`, which share one listener.
+/// `n` events (`notes`) on each relay of `ports`, which share one listener.
 async fn on_paths(n: usize, ports: Vec<(At, usize)>) -> Handle {
     let config = Config {
-        corpus: fixtures::synthetic(n),
+        corpus: notes(n),
         relays: ports.len(),
         ..config(Vec::new())
     };
@@ -2259,7 +2267,7 @@ async fn parent_path() {
     assert_eq!(random_requests(&net, 0), 2, "a cached step 1");
 }
 
-// Property: after the endpoint test below `/relay` one `GET` of each alias there keeps it and moves its time; when the host then
+// Property: the endpoint test below `/relay` keeps its aliases with one test and moves their times; when the host then
 // answers 404 to a path below `/relay` that it does not know, each alias there gets its own test: `/relay/x`, now a real
 // path with a document of its own, is validated again and becomes `active` with its id, and `/relay/y`, which gets the 404
 // itself, gave no answer to compare, so it stays an alias. Source of truth: docs/spec/census.md#alias-retest; the rows
@@ -2300,9 +2308,7 @@ async fn retest_parent_path() {
     };
     for path in [&x, &y] {
         assert_eq!(c.decided(path).await, kept(T0), "{path}");
-        let rows = c.tests(path).await;
-        let steps: Vec<&str> = rows.iter().map(|t| t.step.as_str()).collect();
-        assert_eq!(steps, ["one-document"], "{path}");
+        assert_eq!(c.tests(path).await, [], "{path}");
     }
     let rows = c.tests(&random).await;
     let [row] = &rows[..] else { panic!("{rows:?}") };
@@ -2331,17 +2337,13 @@ async fn retest_parent_path() {
     let (now, decided) = c.relay(&x).await.unwrap();
     assert_eq!((now, decided.0.as_str(), decided.1), (id, "active", None));
     let rows = c.tests(&x).await;
-    let [_, row] = &rows[..] else {
-        panic!("{rows:?}")
-    };
+    let [row] = &rows[..] else { panic!("{rows:?}") };
     assert_eq!(
         (row.reference, row.step.as_str(), row.verdict.as_str()),
         (of.0, "content", "inconclusive")
     );
     assert_eq!(c.state(&y).await, Some(("alias".into(), Some(of))));
     let rows = c.tests(&y).await;
-    let [_, row] = &rows[..] else {
-        panic!("{rows:?}")
-    };
+    let [row] = &rows[..] else { panic!("{rows:?}") };
     assert_eq!((row.n, row.verdict.as_str()), ((0, 0), "inconclusive"));
 }
