@@ -36,7 +36,7 @@ Expected result: live lag p95 under 5 s whatever history does; collector memory 
 | The dedupe map | history | a lock for each lookup and each entry, never held over a read or a write of an engine ([collect.md#dedupe-map](collect.md#dedupe-map)) |
 | A body in the other lane | a sighting of it | it waits in its own lane until the epoch with the body is acknowledged ([#lanes](#lanes)): one chain, or the 300 s of a cold buffer. No other row waits with it |
 
-Measured by step on a virtual disk of its own ClickHouse and PostgreSQL (2026-12-24, 262 rows a live chain, 150,100 rows a chain of history, 92 and 131 live chains in turns, host load 50 to 77 on 28 cores): `events` 235 ms alone and 415 beside history, `sessions` 144 and 308, `by_arrival` 267 and 379, `sightings` 204 and 313, the PostgreSQL transaction 17 and 26, the number 91 and 72. Over nine tenths of the difference is the wait for the sync of files and folders; on engines with their data in memory the same pair took 0.99 and 1.37 s, all of it processor. So what live pays for history is the disk and the processor, and no queue.
+Measured by step on a virtual disk of its own ClickHouse and PostgreSQL (2026-12-24, 262 rows a live chain, 150,100 rows a chain of history, 92 and 131 live chains in turns, host load 50 to 77 on 28 cores): `events` 235 ms alone and 415 beside history, `sessions` 144 and 308, `by_arrival` 267 and 379, `sightings` 204 and 313, the PostgreSQL transaction 17 and 26, the number 91 and 72. Of the difference that the counters of ClickHouse explain, over nine tenths is the wait for the sync of files and folders; on engines with their data in memory the same pair took 0.99 and 1.37 s, all of it processor. So what live pays for history is the disk and the processor, and no queue.
 
 Release: v0.2.
 
@@ -232,7 +232,7 @@ Both sessions hold the collect lock: the first takes it alone and shares it with
 | Chain of the history shape (5 months), p50 | 0.77 s | 0.83 s | 0.75 s | 1.1 s | 1.4 s | 2.4 s | 5.0 s | 9.0 s |
 
 - `live`: up to 3,000 bodies an epoch costs the same, so all of live fits in one flat part of the curve, and a chain of 0.6 to 0.9 s leaves room in 2 s. At 1 s the chain would take most of each epoch, and the parts and the disk syncs would double to take half a second off a lag of about 2 s.
-- `bulk`: nobody waits for a row of history, and five epochs of 2 s cost five chains where one of 10 s costs one, a little longer: a fifth of the parts, the merges and the syncs, which are what live pays for history ([What live shares](#shared)).
+- `bulk`: nobody waits for a row of history, and one epoch of 10 s costs less than five of 2 s: 75,000 bodies took 9.0 s in one chain, and five chains of 15,000 would take about 15 s (read between two columns). It also makes a fifth of the parts and of the syncs, which are what live pays for history ([What live shares](#shared)).
 
 Why the open epoch does not stop at its length: on staging a stop there ended 17 live sessions in one chain of 30.9 s, with 9,505 rows in an epoch that held 1,000,000 (2026-12-23). Test: `chain::slow_chain_keeps_reading` (a chain held for 30 s, more live copies than the channels hold: no read pauses, the session goes on, every copy is stored).
 
