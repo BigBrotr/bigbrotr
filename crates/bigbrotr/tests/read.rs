@@ -33,6 +33,8 @@ mod relay_check;
 mod relay_list;
 #[path = "read/restore.rs"]
 mod restore;
+#[path = "read/seeds.rs"]
+mod seeds;
 #[path = "read/statistics.rs"]
 mod statistics;
 #[path = "read/upgrade.rs"]
