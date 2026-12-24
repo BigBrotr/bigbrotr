@@ -46,8 +46,8 @@ use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
+    SessionFilter, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
@@ -58,6 +58,7 @@ pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
 pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
+pub use presence::{FoundEvent, SeenEvent};
 pub use so_far::KindsSoFar;
 
 use filter::invalid;

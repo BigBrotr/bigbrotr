@@ -47,6 +47,25 @@ async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
     (page, tags)
 }
 
+// Property: the page of an event asks the views of its presence and of its sightings once each, the longest reads that it
+// makes. Source of truth: the statements that ClickHouse logged for two requests.
+#[tokio::test]
+async fn event_page_reads_each_view_once() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for _ in 0..2 {
+        page(addr, &format!("/events/{}", id(NOTE))).await;
+    }
+    for view in ["bb_presence_of", "bb_sightings_of"] {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND query LIKE '%.{view}(id = %' AND query NOT LIKE '%query_log%'"
+        );
+        let asked: Vec<String> = db.query_log(&sql, 2).await;
+        assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
+    }
+}
+
 // Property (`web::event_presence_line`): the line of the presence and its meter say the counts of the document, each
 // write relay that did not serve the event stands in the first line with its own word and its own date, the tables have
 // the relays of each word with their proof, and the page gives its address at this instant. Source of truth: the

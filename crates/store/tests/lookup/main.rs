@@ -418,7 +418,7 @@ async fn event_scan() {
     ));
     // since: 2026-11-01, the first second of the partition of `late`
     let since = 1_793_491_200;
-    let found = lookup::event_scan(&store, &id(&late.id), since, None, NOW_MS)
+    let found = lookup::event_scan(&store, &id(&late.id), since)
         .await
         .unwrap();
     assert_eq!(found.plan, Plan::Scan);
@@ -434,10 +434,10 @@ async fn event_scan() {
         (None, None, None)
     );
     assert!(matches!(
-        lookup::event_scan(&store, &id(&early.id), since, None, NOW_MS).await,
+        lookup::event_scan(&store, &id(&early.id), since).await,
         Err(LookupError::NotFound)
     ));
-    let found = lookup::event_scan(&store, &id(&early.id), 1_790_812_800, None, NOW_MS)
+    let found = lookup::event_scan(&store, &id(&early.id), 1_790_812_800)
         .await
         .unwrap();
     assert_eq!(found.doc.event.created_at, early.created_at);
