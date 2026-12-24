@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::backup::manifest::{Manifest, TableEntry};
-use super::backup::target::{Target, failed, safe_segment};
+use super::backup::target::{BACKUP_TRIES, Target, failed, of_target, s3_tries, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, manifests, named};
 use super::prune::kept;
@@ -89,6 +89,7 @@ impl Args {
             users: &users,
             config_out: &facts.restored,
             lock_wait: LOCK_WAIT,
+            s3_tries: BACKUP_TRIES,
             sample: SAMPLE,
         };
         run_until(store, &target, &r, begin, interrupt::ctrl_c())
@@ -149,6 +150,8 @@ pub struct Restore<'a> {
     /// Where the `bigbrotr.toml` of the backup goes: `bigbrotr.toml.restored` of the install folder.
     pub config_out: &'a Path,
     pub lock_wait: Duration,
+    /// How often a `RESTORE` asks an S3 target that does not answer: `BACKUP_TRIES`, and fewer in a test.
+    pub s3_tries: u32,
     pub sample: u64,
 }
 
@@ -449,7 +452,7 @@ async fn restore(
     for row in &loaded.locators {
         rebuild::copy_state(store, row).await?;
     }
-    let tables = restore_clickhouse(store, target, m).await?;
+    let tables = restore_clickhouse(store, target, m, r).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,
@@ -800,10 +803,14 @@ const LEDGER_RESTORED: &str = "schema_migrations_restored";
 /// Each partition from its piece with its chain, in the order of the backup. The backup's own ledger replaces the one
 /// that `migrate` just wrote, so `migrate` after the restore sees the backup's migrations; the ledger is whole at each
 /// moment, the one of `migrate` until the exchange and the one of the backup after it.
+///
+/// A target that stops answering ends the restore after `r.s3_tries` tries (docs/spec/deploy.md#backup, "A target that
+/// does not answer").
 async fn restore_clickhouse(
     store: &Store,
     target: &Target,
     m: &Manifest,
+    r: &Restore<'_>,
 ) -> Result<Vec<TableRestored>, Error> {
     let ch = store.clickhouse();
     let database: String = ch
@@ -851,16 +858,30 @@ async fn restore_clickhouse(
             // `disk_free_min` into it; the columns do not (`same_schema_files`).
             ch.query(&format!(
                 "RESTORE TABLE `{}`.`{table}` AS `{database}`.`{into}` FROM {} \
-                 SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1",
+                 SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1, {}",
                 m.database,
-                target.clickhouse(&e.piece)
+                target.clickhouse(&e.piece),
+                s3_tries(r.s3_tries)
             ))
             .execute()
             .await
-            .map_err(ch_error(format!(
-                "RESTORE of {table} partition {}",
-                e.partition
-            )))?;
+            .map_err(|source| {
+                if of_target(&source) {
+                    Error::BackupFailed {
+                        detail: format!(
+                            "the target did not give the partition {table}/{}: {source}. {}",
+                            e.partition,
+                            stopped(&m.id)
+                        ),
+                        fix: format!(
+                            "bigbrotr backup list: it reads the target; when it answers, {AGAIN}: {}",
+                            command(&m.id, r.from)
+                        ),
+                    }
+                } else {
+                    ch_error(format!("RESTORE of {table} partition {}", e.partition))(source)
+                }
+            })?;
         }
         out.push(TableRestored {
             table: table.to_owned(),
