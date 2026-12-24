@@ -1032,9 +1032,9 @@ Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flig
 <a id="backup"></a>
 ## backup and restore
 
-The mechanism (target, manifest, pieces, retention, the daily verify step) is in [deploy.md#backup](deploy.md#backup); the new-host and rollback steps are in [deploy.md#restore](deploy.md#restore). A backup id is its UTC start time to the minute (`2027-05-16T0911Z`); a tag (`pre-0.5.0`) can stand for the id, and of two backups with one tag it names the newer.
+The mechanism (target, manifest, pieces, retention, the daily verify step) is in [deploy.md#backup](deploy.md#backup); the new-host and rollback steps are in [deploy.md#restore](deploy.md#restore). A backup id is its UTC start time to the minute (`2027-05-16T0911Z`); a tag (`pre-0.5.0`) can stand for the id, and of two backups with one tag it names the newer. A run that finds a backup of its own minute at the target waits once for the next minute, under the job lock, says so on stderr (`a backup of this minute exists: the next one starts at 09:12 UTC`), and makes its backup with the id of that minute.
 
-`backup run` first says that the backup is complete, then what it copied of each table and what it removed at the target. Screens: [backup/run.txt](../../crates/bigbrotr/screens/backup/run.txt), [backup/run-first.txt](../../crates/bigbrotr/screens/backup/run-first.txt).
+`backup run` first says that the backup is complete, then what it copied of each table and what it removed at the target. Ctrl-C ends it with exit 130, also while it waits, and its row in `status backup` with it: with no manifest yet, what it wrote is no backup, and the next run removes it. Screens: [backup/run.txt](../../crates/bigbrotr/screens/backup/run.txt), [backup/run-first.txt](../../crates/bigbrotr/screens/backup/run-first.txt).
 
 `backup verify` first says whether what it restored is as it was written; a proof that failed has a line of its own with what went wrong, and the way forward is the next `backup run`; a partition with no room for its proof stands on the line `no room`, with its size. Screens: [backup/verify.txt](../../crates/bigbrotr/screens/backup/verify.txt), [backup/verify-failed.txt](../../crates/bigbrotr/screens/backup/verify-failed.txt).
 
