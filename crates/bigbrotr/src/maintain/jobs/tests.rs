@@ -1330,8 +1330,8 @@ async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
     rows.iter().map(|r| r.get(0)).collect()
 }
 
-// maintain::statistics_jobs. Property: with no `derived` row the rebuilds make the statistics tables on the first closed
-// day, 2027-05-31, at 00:15 UTC. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01;
+// maintain::statistics_jobs. Property: with no `derived` row the day job checks the first closed day, 2027-05-31, at 00:15
+// UTC, and the rebuilds then make the statistics tables. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01;
 // at the checks after it nothing is due and no job of the tables runs. A day that an import holds open runs at the first
 // check after its end, and on a day with no closed one the job does not run. The monthly runner computes May on
 // 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before; it and `keep` run once a day, at the hour
@@ -1367,7 +1367,8 @@ async fn statistics_jobs() {
     let tables = ["relay_day", "kind_day", "current"];
     let first = watch(&mut m, JUNE, &minutes).await;
     let hour = [(180, "keep"), (180, "monthly")];
-    assert_eq!(first, [&[(15, "rebuilds")][..], &hour].concat());
+    let made = [(15, "statistics"), (15, "rebuilds")];
+    assert_eq!(first, [&made[..], &hour].concat());
     assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS - 1; 3]);
     assert_eq!(months_of(&db, "overlap").await, Vec::<String>::new());
 
@@ -2157,7 +2158,11 @@ async fn lag_stats() {
     // The first build of each table, with ticks beside it.
     let now = day(0) + 15 * MINUTE_MS;
     m.tick(at(now)).await;
-    assert_eq!(running(&m), ["rebuilds"]);
+    // The day job counts the checks of the first closed day, and then the tables are made.
+    assert_eq!(running(&m), ["statistics"]);
+    while running(&m) != ["rebuilds"] {
+        m.tick(at(now)).await;
+    }
     while !running(&m).is_empty() {
         m.tick(at(now)).await;
         let lag = lag(&registry, "stats");
