@@ -170,12 +170,12 @@ impl Visit {
     }
 
     /// `Caller::both`.
-    pub(super) async fn both<A, B>(
+    pub(super) fn both<A, B>(
         &self,
         first: impl Future<Output = A>,
         second: impl Future<Output = B>,
-    ) -> (A, B) {
-        self.caller.both(first, second).await
+    ) -> impl Future<Output = (A, B)> {
+        self.caller.both(first, second)
     }
 
     pub(super) fn limits(&self) -> CallerLimits {

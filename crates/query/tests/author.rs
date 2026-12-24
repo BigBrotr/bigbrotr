@@ -113,8 +113,9 @@ async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
     .await;
 }
 
-/// What the job of the day `day` writes of the relay lists: one version for each of `versions`, `(created_at, id, the
-/// addresses for writes)`, the newest one with the addresses `reads` too.
+/// The relay lists of `key`, whose events are there: one version for each of `versions`, `(created_at, id, the addresses
+/// for writes)`, the newest one with the addresses `reads` too. It gives the events these tags, and writes what the job
+/// makes of them.
 async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads: &[u32]) {
     let key = hex::encode(key);
     let mut rows = Vec::new();
@@ -131,6 +132,20 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
                 "(unhex('{key}'), '{url}', '{marker}', {from}, unhex(repeat('{n:02x}', 32)), {to}, 1)"
             ));
         }
+        let tags = [of(writes, "write"), of(reads, "read")].concat();
+        let tags = tags
+            .iter()
+            .map(|(url, marker)| format!("['r', '{url}', '{marker}']"));
+        let tags = tags.collect::<Vec<_>>().join(", ");
+        run(
+            db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT kind, pubkey, created_at, id, sig, [{tags}], content, content_len, level, ins FROM events \
+                 WHERE id = unhex(repeat('{n:02x}', 32)) LIMIT 1"
+            ),
+        )
+        .await;
     }
     run(
         db,
@@ -1516,8 +1531,8 @@ async fn parts_and_their_words() {
     let waits: Vec<_> = waits.iter().map(|r| (r.relay.as_str(), r.reason)).collect();
     let (new, read) = (OutboxReason::NotYet, OutboxReason::NotDeclaredForWrites);
     let list = [
-        ("wss://r1.example", Some(new)),
         ("wss://new.example", Some(read)),
+        ("wss://r1.example", Some(new)),
     ];
     assert_eq!(waits, list);
     assert_eq!(missing(&doc), []);

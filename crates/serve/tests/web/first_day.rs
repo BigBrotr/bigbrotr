@@ -255,7 +255,7 @@ async fn list_ends_at_now() {
     assert!(text.contains("1 event is dated later than"), "{text}");
     let link = all.iter().find(|t| t.text == "show them").unwrap();
     let later = page(get(addr, link.get("href").unwrap()).await);
-    assert_eq!(rows(&later), [ahead.clone()]);
+    assert_eq!(rows(&later), std::slice::from_ref(&ahead));
 
     let first = page(get(addr, "/events?limit=2").await);
     let text = words(within(&first, "list"));

@@ -871,8 +871,8 @@ impl<'a> EventPage<'a> {
             tables: view.tables,
         };
         // its axis is the time after the date: a time before it has no place there
-        let is_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
-        let timeline = (!arrivals.is_empty() && !is_ahead)
+        let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
+        let timeline = (!arrivals.is_empty() && !has_ahead)
             .then(|| chart::timeline(&frame, doc.event.created_at, &arrivals));
         let first_live = doc.sightings.map(|s| match s.first_live_ms {
             None => FirstLive::Never,
