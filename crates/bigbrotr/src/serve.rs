@@ -403,3 +403,27 @@ fn password(path: &Path) -> Result<String, Failure> {
     })?;
     Ok(line.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: in a container of the release serve names the port that Compose publishes on this computer, not the one
+    // of its listener, which nothing outside the container reaches; with a port that is none, or on a computer with no
+    // container, it names its listener. Source of truth: the lines `ports` and `BIGBROTR_HTTP_PORT` of the release
+    // compose.yaml (docs/spec/deploy.md#compose-yaml).
+    #[test]
+    fn listens_where_a_person_finds_it() {
+        let all: SocketAddr = "0.0.0.0:7070".parse().unwrap();
+        let one: SocketAddr = "127.0.0.1:7171".parse().unwrap();
+        for (addr, port, said) in [
+            (all, Some("8080"), "127.0.0.1:8080"),
+            (all, Some(" 8080\n"), "127.0.0.1:8080"),
+            (all, Some("no port"), "0.0.0.0:7070"),
+            (all, None, "0.0.0.0:7070"),
+            (one, Some("8080"), "127.0.0.1:7171"),
+        ] {
+            assert_eq!(on_host(addr, port.map(str::to_owned)), said, "{port:?}");
+        }
+    }
+}

@@ -136,16 +136,17 @@ where
     }
 }
 
-/// Relays in every state and health, two candidates waiting and one expired: (state, health, relays) per pair, as
-/// `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` gives them, sorted.
+/// Relays in every state and health, each with evidence that holds its word for a day, two candidates waiting and one
+/// expired: (state, health, relays) per pair, as `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` gives them,
+/// sorted.
 async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
              INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-               discovered_source) \
+               discovered_source, evidence_at, health_until) \
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
-               now(), now(), 'seed' \
+               now(), now(), 'seed', now(), now() + interval '1 day' \
              FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
                   unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + 2 * j)::integer % 4) AS n; \

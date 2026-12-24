@@ -1124,25 +1124,27 @@ fn machine_xml(memory: u64, cores: u64) -> String {
 /// The release `compose.yaml`, whose text of an engine is a part of its hash.
 const RELEASE: &str = include_str!("release.yaml");
 
-/// The hash of what the engine `name` starts with: its text in the release `compose.yaml` with the lines of `.env` that
-/// it names, its `keys`, and the files that it reads at its start alone (`texts`; `users.d` is read again while it
-/// runs). A change of it makes the container again at the next `docker compose up -d`, as a change of any of these
-/// does.
+/// The hash of what the engine `name` starts with: its text and that of its network in the release `compose.yaml` with
+/// the lines of `.env` that they name, its `keys`, and the files that it reads at its start alone (`texts`; `users.d`
+/// is read again while it runs). A change of it makes the container again at the next `docker compose up -d`, as a
+/// change of any of these does.
 fn engine_hash<'a>(
     input: &Input,
     keys: &Keys,
     name: &str,
     texts: impl Iterator<Item = &'a str>,
 ) -> String {
-    let start = format!("\n  {name}:");
-    let of_engine = RELEASE.split_once(&start).map_or("", |(_, rest)| rest);
-    // Up to the next service, with no comment.
-    let lines = of_engine.lines().enumerate();
-    let lines = lines.take_while(|(n, line)| *n == 0 || line.starts_with("    "));
-    let release: Vec<&str> = lines
-        .filter_map(|(_, line)| line.split(" #").next())
-        .collect();
-    let release = release.join("\n");
+    // Each up to the next service or network, with no comment.
+    let block = |name: &str| -> Vec<&str> {
+        let start = format!("\n  {name}:");
+        let text = RELEASE.split_once(&start).map_or("", |(_, rest)| rest);
+        let lines = text.lines().enumerate();
+        let lines = lines.take_while(|(n, line)| *n == 0 || line.starts_with("    "));
+        lines
+            .filter_map(|(_, line)| line.split(" #").next())
+            .collect()
+    };
+    let release = [block(name), block("default")].concat().join("\n");
     let named = input
         .env
         .set()

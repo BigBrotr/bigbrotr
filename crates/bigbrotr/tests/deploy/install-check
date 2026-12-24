@@ -50,7 +50,6 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr
   init --yes --force --memory 7GB --since 7d --relay wss://relay.example.com > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
 cmp compose.yaml "$files/compose.yaml" || fail "init wrote another compose.yaml"
 docker compose up -d --wait --quiet-pull
-docker compose up -d
 for role in collect census maintain; do
   state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$(docker compose ps --all --quiet "$role")")
   [ "$state" = "running 0" ] || fail "$role is $state"

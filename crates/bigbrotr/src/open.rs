@@ -306,3 +306,43 @@ pub(crate) fn unusable(what: &str, path: &Path, why: String, fix: Vec<String>) -
     let title = format!("{what} {} cannot be used", crate::key::shown(path));
     Failure::config(title, why, fix)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    // Property: the link has the port of the serve that runs; the one of `.env` that no container has yet comes beside
+    // it, with nothing to say when they are the same. A serve that stopped, that never ran, or whose address is none of
+    // this computer gives no port, so the link has that of `.env`. Source of truth: the ports typed here.
+    #[test]
+    fn the_link_has_the_port_that_answers() {
+        let row = |state: State, fields: serde_json::Value| RoleStatus {
+            role: Role::Serve,
+            at_ms: 0,
+            state,
+            since_ms: 0,
+            fields,
+        };
+        let on = |listen: &str| json!({ "listen": listen });
+        let old = Some("7070");
+        for (rows, port) in [
+            (vec![row(State::Running, on("127.0.0.1:7070"))], old),
+            (vec![row(State::Stopped, on("127.0.0.1:7070"))], None),
+            (vec![row(State::Running, on("0.0.0.0:7070"))], None),
+            (vec![row(State::Running, json!({}))], None),
+            (Vec::new(), None),
+        ] {
+            assert_eq!(applied(&rows).as_deref(), port, "{rows:?}");
+        }
+        for (serve, now, next) in [
+            (old, "7070", Some("8080")),
+            (Some("8080"), "8080", None),
+            (None, "8080", None),
+        ] {
+            let port = Port::of(serve.map(str::to_owned), "8080".to_owned());
+            assert_eq!((port.now.as_str(), port.next.as_deref()), (now, next));
+        }
+    }
+}

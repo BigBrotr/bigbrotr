@@ -167,6 +167,7 @@ x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
   BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
+x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}   # some seconds after its start; health waits on an engine that hangs, and the timeout ends the try
 x-bigbrotr: &bb
   image: ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:5b0c…e41a
   environment: *bbenv
@@ -224,14 +225,14 @@ services:
     mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
     ulimits: {nofile: {soft: 65536, hard: 65536}}
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}   # health waits on an engine that hangs; the timeout ends the try
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
   census:                           # v0.3
     <<: *bb
     hostname: census
     command: census
     mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
     secrets: [ch_census, pg_bigbrotr]
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s, start_period: 6m}   # ready after its first round, 5 minutes at most
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "census"]}
   maintain:                         # v0.3
     <<: *bb
     hostname: maintain
@@ -240,7 +241,7 @@ services:
     secrets: [ch_admin, pg_bigbrotr]
     volumes: [*disk]
     environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "maintain"]}
   serve:                            # v0.6
     <<: *bb
     hostname: serve
@@ -256,7 +257,7 @@ services:
     volumes: [*disk]
     networks: [default, edge]
     ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "serve"]}
   tor:                              # v0.5
     image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
     hostname: tor
@@ -1038,9 +1039,11 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s; serve: both engines answer and hold their schema); else 503 with the reason |
+| `/readyz` | the role is [ready](#ready): 200; else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
+
+<a id="ready"></a>**Ready: one rule for every role.** A role is ready when its process holds its lock session and both engines answer it with the schema of its binary. It asks for no work, so `docker compose up -d --wait` ends with 0 some seconds after the start, whatever the relays do: the first round of checks of a census takes up to 5 minutes, and that no round has ended yet is a fact in `status` and `doctor`, not a fault. A role that is ready and whose work stands still is found by the [verdict](flow.md#late-role), by the age of that work. collect asks for one thing more: its last epoch is acknowledged and at most 30 s old, which needs no relay ([collect.md#start-stop-crash](collect.md#start-stop-crash)). Tests: `ready::up_beside_slow_relays`, `ready::up_with_no_relay_that_answers`, `endpoints` of each role.
 
 In Compose the endpoints listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships. A Prometheus outside Compose reads the roles through a published port, which only `compose.override.yaml` opens: `services: {collect: {ports: ["127.0.0.1:9464:9464"]}}`, and the same for 9465 (census) and 9467 (maintain); the metrics hold the version (the info family `bb_build`), the verdict (`bb_verdict`) and each firing alert (`bb_jobs_alerts_firing`), so that Prometheus needs no rules file to show what `status` shows.
 

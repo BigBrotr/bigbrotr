@@ -493,8 +493,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: ROLE_DOWN,
         severity: Severity::Critical,
         when: "the last sign of life of a role that did not stop cleanly is older than 3 ticks (30 s), or its process \
-              lives and gave no tick for 10 min, or it has no status row 2 min after the start of collect, or it \
-              restarted more than 3 times in 10 min",
+              lives and gave no tick for 10 min, or a census that lives has ended no round of checks for 30 min, or \
+              it has no status row 2 min after the start of collect, or it restarted more than 3 times in 10 min",
         condition: |i| roles_down(&i.roles),
         hold_s: 0,
         at_once: None,
