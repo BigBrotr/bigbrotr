@@ -1,12 +1,13 @@
-//! `stats events`: events per day or month and kind, from `kind_day`.
+//! `stats events`: events per day or month and group of kinds, from `kind_day`.
 
 use bigbrotr_core::doc::{
-    Cut, EventsMeaning, EventsPerPeriod, GroupBy, Missing, Period, PeriodParams, Question,
+    Cut, EventsMeaning, EventsParams, EventsPerPeriod, GroupBy, Missing, Period, Question,
     StatsEventsDoc, StatsEventsFormat, StatsPage,
 };
 
-use super::ask::{Filter, Paging, Range, kinds};
+use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Reads, Start, Tables, bad, of_months};
+use super::groups::{Groups, GroupsAsk, Sort};
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -15,22 +16,22 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: false,
+    by_run: None,
     sightings: false,
 };
 
 #[derive(Clone, Debug, Default)]
 pub struct EventsAsk {
     pub range: Range,
-    /// Empty: every kind.
-    pub kinds: Vec<u16>,
+    pub groups: GroupsAsk,
+    pub sort: Sort,
     /// `Day` or `Month`; `None` is `Day`.
     pub period: Option<Period>,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
 }
 
-/// The events of each period and kind, the oldest period first.
+/// The events of each period and group of kinds.
 pub async fn events(
     q: &Query,
     ask: &EventsAsk,
@@ -38,7 +39,7 @@ pub async fn events(
     budget: Budget,
 ) -> Result<StatsEventsDoc, ReadError> {
     ask.range.check()?;
-    let kinds = kinds(&ask.kinds)?;
+    let groups = Groups::read(&ask.groups)?;
     let period = ask.period.unwrap_or(Period::Day);
     let mut filter = Filter::default();
     let start = match period {
@@ -53,9 +54,12 @@ pub async fn events(
         Period::Week => return Err(bad("period", "not day or month")),
     };
     filter.range(&ask.range);
-    filter.kinds(&kinds);
+    groups.cite(&mut filter, ask.sort);
     if period == Period::Month {
         filter.word("period month".to_owned());
+    }
+    if ask.sort == Sort::Events {
+        one_period(&ask.range, period)?;
     }
 
     let r = Reads::new(q, budget);
@@ -64,36 +68,48 @@ pub async fn events(
     let frame: Frame<2> = Frame::open(r, Question::Events, asked, &TABLES, start_of).await?;
     let days = ask.range.days(frame.day);
     let which = Which::Page(frame.key, frame.limit + 1);
-    let mut found = per_kind(r, start, days, &kinds, frame.day, which).await?;
+    let of = (&*groups.of_kind(), &*groups.condition());
+    let read = |which| per_group(r, (start, days), of, frame.day, (which, ask.sort));
+    let mut found = read(which).await?;
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
-    let next = next.map(|e| frame.next([e.start.into(), e.kind.into()]));
+    let next = next.map(|e| {
+        let first = match ask.sort {
+            Sort::Start => e.start.into(),
+            Sort::Events => e.events,
+        };
+        frame.next([first, e.group.into()])
+    });
     let last = if frame.is_part(has_next) {
-        let last = per_kind(r, start, days, &kinds, frame.day, Which::Last).await?;
+        let last = read(Which::Last).await?;
         last.first().map(|e| month_of(e.start))
     } else {
         found.last().map(|e| month_of(e.start))
     };
     let months = found.iter().map(|e| month_of(e.start)).collect();
-    let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
+    let coverage = of_months(r, months, last, frame.day).await?;
 
     let items = found.into_iter().map(|e| EventsPerPeriod {
         start: date(e.start.into()),
-        kind: e.kind,
+        group: groups.group(e.group),
         events: e.events,
         content_bytes: e.bytes,
     });
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     Ok(StatsEventsDoc {
         format: StatsEventsFormat::V1,
         meaning: EventsMeaning::Sentence,
-        params: PeriodParams { period },
-        items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
-        coverage,
+        params: EventsParams {
+            by: groups.by,
+            period,
+        },
+        items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.events".to_owned(),
@@ -101,11 +117,34 @@ pub async fn events(
     })
 }
 
-/// The events of one kind in one period.
-pub(super) struct PerKind {
+/// Refuses an order by the number of events over more than one period: the largest of each would stand between those of
+/// the others.
+pub(super) fn one_period(range: &Range, period: Period) -> Result<(), ReadError> {
+    let is_one = range.since.is_some() && range.until.is_some() && {
+        let (first, last) = range.days(0);
+        let (from, to) = range.months(0);
+        if period == Period::Month {
+            from >= to
+        } else {
+            first == last
+        }
+    };
+    if is_one {
+        return Ok(());
+    }
+    let reason = match period {
+        Period::Month => "events needs one month: give month, or one month as since and until",
+        _ => "events needs one day as since and until, or period=month with one month",
+    };
+    Err(bad("sort", reason))
+}
+
+/// The events of one group of kinds in one period.
+pub(super) struct PerGroup {
     /// The first day of the period.
     pub(super) start: u16,
-    pub(super) kind: u16,
+    /// The number of the group: `Groups::group`.
+    pub(super) group: u16,
     pub(super) events: u64,
     pub(super) bytes: u64,
 }
@@ -114,39 +153,44 @@ pub(super) struct PerKind {
 #[derive(Clone, Copy)]
 pub(super) enum Which<const N: usize> {
     /// At most so many after the key.
-    Page(Option<[u32; N]>, usize),
+    Page(Option<[u64; N]>, usize),
     /// The first one of the last period.
     Last,
 }
 
-/// The events of `kinds` (none: of every kind) at the end of the insert day `cut`, in the periods whose first day `start`
-/// is one of `days`, by period and kind. `start` is SQL over `day`.
-pub(super) async fn per_kind(
+/// The events at the end of the insert day `cut`, in the periods whose first day `start` is one of `days`, by period and
+/// group. `start` is SQL over `day`; `group`, SQL over `kind`, is the number of a group, and `of` the condition on the
+/// kinds.
+pub(super) async fn per_group(
     r: Reads<'_>,
-    start: &str,
-    (from, to): (u16, u16),
-    kinds: &[u16],
+    (start, (from, to)): (&str, (u16, u16)),
+    (group, of): (&str, &str),
     cut: u16,
-    which: Which<2>,
-) -> Result<Vec<PerKind>, ReadError> {
-    let (key, order, limit) = match which {
-        Which::Page(Some([start, kind]), limit) => {
-            let key = format!(" AND (start, kind) > ({start}, {kind})");
-            (key, "start", limit)
+    (which, sort): (Which<2>, Sort),
+) -> Result<Vec<PerGroup>, ReadError> {
+    let (after, behind, order, limit) = match (which, sort) {
+        (Which::Last, _) => (None, None, "start DESC, g", 1),
+        (Which::Page(after, limit), Sort::Start) => {
+            let after = after.map(|[start, g]| format!(" AND (start, g) > ({start}, {g})"));
+            (after, None, "start, g", limit)
         }
-        Which::Page(None, limit) => (String::new(), "start", limit),
-        Which::Last => (String::new(), "start DESC", 1),
+        (Which::Page(after, limit), Sort::Events) => {
+            let behind = after.map(|[events, g]| {
+                format!(" AND (events < {events} OR events = {events} AND g > {g})")
+            });
+            (None, behind, "events DESC, g", limit)
+        }
     };
+    let (after, behind) = (after.unwrap_or_default(), behind.unwrap_or_default());
     let sql = format!(
-        "SELECT toUInt16({start}) AS start, kind, sum(n) AS events, sum(bytes) FROM bigbrotr.kind_day FINAL \
-         WHERE ins <= {cut} AND day >= toDate({from}) AND start BETWEEN {from} AND {to}{of}{key} \
-         GROUP BY start, kind HAVING events > 0 ORDER BY {order}, kind LIMIT {limit}",
-        of = of_kinds(kinds),
+        "SELECT toUInt16({start}) AS start, {group} AS g, sum(n) AS events, sum(bytes) FROM bigbrotr.kind_day FINAL \
+         WHERE ins <= {cut} AND day >= toDate({from}) AND start BETWEEN {from} AND {to}{of}{after} \
+         GROUP BY start, g HAVING events > 0{behind} ORDER BY {order} LIMIT {limit}"
     );
     let rows: Vec<(u16, u16, u64, u64)> = r.rows("events per period and kind", &sql, &[]).await?;
-    let row = |(start, kind, events, bytes)| PerKind {
+    let row = |(start, group, events, bytes)| PerGroup {
         start,
-        kind,
+        group,
         events,
         bytes,
     };
@@ -200,7 +244,7 @@ pub(crate) async fn whole_days(
         needed: &["kind_day"],
         daily: &[],
         monthly: &[],
-        by_run: false,
+        by_run: None,
         sightings: false,
     };
     let r = Reads::new(q, budget);

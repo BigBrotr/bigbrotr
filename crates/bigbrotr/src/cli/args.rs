@@ -11,6 +11,8 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 use crate::date::Date;
 use crate::upgrade::Version;
 
+use super::read::AsFile;
+
 /// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
 // The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
@@ -179,9 +181,12 @@ pub(crate) struct RelayListArgs {
     pub(crate) sort: Option<Sort>,
     #[command(flatten)]
     pub(crate) page: Page,
+    #[command(flatten)]
+    pub(crate) file: AsFile,
     /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
     #[arg(long, conflicts_with_all = [
         "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "sort",
+        "format",
     ])]
     pub(crate) candidates: bool,
     /// List the aliases instead

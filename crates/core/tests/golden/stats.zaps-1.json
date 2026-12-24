@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.zaps/1",
-  "meaning": "\"Receipt amounts (unverified)\": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
+  "meaning": "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
   "params": {},
   "top10_signer_share": 0.87,
   "verified": false,

@@ -368,6 +368,7 @@ async fn in_time<T>(ask: impl AsyncFn() -> Result<T, crate::cli::Failure>) -> T 
 async fn text_renders_from_document() {
     use bigbrotr_store::ops::page::Page;
 
+    use crate::cli::read::AsFile;
     use crate::cli::{EventArgs, PresenceWord, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
@@ -466,6 +467,7 @@ async fn text_renders_from_document() {
         country: Vec::new(),
         count_by: None,
         sort: None,
+        file: AsFile::default(),
         page: Page::default(),
         candidates: false,
         aliases: false,
