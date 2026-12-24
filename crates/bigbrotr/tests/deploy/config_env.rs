@@ -20,15 +20,15 @@ use super::common::role::clickhouse_admin_url;
 use super::stack::release_compose;
 use super::{Removed, read, root, until};
 
-/// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
-/// leave, each rounded down (docs/spec/config.md#shares).
+/// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: the need of each service, and for
+/// ClickHouse and collect 69 and 31% of what the needs leave, each rounded down (docs/spec/config.md#shares).
 const LIMITS: &str = "\
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
-BIGBROTR_MEM_POSTGRES=265575490
-BIGBROTR_MEM_COLLECT=2478704578
-BIGBROTR_MEM_CENSUS=1073741824
-BIGBROTR_MEM_MAINTAIN=1073741824
-BIGBROTR_MEM_SERVE=619676144
+BIGBROTR_MEM_CLICKHOUSE=6954299809          # the memory limits in bytes, from memory: bigbrotr config check
+BIGBROTR_MEM_POSTGRES=268435456
+BIGBROTR_MEM_COLLECT=3307502686
+BIGBROTR_MEM_CENSUS=134217728
+BIGBROTR_MEM_MAINTAIN=67108864
+BIGBROTR_MEM_SERVE=268435456
 ";
 
 /// The path of each file and folder, with its mode and its bytes.
@@ -629,11 +629,10 @@ fn scale_and_keys_of_each_service() {
         let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
         assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
         if census.contains("seeds = ") {
-            // 1 GiB, and 7% of what two times 1 GiB and two times the bound of the ranking leave; each with that bound,
-            // 11 GB / 16 = 687,500,000.
+            // 64 and 256 MiB, each with the bound of the ranking, 11 GB / 16 = 687,500,000.
             let limit = |service: &str| services[service]["mem_limit"].as_str().unwrap();
             let limits = [limit("maintain"), limit("serve")];
-            assert_eq!(limits, ["1761241824", "1210926144"], "{case}");
+            assert_eq!(limits, ["754608864", "955935456"], "{case}");
         }
         for (service, keys) in [
             ("collect", of_collect),
@@ -1524,7 +1523,7 @@ fn stale_after_each_input() {
             |i| {
                 let text = i
                     .read(".env")
-                    .replace("MEM_CENSUS=1073741824", "MEM_CENSUS=5");
+                    .replace("MEM_CENSUS=134217728", "MEM_CENSUS=5");
                 i.write(".env", &text);
             },
             "the block of .env was edited",
@@ -1927,7 +1926,7 @@ fn two_runs_take_turns() {
     install.memory("20GB");
     drop(held);
     assert!(waiter.wait().unwrap().success());
-    let limit = "BIGBROTR_MEM_CLICKHOUSE=11068560138 ";
+    let limit = "BIGBROTR_MEM_CLICKHOUSE=13164299809 ";
     assert!(
         install.read(".env").contains(limit),
         "{}",

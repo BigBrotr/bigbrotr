@@ -123,12 +123,12 @@ COMPOSE_PROFILES=
 # BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
 # >>> bigbrotr config env · generated · do not edit between these lines
 COMPOSE_FILE=compose.yaml:deploy/compose.yaml
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
-BIGBROTR_MEM_POSTGRES=265575490
-BIGBROTR_MEM_COLLECT=2478704578
-BIGBROTR_MEM_CENSUS=1073741824
-BIGBROTR_MEM_MAINTAIN=1073741824
-BIGBROTR_MEM_SERVE=619676144
+BIGBROTR_MEM_CLICKHOUSE=6954299809          # the memory limits in bytes, from memory: bigbrotr config check
+BIGBROTR_MEM_POSTGRES=268435456
+BIGBROTR_MEM_COLLECT=3307502686
+BIGBROTR_MEM_CENSUS=134217728
+BIGBROTR_MEM_MAINTAIN=67108864
+BIGBROTR_MEM_SERVE=268435456
 BIGBROTR_IDENTITY_NPUB=npub1lycg5qvjtcp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6vq6j2
 BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 # <<< bigbrotr config env
@@ -388,7 +388,7 @@ secrets:
 
 A role mounts one file of `deploy/roles/`, named with the hash of the role, in the long form with `create_host_path: false`: with a missing file Docker refuses to make the container (`bind source path does not exist`) and makes no folder of root with that name, which the short form does (measured, Docker 29.10.1 and Compose v5.8.1). The `cli` names no such mount, so `./bigbrotr config env` runs whatever file of a role is missing (measured: `docker compose run cli` ends 0 while the file of a role is missing); without `deploy/compose.yaml` itself no command of Compose runs ([When something goes wrong](#troubleshooting)). The mount of the backup folder has the long form too, with `create_host_path: true` in each service: a backup disk that is not mounted must not stop the archive. Docker then makes the missing folder as root, the services start and collect goes on. Only the backup fails (`Permission denied`), and maintain runs to send `BackupLate` (test: `generated::clickhouse_runs_on_the_generated_files`, which starts ClickHouse again with the folder away). With an `s3://` target `migrate` and `maintain` get the Compose secret `backup_credentials` instead of the mount. The values of the two lines of `.env` are written as YAML strings with each `$` doubled, so Compose passes them as they are (measured with a value that holds `$`, `"`, a space and `#`).
 
-`config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than a part of 2.48 GB (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)). `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
+`config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than 2.48 GB (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)). `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
 
 The `cli` service also passes the variables of the terminal of the person: `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS`, each named with no value in its `environment`, so Compose gives the container the value of the shell that runs `./bigbrotr`. So `NO_COLOR` holds through the wrapper, a locale that is not UTF-8 gives the ASCII marks, and the binary knows the width ([cli.md#output](cli.md#output)). 
 The mount of `bigbrotr.toml` has the long form, so a command in a folder with no such file ends before a container starts (`bind source path does not exist`) and Docker makes no folder of root with its name (test: `deploy::stack::cli_service_terminal_and_config`).
