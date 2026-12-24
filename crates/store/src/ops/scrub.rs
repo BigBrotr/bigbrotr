@@ -56,6 +56,10 @@ const PLACES: u64 = 1_000;
 /// The bad rows of a sample that one read looks up by their keys: 100 KB of query.
 const LOOKUP: usize = 500;
 
+/// The places of one read of a sample. The engine takes 262,144 bytes of query text (`max_query_size`); a place is at
+/// most 20 digits and a comma.
+const AT: usize = 10_000;
+
 /// The settings of each `FINAL` read: the keys of a page, the count of the bar. `FINAL` merges
 /// the parts of a partition side by side, so it holds the readers of the columns it reads in each active part; here
 /// only small key columns, up to 1.1 MiB per part (ClickHouse 26.8: 110 MiB at most with the staging record in 99
@@ -338,19 +342,23 @@ async fn some<W: Write>(
         let parts = parts(ch).await?;
         let places: u64 = parts.iter().map(|p| p.rows.div_ceil(len)).sum();
         let take = (n - run.doc.checked).div_ceil(len).max(read).min(places);
-        for (part, of_part) in spread(&parts, len, places, take) {
-            let bad = in_part(ch, ids, part, (len, &of_part), (n, &mut seen), run).await?;
-            for keys in bad.chunks(LOOKUP) {
-                let rows = Rows {
-                    partition: &part.partition,
-                    of: Of::Keys(keys),
-                };
-                for (kept, verdict) in page(ch, ids, rows).await? {
-                    run.found(&kept.id, verdict);
+        for (part, mut of_part) in spread(&parts, len, places, take) {
+            // In their order, so that no two reads of a part read the same granules.
+            of_part.sort_unstable();
+            for at in of_part.chunks(AT) {
+                let bad = in_part(ch, ids, part, (len, at), (n, &mut seen), run).await?;
+                for keys in bad.chunks(LOOKUP) {
+                    let rows = Rows {
+                        partition: &part.partition,
+                        of: Of::Keys(keys),
+                    };
+                    for (kept, verdict) in page(ch, ids, rows).await? {
+                        run.found(&kept.id, verdict);
+                    }
                 }
-            }
-            if run.doc.checked == n {
-                return Ok(());
+                if run.doc.checked == n {
+                    return Ok(());
+                }
             }
         }
         if take == places {

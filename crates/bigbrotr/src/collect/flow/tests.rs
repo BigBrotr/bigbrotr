@@ -2727,11 +2727,11 @@ async fn live_permits_wait_for_their_epoch() {
 }
 
 // Property: a chain that a lock holds shows in the governor by its age alone: with no epoch in flight a tick is calm; a
-// tick just before the epoch in flight is half an epoch old keeps the credit (the dead band), and the next one has L
+// tick just before the epoch in flight is an epoch old keeps the credit (the dead band), and the next one has L
 // above 0.5 in the `governor` row and the credit halved; after the lock the credit climbs again. Source of truth:
-// docs/spec/flow.md#governor (L: the longer of the median chain time of the epochs acknowledged since the tick before
-// and the age of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the
-// credit; below 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
+// docs/spec/flow.md#governor (L: the longer of the median chain time of the last 6 epochs acknowledged and half the age
+// of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the credit; below
+// 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
 // MiB; the lock waiter in `pg_locks`, which says that the epoch in flight is held; the take of that epoch, which is the
 // instant of the chain clock that sealed it. Hostile: a second session holds `LOCK TABLE batch` while collect writes.
 // The chain clock is a `Manual` that the test moves, so no epoch ends before the lock: the chain time of an epoch is
@@ -2822,8 +2822,8 @@ async fn governor_sees_a_stalled_chain() {
             );
             credit = raised.credit;
         }
-        // Just before the chain is half an epoch old: the dead band, the credit stays.
-        let dead_band = taken + governor::EPOCH_MIN / 2 - Duration::from_millis(1);
+        // Just before the chain is an epoch old: the dead band, the credit stays.
+        let dead_band = taken + governor::EPOCH_MIN - Duration::from_millis(1);
         let Some((before, dead)) = role.try_alone(&db, dead_band).await else {
             continue;
         };

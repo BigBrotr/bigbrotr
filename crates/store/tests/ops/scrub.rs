@@ -268,6 +268,28 @@ async fn sample_reads_its_places_only() {
     );
 }
 
+// Property: a sample of a record whose rows are nearly all `meta` (`init --store meta`), which have no signature, reads
+// as many places as it needs to check its rows, and all of them when there are too few: 100,000 `meta` rows with 10
+// `full` ones among them, each a bad id. Source of truth: the rows that this test wrote. Hostile: the numbers of the
+// places alone are more text than the 262,144 bytes that the engine takes (`max_query_size`).
+#[tokio::test]
+async fn sample_of_a_record_of_meta_rows() {
+    let db = TempDb::new().await;
+    let sql = insert_sql(
+        100_000,
+        100_000,
+        0,
+        "if(number % 10000 = 7, 'full', 'meta')",
+    );
+    let sql = sql.replace("max_block_size = 16", "max_block_size = 100000");
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    for (n, checked) in [(10, 10), (11, 10)] {
+        let doc = scrub::sample(db.store(), NonZeroU64::new(n).unwrap());
+        let doc = doc.await.unwrap();
+        assert_eq!((doc.checked, doc.bad_id), (checked, checked), "{doc:?}");
+    }
+}
+
 // Property: a row of a sample is bad only when it is the copy that `FINAL` keeps: of 300 events, each with a `lean`
 // copy under a wrong signature that its good `full` row replaces, no sample has a bad row, and each event is checked at
 // most once; once the only copy of each event is bad, every row of a sample is. Source of truth: the rows planted here,

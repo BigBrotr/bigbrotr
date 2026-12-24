@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
@@ -914,7 +914,7 @@ pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use bigbrotr_core::asks::Asked;
-    use bigbrotr_core::refusal::RateWord;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::{EventId, Method};
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;
@@ -1221,7 +1221,7 @@ pub(super) mod tests {
         add(2, 1);
         collect.tick(&[relay(0)], s(2)).await;
         let first = (relay(0), 5, Some(serde_json::json!({"429": 2})));
-        assert_eq!(rows().await, [first.clone()]);
+        assert_eq!(rows().await, std::slice::from_ref(&first));
         collect.tick(&[relay(0), relay(1)], s(3)).await;
         let second = (relay(1), 5, Some(serde_json::json!({"429": 2})));
         assert_eq!(rows().await, [first, second]);

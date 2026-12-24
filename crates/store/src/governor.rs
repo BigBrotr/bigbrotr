@@ -1217,8 +1217,9 @@ mod tests {
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);
         let ago = |ms| Some(at - Duration::from_millis(ms));
-        // (the chain times in ms, one ended in the tick, the chain in flight taken this long ago, epoch s, L)
-        let cases: [(&[u64], bool, Option<SystemTime>, u64, f64); 15] = [
+        // The chain times in ms, one ended in the tick, the chain in flight taken this long ago, epoch s, L.
+        type Case<'a> = (&'a [u64], bool, Option<SystemTime>, u64, f64);
+        let cases: [Case<'_>; 15] = [
             (&[], false, None, 2, 0.0),
             (&[], false, None, 10, 0.0),
             (&[9_000; 6], false, None, 2, 0.0),

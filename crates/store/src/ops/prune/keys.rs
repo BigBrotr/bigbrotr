@@ -220,14 +220,16 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
-/// lock. A step that runs again writes the same keys and the table keeps one row per key. `Err(IndexIncomplete)` when
-/// no key was written because `id_index` can hide the event since the plan: with no key the later steps remove nothing.
+/// lock. A step that runs again writes the same keys and the table keeps one row per key, so the statement compares
+/// none: a `DISTINCT` needs more memory than the plan did, and past the limit the row stays `running`.
+/// `Err(IndexIncomplete)` when no key was written because `id_index` can hide the event since the plan: with no key the
+/// later steps remove nothing.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;
     let before = look(store, select).await?;
     bulk::limited(store.clickhouse())
         .query(&format!(
-            "INSERT INTO prune_keys (run, created_at, id) SELECT DISTINCT {id}, created_at, id FROM events WHERE {}",
+            "INSERT INTO prune_keys (run, created_at, id) SELECT {id}, created_at, id FROM events WHERE {}",
             select.find()
         ))
         .execute()

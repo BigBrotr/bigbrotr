@@ -1,8 +1,7 @@
 //! `relay_status`: one row per relay. Four writers share it, each with its own columns:
 //!
 //! - the 10 s tick of collect writes the `Tick` columns and adds what it asked of each relay to the day counters, in
-//! one
-//!   statement, only for the relays with a new value or a count (`upsert_counted`);
+//!   one statement, only for the relays with a new value or a count (`upsert_counted`);
 //! - the role that gets a refusal writes the host pause into every row of the host (`pause_host`,
 //!   docs/spec/collect.md#backoff), and the census the pause of the 403 rule (`pause_403`, `end_403`);
 //! - the census writes `refused_since`, in a statement of its own (`refused_since`): no tick, which writes from a row

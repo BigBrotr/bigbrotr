@@ -114,7 +114,10 @@ impl Run {
         self.clock.set(ms);
         let sent = self.ticks.send(SystemTime::now());
         let sent = tokio::time::timeout(DEADLINE, sent).await;
-        sent.expect("the run takes no tick").unwrap();
+        let Ok(sent) = sent else {
+            panic!("the run takes no tick");
+        };
+        sent.unwrap();
     }
 
     /// Returns once the pass of `ms` has written its position in `job` and has freed the lock of discovery.
@@ -569,8 +572,8 @@ async fn own_subscription() {
     // At one time of the clock: the counters start again at midnight.
     until("each REQ is in the day of its relay", async || {
         run.tick_at(T0).await;
-        for i in 4..24 {
-            if day(&db, &every[i]).await != Some((net.counters(i).reqs.len(), None)) {
+        for (i, relay) in every.iter().enumerate().take(24).skip(4) {
+            if day(&db, relay).await != Some((net.counters(i).reqs.len(), None)) {
                 return false;
             }
         }

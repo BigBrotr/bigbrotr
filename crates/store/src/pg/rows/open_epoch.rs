@@ -100,7 +100,8 @@ pub(crate) async fn take_with_journal(
     journal: Option<&Journal>,
 ) -> Result<(u64, bool), Error> {
     let writer = BodyWriter::Collect;
-    let (name, days) = (writer.to_string(), &[] as &[i32]);
+    let name = writer.to_string();
+    let days: &[i32] = &[];
     let number_values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&seal_ms, Type::INT8),
         (&name, Type::TEXT),

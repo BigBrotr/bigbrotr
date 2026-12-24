@@ -537,11 +537,11 @@ async fn day_job_in(slots: u8) {
 // docs/spec/flow.md#jobs-limits.
 #[tokio::test]
 async fn day_job_ends_in_one_slot() {
-    day_job_in(1).await;
+    Box::pin(day_job_in(1)).await;
 }
 
 // Property: as `day_job_ends_in_one_slot`, with the two slots that `jobs` has on a host of 8 cores.
 #[tokio::test]
 async fn day_job_ends_in_two_slots() {
-    day_job_in(2).await;
+    Box::pin(day_job_in(2)).await;
 }
