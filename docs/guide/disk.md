@@ -76,4 +76,4 @@ docker compose up -d
 delete the old folder `data/` by hand.
 
 To go to another host, use a backup: `./bigbrotr backup run --tag move`, then `docker compose down` here, then
-[Restore](restore.md) there.
+[Restore](restore.md) there. Its last step turns the backups on for the new host.

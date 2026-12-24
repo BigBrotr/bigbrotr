@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{DeletionsMeaning, NoParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
+costed!(DeletionsDoc: page.cost);
 
 /// A page of the deletion and vanish requests per month, with their targets and the current events they mark.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -48,9 +50,9 @@ pub struct Deletions {
 /// The distinct targets of the requests' own authors, by type; a target of another author is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Targets {
-    /// The stored event has the request's author.
+    /// The stored event has the request's author; it is of no restricted kind.
     pub id: u64,
-    /// No stored event has the id, so its author is not known.
+    /// No stored event has the id, so its author is not known; an event of a restricted kind counts here.
     pub id_not_stored: u64,
     /// The coordinate names the request's author.
     pub coordinate: u64,
@@ -58,7 +60,7 @@ pub struct Targets {
     pub vanish: u64,
 }
 
-/// The current winners of `current` that a request marks.
+/// The current winners of `current` that a request marks, the restricted kinds left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marked {
     /// The events that a deletion request names by their id.

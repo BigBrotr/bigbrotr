@@ -10,6 +10,7 @@ use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
 use crate::cli::Style;
+use crate::date::Date;
 use crate::rebuild::month_runs;
 
 /// The column of the facts.
@@ -55,6 +56,7 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
             None => rewrite_plan(&mut s, doc, style),
         },
     }
+    s.row("backup", &held(doc, style));
     // The forms that remove events (docs/spec/collect.md#prune-pause).
     if doc.what != "provenance" && doc.to.is_none() {
         let waits = [
@@ -64,6 +66,35 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         s.row("collect", &waits.map(|line| vec![line.to_owned()]));
     }
     s.end()
+}
+
+/// Until when a backup gives back what goes, and whether that backup is proven.
+fn held(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
+    let Some(held) = &doc.held else {
+        return vec![vec!["there is none: what goes is gone for good".to_owned()]];
+    };
+    let day = Date::from_days(held.until_ms.div_euclid(86_400_000));
+    let of = counted(style, held.partitions, "partition", "partitions");
+    vec![
+        vec![format!(
+            "{} holds it until {day}, but nothing that came after it",
+            inert(&held.id)
+        )],
+        vec![match held.unproven {
+            _ if held.damaged > 0 => format!(
+                "that backup is damaged: {} did not pass the check {}",
+                counted(style, held.damaged, "part", "parts"),
+                style.attention()
+            ),
+            0 if held.partitions > 0 => format!("that backup is proven {}", style.ok()),
+            n if n < held.partitions => format!(
+                "that backup is proven in part: {} of {of} {}",
+                count(style, held.partitions - n),
+                style.attention()
+            ),
+            _ => format!("that backup is not proven yet {}", style.attention()),
+        }],
+    ]
 }
 
 /// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.
@@ -411,7 +442,7 @@ fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &S
     s.row("plan", &lines);
     let bytes = marked.compaction_bytes;
     let time = span((bytes / (COMPACTS_BYTES_PER_S / 1_000)).max(1_000));
-    let gone = [
+    let mut gone = vec![
         "from every page, route and export now".to_owned(),
         format!(
             "from the disk as maintain compacts {},",
@@ -422,11 +453,16 @@ fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &S
             "after its end: {} to write, about {time} (estimate)",
             disk_size(bytes)
         ),
-        format!("from the backups {KEEP_DAYS} days after that; one with a tag keeps"),
-        "it, and the last proven one while a proof is late:".to_owned(),
-        "bigbrotr backup list".to_owned(),
     ];
-    s.row("gone", &gone.map(|line| vec![line]));
+    if doc.held.is_some() {
+        gone.extend([
+            format!("from the backups {KEEP_DAYS} days after that; one with a tag keeps"),
+            "it, and the last proven one while a proof is late:".to_owned(),
+            "bigbrotr backup list".to_owned(),
+        ]);
+    }
+    let gone: Vec<_> = gone.into_iter().map(|line| vec![line]).collect();
+    s.row("gone", &gone);
     let after = [
         "an event that becomes marked later stays whole until this",
         "command runs again",

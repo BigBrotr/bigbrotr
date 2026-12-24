@@ -1,11 +1,13 @@
 //! `init` in process, in an empty folder of its own, with the facts of the machine, the clock and the seed list fixed.
-//! nextest gives each test its process, so a test can make its folder the working folder.
+//! A test makes its folder the working folder of its process, which nextest gives to each test and `empty` to one at a
+//! time.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use clap::Parser;
 
@@ -19,8 +21,17 @@ use crate::render::screens::{Reference, TTY};
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
 
-/// An empty working folder of the name `name`.
+static WORKING_FOLDER: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// The turn of this test at the working folder, which its process has once: held until the thread of the test ends.
+    static TURN: MutexGuard<'static, ()> =
+        WORKING_FOLDER.lock().unwrap_or_else(PoisonError::into_inner);
+}
+
+/// An empty working folder of the name `name`. Where the tests of a process are threads, the others wait for it.
 fn empty(name: &str) -> PathBuf {
+    TURN.with(|_| ());
     let dir = std::env::temp_dir().join(format!("bigbrotr-init-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -1726,6 +1737,8 @@ fn a_folder_for_a_restore() {
     assert_eq!((doc.same, doc.backup.as_deref()), (None, Some("s3")));
     assert!(text_of(".env").contains(&format!("BIGBROTR_BACKUP_URL={url}\n")));
     let commands: Vec<&str> = doc.next.iter().map(String::as_str).collect();
+    let said = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains("no backup of this host yet"), "{said}");
     let last = [
         "./bigbrotr backup list",
         "./bigbrotr restore <id>",

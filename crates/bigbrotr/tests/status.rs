@@ -341,9 +341,15 @@ async fn relays_and_backup_parts() {
     for (hours, error) in [(31, None), (7, Some("no room at the target"))] {
         let at = now - Duration::from_secs(hours * 3_600);
         let id = job::start(pg, job::BACKUP, &run, at).await.unwrap();
-        job::end_backup(pg, id, at, None, None, error)
-            .await
-            .unwrap();
+        let end = job::BackupEnd {
+            error: error.map(|text| job::BackupError {
+                text,
+                fix: &[],
+                refused: false,
+            }),
+            ..job::BackupEnd::default()
+        };
+        job::end_backup(pg, id, at, &end).await.unwrap();
     }
 
     let read_only = format!(
@@ -377,7 +383,7 @@ async fn relays_and_backup_parts() {
     };
     let doc = document("relays");
     let revisit: Vec<&Value> = doc["revisit"].as_array().unwrap().iter().collect();
-    let urls: Vec<&Value> = revisit.iter().map(|r| &r["url"]).collect();
+    let urls: Vec<&Value> = revisit.iter().map(|r| &r["relay"]).collect();
     assert_eq!(urls, ["wss://small.example.net", "wss://over.example.net"]);
     let reasons: Vec<&Value> = revisit.iter().map(|r| &r["reason"]).collect();
     assert_eq!(reasons, [&json!("address_cap"), &Value::Null]);

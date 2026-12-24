@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{EventBody, Marks, Missing, Page, Stored, present};
 use crate::Method;
 
+use super::page::costed;
 format_word!(EventsFormat, "bigbrotr.events/1");
+costed!(EventsDoc: page.cost);
 
 /// A page of events. It can have fewer items than `limit`, also none, where the request budget or the most bytes of a
 /// page ended the walk early: only a null `next` is the end. When every kind of the filter is stored at `skip`, `items`
@@ -25,12 +27,26 @@ pub struct EventsDoc {
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
+    // docs/spec/security.md#public-mode.
+    /// The restricted kinds that the filter can match and that the answer leaves out, stored or not, because the request
+    /// has no token; `[]` with one.
+    pub restricted_kinds: Vec<u16>,
     /// The asked ids (hex), then the asked coordinates (`kind:pubkey:d`), with no stored event, in the order of the
-    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped.
+    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped. To a request
+    /// without a token an id of an event of `restricted_kinds` is one of these, as an id that nothing has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
+    /// The asked coordinates of a restricted kind, stored or not, which a request without a token does not get; present
+    /// when `not_found` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub restricted: Option<Vec<String>>,
     pub missing: Missing,
+    /// The insert day (`YYYY-MM-DD`) up to which the requests of the authors are in the marks of the items: a `false` says
+    /// nothing of a request that arrived later, and an item that arrived later has null (`not_yet`). Null before the
+    /// first closed day, and with no item.
+    pub marks_to: Option<String>,
     // docs/spec/api.md#newest.
     /// Unix seconds: the list has no event with a later `created_at`. The `until` of the filter, or with none 15 minutes
     /// after the request for the first page. Null: the list has no such end.
@@ -38,6 +54,11 @@ pub struct EventsDoc {
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,
+    /// Only on a page by arrival with a `next`: the milliseconds from `next` to `as_of_ms`. 0: the walk has all that is
+    /// stored now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub behind_ms: Option<u64>,
     #[serde(flatten)]
     pub page: Page,
 }

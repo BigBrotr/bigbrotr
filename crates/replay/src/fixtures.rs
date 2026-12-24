@@ -171,8 +171,8 @@ mod tests {
         assert_eq!(authors.len(), usize::from(SYNTHETIC_AUTHORS));
     }
 
-    /// Property: `synthetic(n)` is `synthetic_at(n, SYNTHETIC_BASE)`, so the corpora of the earlier tests do not
-    /// change. Source of truth: the definition in the issue (#1262).
+    /// Property: `synthetic(n)` is `synthetic_at(n, SYNTHETIC_BASE)`, so the corpora of the tests at the base stay the
+    /// same. Source of truth: the definition of `SYNTHETIC_BASE`.
     #[test]
     fn synthetic_is_synthetic_at_the_base() {
         for n in [0, 1, 7, 500] {

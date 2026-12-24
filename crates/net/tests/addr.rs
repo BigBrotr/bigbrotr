@@ -1082,13 +1082,13 @@ mod addr {
         }
     }
 
-    /// Box 1 of #2048 (docs/spec/collect.md#limits, "The connection budget is shared through PostgreSQL"): at 30 min
-    /// into a UTC hour the role read that the other roles opened 10 connections to relay R and 55 to its host in that
-    /// hour. The table admits 2 more dials to R and 5 to the host, then each next dial waits for the next hour, to the
-    /// millisecond, where the counts start again at 0: R gets its 12 and the host its 60, and the reading of the past
-    /// hour counts no more. Source of truth: the per-relay and per-host start values of the spec, by hand
-    /// (12 - 10 = 2, 60 - 55 = 5), and the hour at which the test's clock starts, 2026-12-01T00:00:00Z. The tokio
-    /// clock, paused, moves only the hang guard.
+    /// The connection budget is shared through PostgreSQL (docs/spec/collect.md#limits): at 30 min into a UTC hour the
+    /// role read that the other roles opened 10 connections to relay R and 55 to its host in that hour. The table
+    /// admits 2 more dials to R and 5 to the host, then each next dial waits for the next hour, to the millisecond,
+    /// where the counts start again at 0: R gets its 12 and the host its 60, and the reading of the past hour counts no
+    /// more. Source of truth: the per-relay and per-host start values of the spec, by hand (12 - 10 = 2, 60 - 55 = 5),
+    /// and the hour at which the test's clock starts, 2026-12-01T00:00:00Z. The tokio clock, paused, moves only the
+    /// hang guard.
     #[tokio::test(start_paused = true)]
     async fn shared_hour_budget() {
         const MS: Duration = Duration::from_millis(1);
@@ -1302,13 +1302,12 @@ mod addr {
         assert_eq!(counted.try_recv().unwrap().hour_ms, later + 3_600_000);
     }
 
-    /// Box 2 of #2048: each dial that the table lets through goes once to `new_connections`, with its relay, host and
-    /// hour: a live and a history dial that open their socket, one whose socket then fails (nothing listens on its
-    /// port), and one that waited for the next hour, with that hour. A dial that ends before the table counts it gives
-    /// none: the dial guard refused its address, its lookup failed, the pause of its host runs, its address has no
-    /// live place. Restricted: a dropped receiver takes nothing more, the table still counts, and a new receiver gets
-    /// the next. Source of truth: the upgrades that the replay relay counts, the hour of the test's clock, and the
-    /// dials of the test.
+    /// Each dial that the table lets through goes once to `new_connections`, with its relay, host and hour: a live and
+    /// a history dial that open their socket, one whose socket then fails (nothing listens on its port), and one that
+    /// waited for the next hour, with that hour. A dial that ends before the table counts it gives none: the dial guard
+    /// refused its address, its lookup failed, the pause of its host runs, its address has no live place. Restricted: a
+    /// dropped receiver takes nothing more, the table still counts, and a new receiver gets the next. Source of truth:
+    /// the upgrades that the replay relay counts, the hour of the test's clock, and the dials of the test.
     #[tokio::test]
     async fn new_connections_reported() {
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {

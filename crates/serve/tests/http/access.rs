@@ -393,8 +393,8 @@ async fn paid_relays() -> TempDb {
              FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
-            "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
-             (unhex('{keys}'), 3, {INS}, 5)"
+            "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 0, 1), (unhex('{keys}'), 2, {INS}, 0, 5), \
+             (unhex('{keys}'), 3, {INS}, 0, 5)"
         ),
         format!(
             "INSERT INTO current VALUES (10002, unhex('{author}'), '', ({AT}, bitNot(toFixedString(unhex('{list}'), 32))), 1)"
@@ -578,7 +578,7 @@ async fn document(
             let filter = Filter::parse(filter.as_bytes(), 0)?;
             serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
         }
-        "relays" => serde_json::to_value(q.relays(&relays(Sort::Url), 2, after, b).await?),
+        "relays" => serde_json::to_value(q.relays(&relays(Sort::Relay), 2, after, b).await?),
         "relays-by-events" => {
             serde_json::to_value(q.relays(&relays(Sort::Events30d), 2, after, b).await?)
         }
@@ -665,7 +665,7 @@ fn settled(doc: Value) -> Value {
     match doc {
         Value::Array(items) => Value::Array(items.into_iter().map(settled).collect()),
         Value::Object(fields) => {
-            let moment = ["as_of_ms", "at_ms", "next", "plan"];
+            let moment = ["as_of_ms", "at_ms", "behind_ms", "cost", "next", "plan"];
             let kept = fields
                 .into_iter()
                 .filter(|(name, _)| !moment.contains(&name.as_str()));
@@ -673,6 +673,29 @@ fn settled(doc: Value) -> Value {
         }
         other => other,
     }
+}
+
+/// `doc` of a request without a token as one with a token has it: the kinds that it says it leaves out are `left_out`,
+/// and with a token none.
+fn without_left_out(mut doc: Value, left_out: &Value) -> Value {
+    match &mut doc {
+        Value::Object(fields) => {
+            if let Some(kinds) = fields.get_mut("restricted_kinds") {
+                assert_eq!(kinds, left_out);
+                *kinds = json!([]);
+            }
+            for value in fields.values_mut() {
+                *value = without_left_out(value.take(), left_out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                *item = without_left_out(item.take(), left_out);
+            }
+        }
+        _ => {}
+    }
+    doc
 }
 
 /// `doc` as a caller gets it who may not see a secret path: `/…` in place of the path, no links to its relay, and a set
@@ -735,6 +758,15 @@ async fn public_hides_secret_paths() {
         if holds(&all) {
             named.push(what);
         }
+        // one filter names the kind 1
+        let left_out = match what {
+            "events-with-relays" => json!([]),
+            _ => json!([4, 78, 1059, 30078]),
+        };
+        let anonymous = anonymous.into_iter();
+        let anonymous: Vec<Value> = anonymous
+            .map(|doc| without_left_out(doc, &left_out))
+            .collect();
         for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
             if what == "list" || what == "events" {
                 // The list of the author is an event: its bytes are what the signature covers, for every caller.
@@ -1060,7 +1092,7 @@ async fn public_budget_enforced_by_engine() {
     let refused: Vec<u64> = db.query_log(sql, 1).await;
     assert!(refused.first().is_some_and(|n| *n > 0), "{refused:?}");
     let page = asked(addr, "/v1/probe/relays", OPS).await.ok();
-    assert_eq!(page["items"][0]["url"], "wss://a.example.com", "{page}");
+    assert_eq!(page["items"][0]["relay"], "wss://a.example.com", "{page}");
 }
 
 // Property: the quota of a token counts the rows that ClickHouse read for its answers: after each answer the headers
@@ -1332,6 +1364,8 @@ async fn an_unread_answer_is_open() {
     let refused = get(addr, "/v1/probe").await;
     assert_eq!(refused.status, 429, "{}", refused.text());
     assert!(refused.text().contains("at once"), "{}", refused.text());
+    // the rows that are left would say how many the last read took, with those of the events that are hidden
+    assert_eq!(refused.header("ratelimit"), None);
     drop(client);
     while get(addr, "/v1/probe").await.status != 200 {}
 }

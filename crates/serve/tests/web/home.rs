@@ -92,7 +92,7 @@ async fn home_numbers_are_fields() {
     let of_day = keys("day", "2026-12-09").await;
     assert!(!of_month.is_null() && !of_day.is_null());
 
-    let up = asked(addr, "/v1/relays/counts?by=health", OPS).await.ok();
+    let up = asked(addr, "/v1/relays/count?by=health", OPS).await.ok();
     let health = |word: &str| {
         let items = up["items"].as_array().unwrap();
         let item = items.iter().find(|item| item["value"] == word);

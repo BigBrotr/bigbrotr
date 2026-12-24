@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Question,
+    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Cost, Explanations, Missing, MissingWord, Question,
     RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
     SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
     StatedLimit, StatedLimitFields, StatsPage, share,
@@ -20,6 +20,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_mon
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{after_relay, urls};
 use super::relay::{and_relay, is_collected};
+use crate::cost::costed;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -118,103 +119,107 @@ pub async fn selective_absence(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SelectiveAbsenceDoc, ReadError> {
-    ask.range.check()?;
-    let kinds = unrestricted(&ask.kinds)?;
-    for (name, share) in [
-        ("author_share", ask.author_share),
-        ("relay_share", ask.relay_share),
-    ] {
-        if !(0.0..=1.0).contains(&share) {
-            return Err(bad(name, "not a share from 0 to 1"));
+    costed(q, budget, async {
+        ask.range.check()?;
+        let kinds = unrestricted(&ask.kinds)?;
+        for (name, share) in [
+            ("author_share", ask.author_share),
+            ("relay_share", ask.relay_share),
+        ] {
+            if !(0.0..=1.0).contains(&share) {
+                return Err(bad(name, "not a share from 0 to 1"));
+            }
         }
-    }
-    let mut filter = Filter::default();
-    filter.range(&ask.range);
-    if let Some(url) = &ask.relay {
-        filter.relay("relay", url);
-    }
-    filter.kinds(&kinds);
-    filter.read("author_share", &ask.author_share, &AUTHOR_SHARE);
-    filter.read("relay_share", &ask.relay_share, &RELAY_SHARE);
-
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let question = Question::SelectiveAbsence;
-    let mut frame: Frame<3> = Frame::open(r, question, asked, &TABLES, start).await?;
-    let relay = match &ask.relay {
-        Some(url) => Some(canonical(r, url).await?.0),
-        None => None,
-    };
-    let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
-    let found = expected(r, &frame, &of).await?;
-    if let Some(id) = relay.filter(|_| found.is_empty()) {
-        frame.is_collected = is_collected(r, id).await?;
-    }
-    let standing_out = standing_out(r, ask, &found).await?;
-    let fit = fitting(&found, &standing_out);
-    let key = |e: &Expected| [e.month.into(), e.relay.into(), e.kind.into()];
-    let (rows, next) = frame.with_not_recorded(found, fit, key);
-
-    let counted = rows.iter().filter_map(|row| match row {
-        Row::Counted(e) => Some(e),
-        Row::NotRecorded(_) => None,
-    });
-    let counted: Vec<&Expected> = counted.collect();
-    let runs: BTreeMap<u32, u16> = counted.iter().map(|e| (e.month, e.run)).collect();
-    let cells = cells(r, ask, &counted, &standing_out).await?;
-    let limits = Limits::read(r, &counted).await?;
-
-    let item = |row: Row<Expected>| match row {
-        Row::NotRecorded(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
-        Row::Counted(e) => {
-            let (stated_limit, word) = limits.of(e.relay);
-            let word = word.map(|word| ("stated_limit".to_owned(), word));
-            SelectiveAbsence::try_from(SelectiveAbsenceFields {
-                month: month_name(e.month),
-                as_of: date(e.run.into()),
-                missing_share: e.missing_share(),
-                authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
-                relay: e.url,
-                kind: e.kind,
-                expected: e.expected,
-                refused_or_never: e.refused_or_never,
-                removed: e.removed,
-                audited: e.audited,
-                stated_limit,
-                missing: Missing(word.into_iter().collect()),
-            })
-            .map(SelectiveAbsenceItem::Counted)
+        let mut filter = Filter::default();
+        filter.range(&ask.range);
+        if let Some(url) = &ask.relay {
+            filter.relay("relay", url);
         }
-    };
-    let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
-    let items = items.map_err(broken(VIEW))?;
-    let mut missing = Missing::default();
-    let items = frame.known(q, items, ("items", &kinds), &mut missing);
-    let cells = items.is_some().then_some(cells);
-    if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
-        missing.0.insert(0, ("authors".to_owned(), *word));
-    }
-    let params = SelectiveAbsenceParams {
-        author_share: ask.author_share,
-        relay_share: ask.relay_share,
-    };
-    Ok(q.give(SelectiveAbsenceDoc {
-        format: SelectiveAbsenceFormat::V1,
-        meaning: SelectiveAbsenceMeaning::Sentence,
-        params,
-        authors: list(AUTHORS, cells)?,
-        explanations: Explanations,
-        items: list(VIEW, items)?,
-        missing,
-        complete: frame.complete(),
-        kept: kept_months(frame.kept("selective_absence", &runs)),
-        citation: frame.citation_with(&params)?,
-        page: StatsPage {
-            next,
-            plan: "stats.selective_absence".to_owned(),
-        },
-    }))
+        filter.kinds(&kinds);
+        filter.read("author_share", &ask.author_share, &AUTHOR_SHARE);
+        filter.read("relay_share", &ask.relay_share, &RELAY_SHARE);
+
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let question = Question::SelectiveAbsence;
+        let mut frame: Frame<3> = Frame::open(r, question, asked, &TABLES, start).await?;
+        let relay = match &ask.relay {
+            Some(url) => Some(canonical(r, url).await?.0),
+            None => None,
+        };
+        let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
+        let found = expected(r, &frame, &of).await?;
+        if let Some(id) = relay.filter(|_| found.is_empty()) {
+            frame.is_collected = is_collected(r, id).await?;
+        }
+        let standing_out = standing_out(r, ask, &found).await?;
+        let fit = fitting(&found, &standing_out);
+        let key = |e: &Expected| [e.month.into(), e.relay.into(), e.kind.into()];
+        let (rows, next) = frame.with_not_recorded(found, fit, key);
+
+        let counted = rows.iter().filter_map(|row| match row {
+            Row::Counted(e) => Some(e),
+            Row::NotRecorded(_) => None,
+        });
+        let counted: Vec<&Expected> = counted.collect();
+        let runs: BTreeMap<u32, u16> = counted.iter().map(|e| (e.month, e.run)).collect();
+        let cells = cells(r, ask, &counted, &standing_out).await?;
+        let limits = Limits::read(r, &counted).await?;
+
+        let item = |row: Row<Expected>| match row {
+            Row::NotRecorded(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
+            Row::Counted(e) => {
+                let (stated_limit, word) = limits.of(e.relay);
+                let word = word.map(|word| ("stated_limit".to_owned(), word));
+                SelectiveAbsence::try_from(SelectiveAbsenceFields {
+                    month: month_name(e.month),
+                    as_of: date(e.run.into()),
+                    missing_share: e.missing_share(),
+                    authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
+                    relay: e.url,
+                    kind: e.kind,
+                    expected: e.expected,
+                    refused_or_never: e.refused_or_never,
+                    removed: e.removed,
+                    audited: e.audited,
+                    stated_limit,
+                    missing: Missing(word.into_iter().collect()),
+                })
+                .map(SelectiveAbsenceItem::Counted)
+            }
+        };
+        let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
+        let items = items.map_err(broken(VIEW))?;
+        let mut missing = Missing::default();
+        let items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let cells = items.is_some().then_some(cells);
+        if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
+            missing.0.insert(0, ("authors".to_owned(), *word));
+        }
+        let params = SelectiveAbsenceParams {
+            author_share: ask.author_share,
+            relay_share: ask.relay_share,
+        };
+        Ok(q.give(SelectiveAbsenceDoc {
+            format: SelectiveAbsenceFormat::V1,
+            meaning: SelectiveAbsenceMeaning::Sentence,
+            params,
+            authors: list(AUTHORS, cells)?,
+            explanations: Explanations,
+            items: list(VIEW, items)?,
+            missing,
+            complete: frame.complete(),
+            kept: kept_months(frame.kept("selective_absence", &runs)),
+            citation: frame.citation_with(&params)?,
+            page: StatsPage {
+                next,
+                plan: "stats.selective_absence".to_owned(),
+                cost: Cost::default(),
+            },
+        }))
+    })
+    .await
 }
 
 /// The rows of the page of `frame` that the condition `of` takes, and one more when others follow.

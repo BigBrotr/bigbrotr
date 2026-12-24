@@ -368,7 +368,7 @@ const EVENT: &[Column] = &[
         "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
     ),
     col(
-        "content_bytes",
+        "received_bytes",
         "UINTEGER",
         "Bytes of content as received, at every level.",
     ),
@@ -925,7 +925,7 @@ pub const STATS: [Table; 9] = [
             ),
             col("events", "UBIGINT", "Distinct events seen."),
             col(
-                "content_bytes",
+                "received_bytes",
                 "UBIGINT",
                 "Bytes of their content as received.",
             ),
@@ -1243,7 +1243,7 @@ pub const GRAPH: [Table; 4] = [
             col(
                 "first_created_at",
                 "UBIGINT",
-                "Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.",
+                "Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored.",
             ),
             col("run", "UINTEGER", "The run (rank_runs.run)."),
         ],

@@ -91,7 +91,7 @@ SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
 ## bb.author_day
@@ -118,9 +118,9 @@ SELECT count(DISTINCT pubkey_prefix) AS authors FROM bb.author_day WHERE day >= 
 
 Statistics view.
 
-How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.
+How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.
 
-Answers: How many authors are there in all, and how many events, kinds and relays does each have?
+Answers: How many authors are there in all, and how many events, kinds, relays, followers and follows does each have?
 
 Cost: ms: some hundred rows.
 
@@ -130,11 +130,11 @@ SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = 'events'
 
 | Column | Type | Comment |
 |---|---|---|
-| metric | String | What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row. |
+| metric | String | What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key. |
 | value_min | Nullable(UInt64) | The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys. |
 | value_max | Nullable(UInt64) | And this value or less; NULL: no upper bound, and for first_ins and one_time_keys. |
 | insert_month | Nullable(Date) | Metric first_ins: the month of the insert day, as its first day; else NULL. |
-| authors | UInt64 | Authors; keys in the row one_time_keys. |
+| authors | UInt64 | Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual. |
 | as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
 
 ## bb.author_kind
@@ -458,7 +458,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
@@ -477,7 +477,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
-| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here. |
+| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.derived_state
@@ -529,7 +529,7 @@ SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -559,9 +559,9 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
@@ -589,7 +589,7 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -641,8 +641,8 @@ SELECT value, sum(events) AS events FROM bb.facet_month WHERE facet = 'client' A
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | kind | UInt16 | Event kind. |
 | value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
-| content_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
-| content_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
+| received_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
+| received_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
 | events | Nullable(UInt64) | Distinct events seen of the kind with the value; NULL in the row of the values left out. |
 | uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
@@ -671,7 +671,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -879,7 +879,7 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 | nip | Nullable(String) | The NIP that defines the kind, such as 01 or B0; NULL: none. |
 | family | String | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
 | events | UInt64 | Distinct events seen. |
-| content_bytes | UInt64 | Bytes of their content as received. |
+| received_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
 ## bb.kind_list
@@ -1048,7 +1048,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |
@@ -1672,7 +1672,7 @@ Answers: How many events, bytes and events on relays does this installation hold
 Cost: ms: a few rows per insert day.
 
 ```sql
-SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day
+SELECT sum(events) AS events, sum(received_bytes) AS received_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day
 ```
 
 | Column | Type | Comment |
@@ -1680,7 +1680,7 @@ SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on
 | insert_day | Date | The day on which this installation stored the events, UTC. |
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | events | UInt64 | Events first stored on the insert day. |
-| content_bytes | UInt64 | Bytes of their content as received. |
+| received_bytes | UInt64 | Bytes of their content as received. |
 | events_on_relays | UInt64 | Pairs of an event and a canonical relay first known on the insert day. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 

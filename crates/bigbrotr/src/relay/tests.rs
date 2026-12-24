@@ -418,7 +418,9 @@ async fn text_renders_from_document() {
         .await
         .unwrap();
 
-    let input = crate::event_reference(&e.id).unwrap();
+    let event::Named::Whole(input) = crate::event_reference(&e.id).unwrap() else {
+        panic!("a whole id")
+    };
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
@@ -470,7 +472,7 @@ async fn text_renders_from_document() {
         file: AsFile::default(),
         page: Page::default(),
         candidates: false,
-        aliases: false,
+        q: None,
     };
     let budget = bigbrotr_query::Budget::OPERATOR;
     let filter = super::filter(&list_args);
@@ -639,6 +641,32 @@ async fn later_page_keeps_the_range() {
     assert_eq!(second, (at[1], None));
     let refused = page(None).await.unwrap_err();
     assert_eq!(refused, "--since is after --until");
+}
+
+/// Property: the archive relay of this installation is rejected in any spelling, with no lookup and no connection, and
+/// no row of it enters the registry. Source of truth: docs/spec/config.md#serve (the row `url`).
+#[tokio::test]
+async fn add_own_relay() {
+    let db = TempDb::new().await;
+    let own = bigbrotr_core::url::reference("wss://own.add.test/relay").unwrap();
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let turns = Arc::new(Turns::new(0));
+    let net = add::net(
+        Guard::default().with_own(Some(own)),
+        // it knows no name, so a lookup would give another answer
+        Fixed::default(),
+        turns.clone(),
+        coordination,
+        (1, census_gap(1)),
+    );
+    let urls = ["WSS://Own.add.test:443/relay".to_owned()];
+    let items = add::run(&urls, Arc::new(net), Arc::new(writes), turns).await;
+    let item = items.unwrap().remove(0);
+    assert_eq!(item.result, AddResult::Rejected, "{item:?}");
+    assert!(item.reason.unwrap().contains("[serve] url"));
+    let rows = db.postgres().query("SELECT FROM relay", &[]).await.unwrap();
+    assert_eq!(rows.len(), 0);
 }
 
 // Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the

@@ -34,6 +34,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d serve`, and `docker compose logs serve` has the reason |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart clickhouse maintain` |
+| the backup target holds the backups of another installation | this one was restored, or two share one target | the other one is gone: `./bigbrotr backup run --take-over`. It still runs: [a target of its own](setup.md#backup) |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
 | the text index stopped: not enough memory | the search did not fit into the memory of the database; collection goes on | in `bigbrotr.toml`, table `[search]`: `enabled = false`, then apply. To have it back: set `true`, with a larger `memory` (`"10GB"` or more) or fewer `kinds`, then apply |
 | the clock is off | the host has no time service | install `chrony` |
@@ -45,7 +46,8 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | It says | Why | What to do |
 |---|---|---|
 | waiting (rate limit) | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
-| refuses this installation | the relay blocks it, or wants a login or a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
+| asks for a login | the relay gives events only after a login (NIP-42), and this version answers none | nothing |
+| refuses this installation | the relay blocks it, or wants a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
 | is down | no connection from this host for some checks | nothing: it is checked again. If other hosts reach it, look at the next line |
 | `timeout` at every try, and others reach it | `BIGBROTR_MTU` in `.env` is larger than your path to the internet carries | delete that line, then apply |
 | only an IPv6 address | this host has no IPv6 | nothing, until the host has it |

@@ -3,7 +3,7 @@
 # waits. tools/longrun pauses the containers of a job of PAUSE while a full gate runs, at any moment, also while they
 # start. Docker stops the health checks of a paused container and marks it unhealthy at once; the failing streak
 # stays as it was (0 before the first check), and the mark stays after unpause until the next check passes: "up --wait"
-# took that mark as a failure (#1303). So a container fails here only on its own failing streak.
+# took that mark as a failure. So a container fails here only on its own failing streak.
 #   gates/wait-healthy <container>...   exit 0 when all are healthy; 1 when one is not running or paused, has no
 #                                       health check, failed its check <retries> times in a row, or is not healthy
 #                                       after WAIT_SECS (default 300) of time in which none was paused
@@ -50,7 +50,7 @@ EOF
 # Each case starts its own containers bbwh_<unix>_<random>_<case> (no port, no volume of a project) and removes them
 # by name. The source of truth: the state that docker inspect reports after "docker pause", "docker unpause" and exit.
 # Each container runs "sleep infinity" in the image postgres:18 (no initdb), and each health check is a shell test
-# with no server: a slow disk cannot change a result (#1384). Each span of time in the test is one that Docker or a
+# with no server: a slow disk cannot change a result. Each span of time in the test is one that Docker or a
 # wait counts itself: no sleep.
 self_test() {
   self=$0 pre=bbwh_$(date +%s)_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')

@@ -309,7 +309,7 @@ fn release_guard_finds_each_hostile_case() {
         ),
         (
             "a release test in gates/",
-            vec![file("gates/alias/src/main.rs", RELEASE)],
+            vec![file("gates/seeds/src/main.rs", RELEASE)],
         ),
         (
             "a quarantine in deploy",

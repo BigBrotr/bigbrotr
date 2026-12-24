@@ -78,6 +78,10 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     s.row("content", &[text.unwrap_or_else(not_stored)]);
     let list = e.tags.as_deref().map(|t| tags(t, style));
     s.row("tags", &[list.unwrap_or_else(not_stored)]);
+    for (i, sentence) in doc.asked().iter().enumerate() {
+        let sentence = inert_line(sentence);
+        s.whole(if i == 0 || !style.tty { "marks" } else { "" }, &sentence);
+    }
     s.gap();
     let (Provenance::All, Some(presence)) = (doc.provenance, &doc.presence) else {
         s.line("provenance not recorded in this period");
@@ -85,14 +89,14 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     };
     match &doc.write_relays {
         Some(w) => {
-            s.name(
-                &format!(
-                    "on {} of the author's {} write relays",
-                    count(style, w.served + w.announced),
-                    count(style, w.declared)
-                ),
-                &[],
+            let on = format!(
+                "on {} of the author's {} write relays",
+                count(style, w.served + w.announced),
+                count(style, w.declared)
             );
+            // a relay that says nothing of the event is not one without it
+            let unknown = (w.unknown > 0).then(|| format!("{} unknown", count(style, w.unknown)));
+            s.name(&on, unknown.as_slice());
             let list = format!(
                 "their kind 10002 {} of {}, the list at created_at",
                 short(&w.relay_list),
@@ -397,13 +401,7 @@ fn address(kind: u16, pubkey: &str, tags: Option<&[Vec<String>]>) -> Option<Stri
 
 /// A long id in a narrow place: `5c1e88a0…a0b2` (docs/spec/cli.md#output, "Ids").
 pub(super) fn short(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
-    if chars.len() <= 13 {
-        return inert_line(id);
-    }
-    let head: String = chars[..8].iter().collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{}…{}", inert_line(&head), inert_line(&tail))
+    inert_line(&nip19::short(id))
 }
 
 /// The author as `npub1…`; the stored hex when it is not a key (no stored event has such a key).

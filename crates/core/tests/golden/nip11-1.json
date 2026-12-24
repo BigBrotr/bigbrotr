@@ -15,5 +15,9 @@
   ],
   "next": null,
   "plan": "checks",
+  "cost": {
+    "rows": 24125,
+    "ms": 37
+  },
   "as_of_ms": 1796825200000
 }

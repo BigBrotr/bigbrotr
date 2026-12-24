@@ -119,6 +119,42 @@ pub(crate) fn partition_name(v: u32) -> String {
     }
 }
 
+/// The name of a partition value in a sentence: `before 2020`, `from 2040` or `March 2026`.
+pub(crate) fn partition_words(v: u32) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let month = usize::try_from(v % 100).unwrap_or(0).wrapping_sub(1);
+    match MONTHS.get(month) {
+        Some(month) if v != FROM_2040 => format!("{month} {}", v / 100),
+        _ => partition_name(v),
+    }
+}
+
+/// The seconds `[from, to)` of `created_at` that a partition value holds.
+pub(crate) fn partition_bounds(v: u32) -> (u64, u64) {
+    let (first, last) = (Month::new(2020, 1).start_s(), Month::new(2040, 1).start_s());
+    match v {
+        BEFORE_2020 => (0, first),
+        FROM_2040 => (last, u64::MAX),
+        _ => {
+            let month = Month::of_value(v);
+            (month.start_s(), month.next().start_s())
+        }
+    }
+}
+
 /// A month, `YYYY-MM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Month {
@@ -205,8 +241,28 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Month, civil, date, day, days, days_from_civil, days_in_month, partition, utc};
+    use super::{
+        Month, civil, date, day, days, days_from_civil, days_in_month, partition, partition_bounds,
+        partition_words, utc,
+    };
     use crate::testkit::TempDb;
+
+    // Property: each partition value has its words and its seconds, the two that are no month too, and the seconds of the
+    // next one begin where it ends. Source of truth: docs/spec/data.md#partitions, and `date -u +%s` of the first days.
+    #[test]
+    fn a_partition_in_words_and_seconds() {
+        assert_eq!(partition_words(202603), "March 2026");
+        assert_eq!(partition_words(202012), "December 2020");
+        assert_eq!(partition_words(0), "before 2020");
+        assert_eq!(partition_words(1), "from 2040");
+        assert_eq!(partition_bounds(0), (0, 1_577_836_800));
+        assert_eq!(partition_bounds(1), (2_208_988_800, u64::MAX));
+        assert_eq!(partition_bounds(202612), (1_796_083_200, 1_798_761_600));
+        for v in [0, 1, 202001, 202612, 203912] {
+            let (from, to) = partition_bounds(v);
+            assert_eq!((partition(from), partition(to - 1)), (v, v));
+        }
+    }
 
     // Property: the day number gives the UTC calendar date, and each month its length, leap years included.
     // Source of truth: the dates of `date -u -d @<seconds>` for the day numbers below (seconds / 86,400), and the

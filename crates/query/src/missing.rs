@@ -15,19 +15,6 @@ pub enum Part {
     Record,
 }
 
-/// The label of a missing word, the same on every page and in every text.
-pub fn label(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => "not recorded",
-        MissingWord::NotCollected => "not collected",
-        MissingWord::NotAudited => "not audited",
-        MissingWord::NotMeasured => "not measured by this installation",
-        MissingWord::NotYet => "not yet: after the next closed day",
-        MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-        MissingWord::OverBudget => "over budget",
-    }
-}
-
 /// Why, as a clause after the label of the word, and the command that changes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason {
@@ -87,6 +74,11 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::OverBudget, _) => {
             ("it does not fit the budget of one request".to_owned(), None)
         }
+        (MissingWord::RestrictedKind, _) => (
+            "events of these kinds (private messages and the data of applications) are shown only with a token"
+                .to_owned(),
+            None,
+        ),
     };
     Reason { text, fix }
 }

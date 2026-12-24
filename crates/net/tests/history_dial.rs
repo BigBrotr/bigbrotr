@@ -3,15 +3,15 @@
 //! history permit while it waits (docs/spec/flow.md#idle-pools, docs/spec/flow.md#permits, items 3 and 4); a dial
 //! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
-//! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
-//! fetch, a NIP-77 session with the answers of its samples. Taking the permits again is a new take under the credit, and no
-//! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `no_credit` and a fetch names
-//! its ids unsent, with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks;
-//! docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or during the wait for room before it.
-//! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
-//! test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY` connections of the hour); the replay
-//! relay's count of upgrades; the tap, which reads the pool when each request of the actor reaches it; and the start
-//! values of docs/spec/flow.md#permits, item 3 (2,500 B per event), by hand.
+//! answer, as every history request does. One case for each history request: a page of a REQ walk, a body fetch, a
+//! NIP-77 session with the answers of its samples. Taking the permits again is a new take under the credit, and no
+//! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `no_credit` and a fetch
+//! names its ids unsent, with no wait for credit (docs/spec/collect.md#scheduler, "Budget";
+//! docs/spec/collect.md#spot-checks; docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or
+//! during the wait for room before it. Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the
+//! per-address table, filled by the test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY`
+//! connections of the hour); the replay relay's count of upgrades; the tap, which reads the pool when each request of
+//! the actor reaches it; and the start values of docs/spec/flow.md#permits, item 3 (2,500 B per event), by hand.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -63,7 +63,7 @@ mod history_dial {
         }
     }
 
-    /// A history request of #1861, the first of its session.
+    /// A history request, the first of its session.
     #[derive(Clone, Copy, Debug)]
     enum Work {
         /// A page of a paged REQ walk: it reserves its page, 500 × 2,500 B.
@@ -325,10 +325,10 @@ mod history_dial {
         }
     }
 
-    /// Box 1 of #1861: while the dial of its history socket waits for a place of a full address, or for the relay's
-    /// new connections of the hour, a walk page, a body fetch and a NIP-77 session with its samples hold no history
-    /// permit. When the wait ends, the socket opens, the request goes out with the permit of its answer, the relay
-    /// serves it, and every byte is back in the pool.
+    /// While the dial of its history socket waits for a place of a full address, or for the relay's new connections of
+    /// the hour, a walk page, a body fetch and a NIP-77 session with its samples hold no history permit. When the wait
+    /// ends, the socket opens, the request goes out with the permit of its answer, the relay serves it, and every byte
+    /// is back in the pool.
     #[tokio::test(start_paused = true)]
     async fn dial_waits_hold_no_permit() {
         for wait in [Wait::Place, Wait::Hour] {
@@ -355,12 +355,11 @@ mod history_dial {
         }
     }
 
-    /// Box 2 of #1861: the refusal pause of the host begins while the dial waits for a place or for the hour. The
-    /// request ends `Paused` while the pause runs, with no connection and no history permit; the session ends
-    /// `refused`, and a fetch names each id unsent. The places that the test holds are still held: the dial did not
-    /// wait for one either. The relay waits for its host while its dial waits for the hour, not for a place
-    /// (`Status::host_wait`, `Table::holding`), and no longer once the pause ended the dial (the finding of #606 on
-    /// the review of the merge in #1887).
+    /// The refusal pause of the host begins while the dial waits for a place or for the hour. The request ends `Paused`
+    /// while the pause runs, with no connection and no history permit; the session ends `refused`, and a fetch names
+    /// each id unsent. The places that the test holds are still held: the dial did not wait for one either. The relay
+    /// waits for its host while its dial waits for the hour, not for a place (`Status::host_wait`, `Table::holding`),
+    /// and no longer once the pause ended the dial.
     #[tokio::test(start_paused = true)]
     async fn dial_meets_pause() {
         for wait in [Wait::Place, Wait::Hour] {
@@ -395,7 +394,7 @@ mod history_dial {
 
     /// The pause begins after the request checked it and before its dial, while it waits for room in the history
     /// pool: the dial meets the pause at its first try, and the request ends as in `dial_meets_pause`, holding no
-    /// permit. Before #1861 the dial waited for the end of the pause with the reservation held.
+    /// permit.
     #[tokio::test(start_paused = true)]
     async fn pause_before_the_dial() {
         for work in Work::ALL {
@@ -418,12 +417,11 @@ mod history_dial {
     }
 
     /// The credit falls to 0 after the request checked it and before its dial, while it waits for room in the history
-    /// pool (the finding of #606 on round 2 of the review of #1878): the walk page, the samples of the NIP-77
-    /// session and the body fetch wait no longer. The work ends at once, with no dial and no permit held: `no_credit`,
-    /// or each id unsent. Before the fix each waited for credit with no end (no end in 48 h of the paused clock).
-    /// Restricted: a credit of 1 B is no credit 0, and the work waits for room with no end. Race: a credit that falls
-    /// to 0 and comes back before the wait reads it ends nothing, and the work is served. Source of truth: the credit
-    /// that the test sets, the pool's own count, the lookups of the actor's resolver (one per dial).
+    /// pool: the walk page, the samples of the NIP-77 session and the body fetch wait no longer. The work ends at once,
+    /// with no dial and no permit held: `no_credit`, or each id unsent. Restricted: a credit of 1 B is no credit 0, and
+    /// the work waits for room with no end. Race: a credit that falls to 0 and comes back before the wait reads it ends
+    /// nothing, and the work is served. Source of truth: the credit that the test sets, the pool's own count, the
+    /// lookups of the actor's resolver (one per dial).
     #[tokio::test(start_paused = true)]
     async fn credit_0_before_the_dial() {
         for blink in [false, true] {
@@ -529,13 +527,11 @@ mod history_dial {
         WhileTheyWait,
     }
 
-    /// The governor removes the credit while the dial of a history request waits for a place of a full address
-    /// (the failing input of the review of #1878). No request waits for credit: the permits that the dial gave back do
-    /// not come back, nothing goes out, and the work ends at once, also when the credit falls to 0 while they wait for
-    /// room: the walk and the NIP-77 session end `no_credit`, and the body fetch names each id unsent. Before the fix the
-    /// walk waited for credit with no end (no session end in 48 h of the paused clock), and so did the fetch (the
-    /// finding of #606 on round 2 of that review), which held the place of its socket for as long as the credit
-    /// stayed 0. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
+    /// The governor removes the credit while the dial of a history request waits for a place of a full address. No
+    /// request waits for credit: the permits that the dial gave back do not come back, nothing goes out, and the work
+    /// ends at once, also when the credit falls to 0 while they wait for room: the walk and the NIP-77 session end
+    /// `no_credit`, and the body fetch names each id unsent. The socket stays: when the credit comes back, the work
+    /// goes out on it, with no second connection.
     #[tokio::test(start_paused = true)]
     async fn credit_falls_to_zero_during_the_dial() {
         for zero in [Zero::AtTheOpen, Zero::WhileTheyWait] {
@@ -605,9 +601,7 @@ mod history_dial {
 
     /// The class probe sends no step without history credit, as a walk sends no page (docs/spec/collect.md#scheduler,
     /// "Budget"): a probe whose first dial waits for a place of a full address while the governor removes the credit
-    /// gives no result once the socket opens, with no step out and no permit held. Before the fix the first step,
-    /// which reserves no bytes, took its permit at credit 0, went out, and waited for credit to read its answer: no
-    /// result within the hour.
+    /// gives no result once the socket opens, with no step out and no permit held.
     #[tokio::test(start_paused = true)]
     async fn probe_at_credit_0_after_the_dial() {
         let mut s = Setup::new().await;
@@ -780,11 +774,10 @@ mod history_dial {
         }
     }
 
-    /// The case that #1861 measured: twelve relays on the address of a thirteenth hold its twelve history places
-    /// with idle history sockets, and are then stopped; those sockets give their places back only at their idle
-    /// close, 600 s after their last request. A walk of the thirteenth relay waits for a place all that time and
-    /// holds no history permit; after the idle close it gets its place, the relay serves the walk, and the pool is
-    /// back at zero.
+    /// Twelve relays on the address of a thirteenth hold its twelve history places with idle history sockets, and are
+    /// then stopped; those sockets give their places back only at their idle close, 600 s after their last request. A
+    /// walk of the thirteenth relay waits for a place all that time and holds no history permit; after the idle close
+    /// it gets its place, the relay serves the walk, and the pool is back at zero.
     #[tokio::test(start_paused = true)]
     async fn idle_sockets_of_stopped_relays() {
         let others = OTHER_SOCKETS;

@@ -12,11 +12,12 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::backup::list::ListDoc;
+use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
+use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
-use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
+use bigbrotr_store::ops::prune::{HeldDoc, ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
@@ -152,6 +153,7 @@ fn relay_references() -> Vec<Reference> {
             &alias(),
             relay,
         ),
+        Reference::new("relay/show-login", show, &login_relay(), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -199,6 +201,17 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
+/// A relay that asked for a login each time that it was read, and has a session open.
+fn login_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "unknown".into();
+    relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
+    relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
+    relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
+        "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
+    shown(serde_json::from_value(relay).unwrap())
+}
+
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
 fn refused_relay(words: &str) -> RelayShown {
     let mut relay: Value = golden("relay");
@@ -211,7 +224,8 @@ fn refused_relay(words: &str) -> RelayShown {
         "last": "24h", "count": 1, "answer": { "reason": "timeout", "http_status": null, "retry_after": null }
     });
     relay["refused"] = json!({
-        "last": "7d", "count": 3, "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
+        "last": "7d", "count": 3, "by": { "login": 0, "rate": 3, "payment": 0, "blocked": 0 }, "login_ms": null,
+        "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
         "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
@@ -368,6 +382,7 @@ fn event_references() -> Vec<Reference> {
 
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
+        Reference::new("event/deleted", attic, &deleted_event(), both),
         Reference::new(
             "event/coordinate",
             format!("bigbrotr event 30023:{author}:attic-log"),
@@ -434,8 +449,26 @@ fn absent_relays() -> EventRelaysDoc {
 
 fn ops_references() -> Vec<Reference> {
     let list = "bigbrotr backup list";
-    let mut backups_doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
-    backups_doc.items[0].tag = Some("pre-0.5.0".to_owned());
+    let backups_doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
+    let mut checked = backups_doc.clone();
+    let [newest, older] = &mut checked.items[..] else {
+        panic!("{checked:?}");
+    };
+    (newest.trust, newest.take, newest.proven) = (Trust::NotProven, true, 0);
+    newest.damaged.clear();
+    (older.trust, older.take, older.proven) = (Trust::Proven, false, older.parts);
+    let mut unread = checked.clone();
+    unread.items[1].take = true;
+    unread.items.remove(0);
+    unread.unreadable = [
+        ("2027-05-16T0911Z", None),
+        ("2027-05-14T0911Z", Some("0.2.0")),
+    ]
+    .map(|(id, build)| Unreadable {
+        id: id.to_owned(),
+        bigbrotr: build.map(str::to_owned),
+    })
+    .to_vec();
     let mut no_backup = backups_doc.clone();
     no_backup.items.clear();
     let prune = |name, typed: &str, question: &'static str, doc: PruneDoc| {
@@ -450,11 +483,18 @@ fn ops_references() -> Vec<Reference> {
     let marked = "Type the word marked to confirm: marked\n";
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
+        Reference::new("backup/list-proven", list, &checked, backups),
+        Reference::new("backup/list-unreadable", list, &unread, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
         Reference::fixed(
             "restore/dry-run",
             "bigbrotr restore pre-0.5.0 --dry-run",
             |style| plan::restore(&restore_plan(), style),
+        ),
+        Reference::fixed(
+            "restore/dry-run-damaged",
+            "bigbrotr restore pre-0.5.0 --dry-run",
+            |style| plan::restore(&damaged_plan(), style),
         ),
         prune(
             "prune/kinds-lean",
@@ -552,7 +592,7 @@ fn relay_item(
                 "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });
     json!({
-        "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
+        "relay": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
         "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
@@ -613,7 +653,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
     ];
     serde_json::from_value(json!({
         "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
-        "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
+        "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
 }
@@ -628,7 +668,7 @@ fn labels_in_one_place() {
         title.as_str().unwrap().to_uppercase()
     };
     let fields = [
-        "url",
+        "relay",
         "state",
         "health",
         "class",
@@ -655,7 +695,7 @@ fn wider_terminal_adds_columns() {
     let mut page = relay_page(true);
     page.items[1].url = format!("wss://relay.example.org/{}", "a".repeat(176));
     let titles = [
-        "URL",
+        "RELAY",
         "STATE",
         "HEALTH",
         "CLASS",
@@ -725,7 +765,7 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         "format": "bigbrotr.relays/1", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
-        "items": items, "next": null, "plan": "relays", "as_of_ms": 0
+        "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0
     }))
     .unwrap()
 }
@@ -819,12 +859,40 @@ fn relay_sockets_in_a_pipe_and_with_no_status() {
     assert_eq!(
         shown.lines().take(4).collect::<Vec<_>>(),
         [
-            "URL              STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
+            "RELAY            STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
             "wss://a.example  ◌ active  unknown  —                 —  —",
             "wss://b.example  ● active  up       connected         0  —",
             "2 matching",
         ]
     );
+}
+
+/// Property: a row says that its relay asks for a login while collect is kept out by one, for each word of such a
+/// refusal, and not once the socket is open again: a relay that gives events is behind no wall. Source of truth: the
+/// refusals that end a session `refused_auth` (docs/spec/collect.md#backoff), and docs/spec/census.md#sentence.
+#[test]
+fn login_of_a_row_ends_with_the_next_connection() {
+    let asks = "it asks for a login (NIP-42)";
+    for (state, error, wall) in [
+        ("backoff", "auth-required", true),
+        ("backoff", "restricted", true),
+        ("backoff", "timeout", false),
+        ("connected", "auth-required", false),
+        ("connected", "restricted", false),
+    ] {
+        let live = socket(state, 1, MINUTE, None, error);
+        let mut page = socket_page(1, &[("wss://a.example", "up", None, live)]);
+        page.items[0].failing = serde_json::from_value(
+            json!({ "failed": 1, "checks": 2, "since_ms": READ_AT - 60 * MINUTE }),
+        )
+        .unwrap();
+        for text in [relays(&page, &TTY), sockets(&page, &TTY)] {
+            let text = content(&text).join(" ");
+            assert_eq!(text.contains(asks), wall, "{state} {error}: {text}");
+            let fails = "it answers, but 1 of 2 checks failed";
+            assert_eq!(text.contains(fails), !wall, "{state} {error}: {text}");
+        }
+    }
 }
 
 fn candidate(
@@ -1101,7 +1169,25 @@ fn provenance_off_not_recorded() {
     (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
     let text = event(&doc, &page.items, &TTY);
     let (_, after) = text.split_once("client nostrudel").unwrap();
+    let (marks, after) = after.split_once("\n\n").unwrap();
+    assert!(
+        marks.contains("no request of its author to delete it"),
+        "{marks}"
+    );
     assert_eq!(after.trim(), "provenance not recorded in this period");
+}
+
+/// That note after its author asked for its deletion, and every relay to forget its events.
+fn deleted_event() -> (EventDoc, EventRelaysDoc) {
+    let (mut event, page) = attic_event();
+    event.marks.deletion_requested = Some(true);
+    event.marks.vanish_requested = Some(true);
+    let request = |id: &str, created_at: u64| {
+        serde_json::from_value(json!({ "id": id.repeat(32), "created_at": created_at })).unwrap()
+    };
+    event.deletion_request = Some(request("5e", 1_810_285_199));
+    event.vanish_request = Some(request("62", 1_810_286_400));
+    (event, page)
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
@@ -1148,6 +1234,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
             seen("wss://relay.snort.social", "announced", "neg", 1_810_287_067_112, None),
         ],
         "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "id_index",
+        "cost": { "rows": 1_204, "ms": 18 },
         "as_of_ms": at_ms
     });
     (
@@ -1218,10 +1305,28 @@ fn backup_list_in_a_pipe() {
     let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
     assert_eq!(
         backups(&doc, &PIPE),
-        "2027-05-16T0911Z\t—\t612004118\t31\t4\t42\t112\n"
+        "2027-05-16T0911Z\t—\t612004118\t31\t4\tdamaged\t71\t126\ttake\tevents March 2026: checksum: part 202603_1_9_2: Checksum doesn't match\n\
+         2027-05-15T0911Z\tpre-0.5.0\t604113802\t31\t28\tin_part\t12\t126\t—\t—\n"
     );
     let quiet = Style { quiet: true, ..TTY };
-    assert_eq!(backups(&doc, &quiet), "2027-05-16T0911Z\n");
+    assert_eq!(
+        backups(&doc, &quiet),
+        "2027-05-16T0911Z\n2027-05-15T0911Z\n"
+    );
+    // A backup that does not read has its row, in its place, and `-q` gives no id that a restore refuses.
+    let lost = ListDoc {
+        items: doc.items[..1].to_vec(),
+        unreadable: vec![Unreadable {
+            id: "2027-05-17T0911Z".to_owned(),
+            bigbrotr: Some("0.2.0".to_owned()),
+        }],
+        ..doc.clone()
+    };
+    let rows = backups(&lost, &PIPE);
+    let first =
+        "2027-05-17T0911Z\t—\t—\t—\t—\tunreadable\t—\t—\t—\tbigbrotr 0.2.0\n2027-05-16T0911Z\t";
+    assert!(rows.starts_with(first), "{rows}");
+    assert_eq!(backups(&lost, &quiet), "2027-05-16T0911Z\n");
     let empty = ListDoc {
         items: Vec::new(),
         ..doc
@@ -1527,6 +1632,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         events: Some(15_925_021),
         rows: 15_925_021,
         bytes: 12_300_000_000,
+        held: None,
         id: None,
         finished: Vec::new(),
         rebuilds: Vec::new(),
@@ -1535,7 +1641,8 @@ fn pruned_kinds(to: &str) -> PruneDoc {
     }
 }
 
-/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`.
+/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`; at `lean` with
+/// a backup, at `meta` with none.
 fn pruned_marked(to: &str) -> PruneDoc {
     let marked = MarkedDoc {
         until: Some("2027-05-17".to_owned()),
@@ -1546,6 +1653,14 @@ fn pruned_marked(to: &str) -> PruneDoc {
     };
     PruneDoc {
         marked: Some(marked),
+        held: (to == "lean").then(|| HeldDoc {
+            id: "2027-05-16T0911Z".to_owned(),
+            // 2027-06-20 09:11 UTC, 35 days after its start.
+            until_ms: 1_813_482_660_000,
+            partitions: 126,
+            unproven: 114,
+            damaged: 0,
+        }),
         kinds: Vec::new(),
         events: Some(1_204_772),
         rows: 1_204_772,
@@ -1585,6 +1700,7 @@ fn pruned_import() -> PruneDoc {
             .collect(),
         samples_months: Vec::new(),
         events: Some(3_103_208),
+        held: None,
         rows: 12_983_167,
         bytes: 2_100_000_000,
         id: Some(9),
@@ -1621,10 +1737,32 @@ fn restore_plan() -> PlanDoc {
         partitions: 112,
         bytes: 2_100_000_000_000,
         postgres_tables: 14,
+        damaged: Vec::new(),
         engines: Engines {
             clickhouse: engine("26.8.59.11"),
             postgres: engine("18.1"),
         },
+    }
+}
+
+/// The same plan of a target that lost files of two months.
+fn damaged_plan() -> PlanDoc {
+    let damaged = |table: &str, instead: Option<&str>| Damaged {
+        table: table.to_owned(),
+        partition: "202603".to_owned(),
+        name: "March 2026".to_owned(),
+        detail: format!(
+            "pieces/{table}/202603/2027-04-01T0910Z at the target lacks 2 of its 31 files"
+        ),
+        instead: instead.map(str::to_owned),
+    };
+    PlanDoc {
+        ok: false,
+        damaged: vec![
+            damaged("sightings", None),
+            damaged("events", Some("2027-05-15T0911Z")),
+        ],
+        ..restore_plan()
     }
 }
 

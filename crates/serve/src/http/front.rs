@@ -25,6 +25,7 @@ use super::problem::{LOG_IN, Problem};
 use super::relay_path;
 use super::routes::Mounted;
 use super::share::{Open, Standing};
+use crate::relay;
 use crate::web::{self, Context, Reader};
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
@@ -111,8 +112,11 @@ pub(super) async fn front(
             if is_preflight {
                 return Ok(None);
             }
-            let (headers, path) = (request.headers(), request.uri().path());
-            app.admit(headers, path, client.address, now_ms() / 1000)
+            let path = request.uri().path();
+            // The relay admits a client with no token, to let it prove a key, and reads nothing for it before.
+            let is_relay = path == relay::PATH && mounted.has(relay::PATH);
+            let is_open = is_relay || web::is_open(path);
+            app.admit(request.headers(), is_open, client.address, now_ms() / 1000)
         },
         Err,
     );
@@ -158,6 +162,9 @@ pub(super) async fn front(
             let extensions = request.extensions_mut();
             extensions.insert(head.context.clone());
             extensions.insert(client);
+            if let Some(peer) = peer.clone() {
+                extensions.insert(peer);
+            }
             let answer = async |request| next.run(request).instrument(span.clone()).await;
             match caller {
                 Some(caller) => {
@@ -288,7 +295,12 @@ impl Head {
     /// `GET`.
     async fn pack(&self, response: Response, open: Option<Open>) -> Response {
         let status = response.status();
-        if status == StatusCode::NOT_MODIFIED || status == StatusCode::NO_CONTENT {
+        let has_none = [
+            StatusCode::NOT_MODIFIED,
+            StatusCode::NO_CONTENT,
+            StatusCode::SWITCHING_PROTOCOLS,
+        ];
+        if has_none.contains(&status) {
             return response;
         }
         let (mut parts, body) = response.into_parts();
@@ -461,12 +473,10 @@ fn take_relay(request: &mut Request) -> Option<Problem> {
     let (prefix, tail) = RELAY_PREFIXES
         .iter()
         .find_map(|prefix| Some((prefix, path.strip_prefix(prefix)?)))?;
-    if !(tail.starts_with("ws/") || tail.starts_with("wss/")) {
-        return None;
-    }
     let absent = || Some(Problem::no_route("the path holds no canonical relay URL"));
     let Some((relay, sub)) = relay_path::split(tail) else {
-        return absent();
+        // any other word is a route of its own, or none
+        return relay_path::is_written(tail).then(absent).flatten();
     };
     let query = request
         .uri()

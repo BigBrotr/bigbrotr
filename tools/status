@@ -21,7 +21,7 @@ PR     one line per open PR: its step (tools/merge-train defines them), the reas
        critical model).
 OWNER  a PR at step owner for over OWNER_HOURS (since its last review comment or commit): it waits for the owner.
 lanes  the conflict drops per lane over the last 10 merges (.git/loop.log, "dropped ... conflict ...; lanes ..."):
-       a lane with more than 2 goes back to lane_cap 1 (DECISIONS.md; the owner sets it in tools/project.json).
+       a lane with more than 2 goes back to lane_cap 1 (the owner sets it in tools/project.json).
 yield  the last YIELD merged PRs that closed an issue: issues per PR, reads per issue, PRs of one issue.
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name

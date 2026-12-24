@@ -84,6 +84,7 @@ pub(crate) struct ProbeDoc {
     /// A class was found: always true; a probe with no class prints a problem document.
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The relay number; null for a URL that is no relay of the registry.
     pub(crate) relay_id: Option<u32>,
@@ -283,8 +284,8 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
     if store {
         return Failure::unbuilt("relay check --store").print(out);
     }
-    let identity = match crate::config::identity(&global.config) {
-        Ok(identity) => identity,
+    let identity = match crate::config::alone(&global.config) {
+        Ok(config) => config.identity,
         Err(errors) => {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }

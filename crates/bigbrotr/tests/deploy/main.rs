@@ -472,7 +472,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
 // Property: a command that a deploy test runs in a container with `EXEC` reads /dev/null as its stdin, never
 // a pipe that the engine has to end. With the stdin of the caller passed on, the engine sometimes never ended that
 // pipe, and clickhouse-client, which reads stdin to its end after the rows of an INSERT ... VALUES, then waited until
-// nextest stopped the test (#2043). Hostile: `cat`, which reads stdin to its end, ends at once with no byte.
+// nextest stopped the test. Hostile: `cat`, which reads stdin to its end, ends at once with no byte.
 // Restricted: the same as an unprivileged user (exec --user, as postgres.rs runs it). Sources of truth: the file of
 // descriptor 0 in the kernel's table of the command (/proc/self/fd/0), the user that `id` names, and the bytes and the
 // exit code of `cat`.

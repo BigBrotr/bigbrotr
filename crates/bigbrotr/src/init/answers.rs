@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use bigbrotr_core::url::{RelayUrl, typed};
+use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_core::{Level, shell_word};
 
 use crate::cli::Failure;
@@ -74,7 +74,7 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
         return listed(seeds).map(|_| Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
-        let url = typed(text).ok().filter(|url| !url.secret_path());
+        let url = reference(text).ok().filter(|url| !url.secret_path());
         let url = url.as_ref().map_or("wss://x", RelayUrl::as_str);
         return Err(format!(
             "--relays takes discovered or seeds:N; for a URL write --relay {url}"

@@ -136,7 +136,7 @@ pub(crate) struct QueryArgs {
     pub(crate) sort: Option<EventSort>,
     #[command(flatten)]
     pub(crate) page: Page,
-    /// Print the exact count of the filter in place of the events
+    /// Print how many events of the filter are stored now, in place of them; `stats events` has the closed days
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
     /// With --count, the count of each UTC day, UTC month or kind too
@@ -270,7 +270,7 @@ pub(crate) struct StatsArgs {
 /// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
-    /// How many events, per day or month, by kind, NIP or family
+    /// How many events, per closed day or month, by kind, NIP or family; `query --count` counts any filter now
     Events {
         #[command(flatten)]
         asked: Asked,

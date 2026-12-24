@@ -8,6 +8,7 @@ author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
 content  first light from the relay in the attic. bigbrotr on an old laptop, 100
          relays, 6GB
 tags     1 tag: d attic-log
+marks    no request of its author to delete it
 
 on 3 of the author's 4 write relays
   their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at

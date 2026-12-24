@@ -309,6 +309,9 @@ pub(crate) struct PublishPlan {
     pub(crate) key_mode: Option<String>,
     /// The npub that signs the events.
     pub(crate) key: String,
+    /// The access mode of the relay interface that serves them; `null`: `[serve] surfaces` has no `"relay"`.
+    pub(crate) served: Option<String>,
+    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
     pub(crate) relays: Vec<PublishRelay>,
     /// The tags of the smallest 30166 of a relay that answered every check.
     pub(crate) smallest_tags: usize,
@@ -338,6 +341,7 @@ pub(crate) struct PublishPlan {
 /// One relay of `[census.publish] relays`, with the limits of its stored NIP-11 document.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct PublishRelay {
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// `null`: it states none, or none was read.
     pub(crate) max_event_tags: Option<u64>,
@@ -444,6 +448,11 @@ pub(crate) struct EstimateDoc {
     pub(crate) history_bytes: Option<u64>,
     /// The same without the large contents that people do not read: the low end of the estimate.
     pub(crate) history_bytes_low: Option<u64>,
+    // docs/spec/deploy.md#target-room.
+    /// What a backup target needs once history ended, by the high end of the estimate: the events of history and 1.3
+    /// times those of a month, for the versions of the month in hand. `month_bytes` more each month. Null when it is not
+    /// known.
+    pub(crate) backup_target_bytes: Option<u64>,
     /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
     pub(crate) disk_free_min_bytes: Option<u64>,
     /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
@@ -637,6 +646,7 @@ impl EstimateDoc {
             at_most: per_event.is_some_and(|p| p.at_most),
             month_bytes: disk.map(|d| d.month),
             month_bytes_low: disk.map(|d| d.month - d.large_month),
+            backup_target_bytes: disk.map(|d| d.backup_target()),
             history_events: disk.map(|d| d.history_events),
             history_bytes: disk.map(|d| d.history),
             history_bytes_low: disk.map(|d| d.history - d.large_history),

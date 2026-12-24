@@ -653,7 +653,7 @@ Nothing was deleted.
 <!-- term:prune-confirm:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
 prune <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
-  keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
+  keeps     id, pubkey, kind, created_at, tags, sig, received_bytes
   space     returns as maintain compacts each partition, once a day
 
 Type the kind to confirm: 4
@@ -787,7 +787,7 @@ Nothing was started.
 <tr><td><code>POST /v1/events/query</code></td><td data-label="Returns">the same, with a NIP-01 filter in the body</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>GET /v1/events/count?…</code></td><td data-label="Returns">an exact count and its basis</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>GET /v1/relays?…</code></td><td data-label="Returns">a page of relays with filters, and the counts of the registry</td><td data-label="Data from">v0.3</td></tr>
-<tr><td><code>GET /v1/relays/counts?by=…</code></td><td data-label="Returns">the number of relays per state, health, network or country</td><td data-label="Data from">v0.3</td></tr>
+<tr><td><code>GET /v1/relays/count?by=…</code></td><td data-label="Returns">the number of relays per state, health, network or country</td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /v1/relays/{relay}</code></td><td data-label="Returns">one relay; <code>{relay}</code> is the scheme, then the URL after <code>://</code></td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /v1/relays/{relay}/-/sessions</code>, <code>…/-/checks</code>, <code>…/-/nip11</code></td><td data-label="Returns">the sessions, the checks over time, the NIP-11 document versions of one relay</td><td data-label="Data from">v0.3; nip11 v0.5</td></tr>
 <tr><td><code>GET /v1/coverage?…</code></td><td data-label="Returns">history coverage of the collected relays, per relay or per month</td><td data-label="Data from">v0.4</td></tr>
@@ -1331,7 +1331,7 @@ memory = "11GB"                      # the whole installation; computed need for
 <tr><td>types</td><td data-label="Rule">a noun in UpperCamelCase, the product word</td><td data-label="Examples"><code>Event</code>, <code>Sighting</code>, <code>Session</code>, <code>Relay</code>, <code>Epoch</code>, <code>Check</code></td></tr>
 <tr><td>ids</td><td data-label="Rule">a newtype per id, never a bare integer or string</td><td data-label="Examples"><code>EventId</code>, <code>Pubkey</code>, <code>RelayId</code>, <code>SessionId</code>, <code>RelayUrl</code></td></tr>
 <tr><td>closed lists</td><td data-label="Rule">one enum per list in <code>core</code>, named after the field; variants are the values; serde writes snake_case</td><td data-label="Examples"><code>RelayState</code>, <code>Health</code>, <code>CheckType</code>, <code>CheckStatus</code>, <code>CheckReason</code>, <code>Method</code>, <code>Access</code>, <code>Level</code>, <code>Provenance</code>, <code>SessionStatus</code>, <code>Presence</code>, <code>UnknownReason</code>, <code>RelayClass</code>, <code>RoleState</code>, <code>Verdict</code>, <code>Severity</code>, <code>Network</code></td></tr>
-<tr><td>units</td><td data-label="Rule">a <code>Duration</code> or a newtype; a bare number carries its unit in the name</td><td data-label="Examples"><code>rtt: Duration</code>, <code>content_bytes: u32</code>, <code>credit_ratio: f32</code></td></tr>
+<tr><td>units</td><td data-label="Rule">a <code>Duration</code> or a newtype; a bare number carries its unit in the name</td><td data-label="Examples"><code>rtt: Duration</code>, <code>received_bytes: u32</code>, <code>credit_ratio: f32</code></td></tr>
 <tr><td>times</td><td data-label="Rule">Nostr time is <code>CreatedAt(u64)</code> seconds; BigBrotr instants are <code>Instant</code> in ms UTC; the insert day is <code>Day(u16)</code></td><td data-label="Examples"><code>first_seen: Instant</code>, <code>ins: Day</code></td></tr>
 <tr><td>functions</td><td data-label="Rule">a verb, or a noun for a pure getter; no <code>get_</code> prefix</td><td data-label="Examples"><code>verify</code>, <code>commit</code>, <code>canonical</code>, <code>relay.state()</code></td></tr>
 <tr><td>errors</td><td data-label="Rule">one hand-written <code>Error</code> enum per library crate; a variant says what failed; each maps to one error type id and one exit code</td><td data-label="Examples"><code>Error::StoreUnavailable { engine, url }</code> → <code>store-unavailable</code>, exit 1</td></tr>

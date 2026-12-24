@@ -80,10 +80,9 @@ pub(super) async fn page(
         source: Source {
             json: of_page,
             sql: Some(format!(
-                "SELECT * FROM bb.presence_of(id = '{}', at = '{}.{:03}') ORDER BY relay",
+                "SELECT * FROM bb.presence_of(id = '{}', at = '{}') ORDER BY relay",
                 doc.event.id,
-                list.at_ms / 1_000,
-                list.at_ms % 1_000
+                fmt::moment(list.at_ms, To::Milli)
             )),
             ..Source::new(&["bb.presence_of"], list.as_of_ms)
         }

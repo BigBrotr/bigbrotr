@@ -668,9 +668,9 @@ fn refusals_exit_2() {
             4,
         ),
         (
-            "later-key",
-            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own-relay",
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
         ),
         (
@@ -1931,9 +1931,10 @@ fn collecting(name: &str, collect: &str) -> PathBuf {
 }
 
 /// Property: the `estimate` line gives the bytes of an event, of history and of a month and the time to the history
-/// guard by the header of the seed list; the data folder counts only where it is known; a header line that does not
-/// parse, a relay that is not on the list and a disk without room each say so. Source of truth: the arithmetic of
-/// docs/spec/config.md#init-files, done here on the numbers of the header.
+/// guard by the header of the seed list, and what a backup target needs, on a line of its own; the data folder counts only
+/// where it is known; a header line that does not parse, a relay that is not on the list and a disk without room each
+/// say so. Source of truth: the arithmetic of docs/spec/config.md#init-files and docs/spec/deploy.md#target-room, done
+/// here on the numbers of the header.
 #[test]
 fn estimate_line() {
     let list = seed_list::text(3_000_000);
@@ -1980,8 +1981,19 @@ fn estimate_line() {
         gb(rate * 304 / 10 * low),
         gb(month)
     );
+    // The record, and the versions that one month had in the 35 days of a backup: 1.3 times the month. A disk is chosen by
+    // the high end alone.
+    let target = |history: u64| {
+        let need = history + month * 13 / 10;
+        format!(
+            "a backup target needs about {} GB, then about {} GB a month",
+            gb(need),
+            gb(month)
+        )
+    };
     let date = "(estimate; seeds.txt 2027-01-20)";
-    assert_eq!(estimate(&doc), format!("{sizes} {date}"));
+    let with_target = format!("{} {date}", target(history));
+    assert_eq!(estimate(&doc), format!("{sizes} {with_target}"));
 
     let folder = |doc: &mut ConfigCheckDoc, free: u64| {
         let (config, derived) =
@@ -2003,12 +2015,12 @@ fn estimate_line() {
     let years = (free - once - guard) / (month + index_month) / 12;
     assert_eq!(
         estimate(&doc),
-        format!("{sizes} · history guard in about {years} years {date}")
+        format!("{sizes} · history guard in about {years} years {with_target}")
     );
     folder(&mut doc, history);
     assert_eq!(
         estimate(&doc),
-        format!("{sizes} · less free space than history needs {date}")
+        format!("{sizes} · less free space than history needs {with_target}")
     );
 
     let of = |collect: &str| on_terminal(&collecting("estimate-of", collect), &[]).0;
@@ -2016,9 +2028,10 @@ fn estimate_line() {
     assert_eq!(
         none,
         format!(
-            "estimate about {low} to {total} B per event about {} to {} GB a month {date}",
+            "estimate about {low} to {total} B per event about {} to {} GB a month {} {date}",
             gb(rate * 304 / 10 * low),
-            gb(month)
+            gb(month),
+            target(0)
         )
     );
     let unknown = estimate(&of("relays = [\"wss://relay.example.org\"]"));
@@ -3168,11 +3181,11 @@ fn errors_v03() {
             "alerts",
         ),
         (
-            "later key",
-            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own relay",
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
-            "url in [serve]",
+            "serve.url",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];
@@ -3572,8 +3585,10 @@ const PUBLIC: &str = "access = \"public\"";
 #[test]
 fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
-    let only = "exposed\n  pages, api    with a token only\n";
-    assert_eq!(exposed(&text), only);
+    let only = "exposed\n  pages, api    with a token only\n  relay         with a token only\n                no url in \
+                [serve]: a Nostr client cannot log in with its key, so\n                no key of the tokens file opens \
+                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059, 30078)\n";
+    assert!(exposed(&text).starts_with(only), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
     assert_eq!(json["exposed"]["anonymous"], Value::Null);
@@ -3610,7 +3625,8 @@ fn exposed_block_public() {
         .nth(1)
         .unwrap();
     let example = part.split("```").nth(1).unwrap();
-    let path = serving("public", PUBLIC);
+    let url = "url = \"wss://observatory.example.org/relay\"";
+    let path = serving("public", &format!("{PUBLIC}\n{url}"));
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(
         (code, &doc["warnings"]),
@@ -3650,6 +3666,46 @@ fn exposed_block_public() {
         "{block}"
     );
     assert!(!block.contains("pages"), "{block}");
+    let off = "  relay         off: \"relay\" is not in [serve] surfaces\n";
+    assert!(block.contains(off), "{block}");
+
+    // The relay alone, with no url that names it.
+    let relay = serving("public-relay", &format!("{PUBLIC}\nsurfaces = [\"relay\"]"));
+    let (doc, text) = on_terminal(&relay, &[]);
+    let rules: Vec<&str> = doc.warnings.iter().map(|w| w.rule.as_str()).collect();
+    assert_eq!(rules, ["relay-url"]);
+    assert!(
+        exposed(&text).starts_with("exposed\n  one request "),
+        "{text}"
+    );
+    let none = "nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078)";
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(exposed(&text).as_str()).contains(none), "{text}");
+    let message = &doc.warnings[0].message;
+    assert!(
+        message.contains(none) && message.contains("cannot log in with its key"),
+        "{message}"
+    );
+
+    // With one, a key opens the relay in private mode, and these events in both.
+    let url = "url = \"wss://b.example.com/relay\"";
+    let party = "only to their author and to the keys that they name, after a login with that key";
+    for (case, access, who) in [
+        ("public-url", PUBLIC, "to anyone, read-only:"),
+        (
+            "private-url",
+            "",
+            "with a token, or after a login with a key of the tokens file (NIP-42)",
+        ),
+    ] {
+        let (_, text) = on_terminal(&serving(case, &format!("{access}\n{url}")), &[]);
+        let block = words(&exposed(&text));
+        assert!(block.contains(&format!("relay {who}")), "{block}");
+        assert!(
+            block.contains(party) && !block.contains("no url"),
+            "{block}"
+        );
+    }
 }
 
 /// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once

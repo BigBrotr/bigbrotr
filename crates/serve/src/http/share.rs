@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
-use bigbrotr_query::{Budget, RowCount};
+use bigbrotr_query::{Budget, RowCount, in_a_slot};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
@@ -108,11 +108,13 @@ impl Window {
 
 /// A quota as the RateLimit headers tell it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Standing {
+pub(crate) struct Standing {
     /// What it counts: `rows` or `logins`.
     pub(super) unit: &'static str,
     pub(super) limit: u64,
-    pub(super) left: u64,
+    /// `None` when another limit refused the request: the rows that are left would tell a reader without a token how many
+    /// the last read took, with those of the events that are hidden from it.
+    pub(super) left: Option<u64>,
     pub(super) reset_s: u32,
     pub(super) window_s: u64,
 }
@@ -128,9 +130,9 @@ impl Standing {
             window_s,
         } = self;
         let policy = format!("\"{unit}\";q={limit};w={window_s}");
-        let now = format!("\"{unit}\";r={left};t={reset_s}");
-        for (name, value) in [("ratelimit-policy", policy), ("ratelimit", now)] {
-            if let Ok(value) = HeaderValue::from_str(&value) {
+        let now = left.map(|left| format!("\"{unit}\";r={left};t={reset_s}"));
+        for (name, value) in [("ratelimit-policy", Some(policy)), ("ratelimit", now)] {
+            if let Some(Ok(value)) = value.map(|value| HeaderValue::from_str(&value)) {
                 headers.insert(HeaderName::from_static(name), value);
             }
         }
@@ -298,7 +300,7 @@ impl Shares {
             &self.anonymous
         };
         match queue.second() {
-            Some(_second) => tokio::join!(first, second),
+            Some(_second) => tokio::join!(first, in_a_slot(second)),
             None => (first.await, second.await),
         }
     }
@@ -339,7 +341,10 @@ impl Shares {
             let window = windows.at(&payer, now);
             self.check(window, limit, Quota::Address, now)?;
             if window.open >= self.limits.address_open {
-                let standing = self.standing(window, limit, now);
+                let standing = Standing {
+                    left: None,
+                    ..self.standing(window, limit, now)
+                };
                 return Err(Problem::rate_limited(
                     Quota::Address,
                     OPEN_RETRY_S,
@@ -377,7 +382,7 @@ impl Shares {
             let standing = Standing {
                 unit: "logins",
                 limit: self.limits.logins,
-                left: 0,
+                left: Some(0),
                 reset_s: window.left_s(now),
                 window_s: self.limits.window.as_secs(),
             };
@@ -415,7 +420,7 @@ impl Shares {
         Standing {
             unit: "rows",
             limit,
-            left: limit.saturating_sub(window.rows),
+            left: Some(limit.saturating_sub(window.rows)),
             reset_s: window.left_s(now),
             window_s: self.limits.window.as_secs(),
         }
@@ -444,7 +449,7 @@ impl Shares {
 
 /// One of the requests at once of an address, until its client has the whole answer or is gone: serve holds an answer
 /// that nobody reads in its memory.
-pub(super) struct Open {
+pub(crate) struct Open {
     shares: Arc<Shares>,
     payers: Vec<Payer>,
 }

@@ -9,7 +9,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, thousands,
+    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted,
+    thousands,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -167,11 +168,16 @@ pub(super) async fn events(
             }),
         }
     };
+    let behind = match total {
+        None | Some(Total::Collected(_)) => None,
+        Some(_) => Some(q.behind(&filter, few).await?.said(None)),
+    };
     let asked = Shown {
         own: &own,
         filter: &filter,
         is_first,
         total,
+        behind,
         later,
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
@@ -625,6 +631,8 @@ struct Shown<'a> {
     filter: &'a Filter,
     is_first: bool,
     total: Option<Total>,
+    /// How complete `total` is, in the words of a count.
+    behind: Option<String>,
     later: Option<Later>,
 }
 
@@ -643,9 +651,12 @@ struct EventsPage<'a> {
     table: Html,
     list: &'a EventsDoc,
     total: &'a Option<Total>,
+    behind: Option<&'a str>,
     later: &'a Option<Later>,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
+    /// Those of an event that needs a token.
+    restricted: Vec<String>,
     /// The exact count, for a number that is a bound.
     count_json: Option<String>,
     is_first: bool,
@@ -666,6 +677,7 @@ impl<'a> EventsPage<'a> {
             filter,
             is_first,
             total,
+            behind,
             later,
         } = asked;
         let json = base.context.json(own.to(JSON, &[], &[]));
@@ -686,7 +698,7 @@ impl<'a> EventsPage<'a> {
         let count = own.to("/v1/events/count", &without, until.as_slice());
         EventsPage {
             title: title(json.clone(), Some(filter.sort)),
-            notice: skipped(list),
+            notice: skipped(list).or_else(|| restricted(list)),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
             table: Html::of(&Table {
@@ -696,6 +708,7 @@ impl<'a> EventsPage<'a> {
                 ..Table::new(&base.context, items.map_or(&[], Vec::as_slice))
             }),
             not_found: list.not_found.iter().flatten().cloned().collect(),
+            restricted: list.restricted.iter().flatten().cloned().collect(),
             count_json: base.context.json(count).filter(|_| is_bound),
             is_first: *is_first,
             is_filtered: is_filtered(own),
@@ -715,6 +728,7 @@ impl<'a> EventsPage<'a> {
             form,
             list,
             total,
+            behind: behind.as_deref(),
             later,
         }
     }
@@ -739,12 +753,22 @@ impl<'a> EventsPage<'a> {
         fmt::instant(self.list.page.as_of_ms, To::Minute)
     }
 
-    fn not_found_shown(&self) -> impl Iterator<Item = String> {
-        self.not_found.iter().take(SHOWN).map(|text| short(text))
+    /// `Not stored here: a, b and 3 more`, each list of names with its words.
+    fn names(&self) -> [(&'static str, Vec<String>, usize); 2] {
+        [
+            ("Not stored here", &self.not_found),
+            ("Shown only with a token", &self.restricted),
+        ]
+        .map(|(words, names)| {
+            let shown = names.iter().take(SHOWN).map(|text| short(text)).collect();
+            (words, shown, names.len().saturating_sub(SHOWN))
+        })
     }
 
-    fn not_found_left(&self) -> usize {
-        self.not_found.len().saturating_sub(SHOWN)
+    /// The kinds that the list and the count leave out for a reader without a token; empty with one.
+    fn left_out(&self) -> String {
+        let kinds = self.list.restricted_kinds.iter().map(u16::to_string);
+        kinds.collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -803,6 +827,21 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     let notice = Notice {
         lead: format!("{what} not collected by this installation (level skip)"),
         lines: vec![Html::text(&line)],
+        ..Notice::default()
+    };
+    Some(notice.into())
+}
+
+/// The notice in the place of the list, for a filter whose every kind needs a token.
+fn restricted(list: &EventsDoc) -> Option<Html> {
+    if list.items.is_some() || list.restricted_kinds.is_empty() {
+        return None;
+    }
+    let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
+                are any.";
+    let notice = Notice {
+        lead: "Events of these kinds are shown only with a token".to_owned(),
+        lines: vec![Html::text(line)],
         ..Notice::default()
     };
     Some(notice.into())
@@ -917,7 +956,8 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     })
 }
 
-/// `“note” is not a kind: a number from 0 to 65535`: the reason of the core names the place of a value, a page has it.
+/// `“note” is not a kind: a number from 0 to 65535`. The core shows a value that is short and can be no secret, else its
+/// place in the list; the one who wrote it reads it on his page in both cases.
 fn sentence(address: &Address, error: &ProblemField) -> Html {
     #[derive(Template)]
     #[template(
@@ -941,20 +981,26 @@ fn sentence(address: &Address, error: &ProblemField) -> Html {
             false => vec![value],
         })
         .collect::<Vec<&str>>();
-    let at = error.reason.strip_prefix("value ");
-    let at = at.and_then(|rest| rest.split_once(" is not "));
-    let (value, reason) = match at {
-        Some((at, what)) => {
-            let at = at.parse().ok().and_then(|at: usize| values.get(at));
-            (at.copied(), format!("is not {what}"))
-        }
-        None => {
-            let of_value = error.reason.starts_with("not ");
-            let verb = if of_value { "is " } else { "" };
-            let value = values.first().copied().filter(|_| of_value);
-            (value, format!("{verb}{}", error.reason))
-        }
+    let of_shown = values.iter().find_map(|value| {
+        let of = |shown: &str| error.reason.strip_prefix(shown);
+        let rest = quoted(value).and_then(|shown| of(&shown)).or(of(value))?;
+        let reason = rest.trim_start_matches([':', ' ']);
+        (reason.len() < rest.len()).then(|| (Some(*value), reason.to_owned()))
+    });
+    let of_place = || {
+        let (at, what) = error
+            .reason
+            .strip_prefix("value ")?
+            .split_once(" is not ")?;
+        let value = at.parse().ok().and_then(|at: usize| values.get(at));
+        Some((value.copied(), format!("is not {what}")))
     };
+    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(|| {
+        let of_value = error.reason.starts_with("not ");
+        let verb = if of_value { "is " } else { "" };
+        let value = values.first().copied().filter(|_| of_value);
+        (value, format!("{verb}{}", error.reason))
+    });
     let unknown = !field.is_empty() && !is_field(field);
     Html::of(&Sentence {
         href: is_there.then(|| format!("#f-{}", escape(field))),
@@ -1096,6 +1142,7 @@ mod tests {
             filter: &filter,
             is_first: !address.has("cursor"),
             total,
+            behind: Some("stored here so far; 1 of 3 relays read for this time".to_owned()),
             later: None,
         };
         Html::of(&EventsPage::new(Page::default(), &asked, form, &doc)).to_string()
@@ -1119,6 +1166,36 @@ mod tests {
             page.contains(lead) && page.contains("id=\"list\""),
             "{page}"
         );
+    }
+
+    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
+    // filter of such kinds alone has no list, and the page does not say that none is stored. With a token no word of it is
+    // there. Source of truth: docs/spec/security.md#public-mode.
+    #[test]
+    fn a_visitor_reads_what_is_left_out() {
+        let visitor = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4, 78];
+            doc.restricted = Some(vec!["ab".repeat(32)]);
+        };
+        let page = page_of("since=1", visitor, None);
+        let line = "The kinds 4, 78 (private messages and the data of applications) are left out, stored or not";
+        assert!(
+            page.contains(line) && page.contains("Shown only with a token: "),
+            "{page}"
+        );
+        let none = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4];
+            doc.items = None;
+        };
+        let page = page_of("kinds=4", none, None);
+        let lead = "Events of these kinds are shown only with a token";
+        assert!(page.contains(lead), "{page}");
+        assert!(
+            !page.contains("id=\"list\"") && !page.contains("not collected"),
+            "{page}"
+        );
+        let page = page_of("kinds=1", |_| {}, None);
+        assert!(!page.contains("only with a token"), "{page}");
     }
 
     // Property: a list by arrival is at its end only on the empty page that gives its own cursor back; every other page
@@ -1227,7 +1304,7 @@ mod tests {
             (
                 "relay=nos%20lol",
                 "f-relay",
-                "<code>nos lol</code> is not a relay URL",
+                "<code>nos lol</code> is not a relay, as nos.lol or wss://nos.lol",
             ),
             (
                 "kind=1",

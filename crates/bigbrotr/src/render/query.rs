@@ -4,18 +4,19 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
+use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
 use bigbrotr_core::time::{AFTER_9999, created};
 
-use super::event::content;
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, table, word};
-use super::inert::inert;
+use super::event::{content, npub, short as short_id};
+use super::form::{Columns, DASH, Listing, age, count as number, or_dash, second, table, word};
+use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
+use super::stats::cite;
 use crate::cli::Style;
 
-/// One row per event, by arrival with the time at which it arrived here, and with `--with relays` the number of its
-/// relays; `--quiet` prints the ids alone. A page of a
-/// filter with ids or coordinates ends with how many of them are not stored: `--json` names them. `limit`: of the page.
+/// One row per event: its id, which `event` takes, and its author, by arrival the time at which it arrived here, and with
+/// `--with relays` the number of its relays; `--quiet` prints the ids alone. A page of a filter with ids or coordinates
+/// ends with how many of them are not stored: `--json` names them. `limit`: of the page.
 pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let items = doc.items.as_deref().unwrap_or_default();
@@ -30,11 +31,16 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|i| {
-            let created = created(i.event.created_at);
-            let mut row = vec![created, i.event.kind.to_string(), word(&i.level)];
+            let name = |whole: String| if style.tty { short_id(&whole) } else { whole };
+            let mut row = vec![name(inert(&i.event.id)), name(npub(&i.event.pubkey))];
             if by_arrival {
-                row.insert(0, or_dash(i.arrived_ms, second));
+                row.push(or_dash(i.arrived_ms, second));
             }
+            row.extend([
+                created(i.event.created_at),
+                i.event.kind.to_string(),
+                word(&i.level),
+            ]);
             if let Some(relays) = &i.relays {
                 row.push(or_dash(relays.as_deref(), |seen| {
                     // a relay has a row for each method
@@ -50,12 +56,13 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
         .collect();
     // A page that found no event has no row to align, so the first page with one prints the header.
     if !rows.is_empty() {
-        let at = usize::from(by_arrival);
-        let mut header = vec!["CREATED (UTC)", "KIND", "LEVEL"];
-        let mut right = vec![1 + at];
+        let mut header = vec!["ID", "AUTHOR"];
         if by_arrival {
-            header.insert(0, "ARRIVED (UTC)");
+            header.push("ARRIVED (UTC)");
         }
+        let created = header.len();
+        header.extend(["CREATED (UTC)", "KIND", "LEVEL"]);
+        let (mut right, level) = (vec![created + 1], (created + 2, 96));
         if with_relays {
             right.push(header.len());
             header.push("RELAYS");
@@ -64,7 +71,11 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
         let columns = Columns {
             header: &header,
             right: &right,
-            from: &[],
+            from: if by_arrival {
+                &[level, (3, 120)]
+            } else {
+                &[level]
+            },
             cut: Some(header.len() - 1),
         };
         listing.rows(&mut s, style, &columns, &rows);
@@ -108,6 +119,13 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
             .collect();
         let _ = writeln!(s, "not found: {}", counts.join(", "));
     }
+    if let Some(behind) = doc.behind_ms.filter(|ms| *ms > 0) {
+        let _ = writeln!(
+            s,
+            "behind: {} of arrivals; for a whole copy: bigbrotr export",
+            age(behind)
+        );
+    }
     listing.next(&mut s, style, doc.page.next.as_ref());
     s
 }
@@ -145,7 +163,8 @@ pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
     ))
 }
 
-/// The number, and on a terminal what it counts. With `--by` one row per group; a pipe and `--quiet` have the rows alone.
+/// The number, and on a terminal what stands behind it (`CountDoc::said`) and the line to cite it with. With `--by` one
+/// row per group; a pipe and `--quiet` have the rows alone.
 pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     let n = or_dash(doc.count, |n| number(style, n));
     let groups = doc.items.iter().flatten();
@@ -168,22 +187,35 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
             format!("{n}\n")
         };
     }
-    let what = match (doc.count, doc.basis) {
-        (None, _) => format!(
-            "no kind of this filter is stored ({})",
-            skipped(&doc.skipped_kinds)
-        ),
-        (_, CountBasis::DistinctIds | CountBasis::Locator) => "events, each id once".to_owned(),
-        (_, CountBasis::Statistics) => format!(
-            "events that arrived up to {}, from the statistics",
-            or_dash(doc.complete_to.as_deref(), str::to_owned)
-        ),
-    };
-    let _ = writeln!(s, "{n}  {what}");
-    if doc.count.is_some() && !doc.skipped_kinds.is_empty() {
+    if doc.count.is_none() {
+        let which = skipped(&doc.skipped_kinds);
+        return format!("{n}  no kind of this filter is stored ({which})\n");
+    }
+    for line in words(&format!("{n} {}", inert_line(&doc.said())), WIDTH) {
+        let _ = writeln!(s, "{line}");
+    }
+    if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
+    if let Some(text) = &doc.cite {
+        s.push_str("\ncite\n");
+        for line in cite(text) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
     s
+}
+
+/// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
+pub(crate) fn beside_count(doc: &CountDoc) -> Vec<String> {
+    let said = doc
+        .count
+        .map(|_| format!("count\t{}", inert_line(&doc.said())));
+    let cite = doc
+        .cite
+        .as_ref()
+        .map(|text| format!("cite\t{}", inert(text)));
+    said.into_iter().chain(cite).collect()
 }
 
 /// The first day or the kind of a group, and its events.
@@ -227,8 +259,9 @@ mod tests {
             vec![]
         };
         serde_json::from_value(json!({
-            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "not_found": not_found,
-            "missing": {}, "next": next, "plan": "id_index", "as_of_ms": 1_796_812_937_104_i64,
+            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "restricted_kinds": [], "not_found": not_found,
+            "missing": {}, "next": next, "plan": "id_index",
+            "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
         }))
         .unwrap()
     }
@@ -270,7 +303,10 @@ mod tests {
             "{text}"
         );
         let pipe = Style { tty: false, ..TTY };
-        assert_eq!(show(&doc, &pipe), "2026-11-28 14:03:11\t1\tfull\tgm\n");
+        assert_eq!(
+            show(&doc, &pipe),
+            "e1\tab\t2026-11-28 14:03:11\t1\tfull\tgm\n"
+        );
         let quiet = Style {
             quiet: true,
             ..pipe
@@ -305,6 +341,14 @@ mod tests {
         let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
         let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";
         assert_eq!(walks, goes_on);
+        let behind = |ms| EventsDoc {
+            behind_ms: Some(ms),
+            ..page(json!([item("e1", "gm")]), &[], Some("abc"))
+        };
+        let text = show(&behind(11_520_000), &TTY);
+        let end = "\nbehind: 3 h 12 min of arrivals; for a whole copy: bigbrotr export\nnext: --cursor abc\n";
+        assert!(text.ends_with(end), "{text}");
+        assert!(!show(&behind(0), &TTY).contains("behind"));
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
         assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
     }
@@ -330,13 +374,13 @@ mod tests {
             &[],
             None,
         );
-        let want = "CREATED (UTC)        KIND  LEVEL  RELAYS  CONTENT\n\
-                    2026-11-28 14:03:11     1  full        2  gm\n\
-                    2026-11-28 14:03:11     1  full        0  gm\n\
-                    2026-11-28 14:03:11     1  full        —  gm\n";
+        let want = "ID  AUTHOR  CREATED (UTC)        KIND  RELAYS  CONTENT\n\
+                    e1  ab      2026-11-28 14:03:11     1       2  gm\n\
+                    e1  ab      2026-11-28 14:03:11     1       0  gm\n\
+                    e1  ab      2026-11-28 14:03:11     1       —  gm\n";
         assert_eq!(show(&doc, &TTY), want);
         let pipe = Style { tty: false, ..TTY };
-        let rows = |relays: &str| format!("2026-11-28 14:03:11\t1\tfull\t{relays}\tgm\n");
+        let rows = |relays: &str| format!("e1\tab\t2026-11-28 14:03:11\t1\tfull\t{relays}\tgm\n");
         assert_eq!(show(&doc, &pipe), ["2", "0", "—"].map(rows).concat());
         assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
@@ -348,7 +392,8 @@ mod tests {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
-                "missing": {}, "plan": "by_time", "as_of_ms": 1,
+                "restricted_kinds": [],
+                "missing": {}, "plan": "by_time", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1,
             }))
             .unwrap()
         };
@@ -356,7 +401,7 @@ mod tests {
         assert_eq!(count(&doc(Some(12_345), &[]), &pipe), "12345\n");
         assert_eq!(count(&doc(None, &[4]), &pipe), "—\n");
         let some = count(&doc(Some(12), &[4]), &TTY);
-        assert_eq!(some, "12  events, each id once\nnot stored: kind 4\n");
+        assert_eq!(some, "12 stored here so far\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
     }
 
@@ -369,7 +414,8 @@ mod tests {
         let doc = |by: &str, items: serde_json::Value| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
-                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "missing": {}, "plan": "kind_day",
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "kind_day",
+                "cost": { "rows": 1_204, "ms": 18 },
                 "as_of_ms": 1,
             }))
             .unwrap()
@@ -385,7 +431,7 @@ mod tests {
         );
         let text = count(&days, &TTY);
         assert!(text.starts_with("FROM (UTC)"), "{text}");
-        let whole = "1,234  events that arrived up to 2026-12-09, from the statistics\n";
+        let whole = "\n1,234 stored here up to 2026-12-09\n";
         assert!(text.ends_with(whole), "{text}");
         let kinds = doc("kind", json!([{ "kind": 7, "count": 1_234 }]));
         assert_eq!(count(&kinds, &pipe), "7\t1234\n");

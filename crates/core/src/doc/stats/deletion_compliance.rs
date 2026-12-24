@@ -10,12 +10,14 @@ use super::{
     AnalyticsError, DeletionComplianceMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem,
     sum,
 };
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
     "bigbrotr.stats.deletion_compliance/1"
 );
+costed!(DeletionComplianceDoc: page.cost);
 
 /// A page of what each relay did with the targets of the deletion requests it received, with `told` as the
 /// denominator and `unknown` beside the three classes.
@@ -68,8 +70,7 @@ pub struct DeletionComplianceFields {
     pub still_announced: u64,
     /// Not served to the check, or a `gone` row or a horizon of the relay covers the target.
     pub removed: u64,
-    /// No id check, audit or removal row of the relay speaks of the target after the request; also every target of a
-    /// restricted kind.
+    /// No id check, audit or removal row of the relay speaks of the target after the request.
     pub unknown: u64,
     /// `{"still_served": "not_measured"}` when it is null; else empty.
     pub missing: Missing,

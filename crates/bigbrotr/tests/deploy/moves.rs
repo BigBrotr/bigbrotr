@@ -150,4 +150,28 @@ pub(super) fn restore_on_another_host() {
     assert_eq!(json(&new, &["key", "show"])["keys"][0]["npub"], npub);
     let toml = fs::read_to_string(new.dir.join("bigbrotr.toml")).unwrap();
     assert!(toml.contains(RELAY[1]), "{toml}");
+
+    let ways = "backups\toff after a restore: the target is the one of the old installation";
+    assert!(said.contains(ways), "{said}");
+    let backup_gap = || {
+        let status = json(&new, &["status"]);
+        let gaps = status["setup"].as_array().cloned().unwrap_or_default();
+        gaps.into_iter().find(|gap| gap["id"] == "backup")
+    };
+    super::until("a daily backup", || backup_gap().is_some());
+    let gap = backup_gap().unwrap();
+    assert_eq!(gap["state"], "off");
+    let fix = gap["fix"].to_string();
+    assert!(fix.contains("bigbrotr backup run --take-over"), "{fix}");
+    let refused = json(&new, &["status", "backup"])["refused"].to_string();
+    assert!(
+        refused.contains("the backups of another installation"),
+        "{refused}"
+    );
+    let list = json(&new, &["backup", "list"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+    let taken = json(&new, &["backup", "run", "--take-over"]);
+    assert_eq!(backup_gap(), None);
+    let list = json(&new, &["backup", "list"]);
+    assert_eq!(list["items"][0]["id"], taken["id"], "{list}");
 }

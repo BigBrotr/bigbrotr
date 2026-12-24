@@ -156,7 +156,9 @@ impl Step {
     /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts).
     pub(in crate::stats) fn part(&self) -> Option<&'static str> {
         match self.table {
-            "author_relay" => Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins)"),
+            "author_relay" => {
+                Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins, restricted)")
+            }
             "author_counts" => Some("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, ins)"),
             "cited_day" => Some(
                 "(ins UInt16, target FixedString(32), pk8 FixedString(8), refs UInt8) \
@@ -750,15 +752,16 @@ pub(in crate::stats) async fn sum(
 ) -> Result<(), Error> {
     let file = format!("{}_sum", step.table);
     let sql = sql::load(&file)?;
-    let param = match step.table {
-        "delay_first" => ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
-        "cited_day" => ("places", limits.most_cited.into()),
+    let restricted = ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into());
+    let of_table = match step.table {
+        "delay_first" => vec![restricted],
+        "cited_day" => vec![("places", limits.most_cited.into()), restricted],
         _ => return run::statement(job, session, sql, &[], &file).await,
     };
     let days = format!("SELECT DISTINCT ins FROM {}_part ORDER BY ins", step.table);
     let days: Vec<u16> = run::rows(job, &days, &[], &format!("{}.days", step.table)).await?;
     for day in days {
-        let params = [("d", day.into()), param.clone()];
+        let params = [&[("d", day.into())], &of_table[..]].concat();
         run::statement(job, session, sql, &params, &file).await?;
     }
     Ok(())

@@ -36,14 +36,15 @@ pub struct About {
     /// The surfaces that serve opens.
     pub api: bool,
     pub web: bool,
+    pub relay: bool,
     /// The census has a file to place relays with.
     pub geo: bool,
     /// The census signs its measures.
     pub nip66: bool,
-    /// The relay interface is open.
-    pub relay: bool,
     /// maintain signs the assertions of the ranking.
     pub nip85: bool,
+    /// The relay interface serves them.
+    pub nip85_served: bool,
     /// The census sends them to `[rank.publish] relays`.
     pub nip85_relays: bool,
 }
@@ -146,7 +147,7 @@ impl Query {
                 relay: about.relay,
                 search,
                 nip66: about.nip66,
-                nip85: match (about.nip85, about.relay, about.nip85_relays) {
+                nip85: match (about.nip85, about.nip85_served, about.nip85_relays) {
                     (false, _, _) | (true, false, false) => Nip85Surface::Off,
                     (true, true, false) => Nip85Surface::Served,
                     (true, false, true) => Nip85Surface::Pushed,

@@ -14,7 +14,7 @@ use crate::doc::{Citation, Complete, Missing, StatsPage};
 #[serde(rename_all = "snake_case")]
 pub enum Headline {
     EventsTotal,
-    ContentBytesTotal,
+    ReceivedBytesTotal,
     EventsOnRelaysTotal,
     AuthorsTotal,
     AuthorsOneEvent,
@@ -64,7 +64,7 @@ pub enum Unit {
 impl Headline {
     pub const ALL: [Headline; 20] = [
         Headline::EventsTotal,
-        Headline::ContentBytesTotal,
+        Headline::ReceivedBytesTotal,
         Headline::EventsOnRelaysTotal,
         Headline::AuthorsTotal,
         Headline::AuthorsOneEvent,
@@ -100,7 +100,7 @@ impl Headline {
     fn is(self) -> (&'static str, Grain, Unit) {
         match self {
             Headline::EventsTotal => ("events_total", Grain::Whole, Unit::Events),
-            Headline::ContentBytesTotal => ("content_bytes_total", Grain::Whole, Unit::Bytes),
+            Headline::ReceivedBytesTotal => ("received_bytes_total", Grain::Whole, Unit::Bytes),
             Headline::EventsOnRelaysTotal => {
                 ("events_on_relays_total", Grain::Whole, Unit::EventsOnRelays)
             }
@@ -127,7 +127,9 @@ impl Headline {
     }
 }
 
+use crate::doc::page::costed;
 format_word!(StatsSummaryFormat, "bigbrotr.stats.summary/1");
+costed!(StatsSummaryDoc: page.cost);
 
 /// The value of `meaning` of the summary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

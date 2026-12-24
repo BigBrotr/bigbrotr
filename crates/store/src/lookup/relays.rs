@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayCount,
-    RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState, RelaysBy,
-    RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
+    AddressCounts, Cost, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts,
+    RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState,
+    RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -35,7 +35,7 @@ pub enum Sort {
     #[default]
     #[serde(rename = "events_30d")]
     Events30d,
-    Url,
+    Relay,
     /// Lowest first, relays with none last.
     OpenP50Ms,
     /// Newest first, relays with none last.
@@ -119,7 +119,7 @@ impl RelayFilter {
             f.insert("requires", word(&r));
         }
         if let Some(url) = &self.url {
-            f.insert("url", url.as_str().into());
+            f.insert("relay", url.as_str().into());
         }
         if let Some(q) = &self.q {
             f.insert("q", q.as_str().into());
@@ -166,7 +166,7 @@ impl RelayFilter {
     fn key(&self, id: u32, i: &RelayItem) -> Key {
         let value = match self.sort {
             Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-            Sort::Url => None,
+            Sort::Relay => None,
             Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::LastCheckMs => i.last_check_ms,
             // the bits of two shares, which are 0 or more, have the order of the shares
@@ -311,6 +311,7 @@ pub(super) async fn relays(
         items: items.into_iter().map(|(_, item)| item).collect(),
         next,
         plan: "relays".to_owned(),
+        cost: Cost::default(),
         as_of_ms: found.as_of_ms,
     })
 }

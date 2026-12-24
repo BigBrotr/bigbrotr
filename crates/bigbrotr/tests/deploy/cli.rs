@@ -262,8 +262,8 @@ fn restore_sets_each_user_from_its_file() {
         &format!("echo 's3.bucket.create -name {BUCKET}' | weed shell"),
     ]);
     assert!(bucket.status.success(), "{:?}", ended(&bucket));
-    // SeaweedFS answers its health URL before it grants an object write (8 s after a start, measured in #1537): a PUT
-    // that waits for its answer returns when the server takes writes, so the BACKUP that follows is not the first.
+    // SeaweedFS answers its health URL before it grants an object write (8 s after a start, measured): a PUT that waits
+    // for its answer returns when the server takes writes, so the BACKUP that follows is not the first.
     let ready = format!(
         "INSERT INTO FUNCTION s3('http://s3:18333/{BUCKET}/ready', '{KEY}', '{SECRET}', 'RawBLOB', 'raw String') \
          SELECT 'ready' SETTINGS s3_truncate_on_insert = 1, s3_request_timeout_ms = 30000"

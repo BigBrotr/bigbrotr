@@ -751,8 +751,7 @@ impl<'a> EventPage<'a> {
         let json = context.json(format!("/v1/events/{id}"));
         let relays_json = context.json(format!("/v1/events/{id}/relays"));
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
-        let relays_sql =
-            format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen_ms");
+        let relays_sql = format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen");
         let of_relays = Source {
             json: relays_json
                 .as_ref()

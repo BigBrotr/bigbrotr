@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
 use super::super::inert::{inert, inert_line};
-use super::{Answer, Fact, Frame, PLAIN, Paged, length, not_recorded, share, some, state, table};
+use super::{Answer, Fact, Frame, PLAIN, Paged, length, not_recorded, share, some, table};
 use crate::cli::Style;
 
 /// The authors that a terminal names under one relay and kind.
@@ -223,7 +223,7 @@ impl Answer for DeletionComplianceDoc {
         let mut facts = Vec::new();
         if items().any(not_asked) {
             let what = "still served, where it has a dash";
-            let why = state(MissingWord::NotMeasured);
+            let why = MissingWord::NotMeasured.label();
             facts.push(("missing".into(), vec![format!("{what}: {why}")]));
         }
         facts.extend(months_without(items().filter_map(|i| match i {

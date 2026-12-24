@@ -111,6 +111,16 @@ const RETRY_NEXT_CUT_S: u32 = 3_600;
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
 const RETRY_BUILDING_S: u32 = 60;
 
+/// What a caller without a token reads of an id with no event for it (docs/spec/api.md#without-a-token).
+pub const NOT_SHOWN: &str = "not stored here, or of a kind that is shown only with a token";
+
+fn with_a_token() -> Vec<String> {
+    vec![
+        "log in".to_owned(),
+        "send Authorization: Bearer <token>".to_owned(),
+    ]
+}
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, one entry per refused field.
@@ -153,6 +163,11 @@ pub enum ReadError {
     NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
+    /// `404 not-found` for an id, to a caller without a token: nothing has it, or an event of a kind that this caller does
+    /// not get; the answer is the same.
+    NotShown,
+    /// `401 restricted-kind`: a coordinate of a kind that a caller without a token does not get.
+    RestrictedKind,
     /// `404 not-found`: the key is no node of the graph of this run of the ranking.
     NotInTheGraph { run: u32 },
     /// `503 rank-unavailable`: seeds are set, and no run has converged yet: `last` is the newest, `over` the graph that
@@ -340,6 +355,18 @@ impl ReadError {
                 ),
                 vec!["ask again after the next statistics job".to_owned()],
             ),
+            ReadError::RestrictedKind => ProblemDoc::new(
+                ProblemType::RestrictedKind,
+                "Events of this kind need a token".to_owned(),
+                "restricted_kind: events of this kind are shown only with a token".to_owned(),
+                with_a_token(),
+            ),
+            ReadError::NotShown => ProblemDoc::not_found(
+                Sought::Event,
+                "Not found".to_owned(),
+                format!("this id is {NOT_SHOWN}"),
+                with_a_token(),
+            ),
             ReadError::NotFound {
                 what: Sought::Ranking,
             } => ProblemDoc::not_found(
@@ -365,6 +392,9 @@ impl ReadError {
                 match what {
                     Sought::Nip11 => {
                         "this relay never gave a NIP-11 document with this sha256".to_owned()
+                    }
+                    Sought::Relay => {
+                        "collect read no relay with this URL up to this instant".to_owned()
                     }
                     what => format!(
                         "no {} with this reference, and the index is complete",
@@ -456,8 +486,10 @@ impl ReadError {
             | ReadError::ArrivalNotKept { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
+            | ReadError::RestrictedKind
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. }
+            | ReadError::NotShown
             | ReadError::NotInTheGraph { .. }
             | ReadError::NoRelay { .. }
             | ReadError::RelayWaits { .. } => 4,
@@ -627,7 +659,7 @@ mod tests {
         let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
         let (cut, reason) = (
             "é".repeat(256),
-            "an unknown field; a tag is # and one letter",
+            "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
         );
         assert_eq!(long.detail, format!("{cut}: {reason}"));
         assert_eq!(

@@ -152,7 +152,7 @@ fn every_field_named() {
     assert_eq!(fields, [long.chars().take(256).collect::<String>()]);
 
     // a repeated key, which a JSON map would hide: one entry, with the first reason, however often it is given
-    let limit = "not a number from 0 to 500";
+    let limit = "501 is not a number from 0 to 500";
     for (body, named) in [
         (
             r#"{"kinds":[1],"kinds":[2]}"#,
@@ -168,10 +168,7 @@ fn every_field_named() {
             r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
             vec![("limit", "given twice"), ("since", "given twice")],
         ),
-        (
-            r#"{"tags":1,"tags":2}"#,
-            vec![("tags", "an unknown field; a tag is # and one letter")],
-        ),
+        (r#"{"tags":1,"tags":2}"#, vec![("tags", UNKNOWN)]),
     ] {
         match Filter::parse(body.as_bytes(), NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
@@ -362,7 +359,7 @@ fn keys_of_the_vocabulary() {
         (json!({ "since": 10, "until": 9 }), &["since"]),
         (json!({ "since": "1h", "until": "2h" }), &["since"]),
         (json!({ "since": "2026-11-28T14:03:11.250Z" }), &["since"]),
-        (json!({ "since": "now" }), &["since"]),
+        (json!({ "until": "all" }), &["until"]),
         (json!({ "since": 1.5, "until": [1] }), &["since", "until"]),
     ] {
         let (status, mut got) = refused(&json);
@@ -380,7 +377,7 @@ fn keys_of_the_vocabulary() {
 }
 
 // Property: a bound of the arrival is an instant of the clock in milliseconds, a second, a day and a month as the end
-// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk and ends none. The hash takes a span and
+// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk at the end of the data. The hash takes a span and
 // `now` as written, so it is the same at each request, and every other form as its instant. A range that no request can
 // read is refused by `parse`; one that a span moves against a date is judged with the window of its page. Source of
 // truth: docs/spec/api.md#time-values and #pagination ("one window"), with the epoch seconds computed by hand.
@@ -420,6 +417,7 @@ fn bounds_of_the_arrival() {
         json!({ "since": "24h", "kinds": [1] }),
         arrival(json!({ "arrived_since": "now", "arrived_until": "2026-12-31" })),
         arrival(json!({ "arrived_since": "30d", "arrived_until": "1h" })),
+        arrival(json!({ "arrived_since": "30d", "arrived_until": "now" })),
     ] {
         let (one, later) = (at(NOW_MS, &written), at(NOW_MS + 3_600_000, &written));
         assert_ne!(one.written, BTreeMap::new());
@@ -448,13 +446,13 @@ fn bounds_of_the_arrival() {
             json!({ "arrived_since": "2026-12", "arrived_until": "2026-11" }),
             "arrived_since",
         ),
-        (json!({ "arrived_until": "now" }), "arrived_until"),
+        (json!({ "arrived_until": "all" }), "arrived_until"),
         (
             json!({ "arrived_since": 1_795_874_591_250_u64 }),
             "arrived_since",
         ),
         (json!({ "arrived_since": -1 }), "arrived_since"),
-        (json!({ "since": "now" }), "since"),
+        (json!({ "since": "all" }), "since"),
     ] {
         assert_eq!(refused(&arrival(bad.clone())), field(name), "{bad}");
     }
@@ -470,6 +468,84 @@ fn bounds_of_the_arrival() {
     assert_eq!(judged(&moved), ["since"]);
     let by_created_at = parsed(&json!({ "arrived_since": "now", "arrived_until": "2026-11" }));
     assert_eq!(judged(&by_created_at), ["arrived_since", "arrived_until"]);
+}
+
+// Property: an event meets a filter when each field of it holds one of its values, in whatever order the client wrote
+// them, and by the first value of a tag alone. Source of truth: NIP-01 ("&&" between the fields, one item in common for a
+// list) and the event of this test.
+#[test]
+fn an_event_that_arrives() {
+    let key = |n: u8| PubKey([n; 32]);
+    let event = Event {
+        id: EventId([9; 32]),
+        pubkey: key(5),
+        created_at: 100,
+        kind: bigbrotr_core::Kind(3),
+        tags: ["m", "b", "z"]
+            .map(|v| vec!["p".to_owned(), v.to_owned(), "second".to_owned()])
+            .into(),
+        content: String::new(),
+        sig: [0; 64],
+    };
+    let hex = |n: u8| hex::encode([n; 32]);
+    for (filter, is_met) in [
+        (json!({}), true),
+        (json!({ "kinds": [7, 3, 1] }), true),
+        (json!({ "kinds": [7, 1] }), false),
+        (json!({ "authors": [hex(8), hex(5), hex(1)] }), true),
+        (json!({ "authors": [hex(8), hex(1)] }), false),
+        (json!({ "ids": [hex(10), hex(9), hex(1)] }), true),
+        (json!({ "ids": [hex(10)] }), false),
+        (json!({ "since": 100, "until": 100 }), true),
+        (json!({ "since": 101 }), false),
+        (json!({ "until": 99 }), false),
+        (json!({ "#p": ["y", "c", "b", "a"] }), true),
+        (json!({ "#p": ["y", "second", "a"] }), false),
+        (json!({ "#e": ["b"] }), false),
+        (json!({ "#p": ["z"], "#e": ["b"] }), false),
+        (
+            json!({ "#p": ["z"], "kinds": [3], "authors": [hex(5)] }),
+            true,
+        ),
+    ] {
+        let got = parsed(&filter).matches(&event);
+        assert_eq!(got, is_met, "{filter}");
+    }
+}
+
+// Property: a filter of a Nostr client takes the fields of NIP-01 and NIP-50 and no extension of the core, and a limit
+// over the largest page is the largest page; what is no number is refused as by `parse`. Source of truth: NIP-01 (the
+// fields of a filter), NIP-50 (`search`), NIP-11 (`max_limit`: "the relay server will clamp each filter's `limit` value
+// to this number").
+#[test]
+fn nostr_filters() {
+    let limit = |json: &str| Filter::parse_nostr(json.as_bytes(), 0).map(|f| f.limit);
+    for (json, want) in [
+        ("{}", 100),
+        (r#"{"limit": 0}"#, 0),
+        (r#"{"limit": 500}"#, 500),
+        (r#"{"limit": 501}"#, 500),
+        (r#"{"limit": 18446744073709551615}"#, 500),
+        (
+            r##"{"kinds": [1], "#e": ["x"], "since": 1, "until": 2, "search": "word"}"##,
+            100,
+        ),
+    ] {
+        assert_eq!(limit(json).unwrap(), want, "{json}");
+    }
+    for json in [
+        r#"{"limit": -1}"#,
+        r#"{"limit": "5"}"#,
+        r#"{"kinds": []}"#,
+        r#"{"relay": "wss://relay.example.org"}"#,
+        r#"{"sort": "arrived_ms"}"#,
+        r#"{"month": "2026-03"}"#,
+        r#"{"arrived_since": 1}"#,
+        r##"{"#ee": ["x"]}"##,
+        "[]",
+    ] {
+        assert!(limit(json).is_err(), "{json}");
+    }
 }
 
 // Property: `with` takes the one expansion `relays`, in the JSON, as a parameter and as the flag; any other name, an

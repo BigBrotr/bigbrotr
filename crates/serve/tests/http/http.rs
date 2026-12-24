@@ -6,9 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::decode;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
@@ -18,7 +17,7 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -85,13 +84,9 @@ async fn event(
     caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
-    let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
-    Ok(Document(
-        caller
-            .query()
-            .event(&Input::Hex(id), None, Budget::OPERATOR)
-            .await?,
-    ))
+    let input = decode(&id).unwrap();
+    let doc = caller.query().event(&input, None, Budget::OPERATOR).await?;
+    Ok(Document(doc))
 }
 
 /// The filter as the extractor read it, with no read of an engine.
@@ -139,7 +134,7 @@ async fn relay_path_vs_subresource() {
     ) -> Document<Value> {
         Document(json!({"route": format!("docs/{sha256}"), "url": relay.as_str()}))
     }
-    #[utoipa::path(get, path = "/v1/relays/counts")]
+    #[utoipa::path(get, path = "/v1/relays/count")]
     async fn counts() -> Document<Value> {
         Document(json!({"route": "counts"}))
     }
@@ -218,7 +213,7 @@ async fn relay_path_vs_subresource() {
 
     // a literal route beside the relays, and what is no relay: never another relay, never another route
     assert_eq!(
-        get(addr, "/v1/relays/counts").await.json()["route"],
+        get(addr, "/v1/relays/count").await.json()["route"],
         "counts"
     );
     for absent in [
@@ -339,6 +334,7 @@ async fn problem_types() {
         get(addr, "/v1/probe/ops").await,
         send(addr, "GET", "/v1/probe/ops", &[&read], "").await,
         get(addr, &format!("/v1/probe/events/{MISSING}")).await,
+        get(addr, &format!("/v1/probe/events/30078:{MISSING}:")).await,
         send(addr, "POST", "/v1/probe/events", &[], &body).await,
         get(addr, "/v1/probe/broad?kinds=1").await,
         refusing(Limits {
@@ -421,7 +417,7 @@ async fn problem_types() {
         assert_eq!(doc.get("quota").is_some(), name == "rate-limited", "{doc}");
         assert_eq!(
             answer.header("www-authenticate").is_some(),
-            name == "token-required"
+            ["token-required", "restricted-kind"].contains(&name)
         );
         assert_eq!(doc.get("what").is_some(), name == "not-found", "{doc}");
         assert!(!answer.text().contains("secret-of-the-record"));
@@ -687,26 +683,31 @@ async fn post_equals_get() {
         items.map(|item| item["event"]["id"].clone()).collect()
     };
     let id = |i: u8| json!(format!("{i:064x}"));
+    // the token of `answer`
+    let token = format!("authorization: Bearer {OPS}");
     let post = async |target: &str, body: &str| {
-        in_time(async || send(addr, "POST", target, &[], body).await).await
+        in_time(async || send(addr, "POST", target, &[&token], body).await).await
     };
 
     // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
     let get = async |more: &str| {
         let list = "/v1/events?%23t=a,b&until=4102444800";
-        answer(addr, &format!("{list}{more}")).await.ok()
+        without_cost(answer(addr, &format!("{list}{more}")).await.ok())
     };
     let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
-    assert_eq!(post("/v1/events/query", body).await.ok(), first);
+    assert_eq!(
+        without_cost(post("/v1/events/query", body).await.ok()),
+        first
+    );
 
     let next = first["next"].as_str().unwrap();
     let rest = get(&format!("&cursor={next}")).await;
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
     let body = r##"{"#t":["a,b"],"until":4102444800}"##;
-    assert_eq!(post(&target, body).await.ok(), rest);
+    assert_eq!(without_cost(post(&target, body).await.ok()), rest);
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());

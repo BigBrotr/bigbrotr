@@ -269,7 +269,7 @@ async fn presence_view_cases() {
 /// The client of `presence` and `presence_of` is the reader of the test (`TempDb::reader`), with the grants and the
 /// profile bb_reader of the user reader: it logs in as that user, and the profile holds its limits
 /// (docs/spec/api.md#sql-limits). Its query slots are its own, so a read never fails with code 202 because other tests
-/// read at the same time (#1928).
+/// read at the same time.
 async fn reader_with_its_profile(db: &TempDb) {
     let reader = db.reader().await;
     let got: (String, u64, u64, String) = db

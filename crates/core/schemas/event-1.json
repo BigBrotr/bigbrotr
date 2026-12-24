@@ -47,6 +47,15 @@
       "description": "What a later event or the time changed for this one. A mark is null while its table is not built.",
       "$ref": "#/$defs/Marks"
     },
+    "marks_as_of_ms": {
+      "title": "Marks as of",
+      "description": "The requests that arrived up to here are in `marks`: a `false` says nothing of a later one. Null before the first epoch of collect.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int64"
+    },
     "missing": {
       "title": "Missing",
       "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
@@ -144,6 +153,7 @@
     "presence",
     "write_relays",
     "marks",
+    "marks_as_of_ms",
     "deletion_request",
     "vanish_request",
     "versions",
@@ -526,6 +536,11 @@
           "description": "The count does not fit the budget of the request.",
           "type": "string",
           "const": "over_budget"
+        },
+        {
+          "description": "Every kind of the filter is one that a public installation shows only with a token.",
+          "type": "string",
+          "const": "restricted_kind"
         }
       ]
     },

@@ -12,6 +12,18 @@ without a backup, and when a part of it had no proof for 33 days.
 ./bigbrotr backup list
 ```
 
+```text
+BACKUP            TAG        WRITTEN  CHECK
+2027-05-16T0911Z  —           612 MB  damaged: events March 2026
+2027-05-15T0911Z  pre-0.5.0   604 MB  proven in part: 12 of 126
+```
+
+It reads the target alone, so it says the same on any machine. `proven`: every part passed its last proof. `proven in part`:
+some did, and nothing is known against the others. `damaged`: a part failed its proof, or a file of it is gone.
+`not proven yet`: no part has a proof. `unreadable`: its `BACKUP.json` is damaged, or of another version, and only the others
+can be restored. Under the one to take is the command that restores it: mostly the newest, also with a damaged month,
+because a restore takes that month from an older backup.
+
 A backup is complete by itself for a restore, but it copies only what changed: the months that are the same are shared with
 the backups before it. So a daily backup is small, and the first is as large as the data.
 
@@ -53,9 +65,10 @@ last proven one while the proof of a newer one is late.
 ./bigbrotr backup verify
 ```
 
-It restores some parts of the newest backup into an empty place, compares every row count and checks ids and signatures. The
-daily run does the same, so that every part has its turn once in 30 days. `--all` proves the whole backup now. A proof needs
-room on the disk for the part: `./bigbrotr status backup` names a part that waits for it.
+It reads every file of some parts of the newest backup against its checksum, restores them into an empty place, compares
+every row count and checks ids and signatures. The daily run does the same, so that every part has its turn once in 30 days.
+`--all` proves the whole backup now. A proof needs room on the disk for the part: `./bigbrotr status backup` names a part
+that waits for it.
 
-A failed proof says which part is damaged. `./bigbrotr backup run` writes that part new and whole. Your data is not
-touched.
+A failed proof names the part and the file that is damaged. The next backup, or `./bigbrotr backup run` now, writes that part
+new and whole. Your data is not touched. What a restore does with a damaged part: [Restore](restore.md#damaged).

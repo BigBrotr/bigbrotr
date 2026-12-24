@@ -59,7 +59,10 @@ pub use author::{
     DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
     OutboxError, OutboxReason, Profile, RankState,
 };
-pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
+pub use count::{
+    Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
+    KindCount,
+};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
     Window,
@@ -89,7 +92,7 @@ pub use meta::{
     Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
     SearchSurface, Software, StatisticsState, Surfaces,
 };
-pub use page::{Page, StatsPage};
+pub use page::{Cost, Costed, Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
@@ -97,7 +100,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
-    ProblemType, Quota, Sought,
+    ProblemType, Quota, Sought, quoted,
 };
 pub use rank::{
     EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
@@ -109,7 +112,7 @@ pub use relay::{
     Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck,
     Nip11Check, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
     OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received,
-    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    Refused, RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
@@ -438,6 +441,24 @@ pub enum MissingWord {
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// Every kind of the filter is one that a public installation shows only with a token.
+    RestrictedKind,
+}
+
+impl MissingWord {
+    /// The words of it on every surface (docs/spec/web.md#states).
+    pub fn label(self) -> &'static str {
+        match self {
+            MissingWord::NotRecorded => "not recorded",
+            MissingWord::NotCollected => "not collected",
+            MissingWord::NotAudited => "not audited",
+            MissingWord::NotMeasured => "not measured by this installation",
+            MissingWord::NotYet => "not yet: after the next closed day",
+            MissingWord::NotKeptPerInsertDay => "not kept per insert day",
+            MissingWord::OverBudget => "over budget",
+            MissingWord::RestrictedKind => "restricted kind",
+        }
+    }
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

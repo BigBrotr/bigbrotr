@@ -941,7 +941,7 @@ async fn seen_day_keeps_removed_months() {
     let tables = ["seen_day", "facet_month"];
     let every = async || [rows(&rig, tables[0]).await, rows(&rig, tables[1]).await];
     let totals =
-        "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
+        "SELECT sum(events), sum(received_bytes), sum(events_on_relays) FROM seen_day FINAL";
     let before = every().await;
     assert_eq!((before[0].len(), before[1].len()), (2, 10), "{before:?}");
     assert_eq!(rig.read(totals).await, ["3 701 4"]);

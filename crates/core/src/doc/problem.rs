@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{RankOver, RankRun, RankSurface, present};
+use crate::visible_json;
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
 
@@ -84,8 +85,11 @@ problem_types! {
     TokenScope = "token-scope", 403,
         "The token has the scope `read`, and an operator resource needs the scope that `needs` names.",
         "Use a token with that scope.";
+    RestrictedKind = "restricted-kind", 401,
+        "The coordinate names a restricted kind (`restricted_kind`): a private message, a gift wrap or the data of an application. A public installation shows its events only with a token, and says so whether one is stored or not.",
+        "Send `Authorization: Bearer <token>`, or log in at `/login`.";
     NotFound = "not-found", 404,
-        "Nothing has this name, and the index is complete; `what` says what is absent.",
+        "Nothing has this name, and the index is complete; `what` says what is absent. For an id without a token on a public installation: nothing has it, or an event of a kind that is shown only with a token.",
         "Check the identifier.";
     BodyTooLarge = "body-too-large", 413,
         "The body of the request is over 64 KiB.",
@@ -228,6 +232,9 @@ problem_types! {
     BackupFailed = "backup-failed", 503,
         "A backup did not complete.",
         "Run `bigbrotr backup run` again.";
+    RestoreFailed = "restore-failed", 503,
+        "A restore did not complete.",
+        "Do what `fix` names.";
     ReleaseUnavailable = "release-unavailable", 503,
         "GitHub did not give the list of the releases or a file of one.",
         "Try again later.";
@@ -602,7 +609,7 @@ const ECHO_CHARS: usize = 256;
 pub struct ProblemField {
     /// The name of the parameter, `#t` for a tag; empty when the whole filter is refused.
     pub field: String,
-    /// Why it is refused; never the value.
+    /// Why it is refused. It begins with the value, when that is short and can be no secret.
     pub reason: String,
 }
 
@@ -614,6 +621,39 @@ impl ProblemField {
             reason,
         }
     }
+
+    /// `value` of `field` is refused with `reason`: "not a day 2026-11-28" reads as `"today" is not a day 2026-11-28`.
+    pub fn of(field: &str, value: &str, reason: &str) -> ProblemField {
+        let said = match quoted(value) {
+            Some(value) if reason.starts_with("not ") => format!("{value} is {reason}"),
+            Some(value) => format!("{value}: {reason}"),
+            None => reason.to_owned(),
+        };
+        ProblemField::new(field, said)
+    }
+}
+
+/// The longest value that an error shows, in characters.
+const QUOTED_CHARS: usize = 40;
+/// So many hex digits in a row can be a part of a key.
+const KEY_DIGITS: usize = 16;
+
+/// `value` as a JSON string, for an error to show; `None` for one that is empty, long, or can hold a secret: a key, an
+/// address with a user or with a path.
+pub fn quoted(value: &str) -> Option<String> {
+    let mut run = 0;
+    let lower = value.to_ascii_lowercase();
+    let has_key = lower.contains("nsec")
+        || value.bytes().any(|b| {
+            run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
+            run >= KEY_DIGITS
+        });
+    let is_address = value.contains('@')
+        || ["://", "%2f"].iter().any(|slash| lower.contains(slash))
+        || value.contains('.') && value.contains('/');
+    let is_short = !value.is_empty() && value.chars().count() <= QUOTED_CHARS;
+    (is_short && !has_key && !is_address)
+        .then(|| visible_json(&serde_json::Value::from(value).to_string()))
 }
 
 // docs/spec/api.md#budget.

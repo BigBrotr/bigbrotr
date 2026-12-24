@@ -5,11 +5,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::doc::{ProblemField, quoted};
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
-use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_core::{Event, EventId, PubKey};
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value};
@@ -138,6 +138,8 @@ pub struct Filter {
     pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
+    /// With no `kinds`: every kind but the restricted ones (`party`). No surface sets it.
+    pub without_restricted: bool,
     /// Single-letter tags only (`[A-Za-z]`, NIP-01), each to its values.
     pub tags: BTreeMap<char, Vec<String>>,
     /// `created_at`, seconds, inclusive.
@@ -160,6 +162,24 @@ pub struct Filter {
     pub limit: u16,
     /// `with: ["relays"]`: each item with its sightings. Like the page size, it selects no event.
     pub with_relays: bool,
+}
+
+/// The fields that a surface takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    /// With the extensions of this core.
+    All,
+    /// Those of NIP-01 and NIP-50.
+    Nostr,
+}
+
+impl Fields {
+    fn has(self, key: &str) -> bool {
+        const NOSTR: [&str; 7] = [
+            "ids", "authors", "kinds", "since", "until", "limit", "search",
+        ];
+        self == Fields::All || NOSTR.contains(&key) || tag_letter(key).is_some()
+    }
 }
 
 impl Filter {
@@ -191,6 +211,16 @@ impl Filter {
     /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
     /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
     pub fn parse(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::All)
+    }
+
+    /// The filter of a message of a Nostr client (NIP-01, NIP-50): the extensions of this core are unknown fields, and a
+    /// `limit` over the largest page is the largest page, as the NIP-11 document says it (`max_limit`).
+    pub fn parse_nostr(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::Nostr)
+    }
+
+    fn read(json: &[u8], now_ms: i64, fields: Fields) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
             Err(e) => {
@@ -213,11 +243,21 @@ impl Filter {
             let reason = match seen.get(key.as_str()) {
                 Some(true) => continue,
                 Some(false) => Some("given twice".to_owned()),
+                None if !fields.has(key) => Some("no field of a Nostr filter".to_owned()),
+                None if fields == Fields::Nostr && key == "limit" => {
+                    let largest = u64::from(MAX_LIMIT);
+                    let cut = value.as_u64().map(|n| n.min(largest).into());
+                    filter.set(key, cut.as_ref().unwrap_or(value), now_ms).err()
+                }
                 None => filter.set(key, value, now_ms).err(),
             };
             seen.insert(key, reason.is_some());
             if let Some(reason) = reason {
-                errors.push(ProblemField::new(key, reason));
+                let of_value = reason.starts_with("not ").then(|| shown(value)).flatten();
+                errors.push(match of_value {
+                    Some(value) => ProblemField::new(key, format!("{value} is {reason}")),
+                    None => ProblemField::new(key, reason),
+                });
             }
         }
         let is_given = |key: &str| seen.contains_key(key);
@@ -332,8 +372,10 @@ impl Filter {
             }
             "relay" => {
                 let text = value.as_str().ok_or("not a string")?;
-                self.relay =
-                    Some(url::canonical(text).map_err(|e| format!("not a relay URL: {e}"))?);
+                self.relay = Some(
+                    url::reference(text)
+                        .map_err(|e| format!("not a relay, as nos.lol or wss://nos.lol: {e}"))?,
+                );
             }
             "with" => {
                 list(value, |v| (v.as_str() == Some(RELAYS)).then_some(()))
@@ -348,8 +390,7 @@ impl Filter {
                     .ok_or("created_at or arrived_ms")?;
             }
             _ => {
-                let letter =
-                    tag_letter(key).ok_or("an unknown field; a tag is # and one letter")?;
+                let letter = tag_letter(key).ok_or(UNKNOWN)?;
                 let values = list(value, |v| v.as_str().map(str::to_owned))
                     .map_err(|e| e.words("a string"))?;
                 self.tags.insert(letter, values);
@@ -423,6 +464,28 @@ impl Filter {
         for values in self.tags.values_mut() {
             sort(values);
         }
+    }
+
+    /// Whether `event` meets every field of a filter that NIP-01 has; the filter is one that `parse` made, with sorted
+    /// lists. An event can have thousands of tags and a filter a thousand values, and serve holds each event that arrives
+    /// against each filter of a stranger. The words of a `search` are for `live::Watch`.
+    pub(crate) fn matches(&self, event: &Event) -> bool {
+        let has = |letter: char, values: &[String]| {
+            event.tags.iter().any(|tag| match tag.as_slice() {
+                [name, value, ..] => {
+                    name.chars().eq([letter]) && values.binary_search(value).is_ok()
+                }
+                _ => false,
+            })
+        };
+        let mut tags = self.tags.iter();
+        (self.kinds.is_empty() || self.kinds.contains(&event.kind.0))
+            && !(self.without_restricted && event.kind.is_restricted())
+            && self.since.is_none_or(|since| since <= event.created_at)
+            && self.until.is_none_or(|until| event.created_at <= until)
+            && (self.ids.is_empty() || self.ids.contains(&event.id))
+            && (self.authors.is_empty() || self.authors.binary_search(&event.pubkey).is_ok())
+            && tags.all(|(letter, values)| has(*letter, values))
     }
 
     /// What `parse` leaves to the request, and the limits of a filter that did not come through it.
@@ -567,6 +630,19 @@ fn too_many() -> String {
     "more than 1,000 values".to_owned()
 }
 
+/// A key that is no field. A client cuts a URL at a plain `#`, so the filter of a tag never arrives.
+const UNKNOWN: &str =
+    "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin";
+
+/// A string or a number of a filter as an error shows it (`quoted`).
+fn shown(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => quoted(text),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// The letter of a tag key `#x`.
 fn tag_letter(key: &str) -> Option<char> {
     let mut chars = key.strip_prefix('#')?.chars();
@@ -606,8 +682,8 @@ enum ListError {
     NotAList,
     Empty,
     TooMany,
-    /// The index of the first value of the wrong form.
-    Value(usize),
+    /// The index of the first value of the wrong form, and the value when it can be shown.
+    Value(usize, Option<String>),
 }
 
 impl ListError {
@@ -617,7 +693,8 @@ impl ListError {
             ListError::NotAList => "not a list".to_owned(),
             ListError::Empty => "an empty list matches nothing: leave the field out".to_owned(),
             ListError::TooMany => too_many(),
-            ListError::Value(i) => format!("value {i} is not {what}"),
+            ListError::Value(_, Some(value)) => format!("{value} is not {what}"),
+            ListError::Value(i, None) => format!("value {i} is not {what}"),
         }
     }
 }
@@ -634,7 +711,7 @@ fn list<T>(value: &Value, one: impl Fn(&Value) -> Option<T>) -> Result<Vec<T>, L
     items
         .iter()
         .enumerate()
-        .map(|(i, v)| one(v).ok_or(ListError::Value(i)))
+        .map(|(i, v)| one(v).ok_or_else(|| ListError::Value(i, shown(v))))
         .collect()
 }
 
@@ -671,5 +748,6 @@ impl<'de> Deserialize<'de> for Entries {
     }
 }
 
+mod said;
 #[cfg(test)]
 mod tests;

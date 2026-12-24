@@ -8,14 +8,14 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
+use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, MissingWord};
 use bigbrotr_query::{KindsSoFar, ReadError};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
-use common::fixture::{A2, A4, fixture};
+use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
-    query, rebuild, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
+    done, filter, query, rebuild, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
@@ -278,6 +278,11 @@ async fn whole_days_from_the_statistics() {
     assert_eq!(doc.plan, "kind_day");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-11-28"));
     assert_eq!(doc.cut.unwrap().as_of, "2026-11-28");
+    let cite = doc.cite.unwrap();
+    assert!(
+        cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-28 · "),
+        "{cite}"
+    );
     let (nov, dec) = (Some("2026-11-01".to_owned()), Some("2026-12-02".to_owned()));
     for (by, expected) in [
         (GroupBy::Day, vec![(nov.clone(), 40), (dec, 5)]),
@@ -304,6 +309,232 @@ async fn whole_days_from_the_statistics() {
         let fits = refused.problem().fits.unwrap();
         assert!(fits.unwrap().since > NOV, "{json}: {fits:?}");
     }
+}
+
+/// A history session of the relay `relay`, whose number it has, that asked November and wrote it up to `to`.
+async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
+    let (until, started) = (NOV + 30 * DAY - 1, NOV + 40 * DAY);
+    run(
+        db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) VALUES \
+             ({relay}, {relay}, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until},\"skipped\":[[20000,29999]]}}', {NOV}, \
+              {to}, {started}, {}, {found}, '{status}')",
+            started + 10
+        ),
+    )
+    .await;
+}
+
+// Property: how complete a number is costs no more in a record with a long past of the census: its checks, the most rows
+// of `checks`, are not read, and a relay that collect tried without a session is among the read ones from its last try
+// on. Source of truth: the rows written here, 259,200 of the census in the month over a budget of 200,000.
+#[tokio::test]
+async fn how_complete_reads_no_check_of_the_census() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let checks = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status)";
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)"
+            .to_owned(),
+        format!(
+            "{checks} SELECT if(number % 2 = 0, 'open', 'read'), number % 9000, number % 9000, {NOV} + number * 10, 1, 1, 1, \
+             'ok' FROM numbers(400000)"
+        ),
+        format!(
+            "{checks} VALUES ('open', 2, 2, {}, 0, 1, 128, 'fail'), ('open', 3, 3, {}, 0, 1, 128, 'fail')",
+            NOV + DAY,
+            NOV + 20 * DAY
+        ),
+        // the engine leaves out a part that has no row of collect, and a merged one has both
+        "OPTIMIZE TABLE checks FINAL".to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    for q in [query(&db).await, anonymous(&db).await] {
+        for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
+            let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
+            let doc = q.count(&f, None, budget(200_000)).await.unwrap();
+            let read = doc.coverage.map(|c| c.relays_collected);
+            assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+        }
+    }
+}
+
+// Property: a count says for its own time how many relays were read and how many gave all of it: a relay that gave the
+// half of the month, and one whose session is still open, are among the read ones and gave none; so says the line to cite
+// it with. It is so before the first closed day of the statistics and after it, when the closed spans say it; a relay
+// whose oldest event is younger than the month could not hold any of it. History asks for nothing before its first day,
+// so a count of that time has a word in place of 0 relays, and one of a longer time names the part that is asked. A
+// filter of ids asks for no time. A coverage over the budget is left out and the number stays. Source of truth: the
+// sessions and the spans written here, by hand; docs/spec/statistics.md#coverage. A visitor learns the same of a kind that
+// he gets; a number over every kind names in its line those that it leaves out, and of a private message alone he gets a
+// word and nothing beside it.
+#[tokio::test]
+async fn says_how_complete() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    bodies(&db, "b", 2, ["4", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let (first, end) = (NOV - 10 * DAY, NOV + 30 * DAY);
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!(
+            "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{{\"default\":\"full\"}}', {first})"
+        ),
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+         (3, 'wss://r3.example.com', 'clearnet', 3, now64(3), 'test')"
+            .to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    session(&db, 1, end, 3, "ok").await;
+    session(&db, 2, NOV + 15 * DAY, 1, "refused_age").await;
+    session(&db, 3, end, 0, "open").await;
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    let month = format!(r#"{{"kinds": [1], "since": {NOV}, "until": {}}}"#, end - 1);
+    let shown = async |json: &str, by| visitor.count(&filter(json), by, ANSWER).await.unwrap();
+    let of = async |json: &str, by| {
+        let f = filter(json);
+        let doc = q.count(&f, by, ANSWER).await.unwrap();
+        let shown = shown(json, by).await;
+        assert_eq!(
+            (shown.coverage, &shown.missing),
+            (doc.coverage, &doc.missing)
+        );
+        assert!(doc.cost.rows.is_some() && shown.cost.rows.is_none());
+        if !f.kinds.is_empty() {
+            assert_eq!((shown.count, &shown.cite), (doc.count, &doc.cite));
+        }
+        doc
+    };
+    let coverage = |since, (relays_covered, relays_collected), low_coverage| CountCoverage {
+        since,
+        until: Some(end - 1),
+        relays_covered,
+        relays_collected,
+        low_coverage,
+    };
+
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+    let said = "stored here so far; 1 of 3 relays read for this month (low coverage)";
+    assert_eq!((doc.count, &*doc.said()), (Some(3), said));
+    let cite = doc.cite.unwrap();
+    let command = format!(
+        "bigbrotr query '{{\"kinds\":[1],\"since\":{NOV},\"sort\":\"created_at\",\"until\":{}}}' --count",
+        end - 1
+    );
+    assert!(
+        cite.contains(" · count 2026-11, kinds 1 · as of the start of this record · "),
+        "{cite}"
+    );
+    assert!(
+        cite.ends_with(&format!(" · relays covered 1 of 3 · {command}")),
+        "{cite}"
+    );
+    let by_day = of(&month, Some(GroupBy::Day)).await;
+    assert_eq!(by_day.coverage, Some(coverage(NOV, (1, 3), true)));
+    assert!(
+        by_day
+            .cite
+            .unwrap()
+            .ends_with(&format!("{command} --by day"))
+    );
+
+    let of_relay = |n: u8| month.replace('{', &format!(r#"{{"relay": "wss://r{n}.example.com", "#));
+    let (whole, none) = (of(&of_relay(1), None).await, of(&of_relay(3), None).await);
+    assert_eq!(whole.coverage, Some(coverage(NOV, (1, 1), false)));
+    assert_eq!(none.coverage, Some(coverage(NOV, (0, 1), true)));
+    // a kind that is not collected asks nothing of a relay
+    let doc = of(&month.replace("[1]", "[1, 20001]"), None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+
+    let longer = of(&format!(r#"{{"until": {}}}"#, end - 1), None).await;
+    assert_eq!(longer.coverage, Some(coverage(first, (0, 3), true)));
+    assert!(
+        longer
+            .said()
+            .ends_with("0 of 3 relays read for this time (low coverage)")
+    );
+    // of the restricted kinds: 2 events of this record, which the number of a visitor does not have
+    let all = format!(r#"{{"until": {}}}"#, end - 1);
+    let less = shown(&all, None).await;
+    assert_eq!((longer.count, less.count), (Some(5), Some(3)));
+    let words = " · count ..2026-11-30, kinds all but 4, 78, 1059, 30078 · ";
+    let (said, whole) = (less.cite.unwrap(), longer.cite.unwrap());
+    assert!(said.contains(words) && !whole.contains("all but"), "{said}");
+    let both = shown(&month.replace("[1]", "[1, 4]"), None).await;
+    assert_eq!(
+        (both.count, &both.restricted_kinds[..]),
+        (Some(3), &[4][..])
+    );
+    assert_eq!(both.cite, of(&month, None).await.cite);
+    let hidden = shown(&month.replace("[1]", "[4]"), None).await;
+    let word = vec![("count".to_owned(), MissingWord::RestrictedKind)];
+    assert_eq!((hidden.count, hidden.coverage), (None, None));
+    assert_eq!((hidden.cite, hidden.missing.0), (None, word));
+    // up to the request: no second of a clock
+    let open = of(&month.replace(&(end - 1).to_string(), "4000000000"), None).await;
+    assert_eq!(open.coverage.unwrap().until, None);
+    let before = of(&format!(r#"{{"until": {}}}"#, first - 1), None).await;
+    let word = |word| vec![("coverage".to_owned(), word)];
+    assert_eq!(
+        (before.count, before.coverage, before.missing.0),
+        (Some(0), None, word(MissingWord::NotCollected))
+    );
+    let id = direct(&db, "1").await.remove(0);
+    let of_id = of(&format!(r#"{{"ids": ["{id}"]}}"#), None).await;
+    assert_eq!((of_id.coverage, of_id.missing.0.len()), (None, 0));
+    assert_eq!(of_id.said(), "stored here so far");
+
+    // the night closes the day of the sessions: its spans are read, and not the sessions again
+    let day = NOV / DAY + 40;
+    let span = |relay: u32| {
+        format!("({relay}, 'anon', 'req', [({NOV}, {end}, [(20000, 29999)])], [], [], {day})")
+    };
+    run(
+        &db,
+        &format!("INSERT INTO coverage_span VALUES {}, {}", span(1), span(2)),
+    )
+    .await;
+    let relay_spans = format!(
+        "INSERT INTO relay_span (relay, first_ca, last_ca) VALUES (1, {NOV}, {end}), (2, {NOV}, {end})"
+    );
+    run(&db, &relay_spans).await;
+    done(&db, "coverage_span", u16::try_from(day).unwrap(), "ok").await;
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (2, 3), true)));
+    run(&db, "TRUNCATE TABLE relay_span").await;
+    run(
+        &db,
+        &relay_spans.replace(&format!("(2, {NOV}"), &format!("(2, {end}")),
+    )
+    .await;
+    let doc = of(&month, None).await;
+    assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
+
+    run(
+        &db,
+        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
+         SELECT 100 + number, 1, 'anon', 'live', now64(3), now64(3), 'ok' FROM numbers(100000)",
+    )
+    .await;
+    let doc = q
+        .count(&filter(&month), None, budget(50_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        (doc.count, doc.coverage, doc.missing.0),
+        (Some(3), None, word(MissingWord::OverBudget))
+    );
 }
 
 // Property: a count of a tag among so many authors that no second of their rows fits the memory of one query is still
@@ -377,6 +608,31 @@ async fn a_bounded_count_equals_the_count() {
         whole = whole.max(n);
     }
     assert!(whole > 10, "{whole}");
+    // a caller without a token: the number of the events that it gets, and none for kinds of which it gets no event
+    let hidden = Ev {
+        id: "4e".repeat(32),
+        pubkey: A1,
+        kind: 1059,
+        created_at: T0 + 1,
+        level: "full",
+        tags: vec![],
+    };
+    run(&db, &insert_events(&[hidden])).await;
+    rebuild(&db, &ALL).await;
+    let visitor = common::anonymous(&db).await;
+    for (json, less) in [
+        ("{}", 1),
+        (r#"{"kinds": [1, 1059]}"#, 1),
+        (r#"{"kinds": [1]}"#, 0),
+    ] {
+        let f = filter(json);
+        let n = q.count(&f, None, ANSWER).await.unwrap().count.unwrap();
+        let seen = visitor.count_to(&f, n, ANSWER).await.unwrap();
+        assert_eq!(seen, Some(n - less), "{json}");
+    }
+    let of_hidden = filter(r#"{"kinds": [1059, 4]}"#);
+    let seen = visitor.count_to(&of_hidden, 9, ANSWER).await.unwrap();
+    assert_eq!(seen, None);
 }
 
 // Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
@@ -431,4 +687,13 @@ async fn the_largest_kinds() {
     let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
     assert!(seen.is_about, "{seen:?}");
     assert_eq!(kinds(&seen), kinds(&many));
+    // it hears of no hidden kind, by the count and by the index, also when most events are of one
+    run(&db, &insert(200_000, 100_000, "1059")).await;
+    rebuild(&db, &ALL).await;
+    for budget in [ANSWER, budget(10_000)] {
+        let seen = visitor.largest_kinds(3, budget).await.unwrap();
+        assert_eq!(kinds(&seen), [1, 7, 0], "{seen:?}");
+        let all = q.largest_kinds(1, budget).await.unwrap();
+        assert_eq!(kinds(&all), [1059], "{all:?}");
+    }
 }

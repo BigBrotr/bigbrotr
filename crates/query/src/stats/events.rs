@@ -1,13 +1,17 @@
 //! `stats events`: events per day or month and group of kinds, from `kind_day`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use bigbrotr_core::doc::{
-    Cut, EventsMeaning, EventsParams, EventsPerPeriod, GroupBy, Missing, Period, Question,
-    StatsEventsDoc, StatsEventsFormat, StatsPage,
+    Cost, Cut, EventsMeaning, EventsParams, EventsPerPeriod, GroupBy, Missing, MissingWord, Period,
+    Question, StatsEventsDoc, StatsEventsFormat, StatsPage,
 };
+use bigbrotr_core::kinds::RESTRICTED;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
 use super::groups::{Groups, GroupsAsk, Sort};
+use crate::cost::costed;
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -38,83 +42,175 @@ pub async fn events(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsEventsDoc, ReadError> {
-    ask.range.check()?;
-    let groups = Groups::read(&ask.groups)?;
-    let period = ask.period.unwrap_or(Period::Day);
-    let mut filter = Filter::default();
-    let start = match period {
-        Period::Day => {
-            filter.arg("--period", "day");
-            "day"
-        }
-        Period::Month => {
-            filter.arg("--period", "month");
-            "toStartOfMonth(day)"
-        }
-        Period::Week => return Err(bad("period", "not day or month")),
-    };
-    filter.range(&ask.range);
-    groups.cite(&mut filter, ask.sort);
-    if period == Period::Month {
-        filter.word("period month".to_owned());
-    }
-    if ask.sort == Sort::Events {
-        one_period(&ask.range, period)?;
-    }
-
-    let r = Reads::new(q, budget);
-    let start_of = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<2> = Frame::open(r, Question::Events, asked, &TABLES, start_of).await?;
-    let days = ask.range.days(frame.day);
-    let which = Which::Page(frame.key, frame.limit + 1);
-    let of = (&*groups.of_kind(), &*groups.condition());
-    let read = |which| per_group(r, (start, days), of, frame.day, (which, ask.sort));
-    let mut found = read(which).await?;
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|e| {
-        let first = match ask.sort {
-            Sort::Start => e.start.into(),
-            Sort::Events => e.events,
+    costed(q, budget, async {
+        ask.range.check()?;
+        let groups = Groups::read(&ask.groups)?;
+        let period = ask.period.unwrap_or(Period::Day);
+        let mut filter = Filter::default();
+        let start = match period {
+            Period::Day => {
+                filter.arg("--period", "day");
+                "day"
+            }
+            Period::Month => {
+                filter.arg("--period", "month");
+                "toStartOfMonth(day)"
+            }
+            Period::Week => return Err(bad("period", "not day or month")),
         };
-        frame.next([first, e.group.into()])
-    });
-    let last = if frame.is_part(has_next) {
-        let last = read(Which::Last).await?;
-        last.first().map(|e| month_of(e.start))
-    } else {
-        found.last().map(|e| month_of(e.start))
-    };
-    let months = found.iter().map(|e| month_of(e.start)).collect();
-    let coverage = of_months(r, months, last, frame.day).await?;
+        filter.range(&ask.range);
+        groups.cite(&mut filter, ask.sort);
+        if period == Period::Month {
+            filter.word("period month".to_owned());
+        }
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, period)?;
+        }
 
-    let items = found.into_iter().map(|e| EventsPerPeriod {
-        start: date(e.start.into()),
-        group: groups.group(e.group),
-        events: e.events,
-        content_bytes: e.bytes,
-    });
-    let mut missing = Missing::default();
-    missing.0.extend(coverage.missing("coverage"));
-    Ok(StatsEventsDoc {
-        format: StatsEventsFormat::V1,
-        meaning: EventsMeaning::Sentence,
-        params: EventsParams {
-            by: groups.by,
-            period,
-        },
-        items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
-        coverage: coverage.months,
-        missing,
-        complete: frame.complete(),
-        citation: frame.citation(coverage.slot),
-        page: StatsPage {
-            next,
-            plan: "stats.events".to_owned(),
-        },
+        let r = Reads::new(q, budget);
+        let start_of = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let frame: Frame<2> = Frame::open(r, Question::Events, asked, &TABLES, start_of).await?;
+        let days = ask.range.days(frame.day);
+        let which = Which::Page(frame.key, frame.limit + 1);
+        let of = (&*groups.of_kind(), &*groups.condition());
+        let read = |which| per_group(r, (start, days), of, frame.day, (which, ask.sort));
+        let mut found = read(which).await?;
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|e| {
+            let first = match ask.sort {
+                Sort::Start => e.start.into(),
+                Sort::Events => e.events,
+            };
+            frame.next([first, e.group.into()])
+        });
+        let last = if frame.is_part(has_next) {
+            let last = read(Which::Last).await?;
+            last.first().map(|e| month_of(e.start))
+        } else {
+            found.last().map(|e| month_of(e.start))
+        };
+        let months = found.iter().map(|e| month_of(e.start)).collect();
+        let coverage = of_months(r, months, last, frame.day).await?;
+
+        let mut missing = Missing::default();
+        let disk = if period == Period::Month && !found.is_empty() {
+            let read = on_disk(r, &groups, &found).await?;
+            let word = match &read {
+                None => Some(MissingWord::OverBudget),
+                Some(read) if found.iter().all(|e| bytes_of(read, e).is_some()) => None,
+                Some(_) => Some(MissingWord::NotMeasured),
+            };
+            missing
+                .0
+                .extend(word.map(|word| ("items.disk_bytes".to_owned(), word)));
+            Some(read)
+        } else {
+            None
+        };
+        let items = found.into_iter().map(|e| EventsPerPeriod {
+            start: date(e.start.into()),
+            group: groups.group(e.group),
+            events: e.events,
+            received_bytes: e.bytes,
+            disk_bytes: disk.as_ref().map(|read| bytes_of(read.as_ref()?, &e)),
+        });
+        missing.0.extend(coverage.missing("coverage"));
+        Ok(StatsEventsDoc {
+            format: StatsEventsFormat::V1,
+            meaning: EventsMeaning::Sentence,
+            params: EventsParams {
+                by: groups.by,
+                period,
+            },
+            items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
+            coverage: coverage.months,
+            missing,
+            complete: frame.complete(),
+            citation: frame.citation(coverage.slot),
+            page: StatsPage {
+                next,
+                plan: "stats.events".to_owned(),
+                cost: Cost::default(),
+            },
+        })
     })
+    .await
+}
+
+/// Whether the events of the month of `start`, its first day, have a partition of `events` of their own: from 2020 to
+/// 2039. The months before have one together, and so have those after.
+fn has_partition(start: u16) -> bool {
+    (202_001..=203_912).contains(&month_of(start))
+}
+
+/// The bytes by month and group, `None` for the kinds that were not asked for.
+type OnDisk = BTreeMap<(u16, Option<u16>), u64>;
+
+/// The bytes of the events of `e`; `None`: no granule starts with one of its kinds, so what they take is not known, or
+/// its month has no partition of its own. A month without a part, before its first event is written or after a prune,
+/// takes nothing.
+fn bytes_of(read: &OnDisk, e: &PerGroup) -> Option<u64> {
+    let found = read.get(&(e.start, Some(e.group))).copied();
+    let is_empty = || read.keys().all(|(start, _)| *start != e.start);
+    let found = found.or_else(|| is_empty().then_some(0));
+    found.filter(|_| has_partition(e.start))
+}
+
+/// The compressed bytes that the events of each (month, group) of `found` take in `events`, whatever day they came.
+/// `None` when the read leaves the budget. The table is sorted by kind and has a partition for each month, so the
+/// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read. The
+/// engine refuses the marks to the user of a caller without a token; the bytes of a kind name nobody.
+async fn on_disk(
+    r: Reads<'_>,
+    groups: &Groups,
+    found: &[PerGroup],
+) -> Result<Option<OnDisk>, ReadError> {
+    let months: BTreeSet<u32> = found
+        .iter()
+        .filter(|e| has_partition(e.start))
+        .map(|e| month_of(e.start))
+        .collect();
+    if months.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    let months: Vec<String> = months.iter().map(|m| format!("'{m}'")).collect();
+    // A wide part has a file for each column, so a granule starts at the sum of its marks. A compact one has one file
+    // with the columns of a granule in a row: at its first mark they do not all start at 0, and a granule starts where
+    // its first column does.
+    let sql = format!(
+        "SELECT toUInt16(toDate(concat(substring(part_name, 1, 4), '-', substring(part_name, 5, 2), '-01'))) AS start, \
+                if(1{of}, toNullable({group}), NULL) AS g, toUInt64(ifNull(sum(next - at), 0)) \
+         FROM (SELECT part_name, kind, at, leadInFrame(at, 1, at) OVER \
+                 (PARTITION BY part_name ORDER BY mark_number ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next \
+               FROM (SELECT part_name, mark_number, kind, \
+                       if(max(mark_number = 0 AND arrayMax(marks) > 0) OVER (PARTITION BY part_name), \
+                          `kind.mark`.1, arraySum(marks)) AS at \
+                     FROM (SELECT part_name, mark_number, kind, `kind.mark`, \
+                             arrayMap(m -> ifNull(m.1, 0), [COLUMNS('[.]mark$')]) AS marks \
+                           FROM mergeTreeIndex({database}, events, with_marks = true) \
+                           WHERE substring(part_name, 1, 6) IN ({months})))) \
+         GROUP BY start, g",
+        group = groups.of_kind(),
+        database = r.database(),
+        months = months.join(", "),
+        of = groups.condition(),
+    );
+    match r
+        .whole()
+        .rows::<(u16, Option<u16>, u64)>("bytes on disk by kind", &sql, &[])
+        .await
+    {
+        Ok(rows) => Ok(Some(
+            rows.into_iter()
+                .map(|(start, g, n)| ((start, g), n))
+                .collect(),
+        )),
+        Err(ReadError::QueryTooBroad { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Refuses an order by the number of events over more than one period: the largest of each would stand between those of
@@ -203,6 +299,7 @@ const LAST_DAY: u64 = 49_710;
 /// Whole UTC days of `created_at` and their kinds.
 pub(crate) struct Whole {
     kinds: Vec<u16>,
+    without_restricted: bool,
     /// Days since 1970-01-01, both included; `None`: no end.
     from: u64,
     to: Option<u64>,
@@ -224,6 +321,7 @@ impl Whole {
         let is_known = from <= LAST_DAY && to.is_none_or(|to| to < LAST_DAY);
         (is_of_kinds && is_whole && is_known).then(|| Whole {
             kinds: f.kinds.clone(),
+            without_restricted: f.without_restricted,
             from,
             to,
         })
@@ -255,6 +353,11 @@ pub(crate) async fn whole_days(
         frame => frame?,
     };
     let to = whole.to.map(|to| format!(" AND day <= toDate({to})"));
+    let without = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    let of = match whole.without_restricted {
+        true => format!(" AND kind NOT IN ({without})"),
+        false => of_kinds(&whole.kinds),
+    };
     let sql = format!(
         "SELECT {key} AS g, sum(n) AS events, toUInt64(max(toUInt16(day))) FROM bigbrotr.kind_day FINAL \
          WHERE ins <= {cut} AND day >= toDate({from}){to}{of} \
@@ -262,7 +365,6 @@ pub(crate) async fn whole_days(
         cut = frame.day,
         from = whole.from,
         to = to.unwrap_or_default(),
-        of = of_kinds(&whole.kinds),
     );
     let rows: Vec<(u64, u64, u64)> = r.rows("events per group", &sql, &[]).await?;
     let is_of_days = matches!(by, Some(GroupBy::Day | GroupBy::Month));

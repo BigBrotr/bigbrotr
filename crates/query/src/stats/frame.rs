@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::cursor::Cursor;
+use crate::complete::Ground;
 use crate::denominator::{
     self, Weights, month_kindless_weighed, month_name, month_of, month_weighed,
 };
@@ -62,6 +63,15 @@ impl<'q> Reads<'q> {
         }
     }
 
+    /// The same reads over every stored event, also of the kinds that a reader without a token does not get: only for a
+    /// number over all events, which names nobody.
+    pub(super) fn whole(self) -> Reads<'q> {
+        Reads {
+            q: self.q.whole(),
+            ..self
+        }
+    }
+
     /// The same reads, of an answer in which a client changes `fix` when it does not fit the budget.
     pub(super) fn with_fix(self, fix: &'static [&'static str]) -> Reads<'q> {
         Reads { fix, ..self }
@@ -82,6 +92,11 @@ impl<'q> Reads<'q> {
     ) -> Result<Vec<T>, ReadError> {
         self.within(self.q.read_with(sql, params, what, self.rest))
             .await
+    }
+
+    /// The database of the tables.
+    pub(super) fn database(&self) -> &str {
+        &self.q.target.database
     }
 
     /// What `read` gives, inside the budget of the request.
@@ -174,16 +189,6 @@ impl State {
             updated_ms: 0,
         }
     }
-}
-
-/// What the numbers of an answer rest on beside the tables, at the end of its insert day.
-#[derive(Default, Row, Deserialize)]
-struct Installation {
-    /// The import runs that began up to that day.
-    imports: Vec<u16>,
-    config_hash: String,
-    /// The newest version of the relay map.
-    map: u32,
 }
 
 /// Where an answer starts.
@@ -575,22 +580,18 @@ pub(super) async fn cut(
     states: &BTreeMap<String, State>,
 ) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
-    let sql = format!(
-        "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
-         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash, \
-         assumeNotNull((SELECT max(version) FROM bigbrotr.relay_canon)) AS map \
-         FROM bigbrotr.config_log AS c WHERE at < {end}"
-    );
-    let found: Vec<Installation> = r.rows("cut of the answer", &sql, &[]).await?;
-    let Installation {
-        imports,
-        config_hash,
-        map,
-    } = found.into_iter().next().unwrap_or_default();
+    let found: Vec<Ground> = r.rows("cut of the answer", &Ground::sql(&end), &[]).await?;
+    let ground = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
     // the rows of `relay_reach` hold addresses, and its read puts them through the map of now
-    let version = |s: &State| if s.tbl == "relay_reach" { map } else { s.canon };
+    let version = |s: &State| {
+        if s.tbl == "relay_reach" {
+            ground.canon
+        } else {
+            s.canon
+        }
+    };
     let canon = of_relays().map(version).min();
     let schema = migrations::list(Engine::ClickHouse).last();
     Ok(Cut {
@@ -598,12 +599,8 @@ pub(super) async fn cut(
         source: r.q.source.clone(),
         canon: canon.or(done().map(|s| s.canon).min()).unwrap_or_default(),
         canon_removed: of_relays().filter_map(|s| s.canon_removed).min(),
-        imports,
-        config_hash: if config_hash.is_empty() {
-            "none".to_owned()
-        } else {
-            config_hash
-        },
+        imports: ground.imports,
+        config_hash: ground.config_hash,
         schema: schema.map_or(0, |m| m.version),
         software: env!("CARGO_PKG_VERSION").to_owned(),
     })

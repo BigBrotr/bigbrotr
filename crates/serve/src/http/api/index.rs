@@ -18,11 +18,10 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_resolve, resolve)
 }
 
-/// Every route of this API with the document that it returns, and the limits of the caller
+/// Every route of this API with the document that it returns
 #[utoipa::path(get, path = "/v1")]
 async fn index(
     // it asks no engine, so it takes no place among the reads of the caller
-    Extension(caller): Extension<Caller>,
     Extension(Listed(routes)): Extension<Listed>,
     State(app): State<Arc<App>>,
     p: Params,
@@ -34,7 +33,6 @@ async fn index(
         software: about.software.clone(),
         access_mode: about.access_mode,
         routes: routes.to_vec(),
-        limits: caller.limits(),
         bulk: ["export", "sql"]
             .map(|command| format!("bigbrotr {command}"))
             .into(),
