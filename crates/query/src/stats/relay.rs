@@ -13,9 +13,10 @@ use bigbrotr_core::url::RelayUrl;
 use super::ask::{Filter, Range};
 use super::deletions::within_budget;
 use super::frame::{
-    Frame, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
+    Frame, Origin, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
 };
 use super::overlap::{End, of_not_stored, pairs};
+use super::relay_reach;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -25,7 +26,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &["coverage_month"],
     monthly: &["overlap", "relay_span", "seen_only_here"],
     by_run: None,
-    sightings: true,
+    origin: Origin::Sightings,
 };
 
 #[derive(Clone, Debug)]
@@ -111,7 +112,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         missing.0.extend(coverage.missing("seen_on_no_other"));
         frame.known(q, items, ("seen_on_no_other", &[]), &mut missing)
     };
-    // the last read, as the direct counts take half of the time that is left
+    // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
@@ -144,6 +145,15 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         }
     });
 
+    // the days of the census are not insert days: its window ends at its own last day
+    let word = (frame.day != frame.newest).then_some(MissingWord::NotKeptPerInsertDay);
+    let (reach, word) = within_budget(word, Box::pin(relay_reach::of_relay(r, *id))).await?;
+    let reach = reach.flatten();
+    let word = word.or_else(|| reach.is_none().then_some(MissingWord::NotMeasured));
+    missing
+        .0
+        .extend(word.map(|word| ("reach".to_owned(), word)));
+
     Ok(q.give(StatsRelayDoc {
         format: StatsRelayFormat::V1,
         meaning: RelayMeaning::Sentence,
@@ -157,7 +167,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         removals: None,
         overlap,
         not_stored,
-        reach: None,
+        reach,
         not_recorded: frame.months_not_recorded(),
         missing,
         complete: frame.complete(),

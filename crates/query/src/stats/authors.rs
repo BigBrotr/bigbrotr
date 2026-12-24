@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 
 use super::ask::{Filter, Paging, Range};
-use super::frame::{Frame, Reads, Start, Tables, of_months};
+use super::frame::{Frame, Origin, Reads, Start, Tables, of_months};
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -19,7 +19,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &["coverage_month", "relay_day"],
     monthly: &["author_dist", "author_cohort"],
     by_run: None,
-    sightings: false,
+    origin: Origin::Record,
 };
 
 #[derive(Clone, Debug, Default)]
