@@ -1168,7 +1168,7 @@ fn network_limits() {
     );
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"][0]["rule"], "transfer");
-    let live = doc["traffic"]["live_month_bytes"].as_u64().unwrap();
+    let live = doc["collect"]["live_month_bytes"].as_u64().unwrap();
     assert!(
         (2_150_000_000_000..2_250_000_000_000).contains(&live),
         "{live}"

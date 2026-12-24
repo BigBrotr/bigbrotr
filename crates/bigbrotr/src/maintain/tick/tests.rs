@@ -56,7 +56,7 @@ pub(in crate::maintain) async fn maintain<'a>(
     Maintain {
         store: db.store(),
         coordination,
-        derived: derived(),
+        keys: derived().keys,
         listed: None,
         target: None,
         disk_free_min: DiskFreeMin::Auto,
@@ -298,7 +298,7 @@ async fn governor_row_with_no_collect() {
     let db = TempDb::new().await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
-    m.derived = monitor_only();
+    m.keys = monitor_only().keys;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for now in [NOW, NOW + 40_000] {
         m.tick(at(now)).await;
@@ -306,7 +306,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());

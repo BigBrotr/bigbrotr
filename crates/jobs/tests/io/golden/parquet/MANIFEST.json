@@ -907,6 +907,42 @@
         }
       ]
     },
+    "stats/relay_first": {
+      "rows": 3,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "declared",
+          "type": "VARCHAR",
+          "meaning": "Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown."
+        },
+        {
+          "name": "arrived_first",
+          "type": "UBIGINT",
+          "meaning": "Events whose first live arrival came from the relay."
+        },
+        {
+          "name": "arrived_live",
+          "type": "UBIGINT",
+          "meaning": "Events that the relay delivered live on the day they were first seen: the denominator."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "stats/relay_kind_month": {
       "rows": 15,
       "files": 1,
@@ -1086,6 +1122,37 @@
         }
       ]
     },
+    "stats/restricted_served": {
+      "rows": 2,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "events",
+          "type": "UBIGINT",
+          "meaning": "Events of the kind that the relay gave with no AUTH."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "transitions": {
       "rows": 3,
       "files": 1,
@@ -1126,17 +1193,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5753,
+      "bytes": 6461,
       "rows": null,
       "created_at": null,
-      "sha256": "f5c16a98c61464d1049a47c7bdab852b51232d3cc28c9795d2392657beeab8c5"
+      "sha256": "7f669c2eac0d0ce764f6e6e22a18dce6fb794e40a5324316d73489ae1ac87027"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 18911,
+      "bytes": 20619,
       "rows": null,
       "created_at": null,
-      "sha256": "82e6020581a1374b841813253cb7cba62f67d24ea76c896f702bcbdd052dfd98"
+      "sha256": "52efed3e7360ec0a3829aee7d609043eedb32a7ee715341be02dc1655935a099"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1282,6 +1349,13 @@
       "sha256": "56c4a10ff10ba234da63c7a7b1ec7fc5423bc2d2107f7eaed947966ad09171c5"
     },
     {
+      "path": "stats/relay_first/part-0000.parquet",
+      "bytes": 2680,
+      "rows": 3,
+      "created_at": null,
+      "sha256": "b593c7c4949703c363df8baf25af917658a5ffe0384b056a40a0f97988a71b16"
+    },
+    {
       "path": "stats/relay_kind_month/part-0000.parquet",
       "bytes": 2275,
       "rows": 15,
@@ -1310,6 +1384,13 @@
       "sha256": "127a2098c915ec813bcf76b05a9ebac2c7216ebc00393e9184a2520eeda65344"
     },
     {
+      "path": "stats/restricted_served/part-0000.parquet",
+      "bytes": 2223,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "056a792e0c06abe13b5a5656eb2582c4b4fde10ee968bffebb2a8a5318b09d58"
+    },
+    {
       "path": "transitions/part-0000.parquet",
       "bytes": 3314,
       "rows": 3,
@@ -1318,10 +1399,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 21441,
+      "bytes": 21621,
       "rows": null,
       "created_at": null,
-      "sha256": "a12659004e41203222aeb68b36ef51775ae5032370c53898c69b5ebcde06c912"
+      "sha256": "746b25a5fdde97f6e6b9cc8addd68695c2d285d2b2de9a66ce30def8295a04b9"
     }
   ]
 }

@@ -170,6 +170,12 @@ pub(crate) fn random<const N: usize>() -> std::io::Result<[u8; N]> {
     Ok(bytes)
 }
 
+/// A new password or MAC key as its secret file has it: 32 random bytes in hex, one line.
+pub(crate) fn random_line() -> std::io::Result<String> {
+    let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    random().map(|bytes| hex(bytes) + "\n")
+}
+
 /// A new secret key from 32 random bytes; a number outside the range of a key (one draw in about 2^128) draws again.
 fn random_key() -> std::io::Result<SecretKey> {
     loop {

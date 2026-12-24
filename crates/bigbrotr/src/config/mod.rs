@@ -26,6 +26,7 @@ pub(crate) mod size;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -293,22 +294,14 @@ impl Since {
     }
 }
 
-/// What the keys give, in bytes and sockets.
+/// What the keys give by themselves, in bytes: a build with no seed list has it too.
 #[derive(Debug)]
-pub(crate) struct Derived {
+pub(crate) struct FromKeys {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
     /// `Config::collects`.
     pub(crate) collects: bool,
-    /// What the relays bring, from the seed list.
-    pub(crate) load: Load,
-    pub(crate) collect: Collect,
-    // docs/spec/config.md#shares.
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
-    pub(crate) need: u64,
-    /// The text that the index of the search reads; `None` with search off, and where collect does not run.
-    pub(crate) text: Option<Result<Text, String>>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -318,6 +311,20 @@ pub(crate) struct Derived {
     pub(crate) census_gap: Duration,
     pub(crate) since: Window,
     pub(crate) filters: Filters,
+}
+
+/// What the keys give with the rates of the seed list, in bytes and sockets.
+#[derive(Debug)]
+pub(crate) struct Derived {
+    pub(crate) keys: FromKeys,
+    /// What the relays bring, from the seed list.
+    pub(crate) load: Load,
+    pub(crate) collect: Collect,
+    // docs/spec/config.md#shares.
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
+    pub(crate) need: u64,
+    /// The text that the index of the search reads; `None` with search off, and where collect does not run.
+    pub(crate) text: Option<Result<Text, String>>,
     /// What the record takes on the disk; `Err` names the line of the seed list that does not give it.
     pub(crate) estimate: Result<Estimate, String>,
     /// `None`: no history, or a listed relay is not on the seed list.
@@ -326,10 +333,53 @@ pub(crate) struct Derived {
     pub(crate) seeds_date: String,
 }
 
+impl Deref for Derived {
+    type Target = FromKeys;
+
+    fn deref(&self) -> &FromKeys {
+        &self.keys
+    }
+}
+
+impl FromKeys {
+    fn of(config: &Config, memory: u64, today: Date) -> FromKeys {
+        FromKeys {
+            memory,
+            split: Split::of(memory, config.helpers()),
+            message_limit: config.max_event_size + MESSAGE_MARGIN,
+            collects: config.collects(),
+            bandwidth: config.bandwidth,
+            transfer_per_month: config.transfer_per_month,
+            new_connections_per_second: config.new_connections_per_second,
+            collect_gap: derived::collect_gap(config.new_connections_per_second),
+            census_gap: derived::census_gap(config.new_connections_per_second),
+            since: config.since.resolve(today),
+            filters: Filters::of(&config.kinds),
+        }
+    }
+
+    /// What `status` takes from the file, for the alert rules and for a serve with no seed list. The two pools of
+    /// collect are 0: the seed list sizes them, and the bottleneck rule leaves out a pool of 0.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            bandwidth: self.bandwidth.filter(|b| *b > 0),
+            live_pool: 0,
+            cold_quota: 0,
+            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
+            new_connections_per_second: self.new_connections_per_second,
+            collect_memory: self.split.collect,
+            clickhouse_memory: self.split.clickhouse,
+            postgres_memory: self.split.postgres,
+            collects: self.collects,
+            rules: alerts::said(),
+        }
+    }
+}
+
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(memory, config.helpers());
-        let collects = config.collects();
+        let keys = FromKeys::of(config, memory, today);
+        let (split, collects) = (keys.split, keys.collects);
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
@@ -341,10 +391,7 @@ impl Derived {
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
         Derived {
-            memory,
-            split,
-            message_limit: config.max_event_size + MESSAGE_MARGIN,
-            collects,
+            keys,
             load,
             collect: Collect::of(
                 split.collect,
@@ -362,13 +409,6 @@ impl Derived {
             } else {
                 split.fixed
             },
-            bandwidth: config.bandwidth,
-            transfer_per_month: config.transfer_per_month,
-            new_connections_per_second: config.new_connections_per_second,
-            collect_gap: derived::collect_gap(config.new_connections_per_second),
-            census_gap: derived::census_gap(config.new_connections_per_second),
-            since: config.since.resolve(today),
-            filters: Filters::of(&config.kinds),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -376,19 +416,12 @@ impl Derived {
         }
     }
 
-    /// What `status` takes from the file, for the command, the alert rules and the serve role.
+    /// What `status` takes from the file, for the command and the serve role.
     pub(crate) fn limits(&self) -> Limits {
         Limits {
-            bandwidth: self.bandwidth.filter(|b| *b > 0),
             live_pool: self.collect.live_bytes,
             cold_quota: self.collect.cold_total,
-            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
-            new_connections_per_second: self.new_connections_per_second,
-            collect_memory: self.split.collect,
-            clickhouse_memory: self.split.clickhouse,
-            postgres_memory: self.split.postgres,
-            collects: self.collects,
-            rules: alerts::said(),
+            ..self.keys.limits()
         }
     }
 
@@ -464,6 +497,8 @@ pub(crate) struct Checked {
     /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
     pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
+    /// The file when its one error is a seed list that cannot be read (`sound`).
+    no_seeds: Option<(Config, FromKeys)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
     /// The file as it was read; empty when it was not.
@@ -471,6 +506,18 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
+    /// The keys of the file, when `sound` gives them.
+    pub(crate) fn config(&self) -> Option<&Config> {
+        let valid = self.valid.as_ref().map(|(config, _)| config);
+        valid.or_else(|| self.no_seeds.as_ref().map(|(config, _)| config))
+    }
+
+    /// The file for a reader that takes nothing of the seed list: a build that ships none is no fault of the file.
+    pub(crate) fn sound(self) -> Option<(Config, FromKeys)> {
+        let valid = self.valid.map(|(config, derived)| (config, derived.keys));
+        valid.or(self.no_seeds)
+    }
+
     /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
     /// one key are errors (docs/spec/config.md#errors). `env` reads a variable.
     pub(crate) fn key_files(&mut self, env: impl Fn(&str) -> Option<String>) {
@@ -497,6 +544,8 @@ impl Checked {
     }
 }
 
+/// The rule of the error of a seed list that is missing or cannot be read.
+const NO_SEEDS: &str = "seeds";
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
@@ -527,11 +576,22 @@ pub(crate) fn check_text(text: String, today: Date, seeds: &Seeds) -> Checked {
 }
 
 fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
-    let valid = file.config().and_then(|config| {
-        let derived = file.derived(&config, seeds)?;
-        file.errors.is_empty().then_some((config, derived))
+    let Some(config) = file.config() else {
+        return file.finish(None);
+    };
+    let derived = file.derived(&config, seeds);
+    if let Some(derived) = derived.filter(|_| file.errors.is_empty()) {
+        return file.finish(Some((config, derived)));
+    }
+    let but_seeds = file.errors.iter().all(|e| e.rule == NO_SEEDS);
+    let no_seeds = config.memory.filter(|_| but_seeds).map(|memory| {
+        let keys = FromKeys::of(&config, memory, file.today);
+        (config, keys)
     });
-    file.finish(valid)
+    Checked {
+        no_seeds,
+        ..file.finish(None)
+    }
 }
 
 /// Every setup gap of docs/spec/deploy.md#setup-gaps that is open: no backup target, no `notify_url`, no
@@ -723,9 +783,9 @@ impl File {
         }
     }
 
-    /// Phase two: what the keys give, checked across keys. `None` when the seed list cannot be read, and for a service
-    /// that does not read both of its inputs: what the relays bring is an estimate of the seed list, the rest a share
-    /// of `memory`.
+    /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
+    /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
+    /// serve only shows what it gives.
     fn derived(
         &mut self,
         config: &Config,
@@ -733,7 +793,7 @@ impl File {
     ) -> Option<Derived> {
         self.outward(config);
         self.ranking(config);
-        if !self.reads(&["collect.relays"]) {
+        if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
         let why = match seeds {
@@ -748,7 +808,9 @@ impl File {
                 seeds::ENV
             ),
         };
-        self.no_seeds(why);
+        if self.service != Some(Service::Serve) {
+            self.no_seeds(why);
+        }
         None
     }
 
@@ -784,6 +846,7 @@ impl File {
             service_key: None,
             publish_key: None,
             valid,
+            no_seeds: None,
         }
     }
 
@@ -825,7 +888,7 @@ impl File {
         let f = self.finding(
             "collect.relays",
             self.at("collect.relays"),
-            "seeds",
+            NO_SEEDS,
             format!(
                 "{why}; the memory need and the estimates read its header: set {} to a \
                  seed list file",

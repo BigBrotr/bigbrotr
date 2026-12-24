@@ -1580,7 +1580,6 @@ async fn waits_for_a_url(db: &TempDb, seen: &mut Vec<i32>) {
     }
 }
 
-// Property: a run enters the URLs of its list at its start, with no start of collect, and its first round checks them.
 // Property: with no relay in `[collect] relays` the census makes no round, so neither a check nor the probe of the
 // canary opens a connection; it takes its ticks and stops cleanly. Source of truth: docs/spec/census.md#scope; the loop
 // waits on the clock for each round and each probe, and `rounds` has a row for each round.
@@ -1605,6 +1604,7 @@ async fn an_empty_list_asks_no_relay() {
     assert!(rounds(&db).await.is_empty());
 }
 
+// Property: a run enters the URLs of its list at its start, with no start of collect, and its first round checks them.
 // A URL with no row, listed in two spellings, becomes one relay, `active` `unknown` with the source `operator`; a
 // candidate gives way to its relay, which keeps the source `seed`; a `dormant` relay whose re-check is not due and a
 // `blocked` one keep their rows and get no connection. Source of truth: docs/spec/census.md#scope (a listed URL enters

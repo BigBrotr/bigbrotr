@@ -171,9 +171,12 @@ fn not_applied() -> StatusDoc {
         "bigbrotr config env".to_owned(),
         "docker compose up -d".to_owned(),
     ]);
+    let with_serve: StatusDoc = golden("status");
     let r = &mut doc.roles;
+    r.serve = with_serve.roles.serve;
     r.collect.as_mut().unwrap().config_applied = Some(false);
     r.census.as_mut().unwrap().config_applied = Some(false);
+    r.serve.as_mut().unwrap().config_applied = Some(false);
     r.maintain.as_mut().unwrap().config_applied = Some(false);
     doc
 }
@@ -702,21 +705,14 @@ fn status_config_line() {
     let (version, example) = example.split_once('\n').unwrap();
     let (example, _) = example.split_once("```").unwrap();
 
-    let mut doc = not_applied();
+    let doc = not_applied();
     let text = status(&doc, &TTY);
     assert!(text.contains(example), "{text}");
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
     assert!(
         text.contains(&format!(" · config 7a1d0e4b · {version}\n")),
         "{text}"
     );
-
-    let paused: StatusDoc = golden("status");
-    doc.roles.serve = paused.roles.serve;
-    doc.roles.serve.as_mut().unwrap().config_applied = Some(false);
-    let text = status(&doc, &TTY);
-    let four = "config    not applied: collect, census, serve, maintain !\n          generated files stale !\n";
-    assert!(text.contains(four), "{text}");
-    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
 
     let mut stale = first_screen();
     stale.generated_current = Some(false);

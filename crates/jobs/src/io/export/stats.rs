@@ -11,16 +11,18 @@ use crate::io::{Error, Stop};
 use crate::stats::run::{self, Job};
 
 /// The sources, in the order of `STATS`.
-pub(super) const SOURCES: [Source; 7] = {
+pub(super) const SOURCES: [Source; 9] = {
     use Key::Number;
     let [
         delay_first,
         kind_day,
         relay_day,
+        relay_first,
         relay_kind_month,
         relay_lag,
         relay_removal_month,
         replication,
+        restricted_served,
     ] = &STATS;
     [
         Source {
@@ -46,6 +48,13 @@ pub(super) const SOURCES: [Source; 7] = {
             table: relay_day,
             rows: include_str!("sql/relay_day.sql"),
             key: &[Number("UInt32"), Number("UInt16")],
+            cut: None,
+            twice: false,
+        },
+        Source {
+            table: relay_first,
+            rows: include_str!("sql/relay_first.sql"),
+            key: &[Number("UInt32"), Number("UInt16"), Number("Int8")],
             cut: None,
             twice: false,
         },
@@ -77,18 +86,27 @@ pub(super) const SOURCES: [Source; 7] = {
             cut: None,
             twice: false,
         },
+        Source {
+            table: restricted_served,
+            rows: include_str!("sql/restricted_served.sql"),
+            key: &[Number("UInt32"), Number("UInt16"), Number("UInt16")],
+            cut: None,
+            twice: false,
+        },
     ]
 };
 
 /// The statistics tables that these files are made from, the denominators included.
-pub(super) const READ: [&str; 9] = [
+pub(super) const READ: [&str; 11] = [
     "delay_first",
     "kind_day",
     "relay_day",
+    "relay_first",
     "relay_kind_month",
     "relay_lag",
     "relay_removal_month",
     "replication",
+    "restricted_served",
     "coverage_month",
     "relay_span",
 ];

@@ -399,7 +399,7 @@ fn with_file(
         let ranks = config::rank::ranks(&checked);
         facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
     }
-    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+    facts.public_without_proxy = checked.config().is_some_and(|config| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
     facts.config = of_store(checked);
@@ -416,9 +416,10 @@ fn file_of_store(
 }
 
 fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
-    checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
-        disk_free_min: c.disk_free_min.of_store(),
-        clickhouse_share: d.split.clickhouse,
+    let file = checked.sound();
+    file.map(|(config, keys)| bigbrotr_store::ops::Checked {
+        disk_free_min: config.disk_free_min.of_store(),
+        clickhouse_share: keys.split.clickhouse,
     })
 }
 
@@ -583,19 +584,29 @@ fn schema_docs(out: &Out) -> u8 {
     }
 }
 
-/// The file of `-c`, checked as `config check` checks it, and what it gives. `Err` is the exit code after the problem,
-/// whose title ends with `without`: what the command cannot do without the file.
+/// The file of `-c`, checked as `config check` checks it, and what its keys give. `Err` is the exit code after the
+/// problem, whose title ends with `without`: what the command cannot do without the file. A build with no seed list has
+/// the file too: `estimated_file` is for a command that reads what the list gives.
 fn checked_file(
     global: &Global,
     out: &Out,
     without: &str,
+) -> Result<(config::Config, config::FromKeys), u8> {
+    let mut checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
+    let errors = std::mem::take(&mut checked.errors);
+    let file = checked.sound();
+    file.ok_or_else(|| file_error(global, &errors, without).print(out))
+}
+
+/// `checked_file` with what the seed list gives.
+fn estimated_file(
+    global: &Global,
+    out: &Out,
+    without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
-    let seeds = config::seeds::Seeds::load();
-    let checked = config::check(&global.config, date::today(), seeds);
-    match checked.valid {
-        Some(file) => Ok(file),
-        None => Err(file_error(global, &checked.errors, without).print(out)),
-    }
+    let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
+    let file = checked.valid;
+    file.ok_or_else(|| file_error(global, &checked.errors, without).print(out))
 }
 
 /// The failure of a command that a file with `errors` stops; `without`: what it cannot do.

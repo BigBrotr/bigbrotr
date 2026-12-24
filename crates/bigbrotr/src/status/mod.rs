@@ -303,7 +303,8 @@ impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
         let rows = |part| {
-            let limits = crate::checked_file(global, out, "status has no limits to compare with")?;
+            let limits =
+                crate::estimated_file(global, out, "status has no limits to compare with")?;
             Ok(Source::Rows {
                 part,
                 limits: Box::new(limits),
@@ -319,7 +320,7 @@ impl Source {
             Some(StatusPart::Backup) => rows(Part::Backup),
             Some(StatusPart::Census) => {
                 let (config, _) =
-                    crate::checked_file(global, out, "status census has no canary pool to show")?;
+                    crate::estimated_file(global, out, "status census has no canary pool to show")?;
                 let (clickhouse, _) = crate::engines(User::Reader, out)?;
                 Ok(Source::Census {
                     clickhouse,
