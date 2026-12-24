@@ -31,6 +31,8 @@ mod changes;
 mod common;
 #[path = "common/record.rs"]
 mod record;
+#[path = "status/verdict.rs"]
+mod verdict;
 
 use common::closed_port;
 use common::role::{Collect, DEADLINE, live_open, recent, replay, urls, wait_until};

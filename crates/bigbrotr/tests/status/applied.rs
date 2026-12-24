@@ -116,7 +116,7 @@ impl Folder {
 
     /// What the four roles load when Compose starts them now, `target` for maintain alone. The rows are of a clock an
     /// hour ahead, which is running too, so no run of this test is slow enough to make them stale.
-    fn load(&self, target: &str) -> [Loaded; 4] {
+    pub(super) fn load(&self, target: &str) -> [Loaded; 4] {
         ROLES.map(|service| {
             let target = if service == "maintain" { target } else { "" };
             (self.hash(service, target), State::Running, -3_600_000)
@@ -124,7 +124,7 @@ impl Folder {
     }
 
     /// Writes the rows of the four roles, which loaded `roles`.
-    async fn runs(&self, roles: &[Loaded; 4]) {
+    pub(super) async fn runs(&self, roles: &[Loaded; 4]) {
         let now = SystemTime::now();
         let [(collect, _, age), others @ ..] = roles;
         rows(&self.db, now, ms(now) - age).await;

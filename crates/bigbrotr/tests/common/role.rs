@@ -78,9 +78,14 @@ impl Collect {
         args: &[&str],
         stdout: Stdio,
     ) -> Collect {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-            .args(args)
-            .arg(role)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+        command.args(args).arg(role);
+        Self::run(command, env, stdout)
+    }
+
+    /// Starts a role by `command`, which ends as the role itself (`exec`).
+    pub(crate) fn run(mut command: Command, env: &[(&str, String)], stdout: Stdio) -> Collect {
+        let mut child = command
             .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)
