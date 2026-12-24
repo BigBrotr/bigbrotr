@@ -6,11 +6,12 @@ use std::net::TcpListener;
 use bigbrotr_replay::Hostile;
 use serde_json::{Value, json};
 
-use super::stack::{Release, host_gateway, relays_of, replay_for_containers};
+use super::EXEC;
+use super::stack::{Release, host_gateway, relays_of, replay_for_containers, text};
 
 /// A new installation of `relays` is up in one command, which ends with 0. That no round of the census has ended is a
 /// fact of `status` and `doctor`, and no fault: the verdict does not fail, and `doctor` has no finding.
-fn is_up_in_one_command(relays: &[String]) {
+fn is_up_in_one_command(relays: &[String]) -> Release {
     let flags: Vec<&str> = relays.iter().flat_map(|url| ["--relay", url]).collect();
     let release = Release::new(&flags, &relays_of(2));
     release.up();
@@ -32,6 +33,23 @@ fn is_up_in_one_command(relays: &[String]) {
         last.is_i64() || said.contains("no round has ended yet"),
         "{doctor}\n{said}"
     );
+    release
+}
+
+/// Property: with a last value of collect that says one free byte, `status` gives the free space of the data disk as it
+/// is, in the service `reader` and in a container of the `cli`. Source of truth: the row written here; a disk that holds
+/// this stack has more than one byte.
+fn the_free_space_is_of_now(release: &Release) {
+    text(&release.compose(&["stop", "collect"]), "stop collect");
+    let sql = "UPDATE governor SET disk_free = 1";
+    let psql = ["postgres", "psql", "-U", "bigbrotr", "-Atc", sql];
+    text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
+    let cli = ["run", "--rm", "-T", "cli", "status", "--json"];
+    let cli = text(&release.compose(&cli), "cli status");
+    for doc in [release.bigbrotr(&["status", "--json"]), cli] {
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        assert!(doc["disk"]["free_bytes"].as_u64() > Some(1), "{doc}");
+    }
 }
 
 /// Property: `docker compose up -d --wait` on an empty installation ends with 0 beside relays that write one byte a
@@ -43,13 +61,13 @@ async fn up_beside_slow_relays() {
         let slow = Hostile::Slow { bytes_per_s: 1 };
         net.set_hostile(relay, Some(slow)).unwrap();
     }
-    tokio::task::spawn_blocking(move || is_up_in_one_command(&urls))
-        .await
-        .unwrap();
+    let up = tokio::task::spawn_blocking(move || is_up_in_one_command(&urls));
+    drop(up.await.unwrap());
 }
 
 /// Property: the same with relays that never answer: one whose host takes the connection and says nothing, one whose
-/// port is closed, and one whose name no resolver knows. Source of truth: as above.
+/// port is closed, and one whose name no resolver knows. Source of truth: as above. The free space of the disk is read
+/// on the same stack.
 #[test]
 fn up_with_no_relay_that_answers() {
     let silent = TcpListener::bind((host_gateway(), 0)).unwrap();
@@ -61,5 +79,6 @@ fn up_with_no_relay_that_answers() {
         "wss://relay.example.com".to_owned(),
     ];
     drop(closed);
-    is_up_in_one_command(&urls);
+    let release = is_up_in_one_command(&urls);
+    the_free_space_is_of_now(&release);
 }
