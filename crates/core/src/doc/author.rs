@@ -189,7 +189,7 @@ pub enum RankState {
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
-    /// The key follows no one and no one follows it.
+    /// The key follows no one and no one follows it, or it is a one-time key.
     #[serde(rename = "not_in_graph")]
     NotInTheGraph,
 }

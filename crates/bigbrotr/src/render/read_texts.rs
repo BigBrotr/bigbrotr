@@ -244,8 +244,8 @@ pub(crate) fn references() -> Vec<Reference> {
         ] {
             doc[key] = Value::Null;
         }
-        (doc["rank"], doc["follows_change"], doc["one_time_key"]) =
-            (Value::Null, Value::Null, true.into());
+        (doc["rank"], doc["rank_state"]) = (Value::Null, "not_in_graph".into());
+        (doc["follows_change"], doc["one_time_key"]) = (Value::Null, true.into());
     });
     // the budget ended after one event
     let mut short = events_page();

@@ -1048,7 +1048,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |

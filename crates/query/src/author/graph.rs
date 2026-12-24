@@ -91,10 +91,12 @@ impl Place {
 }
 
 impl Author<'_> {
-    /// The place of the key, with the counts of a document whose last closed insert day is `day` when there is no run.
+    /// The place of the key, with the counts of a document whose last closed insert day is `day` when there is no run. A
+    /// one-time key has none: it is in no author statistic.
     pub(super) async fn place(
         &self,
         day: Option<u16>,
+        one_time_key: bool,
         failed: impl Fn(LookupError) -> ReadError,
     ) -> Result<Place, ReadError> {
         let runs = if self.q.ranks {
@@ -119,20 +121,20 @@ impl Author<'_> {
         let periods = self.rest.within(self.q.periods(self.rest)).await;
         let periods = &periods.map_err(&failed)?;
         let counts = match run.map(|run| run.as_of).or(day) {
-            Some(cut) => {
+            Some(cut) if !one_time_key => {
                 let from = ranked.as_ref().map(|(_, counted)| *counted);
                 let counts = self.counts(cut, run.is_some(), from, periods);
                 self.fitting(counts).await.map_err(&failed)?
             }
-            None => Err(MissingWord::NotMeasured),
+            _ => Err(MissingWord::NotMeasured),
         };
         let follows_change = match day {
-            Some(day) => {
+            Some(day) if !one_time_key => {
                 let change = self.follows_change(day, periods);
                 let change = self.fitting(change).await.map_err(&failed)?;
                 change.flatten()
             }
-            None => Err(MissingWord::NotMeasured),
+            _ => Err(MissingWord::NotMeasured),
         };
         let mut missing = Vec::new();
         let counts = match counts {
@@ -272,7 +274,7 @@ impl Author<'_> {
 
     /// The followers gained and lost in the days up to the insert day `day` (docs/spec/statistics.md#list-span): a
     /// follower is gained when a list names the key and the list before it did not, never by a first list, and lost when
-    /// the next list names it no more.
+    /// the next list names it no more. A list stored without its tags says neither.
     async fn follows_change(
         &self,
         day: u16,
@@ -284,16 +286,18 @@ impl Author<'_> {
         let since = day.saturating_sub(CHANGE_DAYS);
         let end = |day: u16| (u64::from(day) + 1) * 86_400;
         let (t0, t1) = (end(since), end(day));
-        // The authors of the gained rows alone: their lists are found by the key of the table.
+        // The authors with a change in the window alone: their lists are found by the key of the table.
         let sql = format!(
             "WITH s AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL \
-                        WHERE kind = {FOLLOWS} AND target = {key} AND t_from < t_to), \
-                  g AS (SELECT author, t_from FROM s WHERE t_from >= {t0} AND t_from < {t1}) \
-             SELECT assumeNotNull((SELECT count() FROM g WHERE (author, t_from) IN ( \
-                      SELECT author, t_to FROM bigbrotr.list_span FINAL \
-                      WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND t_from < t_to \
-                        AND author IN (SELECT author FROM g)))), \
-                    assumeNotNull((SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1}))",
+                        WHERE kind = {FOLLOWS} AND target = {key} AND t_from < t_to \
+                          AND (t_from >= {t0} AND t_from < {t1} OR t_to >= {t0} AND t_to < {t1})), \
+                  v AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL \
+                        WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND t_from < t_to AND tags_known = 1 \
+                          AND author IN (SELECT author FROM s)) \
+             SELECT assumeNotNull((SELECT count() FROM s WHERE t_from >= {t0} AND t_from < {t1} \
+                                     AND (author, t_from) IN (SELECT author, t_to FROM v))), \
+                    assumeNotNull((SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1} \
+                                     AND (author, t_to) IN (SELECT author, t_from FROM v)))",
             key = self.key
         );
         let rows: Vec<(u64, u64)> = self

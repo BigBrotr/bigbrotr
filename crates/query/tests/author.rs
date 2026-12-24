@@ -1311,10 +1311,10 @@ async fn provenance_off_is_no_miss() {
 }
 
 // Property: a key with only events of kinds 445 and 1059 is a one-time key and still shows its kinds; any other key is
-// counted without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
-// shares its first 8 bytes with a stored author. `declared_since` is the version from which each list named the
-// relay, `first_insert_day` the first day of a sighting on it. Source of truth: the events written here, and a
-// direct query over the sightings.
+// counted without them. A one-time key has no count and no follower, also when a follow list names it. A key with no
+// stored event is `404`, and `503` while `by_author` can lack rows, also when the key shares its first 8 bytes with a
+// stored author. `declared_since` is the version from which each list named the relay, `first_insert_day` the first day
+// of a sighting on it. Source of truth: the events written here, and a direct query over the sightings.
 #[tokio::test]
 async fn one_time_key() {
     let db = database().await;
@@ -1359,6 +1359,8 @@ async fn one_time_key() {
          FROM sightings AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
     )
     .await;
+    // A follows the one-time key too.
+    named(&db, 3, A, &[(ago(9), 0x17, &[wraps], D)]).await;
     close(&db, D).await;
     rebuild_by_author(&db).await;
     let q = query(&db).await;
@@ -1373,9 +1375,13 @@ async fn one_time_key() {
     assert_eq!(kinds(&doc), [(1059, 3, full), (445, 1, full)]);
     assert_eq!(doc.events.unwrap().total, 4);
     assert_eq!(doc.months.as_ref().unwrap()[0].events, 4);
-    // no statistic holds its relays, which is not "found nowhere"
+    // No statistic holds its relays, which is not "found nowhere", nor a count of it, though others name it.
     assert_eq!(doc.found_on, None);
-    assert_eq!(missing(&doc), [("found_on", MissingWord::NotMeasured)]);
+    assert_eq!((&doc.counts, &doc.follows_change), (&None, &None));
+    assert_eq!(
+        missing(&doc),
+        ["found_on", "counts", "follows_change"].map(|field| (field, MissingWord::NotMeasured))
+    );
 
     let doc = author(&q, A).await;
     assert!(!doc.one_time_key);
@@ -1981,6 +1987,67 @@ async fn follows_change() {
             (change.since.as_str(), change.gained, change.lost),
             expected
         );
+    }
+}
+
+// Property (`author::a_lowered_list`): when `prune --marked --to meta` took the tags of the contact list of X, only what
+// that list carried is not there. X has no `follows` and its word, and its counts stand. Y, whom nothing was lowered of,
+// has its follows. B, whom X named until that list, has the followers whose lists are read: Y alone. X is no loss of B, as
+// nobody can say whom that list named, and Z, whose list came after one without tags, is no gain. Source of truth: the
+// lists written here, by hand, with the rows that a rebuild makes of them (docs/spec/api.md#res-author).
+#[tokio::test]
+async fn a_lowered_list() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    let [b, x, y, z] = [0xb1, 0xa1, 0xa2, 0xa3].map(|n| [n; 32]);
+    event(&db, 1, b, 1, ago(9), TAGS).await;
+    let names_b = format!("[['p', '{}']]", hex::encode(b));
+    insert(&db, 0x62, x, 3, ago(5), "[]", "meta", D - 5).await;
+    event(&db, 0x63, y, 3, ago(4), &names_b).await;
+    event(&db, 0x65, z, 3, ago(3), &names_b).await;
+    rebuild_by_author(&db).await;
+    let of_x: [(u64, u8, &[[u8; 32]], u16); 2] =
+        [(ago(9), 0x61, &[b], D - 9), (ago(5), 0x62, &[], D - 5)];
+    let of_z: [(u64, u8, &[[u8; 32]], u16); 2] =
+        [(ago(6), 0x64, &[], D - 6), (ago(3), 0x65, &[b], D - 3)];
+    named(&db, 3, x, &of_x).await;
+    named(&db, 3, y, &[(ago(4), 0x63, &[b], D - 4)]).await;
+    named(&db, 3, z, &of_z).await;
+    run(
+        &db,
+        "INSERT INTO list_span SELECT * REPLACE (0 AS tags_known, written + 1 AS written) FROM list_span \
+         WHERE target = toFixedString('', 32) AND list IN (unhex(repeat('62', 32)), unhex(repeat('64', 32)))",
+    )
+    .await;
+    run(
+        &db,
+        "INSERT INTO prune_log VALUES (1, now64(3), 'level', '{\"marked\":true,\"to\":\"meta\"}', ['events'], 'done', \
+         3, 2, now64(3))",
+    )
+    .await;
+    close(&db, D).await;
+
+    let q = query(&db).await;
+    let unknown = |doc: &AuthorDoc| {
+        let words = missing(doc).into_iter().map(|(field, _)| field.to_owned());
+        let of_lists = words.filter(|field| !["profile", "relay_list"].contains(&field.as_str()));
+        of_lists.collect::<Vec<_>>()
+    };
+    for (key, follows, followers) in [(b, None, 2), (x, None, 0), (y, Some(1), 0)] {
+        let doc = author(&q, key).await;
+        let counts = doc.counts.as_ref().unwrap();
+        assert_eq!((doc.follows, counts.followers), (follows, Some(followers)));
+        let rest = [
+            counts.muted_by,
+            counts.reports_recd,
+            counts.notes,
+            counts.reactions_recd,
+        ];
+        assert!(rest.iter().all(Option::is_some), "{counts:?}");
+        let change = doc.follows_change.as_ref().unwrap();
+        assert_eq!((change.gained, change.lost), (0, 0));
+        let expected = if key == x { vec!["follows"] } else { vec![] };
+        assert_eq!(unknown(&doc), expected);
     }
 }
 

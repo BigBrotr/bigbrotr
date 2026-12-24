@@ -28,7 +28,7 @@ use crate::stats::sql;
 const LOCK: &str = "rank";
 
 /// The tables of the day job that a run reads, at one cut.
-const READS: [&str; 2] = ["list_span", "author_counts"];
+const READS: [&str; 3] = ["list_span", "author_kind", "author_counts"];
 
 const SEEDS: &str = "rank_seeds";
 const TARGETS: &str = "rank_targets";
@@ -177,7 +177,7 @@ pub async fn standing(job: Job<'_>, session: &Session) -> Result<Standing, Error
     })
 }
 
-/// The cut of a run now: the last insert day that both tables hold. `None`: one is not built yet, is rebuilt or failed.
+/// The cut of a run now: the last insert day that every table of `READS` holds. `None`: one is not built yet, is rebuilt or failed.
 async fn cut(session: &Session) -> Result<Option<u16>, Error> {
     let held = held(session).await?;
     let last = held.and_then(|held| held.iter().map(|&(day, _)| day).min());

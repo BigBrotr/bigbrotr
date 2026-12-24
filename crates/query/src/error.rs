@@ -353,7 +353,7 @@ impl ReadError {
             ReadError::NotInTheGraph { run } => ProblemDoc::not_found(
                 Sought::Author,
                 "Not in the graph".to_owned(),
-                format!("not in the graph of run {run}: the key follows no one and no one follows it"),
+                format!("not in the graph of run {run}, which has no follow of the key and none that names it"),
                 Vec::new(),
             ),
             ReadError::RankUnavailable { last, over } => rank_unavailable(last.clone(), over.clone()),

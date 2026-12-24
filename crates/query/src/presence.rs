@@ -62,8 +62,9 @@ pub(crate) type PeriodRow = (String, String, u64);
 impl Periods {
     /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in
     /// its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in
-    /// the last `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any kind but
-    /// those of a request. A list that is not known gives an empty text, which has no level.
+    /// the last `prune_log` row that names them, and a prune to `meta` names its kinds. The prune of the marked events is
+    /// none of them: it took the tags of events that their authors deleted or let expire, and the counts are those of
+    /// the others. A list that is not known gives an empty text, which has no level.
     pub(crate) fn sql() -> String {
         let tagged = tagged();
         format!(
@@ -81,9 +82,10 @@ impl Periods {
                    WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
                  UNION ALL SELECT 'unread', JSONExtract(arg, 'unread', 'Array(Nullable(UInt16))'), 0 \
                  FROM bigbrotr.prune_log FINAL WHERE what = 'import' \
-                 UNION ALL SELECT 'until', if(JSONHas(arg, 'marked'), [{tagged}], {lowered}), \
+                 UNION ALL SELECT 'until', {lowered}, \
                    if(state = 'done', toUInt64(toUnixTimestamp64Milli(updated)), {NEVER}) \
-                 FROM bigbrotr.prune_log FINAL WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
+                 FROM bigbrotr.prune_log FINAL \
+                 WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta' AND NOT JSONHas(arg, 'marked'))) \
                WHERE notEmpty(meta)) \
              GROUP BY source, levels, if(source = 'import', n, 0)",
             left = kinds_of("meta"),
