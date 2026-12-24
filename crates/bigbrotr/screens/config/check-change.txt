@@ -6,20 +6,20 @@ warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
 file        hash 5be091c2 · not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta → full                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -64,8 +64,8 @@ files       generated files stale
 [collect]
   relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
 [collect.kinds]
-  "30023"       full                                      bigbrotr.toml:21
-  "5"           lean                                      bigbrotr.toml:22
+  "30023"       lean                                      bigbrotr.toml:21
+  "5"           full                                      bigbrotr.toml:22
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19

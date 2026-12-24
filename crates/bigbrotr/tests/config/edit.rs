@@ -90,11 +90,11 @@ fn document(new: Checked, install: Install) -> ConfigCheckDoc {
 fn changed() -> ConfigCheckDoc {
     let old = file(
         "",
-        "\"30023\" = \"lean\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
+        "\"30023\" = \"meta\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
     );
     let comments = "#\n".repeat(15);
     let new = checked(&format!(
-        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"full\"\n\"5\" = \"lean\"\n\"7\" = \"skip\"\n"
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"lean\"\n\"5\" = \"full\"\n\"7\" = \"skip\"\n"
     ));
     let count = |of: &Lowered<'_>| {
         Some(match of.to {

@@ -618,7 +618,7 @@ fn only_imports_check() {
         ("collect", "relays"),
         ("collect", "sockets"),
         ("estimate", "events_per_day"),
-        ("traffic", "live_month_bytes"),
+        ("collect", "live_month_bytes"),
     ] {
         assert_eq!(doc[part][key], 0, "{part}.{key}");
     }

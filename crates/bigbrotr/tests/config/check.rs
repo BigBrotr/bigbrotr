@@ -3192,7 +3192,7 @@ fn errors_v03() {
     }
 }
 
-/// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
+/// Property: a kind list with kinds 5 and 62 below `lean` warns and proposes `full`, a `skip` inside an
 /// open default warns and proposes `meta`, the filters list the kept kinds with at most 64 of them, whatever the
 /// default is, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
 /// the text, with no mark on the `encrypted` row. Source of truth: the bullets and the example warning of
@@ -3224,7 +3224,7 @@ fn level_warnings_and_filters() {
         "{message}"
     );
     assert!(
-        message.ends_with("add \"5\" = \"lean\" and \"62\" = \"lean\""),
+        message.ends_with("add \"5\" = \"full\" and \"62\" = \"full\""),
         "{message}"
     );
     assert_eq!(
@@ -3248,7 +3248,7 @@ fn level_warnings_and_filters() {
     let honest = file(
         "kind-list-honest",
         "default = \"skip\"\n",
-        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"lean\"\n\"62\" = \"lean\"\n",
+        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"full\"\n\"62\" = \"full\"\n",
     );
     let (code, doc) = check(&honest, &["--strict"]);
     assert_eq!(code, 0, "{doc}");

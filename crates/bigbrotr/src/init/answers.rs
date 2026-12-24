@@ -11,7 +11,7 @@ use bigbrotr_core::{Kind, Level, shell_word};
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::estimate::Disk;
-use crate::config::kinds::{Left, SearchKinds, content_max, level_name, rank};
+use crate::config::kinds::{Left, SearchKinds, content_max, level_name};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
@@ -246,9 +246,10 @@ impl Answers {
         (self.encrypted.is_some() || level != Level::Lean).then_some(level)
     }
 
-    /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `lean`, without
+    /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `full`, without
     /// which a list with a replaceable or an addressable kind shows deleted events as live. Some of the encrypted kinds
-    /// are such kinds; `nothing` keeps no kind of the list.
+    /// are such kinds; `nothing` keeps no kind of the list. A request can end in a removal for good, so no file that
+    /// `init` writes names it at `lean`, where its id proves nothing.
     pub(super) fn rules(&self) -> Vec<(Left, Level)> {
         let mut rules: Vec<_> = self.kinds.iter().map(|k| (*k, self.store)).collect();
         let current = |left: &Left| {
@@ -265,15 +266,13 @@ impl Answers {
         let listed = !nothing && self.kinds.iter().any(current);
         let encrypted = (nothing || !self.kinds.is_empty())
             && self.encrypted.is_some_and(|level| level != Level::Skip);
-        if all || listed || encrypted {
-            for request in [5, 62] {
-                let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
-                let kept =
-                    rules.iter().any(|(l, _)| holds(l)) && rank(self.store) >= rank(Level::Lean);
-                if !kept {
-                    rules.retain(|(l, _)| *l != Left::Kind(request));
-                    rules.push((Left::Kind(request), Level::Lean));
-                }
+        for request in [5, 62] {
+            let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
+            let level = rules.iter().any(|(l, _)| holds(l)).then_some(self.store);
+            let asked = all || listed || encrypted;
+            if level == Some(Level::Lean) || asked && level != Some(Level::Full) {
+                rules.retain(|(l, _)| *l != Left::Kind(request));
+                rules.push((Left::Kind(request), Level::Full));
             }
         }
         rules.sort_by_key(|(l, _)| l.span());

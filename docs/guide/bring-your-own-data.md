@@ -80,7 +80,8 @@ An import looks for these columns by their names and leaves every other one alon
 | | `first_seen` | a time with its date, in UTC |
 
 A file has at most 1,000,000 rows, and 1 GB of them before compression. The lines above end a file in time for ordinary
-notes. Are your contents large? Write a smaller number after `ROW_GROUPS_PER_FILE`.
+notes. Are your contents large? Write a smaller number after `ROW_GROUPS_PER_FILE`. Every compression that DuckDB writes
+is read but brotli.
 
 ## Read the end
 

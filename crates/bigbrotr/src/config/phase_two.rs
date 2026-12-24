@@ -348,7 +348,7 @@ impl File {
                 "replaceable or addressable kinds".to_owned()
             };
             let low_text: Vec<String> = low.iter().map(u16::to_string).collect();
-            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"lean\"")).collect();
+            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"full\"")).collect();
             let message = format!(
                 "{} keeps {kept} but not kind {} at lean or richer: deleted and vanished events show as live in \
                  bb.current_*; add {}",

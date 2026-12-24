@@ -1140,8 +1140,9 @@ fn a_failed_run_leaves_nothing() {
     yes(&[], &host(&seeds)).doc.unwrap();
 }
 
-/// Property: the kinds of a list are sorted, each once; an answer that is none is refused with the rule; a deletion
-/// request that the list keeps richer than `lean` stays so. Source of truth: docs/spec/config.md#questions, by hand.
+/// Property: the kinds of a list are sorted, each once; an answer that is none is refused with the rule; the requests to
+/// delete and to vanish are at `full` wherever the file has them for the other kinds, and never at `lean`. Source of
+/// truth: docs/spec/config.md#questions, by hand.
 #[test]
 fn kinds_and_since_at_the_edges() {
     let list = |text: &str| answers::kinds(text).map(|kinds| kind_list(&kinds));
@@ -1182,9 +1183,12 @@ fn kinds_and_since_at_the_edges() {
             .join(" ")
     };
     assert_eq!(rules(Level::Full, "1"), "1=full");
-    assert_eq!(rules(Level::Full, "0,5"), "0=full 5=full 62=lean");
-    assert_eq!(rules(Level::Meta, "0,5"), "0=meta 5=lean 62=lean");
-    assert_eq!(rules(Level::Lean, "30000"), "5=lean 62=lean 30000=lean");
+    assert_eq!(rules(Level::Full, "0,5"), "0=full 5=full 62=full");
+    assert_eq!(rules(Level::Meta, "0,5"), "0=meta 5=full 62=full");
+    assert_eq!(rules(Level::Lean, "30000"), "5=full 62=full 30000=lean");
+    // A request that is stored proves itself; a list may ask for its count alone.
+    assert_eq!(rules(Level::Lean, "1,5"), "1=lean 5=full");
+    assert_eq!(rules(Level::Meta, "1,5"), "1=meta 5=meta");
     assert_eq!(rules(Level::Full, "0-100"), "0-100=full");
 }
 

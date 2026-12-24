@@ -558,6 +558,8 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
 
+<a id="request-bytes"></a>**The requests.** `init` and the advice of `config check` store the deletion and vanish requests (kinds 5 and 62) at `full` also where the other kinds are at `meta` or not stored ([config.md#questions](config.md#questions)). Deletion requests are 3.94% of the events (6,601,220 of the whole test corpus, 200 vanish requests beside them). 30% of them have a content, 8.6 B in the mean and 0.4 B after compression (measured), so `full` takes 0.02 B per event of the network more than `lean`. The estimate counts them apart where their group is stored at a lower level: 169.4 B each and the locators of a `lean` body, about 6 B per event more at `--store meta`.
+
 **A range, not one number.** The content of a stored event differs between two archives far more than its other bytes. The test corpus has 113 B of it per event at the defaults and staging 336 B (17.9 M events, 2026-12-23), so `events` takes 282 B there and about 510 B here, and the whole record 481 B and about 660 B; the signature and the tags agree. The difference is content above 16 KiB of kinds that people do not read, written by a few authors: 53% of the bytes of content on staging, before compression. So the header of the seed list gives, for each kind group, the part of its bytes that is such content, and `init` and `config check` print each size from the one without it to the one with it, as `about 436 to 481 B per event`. The free space, the guards and `keep` count with the higher number. With `content_max = "16KiB"` or less the two are one ([config.md#content-max](config.md#content-max)). The tables below have the higher number of the test corpus.
 
 **Per answer.** All rows are estimates built from the coefficients above; provenance `all` in every row.
@@ -567,7 +569,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 11 GB |
 | the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 11 GB |
 | `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 11 GB |
-| `--store meta` | same | 204 B | 19 GB | 285 GB | 2.2 TB | 11 GB |
+| `--store meta` | same | 210 B | 19 GB | 294 GB | 2.2 TB | 11 GB |
 | `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
 | `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
 | the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 15 GB |
