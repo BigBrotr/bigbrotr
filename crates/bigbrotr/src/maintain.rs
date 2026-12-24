@@ -208,8 +208,8 @@ async fn run(
 }
 
 /// Whose ranking maintain computes, and with how much: the bound that `memory` gives it
-/// (docs/spec/config.md#shares), and a quarter of the cores, as the statements of the jobs have. `secret` is there with
-/// `[rank.publish]` on. `None`: no seeds.
+/// (docs/spec/config.md#shares), and a quarter of the cores of the machine: `cores` does not bind maintain
+/// (docs/spec/config.md#cores). `secret` is there with `[rank.publish]` on. `None`: no seeds.
 fn ranking(
     config: &config::Config,
     derived: &config::Derived,

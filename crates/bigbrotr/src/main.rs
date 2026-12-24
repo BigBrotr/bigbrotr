@@ -992,6 +992,61 @@ mod tests {
         std::fs::remove_file(bare).unwrap();
     }
 
+    // Property: `doctor` gets the setup gap `ranking` from the file of `-c`: there with no `[rank] seeds`, not there
+    // with a seed; a file with an error and no file have no such gap, as their error comes first. Source of truth:
+    // docs/spec/deploy.md#setup-gaps, the files written here.
+    #[test]
+    fn doctor_takes_the_ranking_gap_of_the_file() {
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/example.toml"
+        ))
+        .unwrap();
+        let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        for (case, text, want) in [
+            ("off", Some(example.clone()), true),
+            (
+                "on",
+                Some(format!("{example}\n[rank]\nseeds = [\"{seed}\"]\n")),
+                false,
+            ),
+            (
+                "bad",
+                Some(format!("{example}\n[rank]\nseeds = [1]\n")),
+                false,
+            ),
+            ("missing", None, false),
+        ] {
+            let name = format!("bigbrotr-ranking-{}-{case}.toml", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            if let Some(text) = &text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let args = ["bigbrotr", "-c", path.to_str().unwrap(), "doctor"];
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Store(cmd) = cli.command else {
+                panic!("{args:?} is not a store command");
+            };
+            let seeds = || {
+                Some(config::seeds::parse(
+                    "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
+                ))
+            };
+            let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = with_file(cmd, &cli.global, seeds)
+            else {
+                panic!("{args:?} is not doctor");
+            };
+            let gaps = facts.setup.unwrap();
+            let shown = gaps
+                .iter()
+                .any(|g| g.id == bigbrotr_core::doc::SetupId::Ranking);
+            assert_eq!(shown, want, "{case}: {gaps:?}");
+            if text.is_some() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
     // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
     // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
