@@ -21,8 +21,8 @@ use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
-    ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, acknowledge_of, arrive, bodies, budget, database,
+    direct, filter, ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
 };
 use serde_json::{Value, json};
 
@@ -375,6 +375,41 @@ async fn end_of_data() {
     acknowledge(&db, &[new.0]).await;
     let got = walk(&db, &q, &f, Some(after.next), 20_000).await;
     assert_eq!(got.items, [new]);
+}
+
+// Property: while the epoch of one lane is open, the walk waits below it and the other lane stores more: the empty page
+// says how far behind it is, and 0 comes once nothing is stored above it, whichever lane waits. Source of truth: the
+// numbers written here, and docs/spec/api.md#arrival, "How far behind".
+#[tokio::test]
+async fn behind_an_open_epoch_of_either_lane() {
+    let f = by_arrival("", 10);
+    for (waits, goes_on) in [("bulk", "live"), ("live", "bulk")] {
+        let db = database().await;
+        let q = query(&db).await;
+        acknowledge_of(&db, waits, &[E0]).await;
+        acknowledge_of(&db, goes_on, &[E0 + 1_000]).await;
+        db.postgres()
+            .execute(
+                "INSERT INTO open_epoch VALUES ($1, $2)",
+                &[&i64::try_from(E0 + 2_000).unwrap(), &waits],
+            )
+            .await
+            .unwrap();
+        acknowledge_of(&db, goes_on, &[E0 + 3_602_000]).await;
+        let page = async |after: Option<Cursor>| {
+            q.events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await
+                .unwrap()
+        };
+        let start = page(None).await;
+        assert_eq!(start.behind_ms, Some(3_600_001), "{waits}");
+        let wait = page(next_of(&start)).await;
+        assert_eq!(wait.behind_ms, Some(3_600_001), "{waits}");
+        assert_eq!(next_of(&wait), next_of(&start));
+        acknowledge_of(&db, waits, &[E0 + 2_000]).await;
+        let end = page(next_of(&wait)).await;
+        assert_eq!(end.behind_ms, Some(0), "{waits}");
+    }
 }
 
 // Property: an epoch larger than the budget is read in slices of its ids: the 50 rows of a rare kind among 50,000 come

@@ -763,6 +763,12 @@ async fn deletion_of_today() {
         asked,
         ["no request of its author to delete it up to 2026-11-30 00:53:20 UTC"]
     );
+    acknowledge_of(&db, "bulk", &[w + 120_000]).await;
+    assert_eq!(
+        get(&q, 2).await.marks_as_of_ms,
+        of_live,
+        "live behind history"
+    );
 
     let author = format!("unhex('{A1}')");
     let at = format!("{AT} + number");

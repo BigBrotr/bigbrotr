@@ -39,7 +39,7 @@ pub struct Page {
     /// The read path the plan chose.
     pub plan: String,
     pub cost: Cost,
-    /// Every row that collect received before this time, by live or by history, is in the answer.
+    /// Every row that collect put into an epoch before this time, by live or by history, is in the answer.
     pub as_of_ms: i64,
 }
 

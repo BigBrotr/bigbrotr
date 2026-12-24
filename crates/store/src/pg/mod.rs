@@ -161,6 +161,17 @@ impl Store {
         .await
     }
 
+    /// The number of the newest acknowledged epoch of any writer, also one above an open number, which no walk by arrival
+    /// reads yet (docs/spec/flow.md#epoch-number); `None` before the first one.
+    pub async fn newest_epoch(&self) -> Result<Option<u64>, Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            let row = pg.query_one("SELECT max(epoch) FROM batch", &[]).await;
+            let epoch: Option<i64> = row.map_err(pg_error("read the newest epoch"))?.get(0);
+            Ok(epoch.map(|n| u64::try_from(n).unwrap_or(0)))
+        })
+        .await
+    }
+
     /// Writes a `wanted` row, with time `at` and no attempt, for each id of `ids` that `relay` announced in a NIP-77
     /// `need` and whose body is not in hand (docs/spec/collect.md#nip77): the pending sighting, on disk. A pair (id,
     /// relay) that has a row keeps it, its time and its attempts, so an id named twice, or again after a restart, is

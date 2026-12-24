@@ -312,12 +312,13 @@ impl Query {
             if page.plan != Plan::Arrival {
                 doc.read_to = page.next.map(|key| key.at);
             } else {
-                let as_of = u64::try_from(doc.page.as_of_ms).unwrap_or(0);
-                // an epoch can be newer than `as_of_ms`, and hold more than the page
+                // not `as_of_ms`: it stands with the chain that holds the walk, while the other lane stores more
+                let newest = self.store.newest_epoch().await?.unwrap_or(0);
+                // the last epoch can hold more than the page
                 let has_more = |key| page.end.is_some_and(|end| key < end);
                 doc.behind_ms = page
                     .next
-                    .map(|key| as_of.saturating_sub(key.at).max(has_more(key).into()));
+                    .map(|key| newest.saturating_sub(key.at).max(has_more(key).into()));
             }
             doc.page.plan = page.plan.as_str().to_owned();
             doc.matching_at_most = page.matching_at_most;

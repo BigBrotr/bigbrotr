@@ -370,7 +370,11 @@ async fn as_of_goes_on_with_history_off() {
             after.get::<_, i64>(0) > 0
         })
         .await;
-        assert!(db.store().as_of_ms().await.unwrap() > Some(now));
+        // the last epoch of live can be older than this one: its next brings the rest
+        wait_until("an answer whole up to after now", &c, || async {
+            db.store().as_of_ms().await.unwrap() > Some(now)
+        })
+        .await;
     }
     let of_history = "SELECT count() FROM sessions WHERE method = 'neg' OR method = 'req' AND NOT JSONHas(filter, 'limit')";
     assert_eq!(count(&db, of_history).await, 0);
