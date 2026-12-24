@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
-use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
+use self::target::{BACKUP_TRIES, Target, failed, of_target, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::Ids;
 use super::page::Page;
@@ -1344,10 +1344,7 @@ async fn backup_piece(
     .execute()
     .await
     .map_err(|source| {
-        // 499, `S3_ERROR`: what the target answered, or that it did not. Any other error is of ClickHouse.
-        let of_target = matches!(&source, clickhouse::error::Error::BadResponse(text)
-            if text.starts_with("Code: 499."));
-        if of_target {
+        if of_target(&source) {
             Error::BackupFailed {
                 detail: format!(
                     "the target did not take the partition {}/{}: {source}",

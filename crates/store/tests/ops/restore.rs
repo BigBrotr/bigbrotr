@@ -2,6 +2,7 @@
 //! of the backup is A, the empty pair is B. The truths: the rows written into A here, the manifests at the target,
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
+use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,10 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
 
-use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::backup::{
+    DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
+    target_url,
+};
 use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::canon_loader;
@@ -205,6 +209,7 @@ fn plan_of<'a>(
         users,
         config_out,
         lock_wait: Duration::from_secs(5),
+        s3_tries: 12,
         sample: SAMPLE,
     }
 }
@@ -2263,6 +2268,62 @@ async fn interrupted_restore_says_what_it_left() {
         e.exit_code() == 2 && e.to_string().starts_with(&stopped),
         "{e}"
     );
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a restore ends
+// the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
+// address that refuses the connection once the plan is there: exit 1, and the error names the partition, the answer, that
+// the restore does not continue, and the command that reads the target, with no byte of the secret. The next restore is
+// refused, as the engines hold a part of the backup; new engines take it whole. Source of truth: the address set here,
+// where nothing listens, and the rows of A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_goes_away_ends_the_restore() {
+    let a = seeded().await;
+    let own = OwnCollection::new(&a);
+    let target = own.target(&a, SECRET).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    let (b, c) = (TempDb::unmigrated().await, TempDb::unmigrated().await);
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = Restore {
+        s3_tries: 4,
+        ..plan_of(&backup.id, &secrets, &users, &toml)
+    };
+
+    // The plan comes after the write of the collection and before the first `RESTORE`.
+    let mut away = |_: &Plan| {
+        let set = own.set("url = 'http://127.0.0.1:1/bigbrotr-test/'");
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set));
+    };
+    let e = restore::run_until(b.store(), &target, &r, &mut away, pending())
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let Error::BackupFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    let stopped = format!("a restore of {} stopped here", backup.id);
+    for part in ["the partition ", "Connection refused", &stopped] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert!(fix.contains("bigbrotr backup list"), "{fix}");
+    assert!(!format!("{e:?}").contains(SECRET), "{e:?}");
+
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert!(
+        e.exit_code() == 2 && e.to_string().starts_with(&stopped),
+        "{e}"
+    );
+    let doc = restore_into(&c, &target, &r).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(counts(&c, &m).await, want(&m));
     clean(&target).await;
 }
 
