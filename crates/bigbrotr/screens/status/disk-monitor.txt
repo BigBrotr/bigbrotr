@@ -1,7 +1,7 @@
 $ bigbrotr status disk
 The disk has room. Nothing to do.
 disk      3.19 TB free of 3.6 TB
-collect   does not run: every kind is skip
+collect   does not run
 used by   clickhouse 412 GB (11 %) · other files 0 MB (0 %)
 growth    not known yet
 guard     disk_free_min = auto = 10 GB

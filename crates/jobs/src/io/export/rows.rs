@@ -145,6 +145,24 @@ pub(super) struct Select {
     pub session: Option<Arc<Session>>,
 }
 
+#[cfg(test)]
+impl Select {
+    /// Every row of the record.
+    pub(super) fn everything() -> Select {
+        Select {
+            kinds: Vec::new(),
+            from: 0,
+            to: u64::MAX,
+            relay: 0,
+            first_ins: 0,
+            as_of: u16::MAX,
+            public: false,
+            own: Vec::new(),
+            session: None,
+        }
+    }
+}
+
 /// One file of a table: the keys of its first and its last row, as the engine wrote them, and what is in it.
 #[derive(Clone, Debug, Row, Deserialize)]
 pub(super) struct Rows {
@@ -285,6 +303,18 @@ impl Source {
             self.fill(sql, select, form, &range),
             self.params(select, Some(file)),
         )
+    }
+
+    /// Of `sightings`: the events that a sighting of this installation names (`true`) and the others, each with their
+    /// count and with the own and the imported sightings of them.
+    pub(super) async fn seen(
+        &self,
+        job: Job<'_>,
+        select: &Select,
+    ) -> Result<Vec<(bool, u64, u64, u64)>, Error> {
+        let sql = self.fill(include_str!("sql/seen.sql"), select, Form::Parquet, "1");
+        let params = self.params(select, None);
+        Ok(run::rows(job, &sql, &params, "export.sightings.seen").await?)
     }
 
     /// The rows of `select` by the count of the engine.

@@ -201,10 +201,15 @@ impl Config {
         }
     }
 
-    /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
-    /// `relays` (docs/spec/config.md#questions).
+    /// `relays` names a relay and some kind is stored. With every kind `skip` the census measures the relays alone
+    /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
+    /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.kept().next().is_some()
+    }
+
+    fn names_relays(&self) -> bool {
+        !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
 }
 
@@ -294,7 +299,7 @@ pub(crate) struct Derived {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
-    /// `Config::collects`: `false` in a file where no kind is stored.
+    /// `Config::collects`.
     pub(crate) collects: bool,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
@@ -412,7 +417,7 @@ pub(crate) struct Finding {
     /// The column in the line, counted from 1; null when the finding has no place in the file.
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
-    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `since-future`,
+    /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
@@ -1098,17 +1103,6 @@ impl File {
                 return None;
             }
         };
-        if relays && list.is_empty() {
-            self.error_at(
-                key,
-                at,
-                "empty-relays",
-                "relays = []: the list is empty, so nothing is collected; write at least one relay URL, or remove \
-                 the line for \"discovered\""
-                    .into(),
-            );
-            return None;
-        }
         let mut out: Vec<RelayUrl> = Vec::new();
         let mut first: HashMap<RelayUrl, usize> = HashMap::new();
         let mut failed = false;
@@ -1283,7 +1277,7 @@ impl File {
     /// A level: `"full"`, `"lean"`, `"meta"` or `"skip"`. `shown` is the key as the message writes it.
     fn level(&mut self, key: &str, shown: &str, item: &Item<'_>) -> Option<Level> {
         let level = match item.get_ref() {
-            DeValue::String(s) => kinds::parse_level(s),
+            DeValue::String(s) => Level::named(s),
             _ => None,
         };
         if level.is_none() {

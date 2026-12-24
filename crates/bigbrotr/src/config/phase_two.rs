@@ -22,9 +22,12 @@ impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
         let collects = config.collects();
         if !collects {
-            self.notes.push(
-                "collect does not run: every kind is skip; census measures the relays of [collect] relays".into(),
-            );
+            let why = if config.names_relays() {
+                "every kind is skip; census measures the relays of [collect] relays"
+            } else {
+                "relays = [] names no relay; the record holds what you import"
+            };
+            self.notes.push(format!("collect does not run: {why}"));
         }
         let sized = collects
             && self.reads(&[

@@ -279,7 +279,7 @@ fn shown_key() -> ShowDoc {
         format: ShowFormat::V1,
         ok: true,
         keys: vec![
-            line("identity", Some("identity_key"), &[]),
+            line("identity", Some("identity_key"), &[EXPORT]),
             line("probe", None, &[]),
             line("nip85", None, &[]),
         ],
@@ -296,7 +296,7 @@ fn shown_keys(folder: &str) -> ShowDoc {
             line(
                 "identity",
                 Some("identity_key"),
-                &[("collect", "AUTH"), ("census", "NIP-66")],
+                &[EXPORT, ("collect", "AUTH"), ("census", "NIP-66")],
             ),
             line("key_file", None, &[]),
             line("probe", Some("probe_key"), &[("census", "write probe")]),

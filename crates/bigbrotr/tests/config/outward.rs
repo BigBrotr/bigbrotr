@@ -604,6 +604,31 @@ fn tor_fixed_part() {
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
+/// Property: `relays = []` passes, also with `--strict`: collect does not run, one note says why, and no number speaks
+/// of a relay, an event of a day or a live socket. Source of truth: docs/spec/config.md#which-relays.
+#[test]
+fn only_imports_check() {
+    let path = named("only-imports", &format!("[collect]\nrelays = []\n{MEMORY}"));
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(code, 0, "{doc}");
+    let line = "collect does not run: relays = [] names no relay; the record holds what you import";
+    assert_eq!(doc["notes"], serde_json::json!([line]));
+    assert_eq!(doc["estimate"]["collects"], false);
+    for (part, key) in [
+        ("collect", "relays"),
+        ("collect", "sockets"),
+        ("estimate", "events_per_day"),
+        ("traffic", "live_month_bytes"),
+    ] {
+        assert_eq!(doc[part][key], 0, "{part}.{key}");
+    }
+    let (_, text) = on_terminal(&path, &[]);
+    assert!(
+        text.contains("none: collect does not run\n") && !text.contains("\ncollect "),
+        "{text}"
+    );
+}
+
 /// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run, and
 /// no number of it speaks of an event, a live socket or a need of collect. Keys of collect that an edit left there
 /// change nothing of that; `provenance = "off"` still warns, and one rule that keeps a kind starts collect again. Source
@@ -646,7 +671,7 @@ fn monitor_only_check() {
         }
         let filters = text.lines().filter(|l| l.starts_with("filters "));
         let filters: Vec<&str> = filters.map(|l| l["filters ".len()..].trim()).collect();
-        assert_eq!(filters, ["no kind: collect does not run"], "{text}");
+        assert_eq!(filters, ["none: collect does not run"], "{text}");
     }
     let off = whole("measure-off", &format!("provenance = \"off\"\n{skip}"), "");
     assert_eq!(check(&off, &["--strict"]).0, 3);

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
 use bigbrotr_core::sign::Signer;
+use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,12 +24,24 @@ pub const SIGNATURE: &str = "MANIFEST.sig";
 pub(super) const BEFORE_2020: &str = "1970-01";
 pub(super) const FROM_2040: &str = "2040-01";
 
-/// The first and the last second of `created_at` in the folder `month=<month>`.
-pub(super) fn seconds_of(month: &str) -> Option<(u64, u64)> {
+/// The month of the folder `month=<month>` of a partition of `created_at`.
+pub(super) fn month_of(partition: Partition) -> String {
+    match partition {
+        Partition::BEFORE_2020 => BEFORE_2020.to_owned(),
+        Partition::FROM_2040 => FROM_2040.to_owned(),
+        month => format!("{:04}-{:02}", month.value() / 100, month.value() % 100),
+    }
+}
+
+/// The partition of the folder `month=<month>`.
+pub(super) fn partition_of(month: &str) -> Option<Partition> {
     match month {
-        BEFORE_2020 => Some((0, 1_577_836_799)),
-        FROM_2040 => Some((2_208_988_800, u64::MAX)),
-        _ => super::time::month_ends(month),
+        BEFORE_2020 => Some(Partition::BEFORE_2020),
+        FROM_2040 => Some(Partition::FROM_2040),
+        _ => {
+            let (year, month) = month.split_once('-')?;
+            Partition::new(year.parse::<u32>().ok()? * 100 + month.parse::<u32>().ok()?)
+        }
     }
 }
 
@@ -66,6 +79,8 @@ pub struct Manifest {
     pub filter: Filter,
     pub collect: Vec<Period>,
     pub left_out: LeftOut,
+    pub removed: Vec<Removed>,
+    pub evidence: Option<Evidence>,
     pub tables: BTreeMap<String, TableFiles>,
     pub files: Vec<FileEntry>,
 }
@@ -139,6 +154,80 @@ pub struct Period {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub secret_paths: u64,
+}
+
+/// What the installation removed on purpose from the rows of the filter, by `prune` or `keep`: actions of one form as one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removed {
+    pub gone: Gone,
+    pub by: By,
+    /// Of `month`: the months of `created_at`, `YYYY-MM`; `1970-01` is every time before 2020, `2040-01` every one from
+    /// 2040.
+    pub months: Option<Vec<String>>,
+    /// Of `kind`: the kinds.
+    pub kinds: Option<Vec<u16>>,
+    /// Only the events before this month; null for no bound.
+    pub before: Option<String>,
+    /// Of `content`: the level that the events have now, `lean` or `meta`.
+    pub to: Option<String>,
+    /// The time of the newest of the actions, Unix milliseconds.
+    pub last_ms: i64,
+}
+
+/// What went.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Gone {
+    /// The events, with their sightings.
+    Events,
+    /// The sightings; the events are there.
+    Sightings,
+    /// What the level `to` does not keep; the events are there.
+    Content,
+}
+
+/// What named the rows. An author and an event that went are not named.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Month,
+    Kind,
+    Author,
+    Id,
+    /// An import that was undone.
+    Import,
+    /// The events that were deleted, expired or vanished.
+    Mark,
+}
+
+/// The sightings of a folder that holds rows of an import: what the installation saw itself, apart from what others
+/// state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// Its own sightings, and the events that they name.
+    pub own: Seen,
+    /// The sightings that came with an import, and the events that no sighting of its own names.
+    pub imported: Seen,
+    /// The imports of `cut.imports`.
+    pub sources: Vec<Brought>,
+}
+
+/// An import whose rows are in the files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    pub import_id: u16,
+    /// What it read, as `imports.source` names it: `export:<name>` or `jsonl:<name>`.
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub events: u64,
+    pub sightings: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

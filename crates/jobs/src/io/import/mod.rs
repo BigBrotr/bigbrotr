@@ -4,11 +4,13 @@
 mod admit;
 mod dump;
 mod folder;
+mod manifest;
 mod registry;
 mod rejects;
 pub mod report;
+mod table;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -30,10 +32,13 @@ use tokio_postgres::Client;
 use self::admit::{Admission, placeholder_sighting};
 use self::dump::Dump;
 use self::folder::Source as Export;
+use self::registry::Entered;
 use self::rejects::Rejects;
-use self::report::{Events, ManifestRows, Relays, Report, ReportFormat, Sightings};
+use self::report::{
+    Events, Levels, ManifestRows, Relays, Report, ReportFormat, Sightings, Stays, judged,
+};
 use super::folder::{FileEntry, MANIFEST};
-use super::text::{counted, size, stop};
+use super::text::{TEXT, counted, labelled, size, stop};
 use super::{Error, Stop};
 use crate::stats::run::{self, Job, Session, pg_failed};
 
@@ -43,6 +48,8 @@ const RECORD_BYTES: u64 = 364;
 const BESIDE_BYTES: u64 = 117;
 /// JSON lines pack to about this part of their size: the ids, the keys and the signature of an event do not.
 const PACKED: u64 = 3;
+/// A source of so many bytes is read in some seconds: a line says so before the plan.
+const READS: u64 = 1_000_000_000;
 /// The time between two lines of progress.
 const PROGRESS: Duration = Duration::from_secs(10);
 
@@ -103,6 +110,10 @@ impl Writing {
 pub enum Said<'a> {
     /// The governor gives no go-ahead now: the command starts when it does.
     Waits,
+    /// It reads the whole source before the plan: a large one takes a while.
+    Reads {
+        bytes: u64,
+    },
     Plan(&'a Plan),
     /// `done` rows of `of` of a phase; at the end of the phase the two are equal. `of` is `None` for the lines of a file,
     /// whose number is known at its end.
@@ -129,6 +140,7 @@ pub struct Plan {
     pub free: u64,
     /// The rows that an earlier process of the run read already.
     pub read: u64,
+    pub levels: Levels,
     pub stop: MayStop,
 }
 
@@ -139,13 +151,14 @@ pub enum What {
         /// The installation that made it, by its name, else by its npub.
         made_by: String,
         /// The version of the software that wrote it.
-        written_by: String,
+        written_by: Option<String>,
         /// The npub of the key whose signature the folder has.
         signed_by: Option<String>,
         events: u64,
         sightings: u64,
         relays: Relays,
         conflicts: u64,
+        stays: Stays,
     },
     File {
         name: String,
@@ -165,11 +178,24 @@ enum Source {
     File(Dump, String),
 }
 
+impl Source {
+    fn bytes(&self) -> u64 {
+        match self {
+            Source::Folder(export) => export.manifest.files.iter().map(|f| f.bytes).sum(),
+            Source::File(dump, _) => dump.bytes,
+        }
+    }
+}
+
 /// The checkpoint of a run: what it reads, how far it is, and what the blocks so far counted.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Progress {
     source: Key,
     started_ms: i64,
+    /// Which reading of the source by this run: 1, and one more for each `--again` after its end. Each has a report and
+    /// a file of rejects of its own.
+    nth: u32,
+    levels: Levels,
     /// The steps of a folder that are done (`Work::folder`), or the bytes of the text of a file that are read.
     done: u64,
     events: Events,
@@ -193,10 +219,12 @@ struct Key {
 }
 
 impl Progress {
-    fn new(source: Key, now_ms: i64) -> Progress {
+    fn new(source: Key, now_ms: i64, nth: u32, levels: Levels) -> Progress {
         Progress {
             source,
             started_ms: now_ms,
+            nth,
+            levels,
             done: 0,
             events: Events::default(),
             sightings: Sightings::default(),
@@ -228,11 +256,11 @@ struct Earlier {
 impl ImportCmd {
     /// Imports the source and gives the report of its run, which can be the one of an earlier process.
     pub async fn run(self, run: Run<'_>, said: &mut dyn FnMut(Said<'_>)) -> Result<Report, Error> {
-        let source = self.source(run.max_event_size).await?;
+        let mut source = self.source(run).await?;
         let key = match &source {
             Source::Folder(export) => Key {
-                name: format!("export:{}", export.name()),
-                sha256: export.sha256.clone(),
+                name: format!("export:{}", export.manifest.name()),
+                sha256: export.manifest.sha256.clone(),
             },
             Source::File(dump, name) => Key {
                 name: format!("jsonl:{name}"),
@@ -286,13 +314,27 @@ impl ImportCmd {
             },
         };
         let mut found = registry::Found::default();
-        if let Source::Folder(export) = &source {
-            export.check().await?;
+        said(Said::Reads {
+            bytes: source.bytes(),
+        });
+        if let Source::Folder(export) = &mut source {
+            export.check(job).await?;
             let addresses = export.addresses(job).await.map_err(before)?;
             found = registry::find(&session.pg, addresses, number).await?;
         }
         let (record, beside) = need(&source, goes_on.map_or(0, |e| e.progress.done));
         let free = room(job, record.saturating_add(beside)).await?;
+        let levels = match (goes_on, &source) {
+            (Some(earlier), _) => Ok(earlier.progress.levels),
+            (None, Source::Folder(export)) => {
+                export.levels(job, run.policy, run.max_event_size).await
+            }
+            (None, Source::File(dump, _)) => dump.levels(run.policy, run.max_event_size).await,
+        };
+        let levels = levels.map_err(before)?;
+        let nth = earlier
+            .as_ref()
+            .map_or(1, |e| e.progress.nth + u32::from(e.done && !e.goes_on));
         let reports = run.home.join("imports");
         fs::create_dir_all(&reports).map_err(|e| Error::Failed {
             reason: format!("cannot make the folder {}: {e}", reports.display()),
@@ -310,6 +352,7 @@ impl ImportCmd {
             beside,
             free,
             read,
+            levels,
             stop: may_stop(),
         };
         said(Said::Plan(&plan));
@@ -323,7 +366,7 @@ impl ImportCmd {
                 fix: format!("{}\nit goes on after its last whole block", run.command),
             },
         };
-        let first = Progress::new(key, run.now_ms);
+        let first = Progress::new(key, run.now_ms, nth, levels);
         let writer = job
             .store
             .import(number, &first.checkpoint())
@@ -335,8 +378,11 @@ impl ImportCmd {
         let mut work = Work {
             run,
             number,
-            rejects: Rejects::new(run.home, number.get(), progress.rejects)
-                .map_err(|e| stopped(Stop::Disk(e)))?,
+            rejects: Rejects::new(
+                run.home.join(rejects_of(number, progress.nth)),
+                progress.rejects,
+            )
+            .map_err(|e| stopped(Stop::Disk(e)))?,
             writer: &writer,
             progress,
             admission: Admission::new(run.policy, run.max_event_size),
@@ -352,7 +398,7 @@ impl ImportCmd {
     }
 
     /// Which of the two forms the path is, before anything of the installation is read.
-    async fn source(&self, max_event_size: u32) -> Result<Source, Error> {
+    async fn source(&self, run: Run<'_>) -> Result<Source, Error> {
         let path = self.path.display();
         if !self.more.is_empty() {
             return Err(forms("import takes one path"));
@@ -373,7 +419,7 @@ impl ImportCmd {
                     "{path} is a folder: its {MANIFEST} names its source, so it takes no --source"
                 )));
             }
-            return Export::open(&self.path).map(|e| Source::Folder(Box::new(e)));
+            return Export::open(&self.path, run.now_ms).map(|e| Source::Folder(Box::new(e)));
         }
         if !meta.is_file() {
             return Err(forms(&format!("{path} is no file and no folder")));
@@ -390,7 +436,7 @@ impl ImportCmd {
         }
         let dump = Dump::open(&self.path).map_err(|e| unreadable(&self.path, &e))?;
         // A packed file whose text cannot be read is no dump either.
-        if !dump.is_dump(max_event_size).await.unwrap_or(false) {
+        if !dump.is_dump(run.max_event_size).await.unwrap_or(false) {
             return Err(forms(&format!(
                 "the first line of {path} is no JSON object"
             )));
@@ -402,13 +448,14 @@ impl ImportCmd {
         match source {
             Source::Folder(export) => What::Folder {
                 bytes: export.manifest.files.iter().map(|f| f.bytes).sum(),
-                made_by: export.name().to_owned(),
-                written_by: export.written_by(),
-                signed_by: export.signed_by(),
-                events: export.rows("events"),
+                made_by: export.manifest.name().to_owned(),
+                written_by: export.manifest.written_by.clone(),
+                signed_by: export.manifest.signed_by(),
+                events: export.events_rows(),
                 sightings: export.rows("sightings"),
                 relays: found.counts.clone(),
                 conflicts: count(found.conflicts.len()),
+                stays: export.stays(),
             },
             Source::File(dump, name) => What::File {
                 name: self
@@ -421,6 +468,18 @@ impl ImportCmd {
             },
         }
     }
+}
+
+/// The file of the reading `nth` of the run `number` below `folder`, with the end `end`.
+fn file_of(folder: &str, number: NonZeroU16, nth: u32, end: &str) -> String {
+    match nth {
+        1 => format!("{folder}/{number}.{end}"),
+        nth => format!("{folder}/{number}.{nth}.{end}"),
+    }
+}
+
+fn rejects_of(number: NonZeroU16, nth: u32) -> String {
+    file_of("rejects", number, nth, "jsonl")
 }
 
 /// The one text that names both forms (docs/spec/cli.md#import).
@@ -542,11 +601,12 @@ enum Step<'a> {
 
 fn steps(export: &Export) -> impl Iterator<Item = Step<'_>> {
     // A table with no row has one file with no row.
-    let files = |name| export.files(name).filter(|f| f.rows != Some(0));
-    files("events")
+    let any = |file: &&FileEntry| file.rows != Some(0);
+    let bodies = || export.bodies().filter(any);
+    bodies()
         .map(Step::Events)
-        .chain(files("sightings").map(Step::Sightings))
-        .chain(files("events").map(Step::Unseen))
+        .chain(export.files("sightings").filter(any).map(Step::Sightings))
+        .chain(bodies().map(Step::Unseen))
 }
 
 /// An import after its plan.
@@ -597,7 +657,7 @@ impl<'s> Work<'s> {
         } = self.progress.clone();
         let report = Report {
             format: ReportFormat::V1,
-            ok: events.rejected == 0,
+            ok: judged(&events, &sightings),
             import_id: self.number.get(),
             name: self.progress.source.name.clone(),
             sha256: self.progress.source.sha256.clone(),
@@ -605,19 +665,26 @@ impl<'s> Work<'s> {
                 Source::Folder(export) => export.manifest.source.clone(),
                 Source::File(..) => None,
             },
-            signed: matches!(source, Source::Folder(export) if export.signed),
+            signed: matches!(source, Source::Folder(export) if export.manifest.signed),
+            report: file_of("imports", self.number, self.progress.nth, "json"),
             started_ms: self.progress.started_ms,
             ended_ms,
             stop: may_stop(),
-            rejects: (events.rejected > 0).then(|| rejects::name(self.number.get())),
+            rejects: (self.progress.rejects > 0)
+                .then(|| rejects_of(self.number, self.progress.nth)),
             rejects_full: self.rejects.is_full(),
             events,
             sightings,
+            levels: self.progress.levels,
+            stays: match source {
+                Source::Folder(export) => Some(export.stays()),
+                Source::File(..) => None,
+            },
             relays: found.counts.clone(),
             conflicts: found.conflicts.clone(),
             manifest: match source {
                 Source::Folder(export) => Some(ManifestRows {
-                    events: export.rows("events"),
+                    events: export.events_rows(),
                     sightings: export.rows("sightings"),
                 }),
                 Source::File(..) => None,
@@ -629,13 +696,9 @@ impl<'s> Work<'s> {
         Ok(report)
     }
 
-    /// `imports/<N>.json`, whole or not there.
+    /// The report, whole or not there.
     fn write_report(&self, report: &Report) -> Result<(), Stop> {
-        let path = self
-            .run
-            .home
-            .join("imports")
-            .join(format!("{}.json", self.number));
+        let path = self.run.home.join(&report.report);
         // Numbers and texts always serialize.
         let mut text = serde_json::to_vec_pretty(report).unwrap_or_default();
         text.push(b'\n');
@@ -653,14 +716,17 @@ impl<'s> Work<'s> {
     ) -> Result<(), Stop> {
         let job = self.run.job;
         let open: HashSet<String> = export.open_urls(job).await?.into_iter().collect();
-        let relays = registry::enter(pg, self.number, found, &open, self.run.now_ms).await?;
-        let placeholder = export.placeholder();
-        let addresses = export.rows("relays");
-        said(Said::Progress {
-            phase: "relays",
-            done: addresses,
-            of: Some(addresses),
-        });
+        let (addresses, new) = found.addresses();
+        let (number, now_ms) = (self.number, self.run.now_ms);
+        let mut entered = |done| {
+            let done = addresses - new + count(done);
+            if done < addresses {
+                self.tell("relays", done, addresses, said);
+            }
+        };
+        let relays = registry::enter(pg, number, found, &open, now_ms, &mut entered).await?;
+        let placeholder = export.manifest.placeholder();
+        self.tell("relays", addresses, addresses, said);
         let (mut read, mut seen) = (0, 0);
         for (n, step) in (1..).zip(steps(export)) {
             let todo = n > self.progress.done;
@@ -670,7 +736,7 @@ impl<'s> Work<'s> {
                     if todo {
                         self.events(export, file, n).await?;
                     }
-                    self.tell("events", read, export.rows("events"), said);
+                    self.tell("events", read, export.events_rows(), said);
                 }
                 Step::Sightings(file) => {
                     seen += file.rows.unwrap_or(0);
@@ -711,17 +777,16 @@ impl<'s> Work<'s> {
         &mut self,
         export: &Export,
         file: &FileEntry,
-        relays: &HashMap<String, RelayId>,
+        relays: &Entered,
         placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
         let turn = self.turn().await?;
         let (block, rows) = export
-            .sightings(self.run.job, file, relays, placeholder)
+            .sightings(self.run.job, file, relays, placeholder, &mut self.rejects)
             .await?;
         self.block(turn, block, n, |next, _| {
-            next.sightings.left_out += rows.left_out;
-            next.sightings.replaced += rows.replaced;
+            next.sightings.add(&rows);
             next.stated_on_placeholder += rows.on_placeholder;
         })
         .await
@@ -871,10 +936,7 @@ impl<'s> Work<'s> {
         let (format, alias_map) = match source {
             Source::Folder(export) if self.aliases => (
                 "export",
-                format!(
-                    "{}:canon-{}",
-                    progress.source.name, export.manifest.cut.canon
-                ),
+                format!("{}:canon-{}", progress.source.name, export.manifest.canon),
             ),
             Source::Folder(_) => ("export", String::new()),
             Source::File(..) => ("jsonl", String::new()),
@@ -942,6 +1004,14 @@ impl fmt::Display for Said<'_> {
                 f,
                 "waits     collect needs the machine: import starts when it can"
             ),
+            Said::Reads { bytes } => match bytes {
+                ..READS => Ok(()),
+                _ => writeln!(
+                    f,
+                    "reads     {} once, against its sums and the levels here",
+                    size(*bytes)
+                ),
+            },
             Said::Plan(plan) => plan.fmt(f),
             Said::Progress { phase, done, of } => match of {
                 Some(of) if of == done => {
@@ -979,6 +1049,7 @@ impl fmt::Display for Plan {
                 sightings,
                 relays,
                 conflicts,
+                stays,
             } => {
                 let urls = relays.new + relays.known;
                 writeln!(
@@ -987,7 +1058,9 @@ impl fmt::Display for Plan {
                     size(*bytes)
                 )?;
                 writeln!(f, "          from {made_by}")?;
-                writeln!(f, "          written by bigbrotr {written_by}")?;
+                if let Some(version) = written_by {
+                    writeln!(f, "          written by bigbrotr {version}")?;
+                }
                 match signed_by {
                     Some(npub) => writeln!(f, "          signed ✓ by the key\n          {npub}")?,
                     None => writeln!(f, "          not signed: nothing proves who made it")?,
@@ -1038,6 +1111,9 @@ impl fmt::Display for Plan {
                      lean and meta rows: imported as the source states them,\n          \
                      counted as not verifiable"
                 )?;
+                if let Some(text) = stays.words() {
+                    f.write_str(&labelled("stays", TEXT, &text))?;
+                }
             }
             What::File {
                 name,
@@ -1064,6 +1140,9 @@ impl fmt::Display for Plan {
                      failures go to rejects/"
                 )?;
             }
+        }
+        if let Some(text) = self.levels.words() {
+            f.write_str(&labelled("levels", TEXT, &text))?;
         }
         if self.read > 0 {
             writeln!(

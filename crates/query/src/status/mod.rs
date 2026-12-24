@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
+    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
     SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
     TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
@@ -599,7 +599,7 @@ pub struct Limits {
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,
-    /// The file stores some kind, so a collect is to run.
+    /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
     /// The alert rules of maintain, in the order in which one of two firing rules is the reason of the verdict.
     pub rules: &'static [Rule],
@@ -723,10 +723,18 @@ pub async fn view(
     now_ms: i64,
 ) -> Result<(View, Rows), ReadError> {
     let rows = read(c, instant(now_ms)).await?;
-    let view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
+    let mut view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
         why,
         writer: limits.writer(),
     })?;
+    view.doc.imported = c.last_import().await?.map(|i| Imported {
+        import_id: i.run,
+        source: i.source,
+        started_ms: i.started_ms,
+        ended_ms: i.ended.map(unix_ms),
+        events: i.events,
+        ok: i.ok,
+    });
     Ok((view, rows))
 }
 
@@ -947,6 +955,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         collects: limits.collects,
         roles,
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
+        // `view` fills it: no rule judges it.
+        imported: None,
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),

@@ -444,7 +444,7 @@ fn commands_whole_and_collect_stops() {
     assert!(text.contains("it restarts collect and census: live sockets"));
 
     let (_, text) = shown("default = \"skip\"", "encrypted = \"skip\"");
-    let apply = "docker compose up -d\n            it stops collect: no kind is stored, so no relay is read\n            it restarts census\n";
+    let apply = "docker compose up -d\n            it stops collect, so no relay is read\n            it restarts census\n";
     assert!(text.contains(apply), "{text}");
     assert!(!text.contains("fetched again"), "{text}");
 }

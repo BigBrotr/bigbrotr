@@ -393,6 +393,7 @@ Release: v0.3
 | Value of `relays` | Which relays get an actor | What happens to a new relay |
 |---|---|---|
 | `["wss://…", …]` | only the listed ones, after the canonical form of the URL rules ([census.md#url-rules](census.md#url-rules)); a duplicate after normalization is a warning; a listed URL that the registry knows as an alias is replaced by its target relay, with a warning that names both; a listed URL that is new enters the registry as `active` | nothing: the user adds it to the file |
+| `[]` | none. The installation holds what you import ([data.md#import](data.md#import)): collect does not run, the census measures no relay, and the levels of `[collect]` still say what of an imported event is kept. `config check` says so in a note | nothing: a relay that an import names enters as `dormant` |
 | `"discovered"` (the default) | every active relay of the registry in `networks` | a relay added with `bigbrotr relay add`: the census validates it and makes it active; from v0.5 the census also discovers it |
 
 A relay also passes three more filters: its network is in `networks`, its state is `active` (not `blocked`, not `dormant`), and it is not an alias of another relay. An alias is never connected ([census.md](census.md)).
@@ -1238,7 +1239,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | Errors (exit 2) | Warnings |
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
-| an empty `relays` list; `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
+| `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live) |

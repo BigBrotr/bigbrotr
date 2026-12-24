@@ -504,7 +504,10 @@ fn probe_key_made_shown_replaced() {
     let keys = shown();
     assert_eq!(keys["keys"][1]["npub"], doc["npub"]);
     assert_eq!(keys["keys"][1]["used_by"], serde_json::json!(["census"]));
-    assert_eq!(keys["keys"][0]["used_by"], serde_json::json!(["collect"]));
+    assert_eq!(
+        keys["keys"][0]["used_by"],
+        serde_json::json!(["export", "collect"])
+    );
 
     for confirm in [None, Some("--confirm=identity")] {
         let args: Vec<&str> = ["key", "new", "probe"].into_iter().chain(confirm).collect();

@@ -7,8 +7,8 @@ use bigbrotr_core::doc::thousands;
 use bigbrotr_core::url::HIDDEN_PATH;
 use serde_json::Value;
 
-use super::words;
-use crate::io::folder::{Form, Manifest, Period, Source, extension, tables};
+use super::{removed, words};
+use crate::io::folder::{Brought, Evidence, Form, Manifest, Period, Source, extension, tables};
 use crate::io::text::counted;
 use crate::io::time;
 
@@ -137,6 +137,7 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          - Software: bigbrotr {version}{commit}, ClickHouse {clickhouse}\n\
          - Filter: {filter} · {window}\n\
          - Cut: {cut}\n\
+         - Seen by: {seen}\n\
          - Licence: {licence} for the observations of this installation (its sightings, sessions and checks). The \
          events belong to their authors.\n\n\
          ## What is in it\n\n\
@@ -153,10 +154,34 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          ## Cite it\n\n\
          ```text\n{cite}\n```\n",
         maker = maker(manifest.source.as_ref()),
+        seen = seen(manifest),
         joined = joined(manifest),
         version = software.version,
         clickhouse = software.clickhouse,
         cite = manifest.cite.as_deref().unwrap_or_default(),
+    )
+}
+
+/// Who saw the copies of the events: this installation, or the sources of its imports.
+fn seen(manifest: &Manifest) -> String {
+    let Some(Evidence {
+        own,
+        imported,
+        sources,
+    }) = &manifest.evidence
+    else {
+        return "this installation: every sighting is its own".to_owned();
+    };
+    // A foreign manifest gave the name, so nothing in it may end the code.
+    let source =
+        |of: &Brought| format!("import {}, `{}`", of.import_id, of.source.replace('`', "'"));
+    format!(
+        "this installation {}, {}; imported, so others state it: {}, {} ({})",
+        counted(own.events, "event"),
+        counted(own.sightings, "sighting"),
+        counted(imported.events, "more event"),
+        counted(imported.sightings, "sighting"),
+        sources.iter().map(source).collect::<Vec<_>>().join("; ")
     )
 }
 
@@ -181,6 +206,21 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
          still exist."
             .to_owned(),
     ];
+    // The key that signs the manifest is the one that names its maker.
+    let npub = manifest
+        .source
+        .as_ref()
+        .and_then(|of| of.named.npub.as_ref());
+    limits.push(npub.map_or_else(
+        || "Nobody signed this folder, so nothing in it proves who made it.".to_owned(),
+        |npub| {
+            format!(
+                "`MANIFEST.sig` is the signature of `MANIFEST.json` by the key {npub}: the holder of that key made this \
+                 folder, and no file of it changed since. It does not prove that a relay served an event, or when: that is \
+                 the word of the maker."
+            )
+        },
+    ));
     limits.extend(manifest.collect.last().map(|now| {
         let before = match manifest.collect.len() {
             1 => "",
@@ -210,6 +250,15 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
              URL."
                 .to_owned(),
         );
+    }
+    if let Some(last_ms) = manifest.removed.iter().map(|one| one.last_ms).max() {
+        let what: Vec<String> = manifest.removed.iter().map(removed::words).collect();
+        limits.push(format!(
+            "This installation removed on purpose (`prune`, `keep`), the last time on {}: {}. That they are not here says \
+             nothing about a relay.",
+            time::date(u64::try_from(last_ms / 86_400_000).unwrap_or(0)),
+            what.join("; ")
+        ));
     }
     if manifest.left_out.secret_paths > 0 {
         limits.push(format!(

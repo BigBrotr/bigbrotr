@@ -675,8 +675,8 @@ fn listed(lists: [String; 2], path: &str, old: &[u8], new: &[u8]) -> [String; 2]
 }
 
 /// The files of a folder without what names the engine that wrote them: `software.clickhouse`, the line of the README
-/// on the software, the writer in each Parquet file, and the sizes and checksums of these files, which become those of
-/// the files without it.
+/// on the software, the writer in each Parquet file, the sizes and checksums of these files, which become those of the
+/// files without it, and the signature of all that.
 fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let engine = manifest(folder)["software"]["clickhouse"].clone();
     let version = engine.as_str().unwrap();
@@ -684,6 +684,9 @@ fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     lists[0] = lists[0].replacen(&format!("\"clickhouse\": {engine}"), "\"clickhouse\"", 1);
     let mut out = BTreeMap::new();
     for path in files(folder) {
+        if path == "MANIFEST.sig" {
+            continue;
+        }
         let file = std::fs::read(folder.join(&path)).unwrap();
         let bare = if path.ends_with(".parquet") {
             without_writer(&file, version)
@@ -726,6 +729,17 @@ async fn golden_is_written_again() {
         "other files in {}: {other:?}",
         dir.join("").display()
     );
+}
+
+// Property: a golden folder is signed as every folder of an installation with a key: `MANIFEST.sig` signs its
+// `MANIFEST.json` by the key that its `source.npub` names. Source of truth: BIP-340 by its text (`fixture::sig_holds`).
+#[test]
+fn golden_is_signed() {
+    for form in FORMS {
+        let npub = manifest(&golden(form))["source"]["npub"].clone();
+        assert_eq!(npub, fixture::NPUB);
+        assert!(fixture::sig_holds(&golden(form), fixture::NPUB), "{form}");
+    }
 }
 
 // Property: `without_writer` makes the files of two versions of ClickHouse equal, also when the text of one is longer,

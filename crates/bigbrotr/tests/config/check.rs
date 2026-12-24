@@ -3061,13 +3061,6 @@ fn errors_v03() {
             "resources.memory",
         ),
         (
-            "empty relays",
-            format!("[collect]\nrelays = []\n{res}"),
-            "empty-relays",
-            2,
-            "collect.relays",
-        ),
-        (
             "credentials",
             format!("[collect]\nrelays = [\"wss://alice:pw@relay.example.com\"]\n{res}"),
             "credentials",

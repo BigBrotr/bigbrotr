@@ -748,7 +748,7 @@ async fn every_json_document_starts_with_format_then_ok() {
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
     let bad = format!("{}/bad.toml", env!("CARGO_TARGET_TMPDIR"));
-    std::fs::write(&bad, "[collect]\nrelays = []\n").unwrap();
+    std::fs::write(&bad, "[collect]\nrelays = 5\n").unwrap();
     let example = example();
     let runs: Vec<(Vec<&str>, Env)> = vec![
         (vec!["config", "check", &example, "--json"], &[]),

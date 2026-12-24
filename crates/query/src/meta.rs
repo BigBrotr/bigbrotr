@@ -171,12 +171,14 @@ impl Query {
         })
     }
 
-    /// Which roles ask relays here, and which relays. It reads PostgreSQL alone.
+    /// Which roles ask relays here, and which relays: none where the list is empty. It reads PostgreSQL alone.
     pub async fn collection(&self) -> Result<CollectionScope, ReadError> {
         let rows = self.coordination.lock().await.role_statuses().await?;
-        let has_census = rows
-            .iter()
-            .any(|r| r.role == Role::Census && r.state != State::Stopped);
+        let names_none = matches!(&self.collect.relays, Relays::List(list) if list.is_empty());
+        let has_census = !names_none
+            && rows
+                .iter()
+                .any(|r| r.role == Role::Census && r.state != State::Stopped);
         let roles = [
             (self.collect.runs, CollectionRole::Collect),
             (has_census, CollectionRole::Census),

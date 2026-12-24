@@ -285,7 +285,7 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         computed(s, doc);
     }
     if let Some(f) = &doc.filters {
-        summary(s, style, "filters", &filter_lines(f));
+        summary(s, style, "filters", &filter_lines(doc, f));
     }
     // After the software and its page comes who runs the installation, on a line of its own.
     let see = match doc.relays_see.split_once("; ") {
@@ -510,7 +510,7 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
     if stops {
         roles.retain(|role| *role != "collect");
-        lines.push("it stops collect: no kind is stored, so no relay is read".to_owned());
+        lines.push("it stops collect, so no relay is read".to_owned());
     }
     if let Some((last, others)) = roles.split_last() {
         let roles = if others.is_empty() {
@@ -593,7 +593,10 @@ fn summary(s: &mut String, style: &Style, label: &str, lines: &[String]) {
 }
 
 /// What the filters of live and of history ask for, in the words of docs/spec/config.md#filters.
-fn filter_lines(f: &FilterPlan) -> Vec<String> {
+fn filter_lines(doc: &ConfigCheckDoc, f: &FilterPlan) -> Vec<String> {
+    if doc.estimate.as_ref().is_some_and(|e| !e.collects) {
+        return vec!["none: collect does not run".to_owned()];
+    }
     let who = match &f.history_kinds {
         Some(kinds) if kinds.is_empty() => "live asks",
         _ => "live and history ask",
@@ -607,7 +610,6 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),
         ],
-        Some(kinds) if kinds.is_empty() => vec!["no kind: collect does not run".to_owned()],
         Some(kinds) => vec![format!(
             "{who} for kinds {} only",
             kinds::runs(kinds.iter().copied())
@@ -1292,7 +1294,7 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     };
     table(s, style, "", &columns, &rows);
     if let Some(f) = &doc.filters {
-        summary(s, style, "filters", &filter_lines(f));
+        summary(s, style, "filters", &filter_lines(doc, f));
     }
 }
 

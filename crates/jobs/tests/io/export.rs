@@ -11,7 +11,7 @@ use std::time::Duration;
 use bigbrotr_core::Level;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
-use bigbrotr_jobs::io::folder::{self, Form, Manifest};
+use bigbrotr_jobs::io::folder::{self, By, Form, Gone, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
 use bigbrotr_jobs::stats::run::Job;
@@ -24,6 +24,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, Seen,
@@ -3619,7 +3620,249 @@ async fn requests_of_its_marks() {
     let mut expected: Vec<String> = events.map(marks).to_vec();
     expected.push(marks(&late));
     assert_eq!(
-        sorted(over(&dir.join(""), &["base", "delta"], both)),
+        sorted(over(&dir.join("delta"), &["../base", "."], both)),
         sorted(expected)
     );
+}
+
+// Property: the manifest, the plan and `README.md` say what the installation removed on purpose from the rows of the
+// filter: a month, a kind, the content of a kind that was lowered, one event; and nothing that the filter does not name.
+// Source of truth: the removals that this test makes, by the commands of `prune`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pruned_month_says_removed() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let of = |at, kind, content| stored(1, at, kind, &[], content, CUT);
+    let one = of(NOV + 5, 1, "one event");
+    let record = [
+        of(OCT, 1, "of the month that goes"),
+        of(NOV, 1, "stays"),
+        of(NOV + 1, 4, "of the kind that goes"),
+        of(NOV + 2, 7, "content that goes"),
+        one.clone(),
+    ];
+    put_events(&db, &record).await;
+    let seen = |e| {
+        let at = i64::from(CUT) * 86_400_000;
+        let (relay, method, src, ins) = (1, "req", 0, CUT);
+        (
+            e,
+            Seen {
+                relay,
+                method,
+                src,
+                at,
+                ins,
+            },
+        )
+    };
+    put_sightings(&db, &record.iter().map(seen).collect::<Vec<_>>()).await;
+    // `--id` finds its event through this locator
+    exec(
+        &db,
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    close_day(&db, CUT).await;
+    let folder = async |name: &str, kinds: Vec<u16>, month: Option<&str>| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds,
+            month: month.map(str::to_owned),
+            ..command(&out)
+        };
+        let (manifest, said) = export(&db, cmd).await.unwrap();
+        valid(&out);
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        (manifest.unwrap().removed, said, readme)
+    };
+    let (none, said, readme) = folder("before", Vec::new(), None).await;
+    assert_eq!(none, []);
+    assert!(!said.contains("removed ") && !readme.contains("removed on purpose"));
+
+    let started = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+    drop_before(&db, "2026-11", Hooks::default()).await;
+    let kind = |list: &str, to, level| Action::Kinds {
+        list: KindList::parse(list).unwrap(),
+        to,
+        before: None,
+        stores: vec![level],
+    };
+    for action in [
+        kind("4", None, Level::Skip),
+        kind("7", Some(prune::Poorer::Lean), Level::Lean),
+        Action::Id(one.event.id),
+    ] {
+        again(&db, &action).await.unwrap();
+    }
+    close_day(&db, CUT).await;
+
+    let (all, said, readme) = folder("after", Vec::new(), None).await;
+    let texts = [
+        "the events of 2026-10, with their sightings",
+        "the events of kind 4, with their sightings",
+        "the events named one by one, with their sightings",
+        "the content of the events of kind 7",
+    ];
+    let what = |gone, by, months: Option<&[&str]>, kinds: Option<&[u16]>, to: Option<&str>| {
+        let months = months.map(|of| of.iter().map(|m| (*m).to_owned()).collect());
+        let kinds = kinds.map(<[u16]>::to_vec);
+        (gone, by, months, kinds, to.map(str::to_owned))
+    };
+    let removed: Vec<_> = all
+        .iter()
+        .map(|r| {
+            (
+                r.gone,
+                r.by,
+                r.months.clone(),
+                r.kinds.clone(),
+                r.to.clone(),
+            )
+        })
+        .collect();
+    let expected = [
+        what(Gone::Events, By::Month, Some(&["2026-10"]), None, None),
+        what(Gone::Events, By::Kind, None, Some(&[4]), None),
+        what(Gone::Events, By::Id, None, None, None),
+        what(Gone::Content, By::Kind, None, Some(&[7]), Some("lean")),
+    ];
+    assert_eq!(removed, expected);
+    assert!(all.iter().all(|r| r.last_ms >= started), "{all:?}");
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = format!(
+        "removed on purpose here, so not in it: {} format",
+        texts.join("; ")
+    );
+    assert!(flat.contains(&line), "{said}");
+    assert!(readme.contains(&texts.join("; ")), "{readme}");
+    assert!(!readme.contains(&one.id()) && !said.contains(&one.id()));
+
+    // a filter that names no removed row but the ones by their ids
+    let (of_november, ..) = folder("november", vec![1], Some("2026-11")).await;
+    let by: Vec<By> = of_november.iter().map(|r| r.by).collect();
+    assert_eq!(by, [By::Id]);
+}
+
+// Property: a folder with rows of an import counts what the installation saw itself apart from what others state, in the
+// manifest and in `README.md`, and names the import; one with no such row says that every sighting is its own. Source of
+// truth: the copies of the fixture, counted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readme_counts_imported_apart() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let events: Vec<Stored> = [(NOV, 1), (NOV + 1, 1), (NOV + 2, 7), (OCT, 1)]
+        .map(|(at, kind)| stored(1, at, kind, &[], "an event", CUT))
+        .to_vec();
+    put_events(&db, &events).await;
+    let seen = |n: usize, relay, src| {
+        let (method, at) = (
+            if src == 0 { "live" } else { "import" },
+            i64::from(CUT) * 86_400_000,
+        );
+        let ins = CUT;
+        (
+            &events[n],
+            Seen {
+                relay,
+                method,
+                src,
+                at,
+                ins,
+            },
+        )
+    };
+    // event 0: seen here twice and imported; 1: seen here; 2 and 3: imported alone, one of them by two imports
+    let rows = [
+        seen(0, 1, 0),
+        seen(0, 3, 0),
+        seen(0, 4, 7),
+        seen(1, 1, 0),
+        seen(2, 4, 7),
+        seen(3, 4, 7),
+        seen(3, 4, 8),
+    ];
+    put_sightings(&db, &rows).await;
+    exec(
+        &db,
+        "INSERT INTO imports (id, job, source, format, relay, started) VALUES \
+         (7, 1, 'export:a `lab`', 'export', 4, now64(3)), (8, 2, 'jsonl:dump', 'jsonl', 4, now64(3))",
+    )
+    .await;
+    close_day(&db, CUT).await;
+    let folder = async |name: &str, kinds: Vec<u16>, month: Option<&str>| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds,
+            month: month.map(str::to_owned),
+            ..command(&out)
+        };
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        valid(&out);
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        (manifest, readme)
+    };
+    let (manifest, readme) = folder("all", Vec::new(), None).await;
+    let of = |manifest: &Manifest| serde_json::to_value(&manifest.evidence).unwrap();
+    let expected = json!({
+        "own": {"events": 2, "sightings": 3},
+        "imported": {"events": 2, "sightings": 4},
+        "sources": [
+            {"import_id": 7, "source": "export:a `lab`"},
+            {"import_id": 8, "source": "jsonl:dump"},
+        ],
+    });
+    assert_eq!(of(&manifest), expected);
+    let line = "- Seen by: this installation 2 events, 3 sightings; imported, so others state it: 2 more events, 4 \
+                sightings (import 7, `export:a 'lab'`; import 8, `jsonl:dump`)\n";
+    assert!(readme.contains(line), "{readme}");
+
+    exec(&db, "DELETE FROM sightings WHERE src != 0").await;
+    let (manifest, readme) = folder("own", Vec::new(), None).await;
+    assert!(of(&manifest).is_null());
+    let line = "- Seen by: this installation: every sighting is its own\n";
+    assert!(readme.contains(line), "{readme}");
+}
+
+// Property: the plan gives the size of the months that the filter names: a month of long notes is not counted at the
+// mean of a record of short ones. Source of truth: the bytes of the parts of the month in `system.parts`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn size_of_the_asked_months() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    // hexadecimal digits of a hash, which no codec packs to less than half
+    let noise = |n: u64| {
+        let part = |i: u64| hex::encode(Sha256::digest(format!("{n} {i}")));
+        (0..200).map(part).collect::<String>()
+    };
+    let short = (0..400).map(|n| stored(1, OCT + n, 1, &[], "short", CUT));
+    let long = (0..40).map(|n| stored(1, NOV + n, 1, &[], &noise(n), CUT));
+    put_events(&db, &short.chain(long).collect::<Vec<_>>()).await;
+    close_day(&db, CUT).await;
+    let plan = async |month: Option<&str>| {
+        let cmd = ExportCmd {
+            month: month.map(str::to_owned),
+            dry_run: true,
+            ..command(&dir.join("plan"))
+        };
+        match fixture::run(&db, cmd).await.unwrap().0 {
+            Done::Plan(plan) => plan,
+            Done::Folder(_) => panic!("a plan writes no folder"),
+        }
+    };
+    let on_disk = |month: &str| {
+        format!(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
+             AND table = 'events' AND partition_id = '{month}'"
+        )
+    };
+    for (month, id) in [("2026-10", "202610"), ("2026-11", "202611")] {
+        let query = db.store().clickhouse().query(&on_disk(id));
+        let events: u64 = query.fetch_one().await.unwrap();
+        let bytes = plan(Some(month)).await.bytes;
+        assert!(
+            (events..events + 50_000).contains(&bytes),
+            "{month}: {bytes}, {events}"
+        );
+    }
 }
