@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
-use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex};
 use bigbrotr_store::testkit::TempDb;
 
 async fn run(db: &TempDb, sql: &str) {
@@ -289,7 +289,8 @@ async fn search_on_during_a_clear() {
 // Property: an insert into `events` that fails on memory is found, also one that failed before its first block; an
 // insert into another table that reads `events`, as each statistics job does, is none, for a job over its memory cuts
 // its slice and goes on. Source of truth: docs/spec/config.md#search-guard, docs/spec/statistics.md#slice-cut, and the
-// two statements that the engine refuses here.
+// two statements that the engine refuses here. With no memory error of the engine after a look, the next one reads no log:
+// it does not see the row that is there.
 #[tokio::test]
 async fn search_failed_inserts() {
     // The text of the insert as the client writes it for the writer of collect, then that of a statement.
@@ -318,9 +319,27 @@ async fn search_failed_inserts() {
             "30000000",
         )
         .await;
-        assert_eq!(index.failed(since).await.unwrap(), None);
+        let mut looked = None;
+        assert_eq!(index.failed(since, &mut looked).await.unwrap(), None);
+        assert!(looked.is_some());
         refused(db.clickhouse_as("collect"), insert, bytes).await;
-        let stop = index.failed(since).await.unwrap().unwrap();
+        let stop = index.failed(since, &mut looked).await.unwrap().unwrap();
         assert_eq!(stop.step, IndexStep::Insert, "{insert}");
+
+        // Until no other test of the engine fails on memory between the two reads.
+        loop {
+            let errors = index.memory_errors().await.unwrap();
+            assert!(errors.count > 0);
+            let long_after = Some(MemoryErrors {
+                read_s: errors.last_s + 3_600,
+                ..errors
+            });
+            let mut looked = long_after;
+            let stop = index.failed(since, &mut looked).await.unwrap();
+            if looked == long_after {
+                assert_eq!(stop, None, "{insert}");
+                break;
+            }
+        }
     }
 }

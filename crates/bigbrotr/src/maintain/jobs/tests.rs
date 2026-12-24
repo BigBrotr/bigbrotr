@@ -3107,8 +3107,8 @@ async fn text_index_follows_the_key() {
 // index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
 // on; the stop stands over a restart with the key on, and goes with the key off or with other kinds, after which the old
 // failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The rows of the two
-// failures are written into the logs of the engine as it writes them; inserts that the engine refuses are in
-// `search_failed_inserts` of the store.
+// failures are written into the logs of the engine as it writes them, each with an error that the engine counts; inserts
+// that the engine refuses are in `search_failed_inserts` of the store.
 #[tokio::test]
 async fn search_memory_stop() {
     let db = TempDb::new().await;
@@ -3145,6 +3145,11 @@ async fn search_memory_stop() {
              SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241"
         };
         db.clickhouse().query(sql).execute().await.unwrap();
+        // The engine counts the failure, as it does with that of a write.
+        let refused = db.clickhouse().query("SELECT count() FROM system.tables");
+        let refused = refused.with_setting("max_memory_usage", "1").execute();
+        let refused = refused.await.unwrap_err().to_string();
+        assert!(refused.contains("Code: 241"), "{refused}");
         (_, now) = until_idle(&mut m, now).await;
         let stopped = shown().await;
         assert_eq!(stopped["state"], "disabled");
