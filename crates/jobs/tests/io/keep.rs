@@ -467,14 +467,17 @@ impl Rig {
         &self.events.iter().find(|(n, _)| *n == name).unwrap().1
     }
 
-    /// `doctor` after a clean stop of collect.
+    /// `doctor --full` after a clean stop of collect: no pass has checked the closed days here.
     async fn doctor(&self) -> DoctorDoc {
         self.db
             .postgres()
             .execute("UPDATE collect_stop SET clean = true", &[])
             .await
             .unwrap();
-        let args = doctor::Args::waiting(Duration::ZERO);
+        let args = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
         doctor::run_with(self.db.store(), args).await.unwrap()
     }
 
