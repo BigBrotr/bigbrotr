@@ -75,7 +75,7 @@ fn noted(write: impl AsyncFnOnce(Coordination) -> Result<(), Error>) {
         let written =
             runtime.block_on(async { write(Coordination::connect_once(&pg).await?).await });
         if let Err(e) = written {
-            tracing::debug!(error = %cause(&e), "the status row does not say this start or stop");
+            tracing::debug!(error = %e.cause(), "the status row does not say this start or stop");
         }
     }
 }
@@ -236,21 +236,6 @@ pub(crate) fn no_address(host: &str, who: &str) -> Failure {
         format!("{who} dials no relay before it knows every address of the engines"),
         vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
     )
-}
-
-/// The error and each cause under it whose last part its text does not hold yet, on one line: "error connecting to
-/// server" alone does not say that the port is closed.
-pub(crate) fn cause(e: &Error) -> String {
-    let mut text = e.to_string();
-    let mut next = std::error::Error::source(e);
-    while let Some(source) = next {
-        let more = source.to_string();
-        if !text.contains(more.rsplit(": ").next().unwrap_or(&more)) {
-            text = format!("{text}: {more}");
-        }
-        next = source.source();
-    }
-    text.replace('\n', " ")
 }
 
 #[cfg(test)]

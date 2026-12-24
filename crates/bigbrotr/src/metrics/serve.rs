@@ -5,23 +5,21 @@
 //! The listen address is `BIGBROTR_METRICS_LISTEN`, default `0.0.0.0:<port of the role>`: in Compose that is the
 //! address of the container on its internal network, never published on the host.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
-use bigbrotr_store::migrations::{self, Mode};
-use bigbrotr_store::{Error, Store};
+use bigbrotr_store::engines::Engines;
+use http_body_util::{BodyExt, Full, Limited};
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::{Class, Failure, Out, Role};
-use crate::host::cause;
-use crate::login::{self, User};
 
 use super::Handles;
 
@@ -40,24 +38,17 @@ const DRAIN_MAX: u64 = 64 * 1024;
 const CLIENT_WAIT: Duration = Duration::from_secs(5);
 /// Connections served at once; one more is closed at once, unanswered.
 const CONNECTIONS: usize = 32;
-/// A readiness check that waits on an engine longer than this is "not ready".
-const CHECK_WAIT: Duration = Duration::from_secs(5);
+/// The longest line of a role that `health` reads.
+const LINE_MAX: usize = 4 * 1024;
 /// At the stop, the connections in flight get this long to end.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// Runs `run`, the role `role`, with the endpoints on the port of the role beside it, and stops them after it. The
-/// role gets the handles of the registry that `/metrics` serves; `/readyz` is the check of `bigbrotr health <role>`.
+/// role gets the handles of the registry that `/metrics` serves, and `/readyz` gives its last look at its engines.
 /// A listen address that cannot be read exits 2 and one that cannot be bound exits 1, before the role starts.
 pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) -> u8 {
-    let port = port(role);
-    let text = std::env::var(LISTEN).ok();
-    let Some(addr) = listen_addr(text.as_deref(), port) else {
-        return Failure::usage(
-            format!("{LISTEN} is not an address and port"),
-            format!("{LISTEN} takes the form 0.0.0.0:{port}"),
-            vec![format!("unset {LISTEN}")],
-        )
-        .print(out);
+    let Some(addr) = listen_addr(std::env::var(LISTEN).ok().as_deref(), port(role)) else {
+        return no_address(role).print(out);
     };
     let listener = match std::net::TcpListener::bind(addr).and_then(|l| {
         l.set_nonblocking(true)?;
@@ -78,19 +69,19 @@ pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) ->
     if let Ok(local) = listener.local_addr() {
         tracing::info!(addr = %local, "metrics endpoints listen");
     }
-    beside(listener, Readiness::from_env(role), run)
+    beside(listener, role, run)
 }
 
-/// Serves the endpoints on `listener` on a thread of their own while `role` runs, with the handles of the served
+/// Serves the endpoints of `role` on `listener` on a thread of their own while `run` runs, with the handles of the served
 /// registry. The port is bound before the role starts, so a scrape during the start waits in the listen queue and
 /// is answered.
-fn beside(
-    listener: std::net::TcpListener,
-    ready: Readiness,
-    role: impl FnOnce(Handles) -> u8,
-) -> u8 {
+fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles) -> u8) -> u8 {
     let (registry, handles) = super::registry();
-    let state = State { registry, ready };
+    let state = State {
+        registry,
+        role,
+        engines: handles.store.engines.clone(),
+    };
     let (stop, stopped) = oneshot::channel();
     let server = std::thread::Builder::new()
         .name("endpoints".into())
@@ -111,7 +102,7 @@ fn beside(
     let server = server
         .inspect_err(|e| tracing::error!(error = %e, "the metrics endpoints do not start"))
         .ok();
-    let code = role(handles);
+    let code = run(handles);
     let _ = stop.send(());
     if let Some(thread) = server {
         let _ = thread.join();
@@ -119,14 +110,21 @@ fn beside(
     code
 }
 
-/// `bigbrotr health <role>`: exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer.
-/// One try: Compose runs the check again.
+/// `bigbrotr health <role>`: exit 0 when the role says on its port that it is ready; 1 with one line on stderr when it
+/// says why it is not, or when nothing answers there. One try, with no login and no engine: Compose runs it again.
 pub(crate) fn health(role: Role, out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(user(role), out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
+    let Some(addr) = listen_addr(std::env::var(LISTEN).ok().as_deref(), port(role)) else {
+        return no_address(role).print(out);
     };
-    match runtime.block_on(readiness(role, &ch, &pg)) {
+    let at = role_at(role, addr, crate::caller::is_wrapper());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let said = match runtime {
+        Ok(runtime) => runtime.block_on(asked(role, &at)),
+        Err(e) => Err(e.to_string()),
+    };
+    match said {
         Ok(()) => 0,
         Err(line) => {
             out.line(&line);
@@ -135,33 +133,45 @@ pub(crate) fn health(role: Role, out: &Out) -> u8 {
     }
 }
 
-/// The ClickHouse user of `role`.
-const fn user(role: Role) -> User {
-    match role {
-        Role::Collect => User::Collect,
-        Role::Census => User::Census,
-        Role::Maintain => User::Admin,
-        Role::Serve => User::Reader,
+/// Where `role` listens for a process beside it, which `addr` tells; the wrapper runs this command in another
+/// container, where the role has the name of its service.
+fn role_at(role: Role, addr: SocketAddr, of_wrapper: bool) -> String {
+    let (ip, port) = (addr.ip(), addr.port());
+    match ip {
+        _ if of_wrapper => format!("{}:{port}", role.name()),
+        IpAddr::V4(ip) if ip.is_unspecified() => format!("{}:{port}", Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[{}]:{port}", Ipv6Addr::LOCALHOST),
+        _ => addr.to_string(),
     }
 }
 
-/// Why `role` is not ready, by the engines at these URLs: the one check of `/readyz` and `bigbrotr health <role>`, and
-/// the one rule of every role (docs/spec/deploy.md#ready). It asks for no work that the role has done, so a start waits
-/// for no relay; a role that lives and does nothing is a matter of the verdict. Each check connects anew.
-async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
-    let read = async {
-        let store = Store::connect_once(ch, pg).await?;
-        let pending = migrations::migrate(&store, Mode::Check).await?;
-        let (_, sessions) = store.roles_alive().await?;
-        Ok::<_, Error>((pending.is_empty(), sessions.live.contains_key(role.name())))
+/// The answer of `/readyz` at `at`: ready, or the line that says why not.
+async fn asked(role: Role, at: &str) -> Result<(), String> {
+    let not = |why: &str| Err(format!("{} is not ready: {why}", role.name()));
+    let ask = async {
+        let request = hyper::Request::get(format!("http://{at}/readyz")).body(Full::default());
+        let client = crate::https::client().map_err(Some)?;
+        let answer = client.request(request.map_err(|e| Some(e.to_string()))?);
+        let answer = answer.await.map_err(|_| None)?;
+        let is_ready = answer.status() == hyper::StatusCode::OK;
+        let body = Limited::new(answer.into_body(), LINE_MAX).collect().await;
+        let body = body.map_err(|_| None)?.to_bytes();
+        let line = String::from_utf8_lossy(&body).trim_end().to_owned();
+        Ok::<_, Option<String>>(if is_ready { Ok(()) } else { Err(line) })
     };
-    let why = match read.await {
-        Ok((true, true)) => return Ok(()),
-        Ok((true, false)) => "it does not run".to_owned(),
-        Ok((false, _)) => "the schema is older than this binary".to_owned(),
-        Err(e) => format!("{}: {}", e.problem().title, cause(&e)),
-    };
-    Err(format!("{} is not ready: {why}", role.name()))
+    match timeout(CLIENT_WAIT, ask).await {
+        Ok(Ok(said)) => said,
+        Ok(Err(Some(why))) => not(&why),
+        Ok(Err(None)) | Err(_) => not(&format!("nothing answers at {at}")),
+    }
+}
+
+fn no_address(role: Role) -> Failure {
+    Failure::usage(
+        format!("{LISTEN} is not an address and port"),
+        format!("{LISTEN} takes the form 0.0.0.0:{}", port(role)),
+        vec![format!("unset {LISTEN}")],
+    )
 }
 
 /// The metrics port of a role.
@@ -185,7 +195,8 @@ fn listen_addr(text: Option<&str>, port: u16) -> Option<SocketAddr> {
 /// What the endpoints read.
 struct State {
     registry: Registry,
-    ready: Readiness,
+    role: Role,
+    engines: Engines,
 }
 
 /// Serves until `stop`, then closes the port and gives each connection in flight `STOP_WAIT` to end.
@@ -227,7 +238,7 @@ async fn serve(listener: TcpListener, state: State, mut stop: oneshot::Receiver<
 /// One request, one answer, then the connection ends.
 async fn connection(mut stream: TcpStream, state: &State) {
     let answer = match timeout(CLIENT_WAIT, head(&mut stream)).await {
-        Ok(Ok(head)) => route(&head, state).await,
+        Ok(Ok(head)) => route(&head, state),
         Ok(Err(Bad::TooLarge)) => Answer::text(431, "request head over 8 KiB"),
         Ok(Err(Bad::Form)) => Answer::text(400, "not an HTTP/1 request"),
         // The client went away, or is too slow: no answer.
@@ -291,7 +302,7 @@ fn parse(head: &[u8]) -> Result<Head, Bad> {
     }
 }
 
-async fn route(head: &Head, state: &State) -> Answer {
+fn route(head: &Head, state: &State) -> Answer {
     if head.method != "GET" {
         return Answer::text(405, "only GET");
     }
@@ -308,9 +319,9 @@ async fn route(head: &Head, state: &State) -> Answer {
             }
         }
         "/healthz" => Answer::text(200, "alive"),
-        "/readyz" => match state.ready.check().await {
+        "/readyz" => match state.engines.answer() {
             Ok(()) => Answer::text(200, "ready"),
-            Err(why) => Answer::text(503, &why),
+            Err(why) => Answer::text(503, &format!("{} is not ready: {why}", state.role.name())),
         },
         _ => Answer::text(404, "the paths: /metrics, /healthz, /readyz"),
     }
@@ -349,55 +360,6 @@ impl Answer {
             self.body
         )
         .into_bytes()
-    }
-}
-
-/// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`readiness`).
-struct Readiness {
-    role: Role,
-    /// The engine URLs, or the line that says which is not set or has no password.
-    urls: Result<(String, String), String>,
-    /// One check at a time: a flood of requests opens no more than one pair of engine connections.
-    one: Mutex<()>,
-}
-
-impl Readiness {
-    fn from_env(role: Role) -> Readiness {
-        let set = |name: &str, url: Result<Option<String>, login::Refused>| {
-            url.map_err(|refused| refused.to_string())?
-                .ok_or_else(|| format!("{name} not set"))
-        };
-        let urls = || {
-            Ok((
-                set(
-                    "BIGBROTR_CLICKHOUSE_URL",
-                    login::clickhouse(user(role), &crate::env),
-                )?,
-                set("BIGBROTR_POSTGRES_URL", login::postgres(&crate::env))?,
-            ))
-        };
-        Readiness::new(role, urls())
-    }
-
-    fn new(role: Role, urls: Result<(String, String), String>) -> Readiness {
-        Readiness {
-            role,
-            urls,
-            one: Mutex::new(()),
-        }
-    }
-
-    async fn check(&self) -> Result<(), String> {
-        let (ch, pg) = self.urls.as_ref().map_err(Clone::clone)?;
-        let _one = self.one.lock().await;
-        let checked = timeout(CHECK_WAIT, readiness(self.role, ch, pg)).await;
-        checked.unwrap_or_else(|_| {
-            Err(format!(
-                "{} is not ready: an engine does not answer within {} s",
-                self.role.name(),
-                CHECK_WAIT.as_secs()
-            ))
-        })
     }
 }
 

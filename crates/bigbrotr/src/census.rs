@@ -23,6 +23,7 @@ use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::governor::Every;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store, engine_hosts};
@@ -32,7 +33,7 @@ use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
-use crate::heartbeat::{Heartbeat, WRITE_WAIT};
+use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
 use crate::key::{KeyFile, Keys};
 use crate::login::User;
@@ -83,14 +84,17 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(e) => return Failure::store(&e).print(out),
     };
     let started = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
+        let store = Arc::new(Store::connect(&ch, &pg).await?);
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
         let last = held.fields();
         let fields = move || last.borrow().clone();
-        let role = role_status::Role::Census;
-        let heartbeat = Heartbeat::connect(&pg, role, since, loaded, fields, WRITE_WAIT).await?;
+        let (asked, of_run) = (
+            Arc::clone(&store),
+            (role_status::Role::Census, since, loaded),
+        );
+        let heartbeat = Heartbeat::connect(&pg, asked, of_run, fields, ANSWER_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {
@@ -126,8 +130,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .with_publication(monitor)
                 .with_ranks(ranks);
             let (clean, stopped) = oneshot::channel();
-            let heartbeat =
-                tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
+            let (every, engines) = (Every::new(), handles.store.engines.clone());
+            let heartbeat = tokio::spawn(heartbeat.run(every, engines, stopped));
             match held.seed(&list, env!("CARGO_PKG_VERSION"), now_ms()).await {
                 Ok(entered) => tracing::info!(entered, "the seed list is read"),
                 Err(e) => return Failure::exit(e.problem(), e.exit_code()).print(out),
@@ -154,7 +158,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     .off(matches!(&config.relays, Relays::Listed(list) if list.is_empty())),
                 &Wall,
                 &handles.census,
-                bigbrotr_store::governor::Every::new(),
+                Every::new(),
                 stop,
             )
             .await;

@@ -511,6 +511,7 @@ fn int(x: u64) -> i64 {
 pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) {
     while let Some(at) = clock.tick().await {
         if let Err(e) = governor.tick(store, at).await {
+            governor.metrics.engines.looked(Err::<(), _>(e.line()));
             tracing::warn!(error = %e, "governor row not written");
         }
     }
@@ -839,6 +840,7 @@ impl Governor {
                 (step.state, step.pressed, step.reason, Some((s, sizes)))
             }
             Err(e) => {
+                self.metrics.engines.looked(Err::<(), _>(e.line()));
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
                 // No read is no proof that `wanted` is under its bound either.
                 let mut next = State {
@@ -953,6 +955,9 @@ impl Governor {
         store
             .postgres_run(Again::Always, |pg| row::upsert(pg, &g))
             .await?;
+        if known {
+            self.metrics.engines.looked(Ok(()));
+        }
         Ok(next)
     }
 

@@ -17,6 +17,7 @@ use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::engines::Engines;
 use bigbrotr_store::governor::{Every, TICK};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
@@ -32,8 +33,8 @@ use crate::config::seeds::{self, Seeds};
 use crate::config::serve::{NO_PROXY, public_without_proxy};
 use crate::config::{self, Config, Derived, Service, Start};
 use crate::deploy::env;
-use crate::heartbeat::{Heartbeat, WRITE_WAIT};
-use crate::host::{Signals, Stopped, cause, starts};
+use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
+use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
 use crate::{open, read};
 
@@ -88,8 +89,16 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&start, secrets, trust, addr, (&ch, &pg), since)) {
+    crate::metrics::serving(Role::Serve, out, |handles| {
+        let engines = handles.store.engines;
+        match runtime.block_on(run(
+            &start,
+            secrets,
+            trust,
+            addr,
+            (&ch, &pg),
+            (since, engines),
+        )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -134,7 +143,7 @@ async fn run(
     trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
-    since: SystemTime,
+    (since, engines): (SystemTime, Engines),
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
@@ -143,6 +152,7 @@ async fn run(
     let store = Store::connect(ch, pg)
         .await
         .map_err(|e| Failure::store(&e))?;
+    let store = Arc::new(store);
     let lock = tokio::select! {
         lock = schema(&store, ROLE) => lock.map_err(|e| Failure::store(&e))?,
         how = signals.next() => return Ok(how),
@@ -193,11 +203,11 @@ async fn run(
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
     };
     let role = role_status::Role::Serve;
-    let heartbeat =
-        Heartbeat::connect(pg, role, since, start.loaded.clone(), fields, WRITE_WAIT).await;
+    let (asked, of_run) = (Arc::clone(&store), (role, since, start.loaded.clone()));
+    let heartbeat = Heartbeat::connect(pg, asked, of_run, fields, ANSWER_WAIT).await;
     let heartbeat = heartbeat.map_err(|e| Failure::store(&e))?;
     let (clean, ended) = oneshot::channel();
-    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), ended));
+    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), engines, ended));
     let (stop, stopped) = oneshot::channel::<()>();
     let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
     let mut served = tokio::spawn(http::serve(listener, router, async {
@@ -330,7 +340,7 @@ async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
                 Ok(lock) => break lock,
                 Err(e) if e.exit_code() == 2 => return e,
                 Err(e) => {
-                    tracing::warn!(error = %cause(&e), "serve has no schema lock; tried again at the next tick")
+                    tracing::warn!(error = %e.cause(), "serve has no schema lock; tried again at the next tick")
                 }
             }
             every.tick().await;

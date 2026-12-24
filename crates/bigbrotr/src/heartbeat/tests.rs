@@ -45,6 +45,7 @@ fn tick_of(ms: i64) -> i64 {
 struct Beat {
     ticks: mpsc::Sender<SystemTime>,
     clean: oneshot::Sender<()>,
+    engines: Engines,
     task: JoinHandle<()>,
 }
 
@@ -52,17 +53,25 @@ struct Beat {
 const LOADED_HASH: &str = "5e1d07c2";
 
 impl Beat {
-    async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
+    async fn start(
+        db: &TempDb,
+        url: &str,
+        fields: watch::Receiver<Map<String, Value>>,
+        wait: Duration,
+    ) -> Beat {
         let fields = move || fields.borrow().clone();
-        let loaded = LOADED_HASH.into();
-        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), loaded, fields, wait);
+        let of_run = (Role::Census, at(0), LOADED_HASH.into());
+        let asked = Arc::new(db.store_as("census").await);
+        let heartbeat = Heartbeat::connect(url, asked, of_run, fields, wait);
         let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
+        let engines = Engines::default();
         Beat {
             ticks,
             clean,
-            task: tokio::spawn(heartbeat.run(ticked, stop)),
+            engines: engines.clone(),
+            task: tokio::spawn(heartbeat.run(ticked, engines, stop)),
         }
     }
 
@@ -195,7 +204,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
         .await;
     };
 
-    let refused = Beat::start(&restricted, fields.clone(), LONG).await;
+    let refused = Beat::start(&db, &restricted, fields.clone(), LONG).await;
     refused.tick(0).await;
     until("tick 0 is written", async || row(&db).await == running(0)).await;
     pg.batch_execute(&format!("REVOKE UPDATE ON role_status FROM {user}"))
@@ -214,7 +223,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
     refused.task.await.unwrap();
     assert_eq!(row(&db).await, running(3));
 
-    let hung = Beat::start(&restricted, fields, Duration::from_secs(1)).await;
+    let hung = Beat::start(&db, &restricted, fields, Duration::from_secs(1)).await;
     pg.batch_execute("BEGIN; LOCK TABLE role_status IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
@@ -254,7 +263,7 @@ async fn stopped_is_the_last_write() {
     let pg = db.postgres();
     pg.batch_execute(SEE).await.unwrap();
     let (read, fields) = watch::channel(Map::new());
-    let beat = Beat::start(&db.postgres_url(), fields, LONG).await;
+    let beat = Beat::start(&db, &db.postgres_url(), fields, LONG).await;
     beat.tick(1).await;
     until("tick 1 is written", async || row(&db).await == running(1)).await;
 
@@ -324,7 +333,7 @@ async fn stopped_is_last_after_a_stall() {
     .unwrap();
     let (_read, fields) = watch::channel(Map::new());
     // The stall ends when the test says, so the order does not depend on how long a wait is: a short one.
-    let beat = Beat::start(&db.postgres_url(), fields, Duration::from_secs(1)).await;
+    let beat = Beat::start(&db, &db.postgres_url(), fields, Duration::from_secs(1)).await;
     // On a busy host a tick can be given up before its commit: the ticks go on until one waits there.
     let mut n = 0;
     until("a commit stalls", async || {

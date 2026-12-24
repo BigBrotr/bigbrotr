@@ -17,6 +17,7 @@ use bigbrotr_store::applied::{ENGINES, LOADED};
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
+use bigbrotr_store::engines::Engines;
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -30,6 +31,7 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
+use crate::heartbeat::silent;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
@@ -44,6 +46,8 @@ pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// How long ClickHouse may take to answer a statement that reads nothing (start value). An engine that is held and not
 /// stopped takes the connection and never answers.
 pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// Before the ledgers of the migrations are read under the schema lock.
+pub(crate) const NOT_READ: &str = "it has not read the schema under its lock yet";
 const DAY_MS: i64 = 86_400_000;
 
 /// What maintain keeps from one tick to the next.
@@ -92,6 +96,10 @@ pub(crate) struct Maintain<'a> {
     /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
     pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
+    /// The last look at the engines, which `/readyz` gives.
+    pub(crate) engines: Engines,
+    /// Why the schema is not known to be that of this binary: read at each tick of a hold of `lock` until it is.
+    pub(crate) unproven: Option<String>,
     pub(crate) jobs: Jobs,
 }
 
@@ -144,23 +152,45 @@ impl Maintain<'_> {
         };
         // On the heap: each step waits beside the watch of the engine, which makes the future of a tick large.
         Box::pin(self.steps(now, &mut engine)).await;
-        match engine.of(self.store.clickhouse_answers()).await {
+        let answered = match engine.of(self.store.clickhouse_answers()).await {
             Some(Ok(())) => {
                 let hash = engine.of(self.store.clickhouse_loaded()).await;
                 self.clickhouse = hash.and_then(Result::ok).flatten();
                 self.silent_ms = None;
-                self.status(now, self.state()).await;
+                self.status(now, self.state()).await
             }
             no => {
                 self.clickhouse = None;
                 self.silent_ms.get_or_insert(unix_ms(now));
-                if let Some(Err(e)) = no {
-                    tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick");
+                match no {
+                    Some(Err(e)) => {
+                        tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick");
+                        Err(e.line())
+                    }
+                    _ => Err(silent("ClickHouse", self.answer_wait)),
                 }
             }
-        }
+        };
+        self.engines.looked(answered.and(self.proven()));
         let verdict = self.verdict(now).await;
         self.courier.metrics.verdict.set(verdict);
+    }
+
+    fn proven(&self) -> Result<(), String> {
+        self.unproven.clone().map_or(Ok(()), Err)
+    }
+
+    /// Reads whether the schema is that of this binary, in the ledgers of both engines. This is also the first look of a
+    /// run at them, so `/readyz` does not wait for the end of a long tick.
+    async fn ledgers(&mut self, engine: &mut Engine<'_>) {
+        let Some(lock) = &self.lock else { return };
+        self.unproven = match engine.of(lock.pending(self.store)).await {
+            Some(Ok(pending)) if pending.is_empty() => None,
+            Some(Ok(_)) => Some("the schema is older than this binary".to_owned()),
+            Some(Err(e)) => Some(e.line()),
+            None => Some(silent("ClickHouse", self.answer_wait)),
+        };
+        self.engines.looked(self.proven());
     }
 
     fn state(&self) -> State {
@@ -181,11 +211,14 @@ impl Maintain<'_> {
         self.full_disk(now_ms);
         self.jobs.reap(now_ms).await;
         self.last_row().await;
-        self.status(now, self.state()).await;
+        let _ = self.status(now, self.state()).await;
         self.schema(now_ms).await;
         self.answers();
         if self.lock.is_none() {
             return;
+        }
+        if self.unproven.is_some() {
+            self.ledgers(engine).await;
         }
         if let Some(boot_id) = &self.boot_id {
             match engine.of(repair::run(self.store, boot_id, now)).await {
@@ -236,7 +269,7 @@ impl Maintain<'_> {
         // second heartbeat. A state that PostgreSQL does not take holds back no post: the alert may be about it.
         self.write_alerts().await;
         if evaluation.is_some() {
-            self.status(now, self.state()).await;
+            let _ = self.status(now, self.state()).await;
         }
         let mut changes = Vec::new();
         if let Some(e) = &evaluation {
@@ -350,7 +383,10 @@ impl Maintain<'_> {
             }
         }
         match tokio::time::timeout(self.lock_wait, SchemaLock::shared(self.store, ROLE)).await {
-            Ok(Ok(lock)) => (self.lock, self.locked_ms) = (lock, now_ms),
+            Ok(Ok(lock)) => {
+                (self.lock, self.locked_ms) = (lock, now_ms);
+                self.unproven = Some(NOT_READ.to_owned());
+            }
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
             }
@@ -374,7 +410,7 @@ impl Maintain<'_> {
         if self.lock.is_some() {
             self.write_alerts().await;
         }
-        self.status(now, State::Stopped).await;
+        let _ = self.status(now, State::Stopped).await;
         self.jobs.cancelled().await;
     }
 
@@ -583,10 +619,11 @@ impl Maintain<'_> {
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
     /// heavy migration that is not done, a run that waits for space, the last runs of the ranking and the text index. A
     /// write that fails is written at the next tick.
-    pub(crate) async fn status(&self, now: SystemTime, state: State) {
-        if let Err(e) = self.write_status(now, state).await {
+    pub(crate) async fn status(&self, now: SystemTime, state: State) -> Result<(), String> {
+        self.write_status(now, state).await.map_err(|e| {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
-        }
+            e.line()
+        })
     }
 
     async fn write_status(&self, now: SystemTime, state: State) -> Result<(), Error> {

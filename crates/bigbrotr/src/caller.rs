@@ -25,11 +25,12 @@ pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
 /// `bigbrotr.toml`, and log in as the readers of the two engines. Every other one has a container of its own.
-pub(crate) const READS: [&str; 15] = [
+pub(crate) const READS: [&str; 16] = [
     "author",
     "completions",
     "coverage",
     "event",
+    "health",
     "kinds",
     "meta",
     "query",
@@ -42,8 +43,6 @@ pub(crate) const READS: [&str; 15] = [
     "stats",
     "status",
 ];
-/// The one that runs there only with no word after it: `health` of a role logs in as that role.
-pub(crate) const READS_ALONE: &str = "health";
 /// The options with which one of `READS` needs a container of its own: a file of the install folder; a command that runs
 /// until Ctrl-C; and `rank --from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
 /// more than the service `reader` has.
@@ -340,7 +339,6 @@ mod tests {
         all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
-            .chain([READS_ALONE])
             .chain(OTHERS.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();

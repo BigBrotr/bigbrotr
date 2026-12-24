@@ -27,7 +27,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
-use crate::caller::{NOT_WITH, READS, READS_ALONE, ROLE_HASHES};
+use crate::caller::{NOT_WITH, READS, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -1054,10 +1054,7 @@ fn wrapper(input: &Input, project: &str) -> String {
         .replace("@not_with@", &not_with.join("|"))
         .replace(
             "@reads@",
-            &format!(
-                "{}|'{READS_ALONE} '",
-                READS.map(|read| format!("'{read} '*")).join("|")
-            ),
+            &READS.map(|read| format!("'{read} '*")).join("|"),
         )
         .replace("@there@", &there.join(" && "))
         .replace("@placeholder@", crate::init::files::PLACEHOLDER)

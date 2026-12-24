@@ -10,6 +10,8 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
+use crate::engines::Engines;
+
 /// The label of a metric per ClickHouse table.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct TableLabel {
@@ -48,6 +50,8 @@ pub struct StoreMetrics {
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
     pub disk_free_min_bytes: Gauge,
     pub dedupe_entries: Gauge,
+    /// No series: `/readyz` reads it.
+    pub engines: Engines,
 }
 
 impl Default for StoreMetrics {
@@ -68,6 +72,7 @@ impl Default for StoreMetrics {
             disk_free_ratio: Gauge::default(),
             disk_free_min_bytes: Gauge::default(),
             dedupe_entries: Gauge::default(),
+            engines: Engines::default(),
         }
     }
 }

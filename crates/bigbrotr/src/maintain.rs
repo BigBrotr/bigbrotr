@@ -15,6 +15,7 @@ use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::engines::Engines;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -91,7 +92,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        let given = (secret, courier, handles.lag);
+        let given = (secret, courier, handles.lag, handles.store.engines);
         match runtime.block_on(run(&config, keys, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -122,7 +123,7 @@ async fn run(
     config: &config::Config,
     keys: config::FromKeys,
     (ch, pg): (&str, &str),
-    (secret, courier, lag): (Option<Nip85Secret>, Courier, Lag),
+    (secret, courier, lag, engines): (Option<Nip85Secret>, Courier, Lag, Engines),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -173,6 +174,8 @@ async fn run(
         silent_ms: None,
         evaluated_ms: None,
         lag,
+        engines,
+        unproven: Some(tick::NOT_READ.to_owned()),
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

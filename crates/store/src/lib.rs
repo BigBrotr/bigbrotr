@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod dedupe;
 pub mod discover;
 pub mod disk;
+pub mod engines;
 pub mod evidence;
 pub mod governor;
 pub mod interrupt;
