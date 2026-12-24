@@ -1,7 +1,8 @@
 //! `bigbrotr status` and its parts (docs/spec/cli.md#status, docs/spec/flow.md#status): what the roles do now, read
-//! from the status rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect
-//! stops; only the part of the census reads ClickHouse. The builder is `bigbrotr_query::status`: its `View` holds the
-//! document of the first screen and gives that of each part (`parts`), which `render::status` prints.
+//! from the status rows in PostgreSQL, so it works with ClickHouse down and shows the last state after collect stops.
+//! ClickHouse gives the count of sightings, whether this release can use the record, and the part of the census. The
+//! builder is `bigbrotr_query::status`: its `View` holds the document of the first screen and gives that of each part
+//! (`parts`), which `render::status` prints.
 
 /// The value of `format` of the document of a part.
 macro_rules! format_word {

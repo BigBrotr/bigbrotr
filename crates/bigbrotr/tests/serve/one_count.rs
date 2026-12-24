@@ -133,13 +133,13 @@ fn none(word: &str) -> Value {
                                             "span_s": word } })
 }
 
-/// Property (#2735, row 12): `status`, `/v1/status`, its page, the home and `doctor` give one number of sightings with one day,
-/// and the relays, the first and the last arrival and the span of the same day, whatever rows the table `sightings`
-/// has: the numbers here are none of its counts. A later day replaces all of it together. An installation whose
-/// provenance was always off says `not_recorded`, never 0; an import has relays and no time. Race: while `relay_span`
-/// is a day ahead of the count, the count stands alone with its day. Restricted: with ClickHouse out of reach all of it
-/// is `not_read`, the rest of `status` is there and the command ends well. Source of truth: the rows of `seen_day` and
-/// `relay_span` written here by hand.
+/// Property (#2735, row 12): `status`, `/v1/status`, its page, the home and `doctor` give one number of sightings with
+/// one day, and the relays, the first and the last arrival and the span of the same day, whatever rows the table
+/// `sightings` has: the numbers here are none of its counts. A later day replaces all of it together. An installation
+/// whose provenance was always off says `not_recorded`, never 0; an import has relays and no time. Race: while
+/// `relay_span` is a day ahead of the count, the count stands alone with its day. Restricted: with ClickHouse out of
+/// reach all of it is `not_read`, the rest of `status` is there and the command ends well. Source of truth: the rows of
+/// `seen_day` and `relay_span` written here by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sightings_are_one_count() {
     let db = record::database().await;
