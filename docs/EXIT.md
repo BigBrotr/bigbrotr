@@ -25,7 +25,7 @@ One command per set: git applies an exclude to the whole list of a command, so i
 
 | Set | Paths |
 |---|---|
-| build | `Cargo.toml`, `Cargo.lock`, `crates/` but `crates/replay/`, `migrations/`, `config/`, `design/study/system/`: what the `Dockerfile` copies into the build of the binary |
+| build | `Cargo.toml`, `Cargo.lock`, `crates/` but `crates/replay/`, `migrations/`, `config/`, `design/study/system/`, `design/brand/png/social-card.png`: what the `Dockerfile` copies into the build of the binary |
 | stack | `compose.yaml`, `Dockerfile`, `rust-toolchain.toml`, `deploy/` |
 | load | `crates/replay/`, `tests/load/` |
 | schema | `migrations/`, `crates/store/src/migrations/` |

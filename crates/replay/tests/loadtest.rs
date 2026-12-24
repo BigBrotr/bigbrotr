@@ -4863,6 +4863,8 @@ mod image {
             ),
             ("migrations/none", String::new()),
             ("config/none", String::new()),
+            ("design/study/system/none", String::new()),
+            ("design/brand/png/social-card.png", String::new()),
         ];
         for (path, text) in files {
             let path = dir.join(path);
