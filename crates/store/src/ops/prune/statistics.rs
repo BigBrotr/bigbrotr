@@ -131,26 +131,32 @@ impl Alone {
     }
 }
 
-/// `None` while a day is counted or a table rebuilt.
+/// `None`: a day is counted or a table rebuilt, for `GUARD_EVERY` from here at least. The wait is for a removal that
+/// lost its lock and ends now: it has this one until then.
 pub(super) async fn alone_now(store: &Store) -> Result<Option<Alone>, Error> {
-    let lock = JobLock::try_take(store, Key::DAY_PASS).await?;
-    Ok((lock.is_some() || room::guarded(store).await?).then_some(Alone(lock)))
+    if let Some(lock) = JobLock::try_take(store, Key::DAY_PASS).await? {
+        return Ok(Some(Alone(Some(lock))));
+    }
+    if room::guarded(store).await? {
+        return Ok(Some(Alone(None)));
+    }
+    let lock = JobLock::take_within(store, Key::DAY_PASS, GUARD_EVERY).await?;
+    Ok(lock.map(|lock| Alone(Some(lock))))
 }
 
 /// It waits for the end of the day or of the rebuild. `keep` has the lock from its caller.
 pub(super) async fn alone(store: &Store) -> Result<Alone, Error> {
-    if let Some(alone) = alone_now(store).await? {
-        return Ok(alone);
-    }
-    tracing::warn!(
-        "the prune waits: a day of the statistics is counted, or one of their tables is rebuilt; nothing is removed yet"
-    );
+    let mut told = false;
     loop {
-        if let Some(lock) = JobLock::take_within(store, Key::DAY_PASS, GUARD_EVERY).await? {
-            return Ok(Alone(Some(lock)));
+        if let Some(alone) = alone_now(store).await? {
+            return Ok(alone);
         }
-        if room::guarded(store).await? {
-            return Ok(Alone(None));
+        if !told {
+            tracing::warn!(
+                "the prune waits: a day of the statistics is counted, or one of their tables is rebuilt; nothing is \
+                 removed yet"
+            );
+            told = true;
         }
     }
 }
