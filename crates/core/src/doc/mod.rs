@@ -464,6 +464,15 @@ pub enum Provenance {
     Off,
 }
 
+impl Provenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provenance::All => "all",
+            Provenance::Off => "off",
+        }
+    }
+}
+
 // docs/spec/api.md#conventions, "Relay words".
 /// Who is contacted. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -485,6 +494,17 @@ pub enum Health {
     Unknown,
 }
 
+impl Health {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Health::Up => "up",
+            Health::Flaky => "flaky",
+            Health::Down => "down",
+            Health::Unknown => "unknown",
+        }
+    }
+}
+
 /// The network of a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -493,6 +513,17 @@ pub enum Network {
     Tor,
     I2p,
     Loki,
+}
+
+impl Network {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Network::Clearnet => "clearnet",
+            Network::Tor => "tor",
+            Network::I2p => "i2p",
+            Network::Loki => "loki",
+        }
+    }
 }
 
 impl From<crate::url::Network> for Network {

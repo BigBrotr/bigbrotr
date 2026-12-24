@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
-use axum::{Extension, Router};
 use bigbrotr_core::doc::{IndexRoute, RouteAccess};
 use utoipa::openapi::RefOr;
 use utoipa::openapi::path::{HttpMethod, Paths};
@@ -72,9 +72,9 @@ pub struct Routes {
     listed: Vec<IndexRoute>,
 }
 
-/// The routes of `/v1` as its index lists them.
-#[derive(Clone)]
-pub(super) struct Listed(pub(super) Arc<[IndexRoute]>);
+/// The routes of `/v1` as its index lists them, in each request; none without the surface `api`.
+#[derive(Clone, Default)]
+pub(crate) struct Listed(pub(crate) Arc<[IndexRoute]>);
 
 impl Routes {
     /// Serves `handler` to every caller, at the path and the method of its annotation: `public(__path_event, event)`
@@ -140,19 +140,24 @@ impl Routes {
         self
     }
 
+    /// The routes by path, for the index and for the pages that name them.
+    pub(super) fn listed(&self) -> Listed {
+        let mut listed = self.listed.clone();
+        listed.sort_by(|a, b| a.path.cmp(&b.path));
+        Listed(listed.into())
+    }
+
     /// What `/openapi.json` serves.
     pub fn openapi(self) -> String {
         openapi::text(self.paths)
     }
 
     /// The router of the routes, and `/openapi.json` with what they say of themselves.
-    pub(super) fn into_router(mut self) -> Router<Arc<App>> {
-        self.listed.sort_by(|a, b| a.path.cmp(&b.path));
+    pub(super) fn into_router(self) -> Router<Arc<App>> {
         let text: Arc<str> = openapi::text(self.paths).into();
         self.mounted
             .public("/openapi.json", get(async |_: Unread| Text(text)))
             .into_router()
-            .layer(Extension(Listed(self.listed.into())))
     }
 }
 

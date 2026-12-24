@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+
+{#- A part, half a page wide, with the command that prints it. -#}
+{%- macro part(id, name, aside, tick) -%}
+<section class="block c-6" id="{{ id }}" aria-labelledby="h-{{ id }}">
+  <div class="head"><h2 id="h-{{ id }}">{{ name }}</h2>{% if !aside.is_empty() %}<span class="aside"><code class="nowrap">{{ aside }}</code></span>{% endif %}</div>
+  {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
+  {{ caller() }}
+  {{ tick.source() }}
+</section>
+{%- endmacro -%}
+
+{#- A firing alert or warning: its value and the commands that mend it. -#}
+{%- macro firing_rows(alerts) -%}
+<table class="tbl rows mid firing"><thead><tr><th>Alert</th><th>Severity</th><th>Since (UTC)</th><th>Value</th><th>Fix</th></tr></thead><tbody>
+{%- for alert in alerts -%}
+<tr><td class="lead"><a class="nowrap" href="{{ fmt::visible(alert.doc) }}"><code>{{ fmt::visible(alert.name) }}</code></a></td><td class="r">{{ self.severity(alert.severity) }}</td><td data-k="since (UTC)">{{ self.at(alert.since_ms) }}</td><td class="w br" data-k="value"><span class="say">{{ fmt::said(fmt::visible(alert.value).as_str()) }}</span></td><td class="w br" data-k="fix"><span class="say">{% for fix in alert.fix %}<code class="sel">{{ fmt::visible(fix) }}</code> {% endfor %}</span></td></tr>
+{%- endfor -%}
+</tbody></table>
+{%- endmacro -%}
+
+{% block main %}
+<div class="title">
+  <h1>Status</h1>
+  <a class="twin" href="/v1/status">JSON</a>
+</div>
+<ul class="inline sub"><li>as of {{ self.at(doc.as_of_ms) }}</li>
+{%- if self.is_refreshing() %}<li>refreshes every <span class="q">10<span class="unit">&nbsp;s</span></span>&nbsp;· <a href="/status?refresh=off">pause</a></li>{% else %}<li>refresh paused&nbsp;· <a href="/status">resume</a></li>{% endif -%}
+<li>the same document as <code class="nowrap">bigbrotr status</code></li></ul>
+<section class="verdict-s" id="verdict" aria-label="The verdict"><p class="verdict-big">{{ self.verdict() }}{% if let Some(reason) = doc.verdict.reason %} <code class="reason">{{ fmt::visible(reason) }}</code>{% endif %}</p>
+{%- for fact in first.why() %}<p class="verdict-why">{{ crate::web::status::fact(fact) }}</p>{% endfor -%}
+{%- if !first.fix().is_empty() %}<p class="verdict-fix">fix: {% for fix in first.fix() %}{% if !loop.first %}&nbsp;· {% endif %}<code class="sel">{{ fix }}</code>{% endfor %}</p>{% endif -%}
+</section>
+{%- if !firing.is_empty() %}
+<section class="block" id="firing" aria-labelledby="h-firing">
+  <div class="head"><h2 id="h-firing">Firing</h2><span class="aside">what ended, and the delivery: <a href="#alerts">alerts</a></span></div>
+  {% call firing_rows(firing) %}{% endcall %}
+</section>
+{%- endif %}
+{{ summary }}
+<nav class="partnav" aria-label="The parts of this page"><span class="lab">more</span>
+{%- for part in ["collect", "history", "relays", "census", "disk", "backup"] %}<a href="#{{ part }}">{{ part }}</a>{% endfor -%}
+<span class="lab">and</span><a href="#maintain">maintain</a><a href="#roles">roles</a><a href="#alerts">alerts</a></nav>
+<div class="grid parts">
+{%- if let Some((tick, c)) = collect %}
+{% call part("collect", "Collect", "bigbrotr status collect", tick) %}
+<table class="tbl own rows mid dense"><thead><tr><th>Stage</th><th class="num">p95</th></tr></thead><tbody>
+{%- for (stage, seconds) in self.stages() -%}
+<tr><td class="w lead"><span class="say">{{ stage }}</span></td><td class="num r">{{ self.seconds(seconds) }}</td></tr>
+{%- endfor -%}
+</tbody></table><p class="cap">When receive → queryable grows, the stage at fault is the one that grows.</p>
+<dl class="facts"><dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>
+<dt>new events</dt><dd class="w">{{ self.rate(c.ingest.events_per_s) }} per second<span class="note">{{ self.rate(c.ingest.received_per_s) }} received per second</span></dd>
+<dt>dedupe map</dt><dd class="w">{{ self.share(c.ingest.dedupe_hit_share) }} of the received events of a known id</dd>
+<dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">written again, because the map did not know them</span></dd>
+</dl>
+{% endcall %}
+{% call part("history", "History", "bigbrotr status history", tick) %}
+<dl class="facts"><dt>relays done</dt><dd class="w">{{ fmt::number(c.relays.history_done) }} of {{ fmt::number(c.relays.history) }}</dd>
+<dt>credit</dt><dd class="w">{% if let Some(share) = c.governor.credit_share %}{{ self.share(share) }}<span class="note">the only knob that the system turns by itself; it never slows live collection</span>{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>busiest partition</dt><dd class="w">{{ self.count(c.governor.parts_max) }} parts</dd>
+<dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
+<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}about {{ fmt::number(days) }} days <span class="muted">est</span>{% if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>history guard</dt><dd class="w">history stops below {{ self.size(doc.disk.history_guard_bytes) }} free<span class="note">{{ self.size(doc.disk.free_bytes) }} free now</span></dd></dl>
+{% endcall %}
+{% call part("relays", "Relays", "bigbrotr status relays", tick) %}
+<dl class="facts">
+{%- for (name, n, note) in self.contacts(c) -%}
+<dt>{{ name }}</dt><dd class="w">{{ fmt::number(n) }}{% if !note.is_empty() %}<span class="note">{{ note }}</span>{% endif %}</dd>
+{%- endfor -%}
+</dl>
+{% endcall %}
+{%- endif %}
+{%- if let Some((tick, c)) = census %}
+{% call part("census", "Census", "bigbrotr status census", tick) %}
+<dl class="facts"><dt>last check</dt><dd class="w">{% if let Some(at) = c.last_check_ms %}{{ self.at(at) }}{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>health</dt><dd class="w"><ul>
+{%- for (lens, word, n) in self.health(c) -%}
+<li><a href="/relays?health={{ word }}">{{ crate::web::state::lens(*lens, word) }}</a> {{ self.count(n) }}</li>
+{%- endfor -%}
+</ul></dd>
+<dt>refuse this installation</dt><dd class="w">{{ self.count(c.relays.refusing) }}<span class="note">their health stays as it was</span></dd>
+<dt>addresses</dt><dd class="w">{{ self.count(c.relays.addresses) }} and {{ self.count(c.relays.addresses_cdn) }} CDN addresses</dd></dl>
+{% endcall %}
+{%- endif %}
+{%- if let Some((tick, _)) = collect %}
+{% call part("disk", "Disk", "bigbrotr status disk", tick) %}
+<p class="disk-line"><span class="fig-num">{{ self.size(doc.disk.free_bytes) }}</span> <span class="muted">free of</span> {{ self.size(doc.disk.volume_bytes) }}</p>
+<dl class="facts"><dt>used</dt><dd class="w">{{ self.size(doc.disk.used_bytes) }}<span class="note">by ClickHouse</span></dd>
+<dt>days to the history guard</dt><dd class="w">{% if let Some(days) = doc.disk.days_to_history_guard %}about {{ fmt::number(days) }} days <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
+<table class="tbl own rows mid dense"><thead><tr><th>Guard</th><th class="num">Stops below, free</th><th>What stops</th></tr></thead><tbody>
+{%- for (guard, bytes, stops) in self.guards() -%}
+<tr><td class="lead">{{ guard }}</td><td class="num r">{{ self.size(bytes) }}</td><td class="w br" data-k="what stops"><span class="say">{{ stops }}</span></td></tr>
+{%- endfor -%}
+</tbody></table>
+{% endcall %}
+{%- endif %}
+{%- if let Some((tick, m)) = maintain %}
+{% call part("backup", "Backup", "bigbrotr status backup", tick) %}
+<dl class="facts">
+{%- if let Some(b) = doc.backup -%}
+<dt>target</dt><dd class="w">{% if let Some(target) = b.target %}<code>{{ fmt::visible(target) }}</code>{% else %}{{ crate::web::state::lens(Lens::Off, "none") }}{% endif %}</dd>
+{%- if b.target.is_some() -%}
+<dt>last backup</dt><dd class="w">{% if let Some(at) = b.last_ok_ms %}ok {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
+<dt>verify</dt><dd class="w">{{ fmt::number(b.verify.cycle_done) }} of {{ fmt::number(b.verify.cycle_total) }} partitions of this cycle<span class="note">last failure {% if let Some(at) = b.verify.last_failure_ms %}{{ self.at(at) }}{% else %}none{% endif %}</span></dd>
+{%- endif -%}
+{%- else -%}
+<dt>last backup</dt><dd class="w">{{ self.dash() }}</dd>
+{%- endif -%}
+</dl>
+{% endcall %}
+{% call part("maintain", "Maintain", "", tick) %}
+<dl class="facts">
+{%- for job in m.next -%}
+<dt><code>{{ fmt::visible(job.job) }}</code></dt><dd class="w">next {{ self.at(job.at_ms) }}</dd>
+{%- endfor -%}
+{%- if let Some(keep) = m.keep -%}
+<dt>keep</dt><dd class="w">removes <span class="d nowrap">{{ keep.month }}</span> at {{ self.at(keep.at_ms) }}<span class="note"><code>keep = "{{ keep.keep }}"</code></span></dd>
+{%- endif -%}
+{%- if let Some(g) = m.migration -%}
+<dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} partitions&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
+{%- endif -%}
+{%- if let Some(index) = m.text_index -%}
+<dt>text index</dt><dd class="w">{{ index.state }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">stopped at {{ self.at(stop.at_ms) }}: {{ fmt::visible(stop.reason) }}&nbsp;· the text of the partition <code>{{ fmt::visible(stop.largest_part.partition) }}</code> is {{ self.size(stop.largest_part.text_bytes) }}, the share of ClickHouse {{ self.size(stop.clickhouse_share_bytes) }}</span>{% endif %}</dd>
+{%- endif -%}
+{%- if let Some(run) = m.rank -%}
+<dt>rank</dt><dd class="w">run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}converged{% else %}not converged{% endif %} after {{ fmt::number(run.passes) }} passes</dd>
+{%- endif -%}
+</dl>
+{% endcall %}
+{%- endif %}
+{%- if let Some((tick, _)) = collect %}
+{% call part("memory", "Memory", "", tick) %}
+<dl class="facts">{%- for (service, m) in self.memory() -%}
+<dt><code>{{ service }}</code></dt><dd class="w">{{ self.bytes(m.used_bytes) }} of {{ self.size(m.limit_bytes) }}</dd>
+{%- endfor -%}
+</dl>
+{% endcall %}
+{%- endif %}
+</div>
+<section class="block" id="roles" aria-labelledby="h-roles">
+  <div class="head"><h2 id="h-roles">Roles</h2><span class="aside">the last status row of each</span></div>
+  <table class="tbl rows mid"><thead><tr><th>Role</th><th>State</th><th>Since (UTC)</th><th class="num">Last sign of life</th><th>Now</th></tr></thead><tbody>
+  {%- for role in roles -%}
+  <tr><td class="lead"><code>{{ role.name }}</code></td><td class="r">{{ role.state }}</td><td data-k="since (UTC)">{{ role.since }}</td><td class="num" data-k="last sign of life">{{ role.age }} <span class="words">ago</span></td><td class="w br" data-k="now"><span class="say">{% for fact in role.now %}{% if !loop.first %}&nbsp;· {% endif %}{{ fact }}{% endfor %}</span></td></tr>
+  {%- endfor -%}
+  </tbody></table>
+  {{ self.source() }}
+</section>
+<section class="block" id="alerts" aria-labelledby="h-alerts">
+  <div class="head"><h2 id="h-alerts">Alerts</h2><span class="aside">evaluated by <code>maintain</code></span></div>
+  <h3 class="minor">Firing</h3>
+  {%- if doc.alerts.is_none() %}<p class="say">{{ self.dash() }} <code>maintain</code> has evaluated no rule yet.</p>
+  {%- else if firing.is_empty() %}<p class="say">No alert and no warning is firing.</p>
+  {%- else %}{% call firing_rows(firing) %}{% endcall %}{% endif %}
+  <h3 class="minor">Ended in the last 24 h</h3>
+  {%- if let Some(ended) = doc.alerts_ended -%}
+  {%- if ended.is_empty() %}<p class="say">None.</p>
+  {%- else %}<table class="tbl rows mid alerts"><thead><tr><th>Alert</th><th>Severity</th><th>From (UTC)</th><th>To (UTC)</th></tr></thead><tbody>
+  {%- for alert in ended -%}
+  <tr><td class="lead"><code>{{ fmt::visible(alert.name) }}</code></td><td class="r">{{ self.severity(alert.severity) }}</td><td data-k="from (UTC)">{{ self.at(alert.since_ms) }}</td><td data-k="to (UTC)">{{ self.at(alert.ended_ms) }}</td></tr>
+  {%- endfor -%}
+  </tbody></table>
+  {%- endif -%}
+  {%- else %}<p class="say">{{ self.dash() }}</p>
+  {%- endif %}
+  <dl class="facts setup">
+  {%- for (name, delivery) in self.deliveries() -%}
+  <dt>{{ name }}</dt><dd class="w">
+  {%- if let Some(d) = delivery -%}
+  <code>{% if d.on %}on{% else %}off{% endif %}</code>{% if let Some(at) = d.last_sent_ms %}&nbsp;· last sent {{ self.at(at) }}{% endif %}{% if let Some(why) = d.last_error %}<span class="note">failed: {{ fmt::visible(why) }}</span>{% endif %}
+  {%- else -%}{{ self.dash() }}{%- endif -%}
+  </dd>
+  {%- endfor -%}
+  </dl>
+  {{ self.source() }}
+</section>
+{% endblock %}

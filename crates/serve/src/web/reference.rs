@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use askama::Template;
-use axum::Extension;
 use bigbrotr_core::doc::ProblemType;
 use serde_json::{Map, Value};
 
+use super::head::Context;
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::Page;
 use crate::http::{Unread, api};
 
 /// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
-pub(super) async fn docs(_: Unread, Extension(reader): Extension<Reader>) -> Html {
+pub(super) async fn docs(_: Unread, context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let document: Value = serde_json::from_str(&api().openapi()).unwrap_or_default();
         Html::of(&Api {
@@ -22,11 +22,11 @@ pub(super) async fn docs(_: Unread, Extension(reader): Extension<Reader>) -> Htm
             version: env!("CARGO_PKG_VERSION"),
         })
     });
-    page("API reference", "/openapi.json", reader, &BODY)
+    page("API reference", "/openapi.json", context, &BODY)
 }
 
 /// `/docs/problems`: every type of a problem.
-pub(super) async fn problems(Extension(reader): Extension<Reader>) -> Html {
+pub(super) async fn problems(context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let (commands, answers) = ProblemType::ALL
             .iter()
@@ -40,14 +40,14 @@ pub(super) async fn problems(Extension(reader): Extension<Reader>) -> Html {
             .partition(|kind| kind.of_commands);
         Html::of(&Problems { answers, commands })
     });
-    page("Error types", "/openapi.json", reader, &BODY)
+    page("Error types", "/openapi.json", context, &BODY)
 }
 
-fn page(title: &str, json: &str, reader: Reader, body: &'static Html) -> Html {
+fn page(title: &str, json: &str, context: Context, body: &'static Html) -> Html {
     Html::of(&Reference {
         page: Page {
             title: title.to_owned(),
-            reader,
+            context,
             json: vec![json.to_owned()],
             cli: Some("bigbrotr schema openapi".to_owned()),
             ..Page::default()

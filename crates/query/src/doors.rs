@@ -79,6 +79,12 @@ impl Query {
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
+    /// The collected relays whose URL is no secret, by URL.
+    pub async fn collected_relays(&self) -> Result<Vec<RelayUrl>, ReadError> {
+        let door = self.door(Rest::of(Budget::OPERATOR));
+        Ok(lookup::collected_relays(door, &self.collect).await?)
+    }
+
     /// The number of relays of `filter` per value of `by`, with their distinct addresses (docs/spec/api.md#res-relays).
     pub async fn relay_counts(
         &self,

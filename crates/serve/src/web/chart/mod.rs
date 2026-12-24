@@ -40,7 +40,7 @@ pub use health::{Day, Health, health_strip};
 pub use lines::series;
 pub use meter::{Part, Share, meter, meter_bar};
 pub use multiples::multiples;
-pub use ranked::{Compared, Rank, Ranking, Whole, ranked};
+pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over};
 pub use spark::{Sparklines, sparklines};
 pub use stacked::stacked;
 pub use timeline::{Arrival, timeline};

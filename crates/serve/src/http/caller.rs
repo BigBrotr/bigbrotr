@@ -113,6 +113,10 @@ impl App {
         }
     }
 
+    pub(crate) fn limits(&self) -> Limits {
+        self.shares.limits()
+    }
+
     /// The client of a request from `peer`.
     pub(super) fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Client {
         self.trust.client(peer, headers)
@@ -205,7 +209,7 @@ impl Caller {
 
     /// The budget of one request of this caller (docs/spec/api.md#budget).
     pub fn budget(&self) -> Budget {
-        budget(self.has_token())
+        self.visit.shares.budget(self.has_token())
     }
 
     /// The limits that the documents of this caller name; a token has no limit of requests at once.

@@ -65,7 +65,7 @@ use kinds::{Kinds, Left, Rule};
 pub(crate) use loaded::loaded;
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
-pub(crate) use role::{Start, for_role, start};
+pub(crate) use role::{Given, Start, for_role, role_hash, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};

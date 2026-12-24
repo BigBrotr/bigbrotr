@@ -107,6 +107,16 @@ pub enum Access {
     Auth,
 }
 
+impl Access {
+    /// The word of the documents.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Anon => "anon",
+            Access::Auth => "auth",
+        }
+    }
+}
+
 // docs/spec/collect.md#class.
 /// How history is asked from a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

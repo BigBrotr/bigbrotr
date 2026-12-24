@@ -14,21 +14,20 @@ use bigbrotr_query::stats::{
     self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
 };
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter,
-    Scope, SessionFilter, Sort,
+    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
+    SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 use serde_json::json;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinSet;
 
 use crate::common::{
-    ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start,
+    ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start, tick,
+    with_proxy,
 };
 use crate::recorded::{AUTHOR, D, id, world};
 
@@ -165,7 +164,7 @@ async fn data_routes_equal_query() {
     .await;
 
     // the limits are those of the token `ops`
-    let limits = meta::limits(Budget::OPERATOR, None, None);
+    let limits = meta::limits(ANSWER, None, None);
     let doc = q.meta(&app.installation.about, limits, ANSWER).await;
     same(addr, "/v1/meta", doc, "\"first_insert_day\":\"2026-12-09\"").await;
 
@@ -588,50 +587,13 @@ async fn each_route_has_its_mark() {
     }
 }
 
-/// A row of the governor.
-pub(crate) fn tick() -> Governor {
-    Governor {
-        at: SystemTime::now(),
-        credit: 1 << 29,
-        cap: 1 << 30,
-        epoch_ms: 2000,
-        live: Live::Reading,
-        bulk: Bulk::MayStart,
-        guard: Guard::None,
-        p: Some(7.0),
-        m: None,
-        l: None,
-        delayed: 0,
-        rejected: 0,
-        disk_free: 212_118_002_176,
-        wanted: 0,
-        reason: "calm: credit up".to_owned(),
-        stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
-                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
-    }
-}
-
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers
 // `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document and `/v1/meta` all
 // but its parts of the record, which are null; a data route answers `503 store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role: `query::status_without_clickhouse`).
 #[tokio::test]
 async fn status_without_clickhouse() {
     let db = TempDb::new().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = listener.local_addr().unwrap();
-    let target = db.clickhouse_addr().to_owned();
-    // Its connections are its own tasks: the end of the proxy ends them, and closes its port.
-    let mut clickhouse = JoinSet::new();
-    clickhouse.spawn(async move {
-        let mut links = JoinSet::new();
-        while let Ok((mut from, _)) = listener.accept().await {
-            let target = target.clone();
-            links.spawn(async move {
-                let mut to = TcpStream::connect(target).await.unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
-            });
-        }
-    });
+    let (proxy, mut clickhouse) = with_proxy(&db).await;
     let store = db.store_through(&db.reader().await, proxy).await;
     let app = private(&db, query_over(&db, store).await).await;
     let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;

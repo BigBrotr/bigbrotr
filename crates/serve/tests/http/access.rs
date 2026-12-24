@@ -63,21 +63,21 @@ async fn config(_: Caller) -> Document<Value> {
     Document(json!({"config": 1}))
 }
 
-/// The API and the pages: public routes, and the operator resources with their pages.
+/// The API, and the pages of the product with one more for each class: the database of these tests has no table for a page
+/// to read.
 fn surfaces() -> (Routes, Pages) {
     let api = Routes::default()
         .public(__path_probe, probe)
         .ops(__path_status, status)
         .ops(__path_config, config);
     let pages = web::pages()
-        .public("/events", page(async |_: Caller| "a list"))
-        .ops("/status", page(async |_: Caller| "the status"))
-        .ops("/config", page(async |_: Caller| "the config"));
+        .public("/probe", page(async |_: Caller| "a list"))
+        .ops("/probe/ops", page(async |_: Caller| "the operator"));
     (api, pages)
 }
 
-/// The paths of the operator resources and of their pages.
-const OPERATOR: [&str; 4] = ["/v1/status", "/v1/config", "/status", "/config"];
+/// The paths of the operator resources and of an operator page.
+const OPERATOR: [&str; 3] = ["/v1/status", "/v1/config", "/probe/ops"];
 
 async fn private(db: &TempDb) -> Arc<App> {
     crate::common::private(db, query(db, "bigbrotr").await).await
@@ -139,7 +139,9 @@ async fn private_requires_token() {
         let addr = SocketAddr::new(client, port);
         for target in OPERATOR.into_iter().chain([
             "/",
+            "/status",
             "/events",
+            "/probe",
             "/v1/probe",
             "/openapi.json",
             "/v1",
@@ -174,11 +176,10 @@ async fn private_requires_token() {
         for file in &files {
             assert_eq!(get(addr, file).await.status, 200, "{client} {file}");
         }
-        // The surface has no such file yet: an answer, and no question for a token.
-        assert_ne!(get(addr, "/robots.txt").await.status, 401, "{client}");
+        assert_eq!(get(addr, "/robots.txt").await.status, 200, "{client}");
         for target in OPERATOR
             .into_iter()
-            .chain(["/events", "/v1/probe", "/openapi.json"])
+            .chain(["/probe", "/v1/probe", "/openapi.json"])
         {
             assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
         }
@@ -195,7 +196,8 @@ async fn public_hides_operator_resources() {
     let (api, pages) = surfaces();
     let addr = start(crate::common::bare(&db).await, api, pages).await;
     assert_eq!(get(addr, "/v1/probe").await.ok(), json!({"ops": false}));
-    assert_eq!(get(addr, "/events").await.text(), "a list");
+    assert_eq!(get(addr, "/probe").await.text(), "a list");
+    assert_eq!(get(addr, "/status").await.status, 401);
     assert_eq!(get(addr, "/v1/none").await.status, 404);
     for target in OPERATOR {
         for method in ["GET", "HEAD", "POST", "DELETE"] {
@@ -220,7 +222,8 @@ async fn read_token_is_not_ops() {
         let addr = start(app, api, pages).await;
         assert_eq!(asked(addr, "/v1/probe", READ).await.ok()["ops"], false);
         assert_eq!(asked(addr, "/v1/probe", OPS).await.ok()["ops"], true);
-        assert_eq!(asked(addr, "/events", READ).await.status, 200);
+        assert_eq!(asked(addr, "/probe", READ).await.status, 200);
+        assert_eq!(asked(addr, "/status", READ).await.status, 403);
         for target in OPERATOR {
             let answer = asked(addr, target, READ).await;
             assert_eq!(answer.status, 403, "{target}");
@@ -261,7 +264,7 @@ async fn cookie_survives_restart() {
     let (addr, app) = serve(&both, COOKIE_KEY).await;
     let with = async |addr, cookie: &str| {
         let api = send(addr, "GET", "/v1/status", &[cookie], "").await;
-        let page = send(addr, "GET", "/status", &[cookie], "").await;
+        let page = send(addr, "GET", "/probe/ops", &[cookie], "").await;
         assert_eq!(api.status, page.status);
         api.status
     };

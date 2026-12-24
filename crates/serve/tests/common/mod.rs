@@ -6,29 +6,37 @@ pub(crate) mod schema;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::{AccessMode, Software, Source};
+use bigbrotr_core::doc::{AccessMode, Software, Source, StatusDoc};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
 };
 use bigbrotr_query::meta::About;
-use bigbrotr_query::status;
-use bigbrotr_query::{Budget, Collect, Installation, Query, Relays};
+use bigbrotr_query::status::{self, ScreenLine};
+use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::task::JoinSet;
 
 /// The secrets of the two tokens of `access`, one for each scope.
 pub(crate) const OPS: &str = "bbt_0b5";
 pub(crate) const READ: &str = "bbt_4ead";
+/// `[identity] name` of the serve of a test.
+const NAME: Option<&str> = Some("Example Observatory");
+/// The hash of the configuration that the serve of a test loaded.
+pub(crate) const CONFIG_HASH: &str =
+    "3c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f0";
 pub(crate) const COOKIE_KEY: [u8; 32] = [7; 32];
 
 pub(crate) fn access() -> Access {
@@ -48,10 +56,15 @@ pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, "bigbrotr").await)
 }
 
-/// The limits of the specification for an hour in place of a minute: a stall of the shared engines ends no window in
-/// the middle of a test.
+/// The limits of the specification for an hour in place of a minute, and with the time of `ANSWER` for a request: a stall
+/// of the shared engines ends neither in the middle of a test.
 pub(crate) const HOUR: Limits = Limits {
     window: Duration::from_secs(3_600),
+    operator_budget: ANSWER,
+    anonymous_budget: Budget {
+        max_time: ANSWER.max_time,
+        ..Budget::ANONYMOUS
+    },
     ..Limits::START
 };
 
@@ -62,15 +75,18 @@ pub(crate) async fn limited(db: &TempDb, limits: Limits, trust: Trust) -> Arc<Ap
 }
 
 async fn open_to_all(db: &TempDb, user: &str) -> App {
-    let (operator, visitor) = (query(db, user).await, query(db, user).await);
-    let installation = installation(&db.postgres_url()).await;
-    App::public(access(), operator, visitor, installation)
+    // each on the heap: together they are more than a future of a test may hold
+    let operator = Box::pin(query(db, user)).await;
+    let visitor = Box::pin(query(db, user)).await;
+    let mut installation = Box::pin(installation(&db.postgres_url())).await;
+    installation.about.access_mode = AccessMode::Public;
+    App::public(access(), operator, visitor, installation).limited(HOUR)
 }
 
 /// A serve in `private` mode whose `operator` reads.
 pub(crate) async fn private(db: &TempDb, operator: Query) -> Arc<App> {
-    let installation = installation(&db.postgres_url()).await;
-    Arc::new(App::private(access(), operator, installation))
+    let installation = Box::pin(installation(&db.postgres_url())).await;
+    Arc::new(App::private(access(), operator, installation).limited(HOUR))
 }
 
 /// The query core as the ClickHouse user `user`, as serve opens it.
@@ -101,6 +117,11 @@ pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) 
 
 /// What a serve says of itself, over a connection of its own to PostgreSQL at `url`.
 pub(crate) async fn installation(url: &str) -> Installation {
+    named(url, NAME).await
+}
+
+/// `installation` with the `identity.name` `name`.
+pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
     let limits = status::Limits {
         bandwidth: None,
         live_pool: 16_000_000,
@@ -114,8 +135,18 @@ pub(crate) async fn installation(url: &str) -> Installation {
         rules: &[],
     };
     let coordination = Coordination::connect(url).await.unwrap();
-    Installation::new(coordination, limits, loaded(), about())
+    let frame = Frame {
+        name: name.map(str::to_owned),
+        config_hash: CONFIG_HASH.to_owned(),
+        user_agent: AGENT.to_owned(),
+        screen,
+    };
+    Installation::new(coordination, limits, loaded(), about(), frame)
 }
+
+/// What relays read of the installation of `about`.
+pub(crate) const AGENT: &str =
+    "bigbrotr/0.6.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)";
 
 /// The build and the file of a private serve with both surfaces.
 fn about() -> About {
@@ -132,6 +163,20 @@ fn about() -> About {
         nip66: false,
         has_seeds: false,
     }
+}
+
+/// Two lines in the place of the first screen of `bigbrotr status`, whose words are of the binary and tested there.
+fn screen(doc: &StatusDoc) -> Vec<ScreenLine> {
+    let state = serde_json::to_value(doc.verdict.state).unwrap();
+    let line = |label: &str, fact: &str| ScreenLine {
+        label: label.to_owned(),
+        groups: vec![vec![fact.to_owned()]],
+        ..ScreenLine::default()
+    };
+    vec![
+        line("verdict", state.as_str().unwrap()),
+        line("more", "bigbrotr status collect"),
+    ]
 }
 
 /// A loaded file with one key.
@@ -188,7 +233,7 @@ fn loaded() -> Loaded {
         },
         filters: FilterPlan {
             live_kinds: None,
-            live_known: false,
+            live_known: true,
             history_kinds: None,
             live_only: Vec::new(),
             live: "all kinds".to_owned(),
@@ -196,6 +241,49 @@ fn loaded() -> Loaded {
         },
         history_from: "all".to_owned(),
     }
+}
+
+/// A row of the governor of a collect that reads: with it an installation has a status.
+pub(crate) fn tick() -> Governor {
+    Governor {
+        at: SystemTime::now(),
+        credit: 1 << 29,
+        cap: 1 << 30,
+        epoch_ms: 2000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: Some(7.0),
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 212_118_002_176,
+        wanted: 0,
+        reason: "calm: credit up".to_owned(),
+        stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
+    }
+}
+
+/// A way to the ClickHouse of `db` that ends with the tasks it gives: from then on its port refuses every connection.
+pub(crate) async fn with_proxy(db: &TempDb) -> (SocketAddr, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let target = db.clickhouse_addr().to_owned();
+    // Its connections are its own tasks: the end of the proxy ends them, and closes its port.
+    let mut clickhouse = JoinSet::new();
+    clickhouse.spawn(async move {
+        let mut links = JoinSet::new();
+        while let Ok((mut from, _)) = listener.accept().await {
+            let target = target.clone();
+            links.spawn(async move {
+                let mut to = TcpStream::connect(target).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+            });
+        }
+    });
+    (proxy, clickhouse)
 }
 
 /// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set

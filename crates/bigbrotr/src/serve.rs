@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_query::Installation;
 use bigbrotr_query::status::serve_fields;
+use bigbrotr_query::{Frame, Installation};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
 use bigbrotr_serve::settings::{self, Block};
@@ -222,6 +222,16 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
         derived.limits(),
         config::loaded(&start.config, derived),
         read::about(&start.config),
+        Frame {
+            name: start.config.identity.name.clone(),
+            config_hash: config::role_hash(
+                &start.config,
+                Service::Serve,
+                &config::Given::default(),
+            ),
+            user_agent: start.config.identity.user_agent(),
+            screen: crate::render::status::lines,
+        },
     ))
 }
 

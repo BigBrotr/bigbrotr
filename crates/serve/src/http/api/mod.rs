@@ -1,9 +1,9 @@
 //! The resources of `/v1` (docs/spec/api.md#resources). A handler takes its parameters, asks the query core one
 //! question and gives its document: no fact and no field comes from here.
 
-mod authors;
-mod coverage;
-mod events;
+pub(crate) mod authors;
+pub(crate) mod coverage;
+pub(crate) mod events;
 mod given;
 mod index;
 mod installation;
@@ -37,10 +37,10 @@ fn clock(text: &str, end: End) -> Result<Time, String> {
 }
 
 /// The parameter `at`: one instant.
-fn instant(text: &str) -> Result<Time, String> {
+pub(crate) fn instant(text: &str) -> Result<Time, String> {
     clock(text, End::First)
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     unix_ms(SystemTime::now())
 }

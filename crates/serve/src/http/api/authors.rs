@@ -24,7 +24,7 @@ async fn author(caller: Caller, Path(pubkey): Path<String>, p: Params) -> Answer
 }
 
 /// A key in any form of docs/spec/api.md#conventions.
-fn key(text: &str) -> Result<PubKey, String> {
+pub(crate) fn key(text: &str) -> Result<PubKey, String> {
     match decode(text) {
         Ok(Input::Author(key)) => Ok(key),
         // 64 hex characters are an event or an author: the route says which.

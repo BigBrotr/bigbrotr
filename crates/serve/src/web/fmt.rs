@@ -20,16 +20,53 @@ pub(super) fn visible_json(json: &str) -> String {
     escaped(json, |out, c| write!(out, "\\u{:04x}", u32::from(c)))
 }
 
+/// The same as a string literal of ClickHouse, quotes included.
+pub(super) fn sql_text(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('\'', "\\'");
+    let text = escaped(&text, |out, c| {
+        let mut bytes = [0; 4];
+        let bytes = c.encode_utf8(&mut bytes).bytes();
+        bytes
+            .into_iter()
+            .try_for_each(|b| write!(out, "\\x{b:02X}"))
+    });
+    format!("'{text}'")
+}
+
+/// The same as the value of a field of a form: with the references of HTML the form sends the text as it was.
+pub(super) fn field(text: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% for (text, code) in parts %}{{ text }}{% if let Some(code) = code %}&#x{{ code }};{% endif %}{% endfor %}",
+        ext = "html"
+    )]
+    struct Field<'a> {
+        parts: Vec<(&'a str, Option<String>)>,
+    }
+    let parts = text.split_inclusive(is_hidden).map(|part| {
+        let hidden = part.chars().next_back().filter(|c| is_hidden(*c));
+        let code = hidden.map(|c| format!("{:x}", u32::from(c)));
+        (part.trim_end_matches(is_hidden), code)
+    });
+    Html::of(&Field {
+        parts: parts.collect(),
+    })
+}
+
 /// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
 /// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
+fn is_hidden(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// `text` with `escape` in the place of each hidden character.
 fn escaped(text: &str, escape: impl Fn(&mut String, char) -> std::fmt::Result) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let hidden = (c.is_control() && !matches!(c, '\n' | '\t'))
-            || matches!(c,
-                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}' | '\u{feff}');
-        if hidden {
+        if is_hidden(c) {
             // A String takes every write.
             let _ = escape(&mut out, c);
         } else {
@@ -61,6 +98,40 @@ struct Value<'a> {
     value: &'a str,
 }
 
+/// A count of any width, by value or behind the references of a template.
+pub trait Whole {
+    fn whole(&self) -> u64;
+}
+
+impl<T: Whole> Whole for &T {
+    fn whole(&self) -> u64 {
+        (*self).whole()
+    }
+}
+
+macro_rules! whole {
+    ($($int:ty),+) => {$(
+        impl Whole for $int {
+            fn whole(&self) -> u64 {
+                u64::from(*self)
+            }
+        }
+    )+};
+}
+whole!(u8, u16, u32, u64);
+
+impl Whole for usize {
+    fn whole(&self) -> u64 {
+        u64::try_from(*self).unwrap_or(u64::MAX)
+    }
+}
+
+/// `1,993,155` as a value.
+pub fn number(n: impl Whole) -> Html {
+    let value = count(n.whole());
+    Html::of(&Value { value: &value })
+}
+
 /// `88 ms`.
 pub fn quantity(value: &str, unit: &str) -> Html {
     Html::of(&Quantity {
@@ -72,7 +143,8 @@ pub fn quantity(value: &str, unit: &str) -> Html {
 
 /// `12.4 k`, `24.2 M`, `1.28 billion`, with the exact count in the title: only where the place is short. A count under
 /// 10,000 is as short in full.
-pub fn rounded(n: u64) -> Html {
+pub fn rounded(n: impl Whole) -> Html {
+    let n = n.whole();
     let exact = count(n);
     // (one unit, its decimals, its word), each up to the count that would read as 1,000 of it
     for (unit, scale, word, below) in [
@@ -178,6 +250,28 @@ pub(super) fn whole(v: f64) -> u64 {
     v as u64
 }
 
+/// A number that somebody chose, so it is round and exact: `20 M`, `2 billion`. Another one is in full.
+pub(super) fn chosen(n: impl Whole) -> Html {
+    let n = n.whole();
+    let units = [(1_000_000_000, "billion"), (1_000_000, "M")];
+    let unit = units
+        .iter()
+        .find(|(unit, _)| n > 0 && n.is_multiple_of(*unit));
+    unit.map_or_else(
+        || number(n),
+        |(unit, word)| quantity(&count(n / unit), word),
+    )
+}
+
+/// The time that a request may take: `5 s`, `1,500 ms`.
+pub(super) fn limit(ms: u64) -> Html {
+    if ms.is_multiple_of(1000) {
+        quantity(&count(ms / 1000), "s")
+    } else {
+        quantity(&count(ms), "ms")
+    }
+}
+
 /// How exact the source of an instant is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum To {
@@ -253,6 +347,21 @@ pub(super) fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// The day of an instant.
+pub fn day_of(ms: i64) -> String {
+    day(ms.div_euclid(DAY_MS))
+}
+
+/// The day of a `created_at`, as `created_at` writes the time.
+pub fn created_day(seconds: u64) -> String {
+    day_of(i64::try_from(seconds).map_or(i64::MAX, |s| s.saturating_mul(1000)))
+}
+
+/// `2026-12-02T10:42:17.412Z`, as a parameter of a URL takes an instant.
+pub(super) fn rfc3339(ms: i64) -> String {
+    format!("{}T{}Z", day_of(ms), clock(ms, To::Milli))
+}
+
 /// The days since 1970-01-01 of the first day of a month, the inverse of `civil`.
 pub(super) fn first_day(year: i64, month: i64) -> i64 {
     let year = year - i64::from(month <= 2);
@@ -288,6 +397,70 @@ pub(super) fn delay(ms: i64) -> Vec<(String, &'static str)> {
     parts
 }
 
+/// Text of the command line with its numbers in the mono face: `41 of 50 relays live`. A digit inside a word
+/// (`s3`, `NIP-77`) is no number.
+pub fn said(text: &str) -> Html {
+    let mut parts: Vec<(bool, &str)> = Vec::new();
+    let mut rest = text;
+    let mut free = true;
+    while !rest.is_empty() {
+        let number = free && rest.starts_with(|c: char| c.is_ascii_digit());
+        let end = if number {
+            let long = rest.find(|c: char| !c.is_ascii_digit() && !",.:-".contains(c));
+            let long = rest.get(..long.unwrap_or(rest.len())).unwrap_or(rest);
+            long.trim_end_matches([',', '.', ':', '-']).len()
+        } else {
+            // up to the next digit that begins a word
+            let mut before = None;
+            rest.char_indices()
+                .find(|(_, c)| {
+                    let begins = c.is_ascii_digit()
+                        && before
+                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:".contains(b));
+                    before = Some(*c);
+                    begins
+                })
+                .map_or(rest.len(), |(at, _)| at)
+        };
+        let (part, after) = rest.split_at(end);
+        parts.push((number, part));
+        free = !number;
+        rest = after;
+    }
+    #[derive(Template)]
+    #[template(
+        source = r#"{% for (number, text) in parts %}{% if *number %}<span class="d">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}"#,
+        ext = "html"
+    )]
+    struct Said<'a> {
+        parts: &'a [(bool, &'a str)],
+    }
+    Html::of(&Said { parts: &parts })
+}
+
+/// A size on a disk or in memory: `3.19 TB`, `412 GB`, `2.4 GB`, `41 MB`, with the exact bytes in the title.
+pub fn bytes(n: impl Whole) -> Html {
+    let n = n.whole();
+    const GB: u64 = 1_000_000_000;
+    let two = |n: u64, unit: u64| {
+        let hundredths = n / (unit / 100) + u64::from(n % (unit / 100) >= unit / 200);
+        let text = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    let (value, unit) = match n {
+        999_500_000_000.. => (two(n, 1_000 * GB), "TB"),
+        9_995_000_000.. => (count((n + GB / 2) / GB), "GB"),
+        999_500_000.. => (two(n, GB), "GB"),
+        999_500.. => (count((n + 500_000) / 1_000_000), "MB"),
+        _ => (count(n), "B"),
+    };
+    Html::of(&Quantity {
+        value: &value,
+        unit,
+        title: Some(&count(n)),
+    })
+}
+
 /// Numbers with their units, `2 min 10 s`, as one quantity.
 pub(super) fn quantities(parts: &[(String, &'static str)]) -> Html {
     #[derive(Template)]
@@ -312,6 +485,42 @@ struct ShortId<'a> {
     tail: &'a str,
 }
 
+/// An id that is the subject, in its two halves.
+pub fn whole_id(hex: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<span class="id64"><span>{{ head }}</span><span>{{ tail }}</span></span>"#,
+        ext = "html"
+    )]
+    struct Id<'a> {
+        head: &'a str,
+        tail: &'a str,
+    }
+    let (head, tail) = hex.split_at_checked(32).unwrap_or((hex, ""));
+    Html::of(&Id { head, tail })
+}
+
+/// `9d2d…f06b`, for a title: a text of a tab has no markup.
+pub fn cut_id(hex: &str) -> String {
+    match (hex.get(..4), hex.get(hex.len().saturating_sub(4)..)) {
+        (Some(head), Some(tail)) if hex.len() > 12 => format!("{head}…{tail}"),
+        _ => hex.to_owned(),
+    }
+}
+
+/// `note1n5ku2g4lx…p4sp9yzg7`, the whole in the title.
+pub fn short_note(note: &str) -> Html {
+    let ends = (note.get(..14), note.get(note.len().saturating_sub(9)..));
+    match ends {
+        (Some(head), Some(tail)) => Html::of(&ShortId {
+            id: note,
+            head,
+            tail,
+        }),
+        _ => Html::text(note),
+    }
+}
+
 /// An id where it is not the subject: `9d2d…f06b`, the full id in the title. A text of up to 12 characters stays whole.
 pub fn short_id(hex: &str) -> Html {
     let cut = (hex.len() > 12)
@@ -331,6 +540,16 @@ pub fn short_id(hex: &str) -> Html {
 mod tests {
     use super::*;
 
+    // Property: the value of a field has no hidden character as it is, and a browser reads the same text back. Source of
+    // truth: the numeric character references of HTML and docs/spec/security.md#output.
+    #[test]
+    fn a_field_keeps_its_text() {
+        let html = field("a\u{202e}\u{200b}\"<b>");
+        assert_eq!(html.as_str(), "a&#x202e;&#x200b;&#34;&#60;b&#62;");
+        assert_eq!(field("nostr").as_str(), "nostr");
+        assert_eq!(field("").as_str(), "");
+    }
+
     /// The text that a reader sees: the markup without its tags.
     fn text(html: &Html) -> String {
         let mut out = String::new();
@@ -344,6 +563,57 @@ mod tests {
             }
         }
         out.replace("&nbsp;", " ").replace("&#60;", "<")
+    }
+
+    // Property: a size has the largest unit that keeps a number above 1, and each rounding goes to the unit above at its
+    // edge. Source of truth: 1 GB = 10^9 bytes (docs/spec/web.md#conventions) and the numbers counted by hand.
+    #[test]
+    fn sizes_have_one_unit() {
+        for (n, wanted) in [
+            (0, "0 B"),
+            (999_499, "999,499 B"),
+            (999_500, "1 MB"),
+            (41_400_000, "41 MB"),
+            (999_499_999, "999 MB"),
+            (999_500_000, "1 GB"),
+            (2_404_000_000, "2.4 GB"),
+            (9_994_999_999, "9.99 GB"),
+            (9_995_000_000, "10 GB"),
+            (412_300_000_000, "412 GB"),
+            (999_499_999_999, "999 GB"),
+            (999_500_000_000, "1 TB"),
+            (3_190_000_000_000, "3.19 TB"),
+            (u64::MAX, "18446744.07 TB"),
+        ] {
+            assert_eq!(text(&bytes(n)), wanted, "{n}");
+        }
+    }
+
+    // Property: a line of the command line keeps its text, and its numbers alone are in the mono face. Source of truth:
+    // lines of docs/spec/cli.md#status, marked by hand.
+    #[test]
+    fn numbers_of_a_line_are_values() {
+        let numbers = |line: &str| -> Vec<String> {
+            let html = said(line);
+            assert_eq!(text(&html), line);
+            let spans = html.as_str().split("<span class=\"d\">").skip(1);
+            spans
+                .map(|s| s.split("</span>").next().unwrap().to_owned())
+                .collect()
+        };
+        for (line, wanted) in [
+            ("1,341 of 1,482 relays live", &["1,341", "1,482"][..]),
+            ("34.7 events/s new", &["34.7"]),
+            ("2026-12-09 10:42 UTC", &["2026-12-09", "10:42"]),
+            ("s3", &[]),
+            ("announced by NIP-77, 12.", &["12"]),
+            ("how: https://bigbrotr.com/docs/0.6/setup", &[]),
+            ("", &[]),
+            ("7", &["7"]),
+            ("è 3 …4", &["3", "4"]),
+        ] {
+            assert_eq!(numbers(line), wanted, "{line}");
+        }
     }
 
     // Property: each value has the form that the specification gives it, at its limits too. Source of truth: the table

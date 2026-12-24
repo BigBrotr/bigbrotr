@@ -121,3 +121,20 @@ fn decoded(text: &str) -> String {
     out.push_str(rest);
     out
 }
+
+/// `tags` from the element with `id` to its end.
+pub(crate) fn within<'a>(tags: &'a [Tag], id: &str) -> &'a [Tag] {
+    let from = tags.iter().position(|t| t.get("id") == Some(id)).unwrap();
+    let name = &tags[from].name;
+    let mut depth = 0;
+    let end = tags[from..].iter().position(|t| {
+        depth += i32::from(&t.name == name);
+        depth -= i32::from(t.name.strip_prefix('/') == Some(name));
+        depth == 0
+    });
+    &tags[from..from + end.unwrap()]
+}
+
+pub(crate) fn said(tags: &[Tag]) -> String {
+    tags.iter().map(|t| t.text.as_str()).collect()
+}

@@ -52,7 +52,7 @@ pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
-pub use installation::Installation;
+pub use installation::{Frame, Installation};
 pub use plan::{Path, Plan};
 
 use filter::invalid;
@@ -300,6 +300,12 @@ impl Query {
     fn skipped(&self, f: &Filter) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
         f.kinds.iter().copied().filter(is_skipped).collect()
+    }
+
+    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: W of collect, 0 before its
+    /// first epoch.
+    pub async fn data_time(&self) -> Result<i64, ReadError> {
+        self.as_of().await
     }
 
     /// W of collect, 0 before its first epoch.

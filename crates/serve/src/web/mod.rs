@@ -2,19 +2,36 @@
 //! at `/`, so a page is a route here and nothing else.
 //!
 //! A page is a template that extends `templates/base.html` with a `Page` as its field `page`, made of `blocks`, the
-//! values of `fmt` and the words of `state`. A template escapes each value but an `Html`, which only a template makes.
+//! values of `fmt` and the words of `state`. Its handler takes a `Visit`, which asks the query core for the reader and
+//! makes the `Page`. A template escapes each value but an `Html`, which only a template makes.
 
+mod about;
+mod address;
 mod assets;
+mod author;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
+mod config;
+mod coverage;
+mod crawl;
 pub(crate) mod error;
+mod event;
+mod event_relays;
+mod events;
 pub mod fmt;
+mod go;
+mod head;
+mod home;
 mod html;
 mod login;
+mod map;
 mod page;
+mod person;
 mod reference;
+mod relay;
 pub mod state;
+pub mod status;
 
 use axum::Extension;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -23,6 +40,8 @@ use axum::routing::{get, post};
 
 use crate::http::{OwnPage, Pages};
 
+pub(crate) use crawl::tag as robots_tag;
+pub use head::{Context, Share, Visit};
 pub use html::Html;
 pub use page::{Page, Place, Reader};
 
@@ -31,6 +50,18 @@ pub fn pages() -> Pages {
     base()
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+        .public(home::PATH, get(home::home))
+        .public(go::PATH, get(go::go))
+        .public(about::PATH, get(about::about))
+        .public(author::PATH, get(author::author))
+        .public(map::PATH, get(map::map))
+        .public(coverage::PATH, get(coverage::coverage))
+        .public(events::PATH, get(events::events))
+        .public(event::PATH, get(event::event))
+        .ops(status::PATH, get(status::status))
+        .ops(config::PATH, get(config::config))
+        .public("/robots.txt", get(crawl::robots))
+        .public("/sitemap.xml", get(crawl::sitemap))
 }
 
 /// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.

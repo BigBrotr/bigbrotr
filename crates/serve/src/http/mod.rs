@@ -3,7 +3,7 @@
 //! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), who asks (`caller`), from where
 //! (`client`, `origins`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
 
-mod api;
+pub(crate) mod api;
 mod caller;
 mod client;
 mod conn;
@@ -21,8 +21,8 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
+use axum::{Extension, Router};
 use tokio::net::TcpListener;
 
 pub use api::api;
@@ -36,6 +36,7 @@ pub use front::Relay;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
+pub(crate) use routes::Listed;
 pub use routes::{Pages, Routes};
 pub use share::Limits;
 
@@ -43,11 +44,13 @@ pub use share::Limits;
 /// With no `api`, no path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not
 /// here: they are on the metrics port (docs/spec/deploy.md#services).
 pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
+    let listed = api.as_ref().map(Routes::listed).unwrap_or_default();
     let routes = api
         .map_or_else(Router::new, Routes::into_router)
         .merge(web.into_router())
         .route_layer(from_fn(front::template))
         .fallback(async || Problem::no_route("no route has this path"))
+        .layer(Extension(listed))
         .with_state(Arc::clone(&app));
     // The front layer runs before the routes match, so it can refuse a request for any path, and take the relay out of
     // the path.

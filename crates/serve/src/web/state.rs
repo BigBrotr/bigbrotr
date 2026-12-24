@@ -2,25 +2,97 @@
 //! `missing` field of the document, never from the page.
 
 use askama::Template;
-use bigbrotr_core::doc::{Missing, MissingWord};
+use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
 use bigbrotr_query::missing::{Reason, label};
 
 use super::html::Html;
 
 #[derive(Template)]
 #[template(
-    source = r##"<span class="state unknown w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>{{ first }}</span>{{ rest }}</span>"##,
+    source = r##"<span class="state {{ class }} w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ form }}"/></svg>{{ first }}</span>{{ rest }}</span>"##,
     ext = "html"
 )]
-struct Unknown<'a> {
+struct Words<'a> {
+    class: &'static str,
+    form: &'static str,
     first: &'a str,
     rest: &'a str,
 }
 
-/// Words in the place of a number: the dotted lens, which holds to the first word, and the words.
-pub fn unknown(words: &str) -> Html {
+/// How a word of a closed list stands: the form and the colour of the lens beside it. The word says the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lens {
+    /// Seen, up, running.
+    Ok,
+    /// Works in part, a warning.
+    Part,
+    /// Seen in part, and nothing is wrong: `announced`.
+    Open,
+    /// Looked, and saw nothing: `absent`.
+    None,
+    /// `down`, `fail`.
+    Down,
+    /// Not running, by choice.
+    Off,
+    /// Did not look.
+    Unknown,
+}
+
+impl Lens {
+    /// The class of the design system and the form of the lens.
+    fn form(self) -> (&'static str, &'static str) {
+        match self {
+            Lens::Ok => ("ok", "full"),
+            Lens::Part => ("part", "half"),
+            Lens::Open => ("open", "half"),
+            Lens::None => ("none", "ring"),
+            Lens::Down => ("down", "ring"),
+            Lens::Off => ("off", "ring"),
+            Lens::Unknown => ("unknown", "dots"),
+        }
+    }
+}
+
+/// A word of a closed list, as stored, beside its lens.
+pub fn lens(lens: Lens, word: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r##"<span class="state {{ class }}"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ form }}"/></svg>{{ word }}</span>"##,
+        ext = "html"
+    )]
+    struct Word<'a> {
+        class: &'static str,
+        form: &'static str,
+        word: &'a str,
+    }
+    let (class, form) = lens.form();
+    Html::of(&Word { class, form, word })
+}
+
+/// The verdict of the installation (docs/spec/flow.md#alerts).
+pub fn verdict(state: VerdictState) -> Html {
+    match state {
+        VerdictState::Ok => lens(Lens::Ok, "ok"),
+        VerdictState::Warn => lens(Lens::Part, "warn"),
+        VerdictState::Fail => lens(Lens::Down, "fail"),
+    }
+}
+
+/// Words beside their lens, which holds to the first of them: `served by`.
+pub fn words(lens: Lens, words: &str) -> Html {
+    let (class, form) = lens.form();
     let (first, rest) = words.split_at(words.find(' ').unwrap_or(words.len()));
-    Html::of(&Unknown { first, rest })
+    Html::of(&Words {
+        class,
+        form,
+        first,
+        rest,
+    })
+}
+
+/// Words in the place of a number.
+pub fn unknown(text: &str) -> Html {
+    words(Lens::Unknown, text)
 }
 
 /// A field of a document in its place on a page: its value, else the label of the word that `missing` gives for `path`,

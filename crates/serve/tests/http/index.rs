@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use bigbrotr_core::nip19::{Input, decode, encode};
-use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::http::{self, Limits, Pages, Trust};
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use serde_json::{Value, json};
 
-use crate::api::{answer_to, in_time, tick};
-use crate::common::{OPS, READ, app, asked, get, send, start};
+use crate::api::{answer_to, in_time};
+use crate::common::{OPS, READ, app, asked, get, limited, send, start, tick};
 use crate::http::log;
 use crate::openapi::{document, misfits};
 use crate::recorded::{AUTHOR, D, id, world};
@@ -85,6 +85,10 @@ async fn index_lists_every_route() {
     }
     assert_eq!(listed, served);
 
+    // with the limits that serve starts with
+    let app = limited(&db, Limits::START, Trust::default()).await;
+    let addr = start(app, http::api(), Pages::default()).await;
+    let index = asked(addr, "/v1", OPS).await.ok();
     let limits = |index: &Value| {
         let limits = &index["limits"];
         json!([

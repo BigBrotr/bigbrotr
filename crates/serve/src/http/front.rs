@@ -24,7 +24,7 @@ use super::params;
 use super::problem::Problem;
 use super::relay_path;
 use super::share::{Open, Standing};
-use crate::web::{self, Reader};
+use crate::web::{self, Context, Reader};
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
 const MAX_TARGET: usize = 8 * 1024;
@@ -36,6 +36,7 @@ const MAX_CAUSE: usize = 1024;
 const MIN_PACKED: usize = 1024;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+const ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 /// The time of the data of an answer, from its `as_of_ms`.
 pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
 
@@ -122,7 +123,8 @@ pub(super) async fn front(
         method: request.method().clone(),
         api,
         headers: conditional(request.headers()),
-        reader,
+        context: Context::of(&app, reader, client, request.headers()),
+        robots: web::robots_tag(reader, request.uri().path()),
         cache: match (&caller, reader) {
             (Some(_), Reader::Token { .. }) if api => "private, no-cache",
             (Some(_), Reader::Visitor) => "public, max-age=60",
@@ -153,7 +155,7 @@ pub(super) async fn front(
         (Err(problem), _) => problem.into_response(),
         (Ok(mut request), caller) => {
             let extensions = request.extensions_mut();
-            extensions.insert(reader);
+            extensions.insert(head.context.clone());
             extensions.insert(client);
             let answer = async |request| next.run(request).instrument(span.clone()).await;
             match caller {
@@ -173,7 +175,7 @@ pub(super) async fn front(
     };
     let (standing, open) = caller.map_or((None, None), |c| c.leave());
     let response = head
-        .finish(response, &id, standing, open)
+        .finish(&app, response, &id, standing, open)
         .instrument(span.clone())
         .await;
 
@@ -201,7 +203,9 @@ struct Head {
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
-    reader: Reader,
+    context: Context,
+    /// The `x-robots-tag` of the answer.
+    robots: Option<HeaderValue>,
     /// `cache-control` of an answer that states what a resource is.
     cache: &'static str,
     takes_zstd: bool,
@@ -213,6 +217,7 @@ impl Head {
     /// `standing`: the quota of the token of the request. `open`: its place among the requests of its address.
     async fn finish(
         &self,
+        app: &App,
         response: Response,
         id: &str,
         standing: Option<Standing>,
@@ -234,7 +239,7 @@ impl Head {
             None => (response, None),
         };
         let mut response = match problem {
-            Some(problem) => self.explain(response, &problem, id),
+            Some(problem) => self.explain(app, response, &problem, id).await,
             None if matches!(self.method, Method::GET | Method::HEAD) => {
                 document::not_modified(&self.headers, response)
             }
@@ -269,6 +274,7 @@ impl Head {
         if html {
             web::secure(headers);
         }
+        headers.extend(self.robots.clone().map(|v| (ROBOTS_TAG, v)));
         // Every answer of the API, also one that read nothing: then it is the time of the request. Not one with a cut:
         // its numbers are of an insert day, and the time of the request would say that they are of now.
         if self.api && !of_a_cut {
@@ -309,7 +315,13 @@ impl Head {
 
     /// The problem as the status and the body of `response`, which has its headers: a document for the API, a page for
     /// every other path.
-    fn explain(&self, response: Response, problem: &Problem, id: &str) -> Response {
+    async fn explain(
+        &self,
+        app: &App,
+        response: Response,
+        problem: &Problem,
+        id: &str,
+    ) -> Response {
         let (mut parts, _) = response.into_parts();
         parts.status = problem.status();
         let doc = problem.doc(id);
@@ -317,7 +329,8 @@ impl Head {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            let page = web::error::page(&doc, self.reader);
+            let context = self.context.clone().with_verdict(app).await;
+            let page = web::error::page(&doc, context);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts

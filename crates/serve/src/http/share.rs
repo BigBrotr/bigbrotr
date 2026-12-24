@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
-use bigbrotr_query::RowCount;
+use bigbrotr_query::{Budget, RowCount};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
@@ -45,6 +45,10 @@ pub struct Limits {
     pub anonymous_slots: usize,
     /// The requests of one class that wait.
     pub waiting: usize,
+    /// The most that one request with a token reads (docs/spec/api.md#budget).
+    pub operator_budget: Budget,
+    /// The most that an anonymous one reads.
+    pub anonymous_budget: Budget,
 }
 
 impl Limits {
@@ -57,6 +61,8 @@ impl Limits {
         operator_slots: 16,
         anonymous_slots: 8,
         waiting: 64,
+        operator_budget: Budget::OPERATOR,
+        anonymous_budget: Budget::ANONYMOUS,
     };
 }
 
@@ -223,9 +229,22 @@ impl Shares {
         }
     }
 
+    pub(super) fn limits(&self) -> Limits {
+        self.limits
+    }
+
     /// The rows of a minute of one anonymous address, and its requests at once.
     pub(super) fn of_address(&self) -> (u64, usize) {
         (self.limits.address_rows, self.limits.address_open)
+    }
+
+    /// The most that one request reads.
+    pub(super) fn budget(&self, has_token: bool) -> Budget {
+        if has_token {
+            self.limits.operator_budget
+        } else {
+            self.limits.anonymous_budget
+        }
     }
 
     fn windows(&self) -> MutexGuard<'_, Windows> {

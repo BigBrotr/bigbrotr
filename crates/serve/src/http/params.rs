@@ -31,36 +31,51 @@ pub struct Asked {
     pub cursor: Option<Cursor>,
 }
 
+impl Asked {
+    /// The filter and the position of the parameters of a `GET`.
+    pub(crate) fn of_parameters(
+        mut pairs: Vec<(String, String)>,
+        now_ms: i64,
+    ) -> Result<Asked, ReadError> {
+        let cursor = take_cursor(&mut pairs)?;
+        let filter = Filter::of_parameters(&pairs, now_ms)?;
+        Ok(Asked { filter, cursor })
+    }
+}
+
+fn take_cursor(pairs: &mut Vec<(String, String)>) -> Result<Option<Cursor>, ReadError> {
+    let cursors: Vec<String> = pairs
+        .extract_if(.., |(name, _)| name == "cursor")
+        .map(|(_, value)| value)
+        .collect();
+    match cursors.as_slice() {
+        [] => Ok(None),
+        [text] => Cursor::parse(text).map(Some),
+        _ => Err(refused("cursor", "given twice")),
+    }
+}
+
 impl<S: Send + Sync> FromRequest<S> for Asked {
     type Rejection = Problem;
 
     async fn from_request(request: Request, _: &S) -> Result<Asked, Problem> {
         let (parts, body) = request.into_parts();
         let mut pairs = pairs(parts.uri.query().unwrap_or_default())?;
-        let cursors: Vec<String> = pairs
-            .extract_if(.., |(name, _)| name == "cursor")
-            .map(|(_, value)| value)
-            .collect();
-        let cursor = match cursors.as_slice() {
-            [] => None,
-            [text] => Some(Cursor::parse(text)?),
-            _ => return Err(refused("cursor", "given twice").into()),
-        };
         let now_ms = unix_ms(SystemTime::now());
-        let filter = if parts.method == Method::POST {
-            if !pairs.is_empty() {
-                let reason = "a field of the body, not a parameter";
-                let errors = pairs.iter();
-                let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
-                let errors = errors.collect();
-                return Err(ReadError::InvalidFilter { errors }.into());
-            }
-            // The front has read it, so it is in memory and under its limit.
-            let body = to_bytes(body, MAX_BODY).await;
-            Filter::parse(&body.map_err(|_| Problem::body_too_large())?, now_ms)?
-        } else {
-            Filter::of_parameters(&pairs, now_ms)?
-        };
+        if parts.method != Method::POST {
+            return Ok(Asked::of_parameters(pairs, now_ms)?);
+        }
+        let cursor = take_cursor(&mut pairs)?;
+        if !pairs.is_empty() {
+            let reason = "a field of the body, not a parameter";
+            let errors = pairs.iter();
+            let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
+            let errors = errors.collect();
+            return Err(ReadError::InvalidFilter { errors }.into());
+        }
+        // The front has read it, so it is in memory and under its limit.
+        let body = to_bytes(body, MAX_BODY).await;
+        let filter = Filter::parse(&body.map_err(|_| Problem::body_too_large())?, now_ms)?;
         Ok(Asked { filter, cursor })
     }
 }

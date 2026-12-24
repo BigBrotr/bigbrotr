@@ -89,13 +89,20 @@ pub(crate) async fn events(db: &TempDb, n: u32) {
         .unwrap();
 }
 
+/// The user that loads the dictionary of the canonical relays, which a write of the registry needs.
+pub(crate) async fn canon_loader(db: &TempDb) {
+    let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
+    run(db, user).await;
+    let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    run(db, &grant).await;
+}
+
 /// The relays `wss://r<n>.example` 1 to 20: the first 18 are active, the last two dormant. 1 and 2 have a sighting of
 /// the event 1, a session of 2026-11 and 2026-12, and two checks.
 async fn relays(db: &TempDb) {
     let day = u64::from(D) * 86_400;
+    canon_loader(db).await;
     for sql in [
-        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
         format!(
             "INSERT INTO config_log (at, provenance, levels, since) VALUES ({day}, 'all', '{{\"default\":\"full\"}}', 0)"
         ),
@@ -213,7 +220,15 @@ async fn statistics(db: &TempDb) {
 
 /// The whole installation.
 pub(crate) async fn world() -> TempDb {
+    world_with(&[]).await
+}
+
+/// `world` with the rows of `more`, written before every table that is made from the record.
+pub(crate) async fn world_with(more: &[String]) -> TempDb {
     let db = TempDb::new().await;
+    for sql in more {
+        run(&db, sql).await;
+    }
     events(&db, 40).await;
     relays(&db).await;
     statistics(&db).await;

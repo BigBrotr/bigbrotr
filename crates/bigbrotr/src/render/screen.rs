@@ -2,6 +2,8 @@
 //! its line, each way forward on a line of its own; in a pipe one tab-separated record for each line of facts, never
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
+use bigbrotr_query::status::ScreenLine;
+
 use super::form::DOT;
 use super::inert::{columns, wide};
 use super::mark::Mark;
@@ -12,11 +14,22 @@ pub(crate) const WIDTH: usize = 80;
 /// The columns of a state after its label: the mark, a space and the word.
 const STATE: usize = 12;
 
+/// What a renderer says, line by line. The terminal, a pipe and the status page (`lines`) lay out the same words.
 pub(crate) struct Screen<'a> {
     style: &'a Style,
     /// The column where the text starts, after the label.
     at: usize,
-    out: String,
+    said: Vec<Said>,
+}
+
+enum Said {
+    Row(String, Vec<Vec<String>>),
+    Name(String, Vec<String>),
+    State(String, Mark, String, Vec<Vec<String>>),
+    Fix(usize, Vec<String>),
+    Text(String, String),
+    Gap,
+    Line(String),
 }
 
 impl<'a> Screen<'a> {
@@ -24,22 +37,116 @@ impl<'a> Screen<'a> {
         Screen {
             style,
             at,
-            out: String::new(),
+            said: Vec::new(),
         }
-    }
-
-    /// The text; with `-q` its first line alone.
-    pub(crate) fn end(mut self) -> String {
-        if self.style.quiet
-            && let Some(end) = self.out.find('\n')
-        {
-            self.out.truncate(end + 1);
-        }
-        self.out
     }
 
     /// `label`, then the facts. On a terminal each group starts a line of its own.
     pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
+        self.said.push(Said::Row(label.to_owned(), groups.to_vec()));
+    }
+
+    /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
+    /// text of the other lines.
+    pub(crate) fn name(&mut self, name: &str, facts: &[String]) {
+        self.said.push(Said::Name(name.to_owned(), facts.to_vec()));
+    }
+
+    /// `label`, the state with its mark, then the facts beside it.
+    pub(crate) fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
+        let (label, word) = (label.to_owned(), word.to_owned());
+        self.said
+            .push(Said::State(label, mark, word, groups.to_vec()));
+    }
+
+    /// The ways forward under what they mend: each a whole command, never cut; a longer one goes on under its first
+    /// word.
+    pub(crate) fn fix<T: AsRef<str>>(&mut self, indent: usize, commands: &[T]) {
+        let commands = commands.iter().map(|c| c.as_ref().to_owned());
+        self.said.push(Said::Fix(indent, commands.collect()));
+    }
+
+    /// `head`, then a sentence broken between its words, each line after the first under the first word. In a pipe
+    /// `head` without its spaces is the first field.
+    pub(crate) fn text(&mut self, head: &str, sentence: &str) {
+        self.said
+            .push(Said::Text(head.to_owned(), sentence.to_owned()));
+    }
+
+    /// An empty line between two blocks on a terminal; a pipe has none.
+    pub(crate) fn gap(&mut self) {
+        self.said.push(Said::Gap);
+    }
+
+    pub(crate) fn line(&mut self, text: &str) {
+        self.said.push(Said::Line(text.to_owned()));
+    }
+
+    /// The text; with `-q` its first line alone.
+    pub(crate) fn end(self) -> String {
+        let mut layout = Layout {
+            style: self.style,
+            at: self.at,
+            out: String::new(),
+        };
+        for said in &self.said {
+            match said {
+                Said::Row(label, groups) => layout.row(label, groups),
+                Said::Name(name, facts) => layout.name(name, facts),
+                Said::State(label, mark, word, groups) => layout.state(label, *mark, word, groups),
+                Said::Fix(indent, commands) => layout.fix(*indent, commands),
+                Said::Text(head, sentence) => layout.text(head, sentence),
+                Said::Gap => layout.gap(),
+                Said::Line(text) => layout.line(text),
+            }
+        }
+        let mut out = layout.out;
+        if self.style.quiet
+            && let Some(end) = out.find('\n')
+        {
+            out.truncate(end + 1);
+        }
+        out
+    }
+
+    /// The same for the status page, which lays the words out by itself.
+    pub(crate) fn lines(self) -> Vec<ScreenLine> {
+        let mut lines: Vec<ScreenLine> = Vec::new();
+        for said in self.said {
+            let (label, state, groups) = match said {
+                Said::Row(label, groups) => (label, None, groups),
+                Said::Name(name, facts) => (name, None, vec![facts]),
+                Said::State(label, _, word, groups) => (label, Some(word), groups),
+                Said::Text(head, sentence) => (head, None, vec![vec![sentence]]),
+                Said::Line(text) => (String::new(), None, vec![vec![text]]),
+                Said::Fix(_, commands) => {
+                    if let Some(line) = lines.last_mut() {
+                        line.fix.extend(commands);
+                    }
+                    continue;
+                }
+                Said::Gap => continue,
+            };
+            lines.push(ScreenLine {
+                label,
+                state,
+                groups: groups.into_iter().filter(|g| !g.is_empty()).collect(),
+                fix: Vec::new(),
+            });
+        }
+        lines
+    }
+}
+
+/// The lines of a `Screen` as text.
+struct Layout<'a> {
+    style: &'a Style,
+    at: usize,
+    out: String,
+}
+
+impl Layout<'_> {
+    fn row(&mut self, label: &str, groups: &[Vec<String>]) {
         let head = if self.style.tty {
             pad(label, self.at)
         } else {
@@ -48,9 +155,7 @@ impl<'a> Screen<'a> {
         self.facts(head, self.at, groups);
     }
 
-    /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
-    /// text of the other lines.
-    pub(crate) fn name(&mut self, name: &str, facts: &[String]) {
+    fn name(&mut self, name: &str, facts: &[String]) {
         if !self.style.tty {
             self.facts(name.to_owned(), 0, &[facts.to_vec()]);
             return;
@@ -74,8 +179,7 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// `label`, the state with its mark, then the facts beside it.
-    pub(crate) fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
+    fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
         if self.style.tty {
             let state = format!("{} {word}", mark.show(self.style));
             let head = format!("{}{}", pad(label, self.at), pad(&state, STATE));
@@ -103,11 +207,8 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// The ways forward under what they mend: each a whole command, never cut; a longer one goes on under its first
-    /// word.
-    pub(crate) fn fix<T: AsRef<str>>(&mut self, indent: usize, commands: &[T]) {
+    fn fix(&mut self, indent: usize, commands: &[String]) {
         for (i, command) in commands.iter().enumerate() {
-            let command = command.as_ref();
             if !self.style.tty {
                 self.line(&format!("fix\t{command}"));
                 continue;
@@ -117,9 +218,7 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// `head`, then a sentence broken between its words, each line after the first under the first word. In a pipe
-    /// `head` without its spaces is the first field.
-    pub(crate) fn text(&mut self, head: &str, sentence: &str) {
+    fn text(&mut self, head: &str, sentence: &str) {
         if !self.style.tty {
             self.line(&format!("{}\t{sentence}", head.trim()));
             return;
@@ -135,14 +234,13 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// An empty line between two blocks on a terminal; a pipe has none.
-    pub(crate) fn gap(&mut self) {
+    fn gap(&mut self) {
         if self.style.tty {
             self.out.push('\n');
         }
     }
 
-    pub(crate) fn line(&mut self, text: &str) {
+    fn line(&mut self, text: &str) {
         self.out.push_str(text.trim_end());
         self.out.push('\n');
     }
