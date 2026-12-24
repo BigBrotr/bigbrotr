@@ -7,6 +7,7 @@
 mod backup;
 mod bulk;
 mod compact;
+mod damaged;
 mod doctor;
 mod governor;
 mod list;

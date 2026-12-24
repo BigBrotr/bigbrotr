@@ -447,7 +447,7 @@ pub(crate) async fn canon_loader(db: &TempDb) {
 
 /// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
 /// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
-async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
+pub(crate) async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,

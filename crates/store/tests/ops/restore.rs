@@ -133,7 +133,7 @@ fn rand_hex() -> String {
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
 /// `prune_log` row `done`, an import with id 3, two `samples` rows, a run of the ranking and 3 random rows in each table
 /// of `RANDOM`: every record table holds rows.
-async fn seeded() -> TempDb {
+pub(crate) async fn seeded() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
     events.extend(synthetic_at(20, DEC + 1_000));
@@ -1899,7 +1899,7 @@ async fn old_and_new() -> (TempDb, Event, Event) {
 }
 
 /// A whole rebuild of `tbl` on `db`, beside a collect that stops cleanly after it.
-async fn rebuilt(db: &TempDb, tbl: Locator) {
+pub(crate) async fn rebuilt(db: &TempDb, tbl: Locator) {
     let collect = db.store().collect_lock().await.unwrap();
     let mut progress = |_: &rebuild::MonthDone| ();
     let run = rebuild::run(db.store(), tbl, ROOM, &mut progress);

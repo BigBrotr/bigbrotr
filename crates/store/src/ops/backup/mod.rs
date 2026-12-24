@@ -7,6 +7,7 @@
 
 pub mod list;
 pub mod manifest;
+pub mod piece;
 pub mod target;
 pub mod verify;
 
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
+use self::piece::{PieceFiles, Pieces};
 use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::Ids;
@@ -611,22 +613,65 @@ pub(crate) async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<Str
     Ok((complete, incomplete))
 }
 
+/// The complete backups that a restore can read, newest last, and why each other manifest does not read, by its id. One
+/// damaged manifest holds back no other backup: the person who restores can need just that one.
+pub(crate) async fn readable(
+    target: &Target,
+) -> Result<(Vec<Manifest>, BTreeMap<String, Error>), Error> {
+    let (mut all, mut bad) = (Vec::new(), BTreeMap::new());
+    for id in target.children("backups").await? {
+        match read_manifest(target, &id).await? {
+            None => {}
+            Some(Ok(m)) => all.push(m),
+            Some(Err(e)) => drop(bad.insert(id, e)),
+        }
+    }
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok((all, bad))
+}
+
 /// The manifest of the folder `backups/<id>`; `None` for a folder with none.
 async fn manifest_of(target: &Target, id: &str) -> Result<Option<Manifest>, Error> {
+    read_manifest(target, id).await?.transpose()
+}
+
+/// `manifest_of`, with the error of a file that is no manifest apart from the one of a target that does not answer.
+async fn read_manifest(
+    target: &Target,
+    id: &str,
+) -> Result<Option<Result<Manifest, Error>>, Error> {
     let Some(bytes) = target.get(&format!("backups/{id}/BACKUP.json")).await? else {
         return Ok(None);
     };
-    serde_json::from_slice(&bytes)
+    let read = serde_json::from_slice(&bytes)
         .ok()
-        .filter(|m: &Manifest| m.id == id && m.format == ManifestFormat::V1)
-        .map(Some)
-        .ok_or_else(|| Error::BackupFailed {
-            detail: format!(
-                "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup {id}; nothing \
-                 was written or deleted"
-            ),
-            fix: format!("check the target; move backups/{id} out of it if that backup is damaged"),
-        })
+        .filter(|m: &Manifest| m.id == id && m.format == ManifestFormat::V1 && m.checked());
+    if let Some(m) = read {
+        return Ok(Some(Ok(m)));
+    }
+    // A build before 1.0.0 can write another form of the same document, and no build reads the form of another.
+    let made_by = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .filter(|m| m["format"] == "bigbrotr.backup/1" && m["id"] == id)
+        .and_then(|m| Some(m["bigbrotr"].as_str()?.to_owned()))
+        .filter(|build| safe_segment(build));
+    let detail = match made_by {
+        Some(build) => format!(
+            "backups/{id}/BACKUP.json at the target is not a manifest that this build reads: another build, bigbrotr \
+             {build}, wrote it, or it was changed since; nothing was written or deleted"
+        ),
+        None => format!(
+            "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup {id}; nothing was \
+             written or deleted"
+        ),
+    };
+    Ok(Some(Err(Error::BackupFailed {
+        detail,
+        fix: format!(
+            "check the target; move backups/{id} out of it if that backup is damaged, or use an empty folder: only the \
+             build that made a backup restores it"
+        ),
+    })))
 }
 
 /// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag
@@ -748,16 +793,19 @@ async fn backup(
 
     let (postgres, files, (pg_schema, pg_files), cut) =
         copy_postgres(lock.pg(), target, id).await?;
+    // The pieces of the backups before this one, by one listing: a partition whose piece lost a file is copied whole.
+    let there = Pieces::read(target).await?;
     let Copied {
         tables,
         entries,
+        files: piece_files,
         written,
     } = copy_clickhouse(
         store,
         (target, run.s3_tries),
         &Ids::new(&record),
         id,
-        newest,
+        (newest, &there),
         hooks,
     )
     .await?;
@@ -804,6 +852,7 @@ async fn backup(
         },
         epoch: cut,
         tables: entries.clone(),
+        files: piece_files,
         postgres: files,
         config: config.clone(),
     };
@@ -920,12 +969,14 @@ async fn copy_postgres(
         let hash = blake3::hash(&packed).to_hex().to_string();
         done.tables += 1;
         done.rows += rows;
-        done.bytes += u64::try_from(packed.len()).unwrap_or(u64::MAX);
+        let bytes = u64::try_from(packed.len()).unwrap_or(u64::MAX);
+        done.bytes += bytes;
         target.put(&format!("backups/{id}/{file}"), packed).await?;
         files.push(PostgresFile {
             table,
             rows,
             file,
+            bytes,
             blake3: hash,
         });
     }
@@ -960,6 +1011,8 @@ struct Copied {
     tables: Vec<TableDone>,
     /// The manifest entries.
     entries: Vec<TableEntry>,
+    /// The files of each piece that the entries name.
+    files: BTreeMap<String, PieceFiles>,
     /// The bytes that the `BACKUP`s of this run wrote.
     written: u64,
 }
@@ -974,7 +1027,8 @@ const RECORD_PARTS: &str = "FROM system.parts \
      GROUP BY table, partition_id ORDER BY table, partition_id";
 
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
-/// increment on that manifest's piece.
+/// increment on that manifest's piece. A piece of that manifest that lacks a file at the target (`there`) is no part of
+/// this backup: its partition gets a new base (docs/spec/deploy.md#backup, "The files of a piece").
 ///
 /// `rows` of a copied partition is the rows of the parts that its piece holds (`copy_piece`), never a count of the
 /// table: the table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it
@@ -992,7 +1046,7 @@ async fn copy_clickhouse(
     to @ (target, _): (&Target, u32),
     ids: &Ids,
     id: &str,
-    newest: Option<&Manifest>,
+    (newest, there): (Option<&Manifest>, &Pieces),
     hooks: &mut Hooks<'_, Point>,
 ) -> Result<Copied, Error> {
     let ch = store.clickhouse();
@@ -1020,6 +1074,7 @@ async fn copy_clickhouse(
         .map(|r| (r.get(0), r.get(1)))
         .collect();
     let last = manifest::entries(newest);
+    let mut files = newest.map_or_else(BTreeMap::new, |m| m.files.clone());
     let tops: BTreeMap<(String, String), i64> = partitions
         .iter()
         .map(|p| ((p.table.clone(), p.partition_id.clone()), p.top))
@@ -1063,11 +1118,19 @@ async fn copy_clickhouse(
                 )));
             }
             let key = (p.table.clone(), p.partition_id.clone());
-            let chain_bad = bad.contains(&key);
             let piece = manifest::piece_path(&p.table, &p.partition_id, id);
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
-            let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
+            let missing = named.zip(newest).and_then(|(e, m)| there.missing(m, e));
+            if let Some(what) = &missing {
+                tracing::warn!(
+                    table = p.table,
+                    partition = p.partition_id,
+                    "the newest backup lost a part of this partition, which this backup copies whole: {what}"
+                );
+            }
+            let leaves_chain = bad.contains(&key) || missing.is_some();
+            let choice = manifest::choose(named, now, p.changed != 0, leaves_chain);
             let (base, chain) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {
@@ -1101,6 +1164,7 @@ async fn copy_clickhouse(
                 done.increments.push(p.partition_id.clone());
             }
             written += copied.written;
+            files.insert(piece.clone(), copied.files);
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
@@ -1129,6 +1193,8 @@ async fn copy_clickhouse(
         matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)
     };
     entries.retain(|e| stays(&e.table, &e.partition));
+    let named: BTreeSet<&String> = manifest::pieces_of(&entries).collect();
+    files.retain(|piece, _| named.contains(piece));
     for done in &mut tables {
         done.bases.retain(|p| stays(&done.table, p));
         done.increments.retain(|p| stays(&done.table, p));
@@ -1138,6 +1204,7 @@ async fn copy_clickhouse(
     Ok(Copied {
         tables,
         entries,
+        files,
         written,
     })
 }
@@ -1179,6 +1246,8 @@ struct Piece {
     bytes: u64,
     /// The bytes that its `BACKUP`s wrote at the target.
     written: u64,
+    /// The files that the target holds of the piece.
+    files: PieceFiles,
 }
 
 /// One partition copied to `piece`, chained on `base`, with the rows of the piece, and nothing of it restored
@@ -1221,6 +1290,7 @@ async fn copy_piece(
                 rows,
                 bytes: sizes.total_size,
                 written,
+                files: whole(target, piece, sizes).await?,
             });
         }
         target.remove(piece).await?;
@@ -1230,6 +1300,22 @@ async fn copy_piece(
          were read",
         p.partition_id, p.table
     )))
+}
+
+/// The files of the piece that `BACKUP` just wrote, once the target lists every one of them: their number and their bytes
+/// are those that ClickHouse says it wrote. A target that kept less took the backup and lost it.
+async fn whole(target: &Target, piece: &str, sizes: Sizes) -> Result<PieceFiles, Error> {
+    let there = Pieces::one(target, piece).await?;
+    // `.backup`, the list of the files, is no entry.
+    let entries = sizes.num_entries + 1;
+    there
+        .filter(|f| (f.files, f.bytes) == (entries, sizes.compressed_size))
+        .ok_or_else(|| {
+            failed(format!(
+                "the target did not keep what ClickHouse wrote as {piece}: {entries} files of {} bytes together",
+                sizes.compressed_size
+            ))
+        })
 }
 
 /// The names of the parts that the piece at `piece` holds with its chain, from the list of files in its `.backup`: the
@@ -1319,6 +1405,8 @@ struct Sizes {
     total_size: u64,
     /// The bytes that this `BACKUP` wrote at the target.
     compressed_size: u64,
+    /// The files that it wrote, `.backup` not counted.
+    num_entries: u64,
 }
 
 /// One `BACKUP` of the partition `p` to `piece`, chained on `base`, with a bulk id (`ids`), so maintain can cancel it.
@@ -1371,7 +1459,7 @@ async fn backup_piece(
     })?;
     // The piece folder holds the backup id of this run, so the newest created row of its name is this `BACKUP`.
     ch.query(
-        "SELECT total_size, compressed_size FROM system.backups WHERE name = ? AND status = 'BACKUP_CREATED' \
+        "SELECT total_size, compressed_size, num_entries FROM system.backups WHERE name = ? AND status = 'BACKUP_CREATED' \
          ORDER BY end_time DESC LIMIT 1",
     )
     .bind(&destination)

@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::COPIED;
+use super::piece::PieceFiles;
+use super::target::safe_segment;
 use crate::{Engine, Error, calendar, migrations};
 
 /// A partition gets a new base piece when its chain reaches this many pieces, so a restore reads a bounded chain
@@ -41,6 +44,8 @@ pub struct Manifest {
     pub epoch: Cut,
     /// The partitions of the tables of the record.
     pub tables: Vec<TableEntry>,
+    /// The files of each piece that `tables` names, those of the chains included, by the path of the piece.
+    pub files: BTreeMap<String, PieceFiles>,
     /// The files of the PostgreSQL tables.
     pub postgres: Vec<PostgresFile>,
     /// The config files, paths under the backup's folder.
@@ -110,6 +115,35 @@ impl Manifest {
             .iter()
             .map(|f| ((format!("pg:{}", f.table), String::new()), self.path_of(f)));
         tables.chain(files)
+    }
+
+    /// The manifest is one that `backup run` can have written, whoever changed the file since: each name is one that a
+    /// path and a statement take unquoted, and each path is the one of its table, partition and backup, so none leads
+    /// out of the target or into a statement. No partition is there twice, and each piece has its files.
+    pub(super) fn checked(&self) -> bool {
+        let mut once = BTreeSet::new();
+        let tables = self.tables.iter().all(|e| {
+            let of = |piece: &String| {
+                piece.rsplit('/').next().is_some_and(|id| {
+                    safe_segment(id) && *piece == piece_path(&e.table, &e.partition, id)
+                }) && self.files.contains_key(piece)
+            };
+            safe_segment(&e.table)
+                && safe_segment(&e.partition)
+                && once.insert((&e.table, &e.partition))
+                && of(&e.piece)
+                && e.chain.iter().all(of)
+        });
+        tables
+            && safe_segment(&self.id)
+            && safe_segment(&self.database)
+            && self.postgres.iter().all(|f| {
+                safe_segment(&f.table) && f.file == format!("postgres/{}.copy.zst", f.table)
+            })
+            && self.config.iter().all(|file| {
+                file.strip_prefix("config/")
+                    .is_some_and(|name| COPIED.contains(&name))
+            })
     }
 
     /// `started_ms` of its id.
@@ -192,6 +226,8 @@ pub struct PostgresFile {
     pub rows: u64,
     /// The path under the backup's folder.
     pub file: String,
+    /// The bytes of the file as written.
+    pub bytes: u64,
     /// BLAKE3 of the file as written, hex.
     pub blake3: String,
 }
@@ -214,13 +250,13 @@ pub enum Choice {
 
 /// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
 /// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
-/// `changed`: a part of it was written at or after the start minute of that manifest. `chain_bad`: a failed proof
-/// marked its chain.
-pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bool) -> Choice {
+/// `changed`: a part of it was written at or after the start minute of that manifest. `leaves_chain`: a failed proof
+/// marked its chain, or a file of the chain is not at the target (`Pieces::missing`).
+pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, leaves_chain: bool) -> Choice {
     let Some(last) = last else {
         return Choice::Base;
     };
-    if chain_bad {
+    if leaves_chain {
         return Choice::Base;
     }
     if !changed && last.rows == rows {
@@ -290,10 +326,16 @@ pub fn kept(
 pub fn needed<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> BTreeSet<String> {
     manifests
         .into_iter()
-        .flat_map(|m| m.tables.iter())
-        .flat_map(|t| std::iter::once(&t.piece).chain(t.chain.iter()))
+        .flat_map(|m| pieces_of(&m.tables))
         .cloned()
         .collect()
+}
+
+/// The path of the piece and of each chain member of `entries`.
+pub(super) fn pieces_of(entries: &[TableEntry]) -> impl Iterator<Item = &String> {
+    entries
+        .iter()
+        .flat_map(|t| std::iter::once(&t.piece).chain(t.chain.iter()))
 }
 
 /// The newest manifest's entry of each `(table, partition)`.
@@ -342,8 +384,70 @@ pub(super) mod tests {
                 insert_day: None,
             },
             tables,
+            files: BTreeMap::new(),
             postgres: Vec::new(),
             config: Vec::new(),
+        }
+    }
+
+    // Property (hostile; docs/spec/deploy.md#backup): a manifest that a hand changed reads only while every name of it is
+    // one that a path and a statement take unquoted, and every path the one of its table, partition and backup: no path
+    // leads out of the target, and no text of it into a statement. Source of truth: the manifest of a run, written here,
+    // and the changes made to it, each one alone.
+    #[test]
+    fn a_changed_manifest_names_no_other_path() {
+        let id = "2027-05-16T0911Z";
+        let at = piece_path("events", "202705", id);
+        let base = piece_path("events", "202705", "2027-05-15T0911Z");
+        let mut good = manifest(id, None, vec![entry(&at, &[&base], 1)]);
+        for piece in [&at, &base] {
+            let files = PieceFiles {
+                files: 1,
+                bytes: 1,
+                names: String::new(),
+            };
+            good.files.insert(piece.clone(), files);
+        }
+        good.postgres.push(PostgresFile {
+            table: "relay".into(),
+            rows: 1,
+            file: "postgres/relay.copy.zst".into(),
+            bytes: 1,
+            blake3: String::new(),
+        });
+        good.config.push("config/env".into());
+        assert!(good.checked());
+        let changes: [(&str, fn(&mut Manifest)); 13] = [
+            ("piece out", |m| {
+                m.tables[0].piece = "pieces/events/202705/../../x".into()
+            }),
+            ("piece quote", |m| {
+                m.tables[0].piece = "pieces/events/202705/a', 'b".into()
+            }),
+            ("piece of another month", |m| {
+                m.tables[0].partition = "202706".into()
+            }),
+            ("chain out", |m| {
+                m.tables[0].chain = vec!["/etc/passwd".into()]
+            }),
+            ("piece with no files", |m| m.files.clear()),
+            ("table quote", |m| m.tables[0].table = "events` SYNC".into()),
+            ("partition twice", |m| m.tables.push(m.tables[0].clone())),
+            ("database", |m| m.database = "a`; DROP".into()),
+            ("id", |m| m.id = "..".into()),
+            ("postgres out", |m| {
+                m.postgres[0].file = "../../../etc/passwd".into()
+            }),
+            ("postgres table", |m| {
+                m.postgres[0].table = "relay\"; DROP".into()
+            }),
+            ("config out", |m| m.config[0] = "config/../../x".into()),
+            ("config of none", |m| m.config[0] = "env".into()),
+        ];
+        for (what, change) in changes {
+            let mut m = good.clone();
+            change(&mut m);
+            assert!(!m.checked(), "{what}");
         }
     }
 

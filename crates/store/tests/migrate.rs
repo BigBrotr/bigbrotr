@@ -1520,6 +1520,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
             insert_day: None,
         },
         tables: Vec::new(),
+        files: std::collections::BTreeMap::new(),
         postgres: Vec::new(),
         config: Vec::new(),
     }

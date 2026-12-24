@@ -1,0 +1,412 @@
+//! A restore of a damaged backup (docs/spec/deploy.md#restore, "A damaged backup"), from the service s3 of compose.yaml.
+//! A is the pair of the backup, B an empty pair. The truths: the rows of A, the bytes that the test changes at the
+//! target, `bb.presence_of` of B and the invariants of its `doctor`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use bigbrotr_core::Event;
+use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::Error;
+use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::run;
+use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::restore::{self, RestoreDoc};
+use bigbrotr_store::ops::{OpsReport, REBUILT, doctor};
+use bigbrotr_store::testkit::TempDb;
+
+use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
+use super::prune::{canon_loader, presence};
+use super::rebuild::commit;
+use super::restore::{onto, rebuilt, seeded};
+
+/// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
+const NEXT_DAY: i32 = 20_798;
+
+/// A with its two backups: `seeded` has 20 events in 2024-11 and 20 in 2024-12, and 10 more of 2024-11 come between the
+/// two, so the second backup holds that month as an increment on the first one. Returns the 10 events too.
+async fn two_backups(target: &Target, a: &TempDb) -> (String, String, Vec<Event>) {
+    let at = start();
+    let first = run(a.store(), target, plan(at)).await.unwrap().id;
+    let more = synthetic_at(10, NOV + 500_000);
+    commit(a, 2, &more, NEXT_DAY).await;
+    super::clean_stop(a).await;
+    let second = run(a.store(), target, plan(at + 60)).await.unwrap().id;
+    (first, second, more)
+}
+
+/// Of each partition of each table of the record on `db`: its rows and a hash of them, repeat rows as one.
+async fn content(db: &TempDb, m: &Manifest) -> BTreeMap<(String, String), (u64, u64)> {
+    let mut out = BTreeMap::new();
+    for e in &m.tables {
+        let of: (u64, u64) = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM (SELECT DISTINCT * FROM `{}` \
+                 WHERE _partition_id = ?)",
+                e.table
+            ))
+            .bind(&e.partition)
+            .fetch_one()
+            .await
+            .unwrap();
+        out.insert((e.table.clone(), e.partition.clone()), of);
+    }
+    out
+}
+
+async fn rows(db: &TempDb, table: &str, month: &str) -> u64 {
+    db.clickhouse()
+        .query(&format!(
+            "SELECT uniqExact(created_at, id) FROM {table} WHERE _partition_id = ?"
+        ))
+        .bind(month)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The largest data file of a part in `piece`.
+async fn data_file(target: &Target, piece: &str) -> String {
+    let files = target.files(piece).await.unwrap();
+    let of_parts = files.into_iter().filter(|(p, _)| p.ends_with(".bin"));
+    of_parts.max_by_key(|(_, size)| *size).unwrap().0
+}
+
+/// The first event of each `events`, as every relay of B answers it: the words of `bb.presence_of` and their reasons.
+async fn answers(db: &TempDb, e: &Event) -> BTreeSet<(String, String)> {
+    let now: i64 = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(now64(3)) + 1000 + 86400000 * 365")
+        .fetch_one()
+        .await
+        .unwrap();
+    let all = presence(db, e, now).await;
+    assert!(!all.is_empty());
+    all.into_iter().map(|(_, word, why)| (word, why)).collect()
+}
+
+fn one(word: &str, why: &str) -> BTreeSet<(String, String)> {
+    BTreeSet::from([(word.to_owned(), why.to_owned())])
+}
+
+/// What the document says of the damage: table, partition, words, the step or the lack, and the backup in its place.
+fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
+    doc.damaged
+        .iter()
+        .map(|d| {
+            (
+                d.table.as_str(),
+                d.partition.as_str(),
+                d.name.as_str(),
+                d.instead.as_deref(),
+            )
+        })
+        .collect()
+}
+
+// Property (docs/spec/deploy.md#restore, "A damaged backup"): a month that is damaged costs that month and no other. A
+// changed byte in `sightings`, a changed byte in `events`, a base that is gone and a file that is cut each name the
+// month in the document, which exits 3, and in `backup_proof`, so the next backup copies it whole; the newest older
+// piece that passes stands in its place, else the month is empty; every other month of every table is equal to the
+// source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
+// its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
+// back stays, also one that lost its sightings. The plan names a lack and not a changed byte. Source of truth: the rows
+// of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove the `CHECK TABLE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_bad_partition() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let (first, second, more) = two_backups(&target, &a).await;
+    let m = manifest(&target, &second).await;
+    let (events, sightings) = (
+        entry(&m, "events", "202411").clone(),
+        entry(&m, "sightings", "202411").clone(),
+    );
+    assert_eq!((events.chain.len(), sightings.chain.len()), (1, 1));
+    let source = content(&a, &m).await;
+    let old = synthetic_at(20, NOV + 1_000);
+    let quiet = synthetic_at(20, DEC + 1_000);
+
+    // What is damaged, whether a listing shows it, the backup in its place, and the events and the events with a
+    // sighting that the month has after it.
+    for (what, table, seen, instead, bodies, sighted) in [
+        ("byte of the base", "sightings", false, None, 30, 0),
+        (
+            "byte of the increment",
+            "events",
+            false,
+            Some(first.as_str()),
+            20,
+            20,
+        ),
+        ("the base", "events", true, None, 0, 0),
+        (
+            "end of the increment",
+            "events",
+            true,
+            Some(first.as_str()),
+            20,
+            20,
+        ),
+    ] {
+        let e = if table == "events" {
+            &events
+        } else {
+            &sightings
+        };
+        let kept: Vec<(String, Vec<u8>)> = match what {
+            "the base" => {
+                let mut kept = Vec::new();
+                for path in target.files(&e.chain[0]).await.unwrap().into_keys() {
+                    kept.push((path.clone(), target.get(&path).await.unwrap().unwrap()));
+                }
+                target.remove(&e.chain[0]).await.unwrap();
+                kept
+            }
+            _ => {
+                let piece = if what.ends_with("base") {
+                    &e.chain[0]
+                } else {
+                    &e.piece
+                };
+                let path = data_file(&target, piece).await;
+                let bytes = target.get(&path).await.unwrap().unwrap();
+                let mut bad = bytes.clone();
+                match what {
+                    "end of the increment" => bad.truncate(bytes.len() - 9),
+                    _ => bad[bytes.len() / 2] ^= 0x20,
+                }
+                target.put(&path, bad).await.unwrap();
+                vec![(path, bytes)]
+            }
+        };
+        let b = TempDb::unmigrated().await;
+        let shown = restore::plan(b.store(), &target, &second, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (shown.ok, shown.damaged.len()),
+            (!seen, usize::from(seen)),
+            "{what}"
+        );
+
+        let doc = onto(&b, &target, &second).await.unwrap();
+        assert_eq!(
+            said(&doc),
+            [(table, "202411", "November 2024", instead)],
+            "{what}: {doc:?}"
+        );
+        assert!(!doc.ok && doc.scrub.ok, "{what}: {doc:?}");
+        assert_eq!(OpsReport::Restore(Box::new(doc)).exit_code(), 3);
+
+        let mut got = content(&b, &m).await;
+        let mut want = source.clone();
+        for changed in ["events", "sightings", "transitions", "prune_kept"] {
+            let key = (changed.to_owned(), "202411".to_owned());
+            assert_eq!(got.remove(&key).is_some(), want.remove(&key).is_some());
+        }
+        // The coverage of the month is out (below).
+        for of in [&mut got, &mut want] {
+            of.remove(&("sessions".to_owned(), "all".to_owned()))
+                .unwrap();
+        }
+        assert_eq!(got, want, "{what}");
+        assert_eq!(
+            (
+                rows(&b, "events", "202411").await,
+                rows(&b, "sightings", "202411").await
+            ),
+            (bodies, sighted),
+            "{what}"
+        );
+        let unsighted: u64 = b
+            .clickhouse()
+            .query(
+                "SELECT count() FROM prune_kept FINAL \
+                 WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE _partition_id = '202411')",
+            )
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(unsighted, bodies - sighted, "{what}");
+
+        // No written window of a relay holds a second of the month, and history has the month to ask of each.
+        for (relay, windows) in b.store().covered().await.unwrap() {
+            assert!(
+                windows.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
+                "{relay:?}"
+            );
+            assert!(
+                windows.iter().any(|w| w.t_from == DEC),
+                "{what}: {relay:?} {windows:?}"
+            );
+        }
+        let lost = b.store().recoveries().await.unwrap();
+        assert_eq!(lost.len(), 2, "{lost:?}");
+        assert!(
+            lost.values()
+                .flatten()
+                .all(|w| (w.t_from, w.t_to) == (NOV, DEC))
+        );
+
+        let proof: (String, bool) = {
+            let sql = "SELECT detail, chain_bad FROM backup_proof WHERE tbl = $1 AND partition = '202411'";
+            let row = b.postgres().query_one(sql, &[&table]).await.unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert!(proof.1, "{what}: {proof:?}");
+        if !seen {
+            assert!(proof.0.starts_with("checksum: "), "{what}: {proof:?}");
+        }
+
+        let every_day = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
+        let healthy = doctor::run_with(b.store(), every_day).await.unwrap();
+        assert!(healthy.ok, "{what}: {healthy:?}");
+
+        for tbl in REBUILT {
+            rebuilt(&b, tbl).await;
+        }
+        canon_loader(&b).await;
+        assert_eq!(answers(&b, &quiet[0]).await, one("served", ""), "{what}");
+        // An event of the month that A has from one relay alone: the other one was asked and did not have it.
+        if bodies == 30 {
+            assert_eq!(
+                answers(&b, &more[0]).await,
+                one("unknown", "not_asked"),
+                "{what}"
+            );
+            assert_eq!(
+                answers(&b, &old[0]).await,
+                one("unknown", "not_asked"),
+                "{what}"
+            );
+        } else if bodies == 20 {
+            assert_eq!(answers(&b, &old[0]).await, one("served", ""), "{what}");
+        }
+        for (path, bytes) in kept {
+            target.put(&path, bytes).await.unwrap();
+        }
+    }
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#restore, "A damaged backup"): a table with no month, or a PostgreSQL file, that is
+// damaged ends the restore with exit 2 and no row of the backup in either engine: the text names the backup, the table
+// and the newest older backup that may be good, and that one restores into the same engines at once. The plan refuses
+// the same way what a listing shows. The older backup that lacks the same part is not named, and with no older one the
+// text says so. Source of truth: the bytes changed here, count() of every table of B, and a restore of the backup named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_registry_stops() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let (first, second, _) = two_backups(&target, &a).await;
+    let hosts = "INSERT INTO hosts (id, name) SELECT 900 + number, concat('h', toString(number)) FROM numbers(500)";
+    a.clickhouse().query(hosts).execute().await.unwrap();
+    let third = run(a.store(), &target, plan(start() + 120))
+        .await
+        .unwrap()
+        .id;
+    let m = manifest(&target, &third).await;
+    let host = entry(&m, "hosts", "all").clone();
+    assert_eq!(
+        host.chain.len(),
+        1,
+        "the piece of the third backup is its own"
+    );
+
+    let b = TempDb::unmigrated().await;
+    let files = |of: &Manifest, table: &str| -> String {
+        let f = of.postgres.iter().find(|f| f.table == table).unwrap();
+        of.path_of(f)
+    };
+    let byte = data_file(&target, &host.piece).await;
+    for (path, cut, names) in [
+        (byte, false, "hosts"),
+        (files(&m, "relay"), false, "the PostgreSQL table relay"),
+        (files(&m, "job"), true, "the PostgreSQL table job"),
+    ] {
+        let good = target.get(&path).await.unwrap().unwrap();
+        let mut bad = good.clone();
+        if cut {
+            bad.truncate(good.len() - 1);
+        } else {
+            bad[good.len() / 2] ^= 0x20;
+        }
+        target.put(&path, bad).await.unwrap();
+        let told = |e: &Error| {
+            let Error::RestoreRefused { reason, fix } = e else {
+                panic!("{path}: {e}");
+            };
+            assert!(
+                reason.starts_with(&format!("backup {third} is damaged: {names}, ")),
+                "{reason}"
+            );
+            assert!(
+                fix.ends_with(&format!("bigbrotr restore {second} --confirm={second}")),
+                "{fix}"
+            );
+            assert_eq!(e.exit_code(), 2);
+        };
+        let shown = restore::plan(b.store(), &target, &third, None).await;
+        match cut {
+            true => told(&shown.unwrap_err()),
+            false => assert!(shown.unwrap().ok),
+        }
+        told(&onto(&b, &target, &third).await.unwrap_err());
+        let left: Vec<String> = b
+            .clickhouse()
+            .query(
+                "SELECT name FROM system.tables WHERE database = currentDatabase() AND total_rows > 0 \
+                 AND name NOT IN ('schema_migrations', 'kinds')",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(left, Vec::<String>::new(), "{path}");
+        for table in ["relay", "job", "batch", "backup_proof", "cursor"] {
+            let sql = format!("SELECT count(*) FROM {table}");
+            let n: i64 = b.postgres().query_one(&sql, &[]).await.unwrap().get(0);
+            assert_eq!(n, 0, "{path}: {table}");
+        }
+        let marked: bool = b
+            .postgres()
+            .query_one("SELECT to_regclass('restore_mark') IS NOT NULL", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(!marked, "{path}");
+        target.put(&path, good).await.unwrap();
+    }
+
+    // The second backup lacks its own registry file too: the first one is named; and that one is not there: none is.
+    let relay_2 = files(&manifest(&target, &second).await, "relay");
+    let relay_1 = files(&manifest(&target, &first).await, "relay");
+    target.delete(&files(&m, "relay")).await.unwrap();
+    target.delete(&relay_2).await.unwrap();
+    let e = restore::plan(b.store(), &target, &third, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::RestoreRefused { fix, .. } if fix.contains(&format!("restore {first} "))),
+        "{e:?}"
+    );
+    let back = target.get(&relay_1).await.unwrap().unwrap();
+    target.delete(&relay_1).await.unwrap();
+    let e = restore::plan(b.store(), &target, &third, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::RestoreRefused { fix, .. } if fix.starts_with("no older backup")),
+        "{e:?}"
+    );
+    target.put(&relay_1, back).await.unwrap();
+
+    let doc = onto(&b, &target, &first).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(rows(&b, "events", "202412").await, 20);
+    clean(&target).await;
+}

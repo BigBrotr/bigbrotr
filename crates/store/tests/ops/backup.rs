@@ -14,8 +14,11 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Point, Report, Run, run, run_with};
+use bigbrotr_store::ops::backup::{
+    BackupCmd, ConfigFile, Point, Report, Run, RunDoc, run, run_with,
+};
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::restore;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::testkit::TempDb;
@@ -1000,6 +1003,101 @@ async fn damaged_target() {
     );
     let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     assert_eq!(before, after);
+    clean(&target).await;
+}
+
+/// The paths of the files of `piece` at the target.
+async fn files_of(target: &Target, piece: &str) -> Vec<String> {
+    let files = target.files(piece).await.unwrap();
+    files.into_keys().collect()
+}
+
+// Property (docs/spec/deploy.md#backup, "The files of a piece"): a month with no new row whose piece lost its folder, one
+// data file or the end of one is copied whole by the next backup, with a warning, and the backup after that copies
+// nothing of it; the listing alone finds it, so the plan of a restore of the backup before names the month and what its
+// piece lacks, with exit 3 and nothing written. Another program's file beside the piece says nothing. Source of truth:
+// what the test took away at the target, the rows inserted here, and ClickHouse's RESTORE of the new piece. Red: take
+// the entry of a quiet partition again without a look at the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_piece_of_a_quiet_month() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 40, 0).await;
+    insert(&db, DEC, 3, 0).await;
+    let mut at = start();
+    let mut last = run(db.store(), &target, plan(at)).await.unwrap().id;
+    let copied = |doc: &RunDoc| -> Vec<(String, Vec<String>, Vec<String>)> {
+        doc.tables
+            .iter()
+            .filter(|t| ["events", "sightings"].contains(&t.table.as_str()))
+            .filter(|t| !t.bases.is_empty() || !t.increments.is_empty())
+            .map(|t| (t.table.clone(), t.bases.clone(), t.increments.clone()))
+            .collect()
+    };
+    for (n, lost) in ["folder", "file", "end", "none"].into_iter().enumerate() {
+        let piece = entry(&manifest(&target, &last).await, "events", "202411")
+            .piece
+            .clone();
+        let sig = files_of(&target, &piece).await;
+        let sig = sig
+            .iter()
+            .find(|f| f.contains("/data/") && f.ends_with(".bin"))
+            .unwrap();
+        match lost {
+            "folder" => drop(target.remove(&piece).await.unwrap()),
+            "file" => target.delete(sig).await.unwrap(),
+            "end" => {
+                let mut bytes = target.get(sig).await.unwrap().unwrap();
+                bytes.truncate(bytes.len() - 7);
+                target.put(sig, bytes).await.unwrap();
+            }
+            _ => target
+                .put(&format!("{piece}/data/.DS_Store"), vec![1; 6_148])
+                .await
+                .unwrap(),
+        }
+        let new_host = TempDb::unmigrated().await;
+        let shown = restore::plan(new_host.store(), &target, &last, None)
+            .await
+            .unwrap();
+        let named: Vec<(&str, &str)> = shown
+            .damaged
+            .iter()
+            .map(|d| (d.table.as_str(), d.partition.as_str()))
+            .collect();
+        at += 60;
+        let doc = run(db.store(), &target, plan(at)).await.unwrap();
+        if lost == "none" {
+            assert_eq!((named, shown.ok), (vec![], true));
+            assert_eq!(copied(&doc), []);
+            break;
+        }
+        assert_eq!(
+            (named, shown.ok),
+            (vec![("events", "202411")], false),
+            "{lost}"
+        );
+        assert!(
+            shown.damaged[0].detail.contains(&piece),
+            "{lost}: {shown:?}"
+        );
+        assert_eq!(
+            copied(&doc),
+            [("events".to_owned(), vec!["202411".to_owned()], vec![])],
+            "{lost}"
+        );
+        let m = manifest(&target, &doc.id).await;
+        let new = entry(&m, "events", "202411");
+        assert!(
+            new.chain.is_empty() && new.piece != piece,
+            "{lost}: {new:?}"
+        );
+        assert_eq!(restored(&db, &new.piece, &format!("r_{n}")).await, 40);
+        at += 60;
+        let doc = run(db.store(), &target, plan(at)).await.unwrap();
+        assert_eq!(copied(&doc), [], "{lost}");
+        last = doc.id;
+    }
     clean(&target).await;
 }
 

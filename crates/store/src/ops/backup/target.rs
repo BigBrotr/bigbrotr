@@ -3,9 +3,10 @@
 //! writes the PostgreSQL copies, the config files and the manifest, lists and deletes. Paths are relative to the target
 //! and use `/`.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// record takes days, so a short break of the network does not end it.
 pub const BACKUP_TRIES: u32 = 120;
 /// The same of a `RESTORE` of `backup verify` (start value): half a minute (measured on 26.8.73.10). A verify that ends
-/// loses no proof, and the next one goes on.
+/// loses no proof, and the next one goes on. A `restore` starts again at zero, so it asks as often as a `BACKUP`.
 pub(super) const VERIFY_TRIES: u32 = 12;
 
 /// The setting of a `BACKUP` or a `RESTORE` that asks its target `tries` times.
@@ -441,6 +442,36 @@ impl Target {
         Ok(names)
     }
 
+    /// Every file under the folder `rel`, by its path from the target, with its size: one listing, and no data is read.
+    /// An object store lists by the prefix, 1,000 names a request. Empty when the folder does not exist.
+    pub async fn files(&self, rel: &str) -> Result<BTreeMap<String, u64>, Error> {
+        match self {
+            Target::File { root, .. } => {
+                let (root, at) = (root.clone(), rel.to_owned());
+                tokio::task::spawn_blocking(move || {
+                    let mut out = BTreeMap::new();
+                    walk(&root.join(&at), &at, &mut out).map(|()| out)
+                })
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|walked| walked)
+                .map_err(|e| failed(format!("list {rel}: {e}")))
+            }
+            Target::S3(s3) => {
+                let listed = s3.list(&format!("{}{rel}/", s3.prefix), false).await?;
+                let files = listed.contents.into_iter();
+                Ok(files
+                    .filter_map(|o| {
+                        Some((
+                            o.key.strip_prefix(&s3.prefix)?.to_owned(),
+                            o.size.unwrap_or(0),
+                        ))
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// Deletes the file `rel`. A file that is not there is no error.
     pub async fn delete(&self, rel: &str) -> Result<(), Error> {
         match self {
@@ -644,6 +675,27 @@ impl S3 {
             self.shown
         ))
     }
+}
+
+/// Adds each file under `folder` to `out`, by its path from `rel` on. A link is a file of its own size: a listing never
+/// leaves the target. What another program takes away meanwhile is not there.
+fn walk(folder: &Path, rel: &str, out: &mut BTreeMap<String, u64>) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = format!("{rel}/{}", entry.file_name().to_string_lossy());
+        match entry.metadata() {
+            Ok(is) if is.is_dir() => walk(&entry.path(), &path, out)?,
+            Ok(is) => drop(out.insert(path, is.len())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// A folder or file name that goes into a path and a ClickHouse string unquoted.

@@ -16,13 +16,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
-use super::target::{Target, VERIFY_TRIES, failed, s3_tries, safe_segment};
-use super::{Lock, manifest_of, manifests, named};
+use super::piece::{Bring, Brought, still_there};
+use super::target::{Target, VERIFY_TRIES, failed, safe_segment};
+use super::{Lock, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
-use crate::ops::bulk::{self, Ids};
+use crate::ops::bulk::Ids;
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
 use crate::ops::stop::Stop;
@@ -70,36 +71,6 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 /// (docs/spec/data.md#drop-limits).
 pub(crate) const NO_DROP_LIMIT: &str =
     "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
-
-/// The codes of ClickHouse for a piece whose files are missing, cut or changed (each of the first group measured on
-/// 26.8.73.10 with a file of a piece damaged by hand).
-const DAMAGED: [u32; 24] = [
-    26,  // CANNOT_PARSE_QUOTED_STRING: the list of columns
-    27,  // CANNOT_PARSE_INPUT_ASSERTION_FAILED: a list of checksums
-    32,  // ATTEMPT_TO_READ_AFTER_EOF: a short file in a bucket
-    50,  // UNKNOWN_TYPE: the list of columns, the definition of the table
-    62,  // SYNTAX_ERROR: the definition of the table
-    69,  // ARGUMENT_OUT_OF_BOUND: the definition of the table
-    107, // FILE_DOESNT_EXIST: in a folder
-    115, // UNKNOWN_SETTING: the definition of the table
-    228, // BAD_SIZE_OF_FILE_IN_DATA_PART: a short file in a folder
-    376, // CANNOT_PARSE_UUID: the definition of the table, `.backup`
-    599, // BACKUP_NOT_FOUND: the `.backup` of the piece or of its base
-    601, // BACKUP_DAMAGED: what `.backup` says
-    // Those that ClickHouse gives for other bytes of the same files.
-    6,   // CANNOT_PARSE_TEXT
-    33,  // CANNOT_READ_ALL_DATA
-    40,  // CHECKSUM_DOESNT_MATCH
-    72,  // CANNOT_PARSE_NUMBER
-    117, // INCORRECT_DATA
-    226, // NO_FILE_IN_DATA_PART
-    246, // CORRUPTED_DATA
-    271, // CANNOT_DECOMPRESS
-    602, // NO_BASE_BACKUP
-    603, // WRONG_BASE_BACKUP
-    605, // BACKUP_ENTRY_NOT_FOUND
-    606, // BACKUP_IS_EMPTY
-];
 
 /// What a verify run needs besides the store and the target.
 #[derive(Clone, Debug)]
@@ -269,7 +240,7 @@ impl Ended {
 /// A point of a step; only the testkit names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
-    /// After the `RESTORE` of a partition, before its count.
+    /// After a partition is back in the scratch database and proven, before its sample and its drop.
     Restored,
     /// After the proof of partition `n` of the run, counted from 1, is written.
     Proven(usize),
@@ -730,10 +701,8 @@ impl Scratch {
         })
     }
 
-    /// Restores `e` with its chain into the scratch database, with the merges of its table stopped, so the count is
-    /// the rows of the piece: a merge of repeat rows (`events`, `sightings`) would lower it. Then the count, the
-    /// checksum of every file (`CHECK TABLE`: a changed byte in a data file passes `RESTORE` and `count()`, measured on
-    /// 26.8.59.11), and the sample of `events`; then the table is dropped.
+    /// Brings `e` back into the scratch database and proves it (`Bring::prove`), then the sample of `events`; then the
+    /// table is dropped.
     async fn prove(
         &self,
         store: &Store,
@@ -743,103 +712,47 @@ impl Scratch {
         sample: u64,
         hooks: &mut Hooks<'_, Point>,
     ) -> Result<PartitionProof, Error> {
+        let bring = Bring {
+            ch: store.clickhouse(),
+            ids: &self.ids,
+            kind: "verify",
+            target,
+            m,
+            tries: VERIFY_TRIES,
+            left: "it is not proven, and no backup chain is marked",
+            fix: "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify",
+        };
+        let brought = bring.prove(e, &self.database, &e.table, true).await;
+        if !matches!(&brought, Ok(Brought { rows: Some(_), .. })) && safe_segment(&e.table) {
+            self.drop_table(&e.table).await?;
+        }
+        let brought = brought?;
         let mut proof = PartitionProof {
             table: e.table.clone(),
             partition: e.partition.clone(),
             piece: e.piece.clone(),
             chain: u64::try_from(e.chain.len()).unwrap_or(u64::MAX),
             rows: e.rows,
-            restored: None,
+            restored: brought.rows,
             bytes: 0,
             sampled: 0,
             ok: false,
-            detail: None,
+            detail: brought.bad,
         };
-        if !safe_segment(&e.table) || !safe_segment(&m.database) {
-            proof.detail = Some(format!(
-                "restore: the table {:?} of {:?} has a name no restore can take",
-                e.table, m.database
-            ));
-            return Ok(proof);
-        }
-        let source = format!("`{}`.`{}`", m.database, e.table);
-        let into = format!("`{}`.`{}`", self.database, e.table);
-        let from = target.clickhouse(&e.piece);
-        let tries = s3_tries(VERIFY_TRIES);
-        let ch = store.clickhouse();
-        let restore = async {
-            self.ids
-                .tag(
-                    ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {tries}"
-                    )),
-                    "verify",
-                )
-                .execute()
-                .await?;
-            ch.query(&format!("SYSTEM STOP MERGES {into}"))
-                .execute()
-                .await?;
-            self.ids
-                .tag(
-                    ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {tries}"
-                    )),
-                    "verify",
-                )
-                .execute()
-                .await
-        };
-        if let Err(err) = restore.await {
-            self.drop_table(&e.table).await?;
-            // Only an answer about the data of the piece is a failed proof. A cancel and a target that does not answer
-            // prove nothing: the run ends, with no row and no mark, since the partitions after it would fare the same.
-            let name = format!("{}/{}", e.table, e.partition);
-            if bulk::cancelled(&err) {
-                return Err(ch_error(format!("restore the partition {name}"))(err));
-            }
-            if !damaged(&err) {
-                return Err(Error::BackupFailed {
-                    detail: format!(
-                        "the restore of {name} failed, and not for its data: {err}; it is not proven, and no backup \
-                         chain is marked"
-                    ),
-                    fix: "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify".to_owned(),
-                });
-            }
-            still_there(target, m).await?;
-            proof.detail = Some(format!("restore: {err}"));
+        if proof.restored.is_none() {
             return Ok(proof);
         }
         hooks.reached(|&at| at == Point::Restored).await;
-        let at = || {
-            ch_error(format!(
-                "read the restored partition {}/{}",
-                e.table, e.partition
-            ))
-        };
-        let restored: u64 = self
-            .ch
-            .query(&format!("SELECT count() FROM `{}`", e.table))
-            .fetch_one()
-            .await
-            .map_err(at())?;
-        proof.restored = Some(restored);
-        proof.bytes = ch
+        proof.bytes = store
+            .clickhouse()
             .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE database = ? AND active")
             .bind(&self.database)
             .fetch_one()
             .await
-            .map_err(at())?;
-        proof.detail = if restored != e.rows {
-            Some(format!(
-                "count: {} rows restored, the manifest names {}",
-                thousands(restored),
-                thousands(e.rows)
-            ))
-        } else {
-            self.checksums(&e.table).await?
-        };
+            .map_err(ch_error(format!(
+                "read the restored partition {}/{}",
+                e.table, e.partition
+            )))?;
         if proof.detail.is_none() && e.table == "events" {
             let checked = scrub::check_in(
                 &self.ch,
@@ -868,28 +781,6 @@ impl Scratch {
         Ok(proof)
     }
 
-    /// `CHECK TABLE`, one row per part: `None` when every file of every part has its checksum.
-    async fn checksums(&self, table: &str) -> Result<Option<String>, Error> {
-        let parts: Vec<(String, u8, String)> = self
-            .ids
-            .tag(
-                self.ch.query(&format!(
-                    "CHECK TABLE `{table}` SETTINGS check_query_single_value_result = 0"
-                )),
-                "verify",
-            )
-            .fetch_all()
-            .await
-            .map_err(ch_error(format!("CHECK TABLE of the restored {table}")))?;
-        let bad: Vec<&(String, u8, String)> = parts.iter().filter(|(_, ok, _)| *ok == 0).collect();
-        Ok(bad.first().map(|(part, _, message)| {
-            format!(
-                "checksum: {} parts fail, first {part}: {message}",
-                bad.len()
-            )
-        }))
-    }
-
     async fn drop_table(&self, table: &str) -> Result<(), Error> {
         self.ch
             .query(&format!(
@@ -899,41 +790,6 @@ impl Scratch {
             .await
             .map_err(ch_error(format!("drop the scratch table {table}")))
     }
-}
-
-/// ClickHouse says that the data of the piece is damaged (`DAMAGED`); any other error is of the way to it, or of
-/// ClickHouse itself. A file that a bucket does not hold has the code of every error of S3, and the parsers of `.backup`
-/// and of `serialization.json` have none of ClickHouse's.
-fn damaged(err: &clickhouse::error::Error) -> bool {
-    let clickhouse::error::Error::BadResponse(text) = err else {
-        return false;
-    };
-    let code = text
-        .strip_prefix("Code: ")
-        .and_then(|t| t.split('.').next()?.parse::<u32>().ok());
-    match code {
-        Some(499) => {
-            text.contains("The specified key does not exist") || text.contains("NO_SUCH_KEY")
-        }
-        Some(code) => DAMAGED.contains(&code),
-        None => text.contains("SAXParseException") || text.contains("JSON Exception"),
-    }
-}
-
-/// The target still holds the backup `m`. A missing file is damage only then: at a disk that is no longer mounted, or
-/// a bucket that was emptied, every file is missing.
-async fn still_there(target: &Target, m: &Manifest) -> Result<(), Error> {
-    if manifest_of(target, &m.id).await?.is_some() {
-        return Ok(());
-    }
-    Err(Error::BackupFailed {
-        detail: format!(
-            "backup {} is no longer at the target; the partition in hand is not proven, and no backup chain is marked",
-            m.id
-        ),
-        fix: "check that the disk or the bucket of BIGBROTR_BACKUP_URL is there: bigbrotr backup list names its backups"
-            .to_owned(),
-    })
 }
 
 /// docs/spec/deploy.md#backup-verify, step 3: the PostgreSQL files of `m`, each checked by its BLAKE3, loaded into the
@@ -1162,8 +1018,8 @@ mod tests {
     use super::super::manifest::started_ms;
     use super::super::manifest::tests::manifest;
     use super::{
-        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, damaged, fits, late, queues,
-        room_on, scratch_schema, standing,
+        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, late, queues, room_on,
+        scratch_schema, standing,
     };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
     use crate::pg::rows::job::Cycle;
@@ -1365,52 +1221,6 @@ mod tests {
             of(40 * DAY, 3).unwrap(),
             "3 partitions of the backup have had no passed proof for 33 days, the first of them for 40"
         );
-    }
-
-    // Property (docs/spec/deploy.md#backup-verify, "A failed proof"): an error is of the data of the piece, or it is not.
-    // Source of truth: what ClickHouse 26.8.73.10 answered to a `RESTORE` after a file of the piece was damaged by hand,
-    // in a bucket and in a folder, and with the target away, its key refused, the file system closed to it, too little
-    // memory, a cancel. The error of a connection to ClickHouse itself is no answer.
-    #[test]
-    fn damaged_by_the_answer() {
-        use clickhouse::error::Error;
-        let said = |text: &str| damaged(&Error::BadResponse(text.to_owned()));
-        for text in [
-            "Code: 499. DB::Exception: The specified key does not exist: while reading key: x/s.bin, from bucket: b. (S3_ERROR)",
-            "Code: 32. DB::Exception: Attempt to read after EOF, left to copy 2008174 bytes. (ATTEMPT_TO_READ_AFTER_EOF)",
-            "Code: 599. DB::Exception: Backup S3('http://h/b/x/p1', 'k', '[HIDDEN]') not found. (BACKUP_NOT_FOUND)",
-            "Poco::Exception. Code: 1000, e.code() = 0, SAXParseException: Syntax error in line 1 column 0",
-            "Code: 601. DB::Exception: Backup S3('http://h/b/x/p1'): Metadata has no <contents>. (BACKUP_DAMAGED)",
-            "Code: 27. DB::Exception: Cannot parse input: expected 'checksums format version: ' before: 'garbage'.",
-            "Code: 62. DB::Exception: Syntax error (CREATE TABLE or ATTACH TABLE query): failed at position 1. (SYNTAX_ERROR)",
-            "Code: 107. DB::ErrnoException: Cannot open file /b/x/s.bin: , errno: 2, strerror: No such file or directory.",
-            "Code: 228. DB::Exception: store/x/s.bin has unexpected size: 1000 instead of 4016348.",
-            "Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote '`', got 'u': Part contains files: x",
-            "Code: 50. DB::Exception: Unknown data type family: Arrty. Maybe you meant: ['Array']: Part contains files: x",
-            "Code: 69. DB::Exception: Value 530 for element 'full' exceeds range of Enum8: While creating table x.events.",
-            "Code: 115. DB::Exception: Unknown setting 'storagp_policy': for storage ReplacingMergeTree: While creating table",
-            "Code: 376. DB::Exception: Cannot parse UUID from String: invalid format. (CANNOT_PARSE_UUID)",
-            "Poco::Exception. Code: 1000, e.code() = 0, JSON Exception: JSON parser error. (version 26.8.73.10)",
-        ] {
-            assert!(said(text), "{text}");
-        }
-        for text in [
-            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: Poco::Exception. Code: 1000, \
-             e.code() = 111, Connection refused. HTTP response code: 18446744073709551615, error type: NETWORK_CONNECTION.",
-            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: No response body.. HTTP \
-             response code: 403, error type: ACCESS_DENIED. Please check your AWS credentials and permissions. (S3_ERROR)",
-            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: Code: 198. \
-             DB::NetException: Not found address of host: h. (DNS_ERROR),. (S3_ERROR)",
-            "Code: 76. DB::ErrnoException: Cannot open file /b/x/s.bin: , errno: 13, strerror: Permission denied.",
-            "std::exception. Code: 1001, type: std::__1::filesystem::filesystem_error, e.what() = filesystem error",
-            "Code: 241. DB::Exception: (total) memory limit exceeded: would use 3.10 GiB. (MEMORY_LIMIT_EXCEEDED)",
-            "Code: 243. DB::Exception: Cannot reserve 85.00 GiB, not enough space. (NOT_ENOUGH_SPACE)",
-            "Code: 394. DB::Exception: Query was cancelled. (QUERY_WAS_CANCELLED)",
-            "",
-        ] {
-            assert!(!said(text), "{text}");
-        }
-        assert!(!damaged(&Error::TimedOut));
     }
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
