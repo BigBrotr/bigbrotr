@@ -396,11 +396,10 @@ async fn answer(db: &TempDb, id: EventId) -> &'static str {
 /// The status row of maintain.
 async fn status(db: &TempDb) -> RoleStatus {
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let roles = reader.snapshot(0).await.unwrap().roles;
-    roles
-        .into_iter()
-        .find(|row| row.role == Role::Maintain)
-        .unwrap()
+    let mut roles = reader.snapshot(0).await.unwrap().roles;
+    roles.retain(|r| r.role == Role::Maintain);
+    assert_eq!(roles.len(), 1);
+    roles.remove(0)
 }
 
 /// The jobs in `next` of the status row, with their times.
