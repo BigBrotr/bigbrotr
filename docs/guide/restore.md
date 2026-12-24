@@ -59,8 +59,11 @@ docker compose up -d
 `doctor` proves the result: `No check found a problem`, with a warning while the lookup tables are built, and later `The
 record is whole`. Until they are ready, a search that finds nothing says that it cannot answer, never "not found".
 
-**The backups are off after a restore**, because the old installation can still run, and only you know it. When it is gone for
-good, take its target over. The backups there are then the ones of this installation, and there is one every day again:
+### The backups are off { #take-over }
+
+This host makes **no backup** yet: the old installation can still run, and only you know it. `./bigbrotr status` says `backup
+off` until you choose. When the old one is gone for good, take its target over. The backups there are then the ones of this
+installation, and there is one every day again:
 
 <!-- test: run:restore -->
 ```sh
@@ -69,9 +72,11 @@ good, take its target over. The backups there are then the ones of this installa
 
 When the old one goes on, give this one [a target of its own](setup.md#backup).
 
-No backup has the files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). The tokens that
-you made for others are gone too: [make new ones](operate.md#pages). Your old lines of `.env` are in the file
-`backups/<id>/config/env` of the target.
+### What no backup has
+
+The files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). The tokens that you made for others
+are gone too: [make new ones](operate.md#pages). Your old lines of `.env` are in the file `backups/<id>/config/env` of the
+target.
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.

@@ -1695,6 +1695,8 @@ fn a_folder_for_a_restore() {
     assert_eq!((doc.same, doc.backup.as_deref()), (None, Some("s3")));
     assert!(text_of(".env").contains(&format!("BIGBROTR_BACKUP_URL={url}\n")));
     let commands: Vec<&str> = doc.next.iter().map(String::as_str).collect();
+    let said = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains("no backup of this host yet"), "{said}");
     let last = [
         "./bigbrotr backup list",
         "./bigbrotr restore <id>",

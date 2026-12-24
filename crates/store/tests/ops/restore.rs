@@ -437,6 +437,9 @@ async fn backup_verify_restores_counts() {
         .unwrap();
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
+    // The daily backup ran on the old host: the one of the new host is due at once.
+    let daily = "INSERT INTO job (name, state) VALUES ('maintain:backup', 'running')";
+    a.postgres().execute(daily, &[]).await.unwrap();
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let named: Vec<&str> = m.tables.iter().map(|e| e.table.as_str()).collect();
@@ -507,8 +510,8 @@ async fn backup_verify_restores_counts() {
             ];
             assert_eq!(
                 (jobs, f.rows),
-                (want.to_vec(), 1),
-                "the row of the backup and two marks"
+                (want.to_vec(), 2),
+                "the row of the backup and two marks, and no daily backup"
             );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");

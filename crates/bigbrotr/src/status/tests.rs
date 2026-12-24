@@ -2677,7 +2677,8 @@ async fn disk_growth() {
 // status::backup_of_the_rows. Property: `backup` is `null` until maintain has written the kind of its target; its
 // target is `null` with none, and then the line is left out; the cycle and the last failure are those of the rows.
 // `status backup` gives the way on: maintain that never ran is started, no target is set up, a failed or missing backup
-// is run, a failed verify is run again, and a whole one needs nothing. Hostile: the error of a run prints inert. Source
+// is run, a failed verify is run again, and a whole one needs nothing. A backup that a check refuses, as after a restore,
+// is a gap of the setup, so the first screen says that it is off, beside the last good one of the old host. Hostile: the error of a run prints inert. Source
 // of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read, and none"), docs/spec/cli.md#status
 // (the table "Parts").
 #[test]
@@ -2758,6 +2759,25 @@ fn backup_of_the_rows() {
         Some("backup\ts3\tlast ok 1 h ago\tlast proven 12 d ago")
     );
     assert_eq!(v.backup_part().fix, Vec::<String>::new());
+    let ways = ["bigbrotr backup run --take-over".to_owned()];
+    for (by, off) in [("backup run", true), ("backup verify", false)] {
+        let refused = job::Refusal {
+            by: by.to_owned(),
+            at: at(NOW - 60_000),
+            error: "the backup target holds the backups of another installation".to_owned(),
+            fix: ways.to_vec(),
+        };
+        let backup = BackupStatus {
+            refused: Some(refused),
+            ..whole.clone()
+        };
+        let v = of(Some(json!("s3")), backup);
+        let gaps = v.doc.setup.as_deref().unwrap();
+        assert_eq!(gaps.first().map(|g| &g.fix[..]), off.then_some(&ways[..]));
+        let first = text::status(&v.doc, &PIPE);
+        assert_eq!(first.contains("setup\tbackup off\thow: "), off, "{first}");
+        assert!(line(&v).unwrap().contains("last ok 1 h ago"));
+    }
 
     // A partition with no room: the last verify ended, with every other partition proven, and the backup is not proven.
     // An alert of the proof marks the proof, and the backup made an hour ago is on time.

@@ -915,7 +915,16 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
     let maintain_row = own(Role::Maintain);
-    let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
+    let mut setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
+    let refused = rows.backup.refused.as_ref();
+    if let (Some(gaps), Some(refused)) = (&mut setup, refused.filter(|r| r.by == job::BACKUP_RUN))
+        && gaps.iter().all(|g| g.id != SetupId::Backup)
+    {
+        // Each daily backup is refused until a person acts, so this installation makes none.
+        let fix = refused.fix.clone();
+        let (id, state) = (SetupId::Backup, SetupState::Off);
+        gaps.insert(0, SetupGap { id, state, fix });
+    }
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);
         let beat = id == SetupId::Heartbeat;

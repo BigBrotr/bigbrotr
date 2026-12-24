@@ -138,11 +138,15 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
     let mut s = Screen::new(style, FACTS);
     let one = |text: &str| vec![text.to_owned()];
     let has = |name: &str| kept.iter().any(|k| k == name);
-    let url = "the target in BIGBROTR_BACKUP_URL of .env";
-    let mut backup = vec![one(url)];
+    let mut backup = vec![one(
+        "the target in BIGBROTR_BACKUP_URL of .env, to restore from",
+    )];
     if doc.backup.as_deref() == Some("s3") && !has("backup_credentials") {
         backup.push(one("first write secrets/backup_credentials, mode 0600"));
     }
+    backup.push(one(
+        "no backup of this host yet: the restore says the two ways",
+    ));
     s.row("backup", &backup);
     s.row(
         "keys",

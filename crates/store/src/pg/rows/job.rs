@@ -633,6 +633,15 @@ pub async fn backup_refused(
     Ok(())
 }
 
+/// Forgets when the daily backup of maintain ran last, so the next one is due at once. After a restore that time is of the
+/// old installation, and only the first backup of the new one shows whether the target is its own.
+pub(crate) async fn backup_is_due(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute("DELETE FROM job WHERE name = 'maintain:backup'", &[])
+        .await
+        .map_err(pg_error("forget the daily backup of the old installation"))?;
+    Ok(())
+}
+
 /// Whether the shipped list of `release` was seeded.
 pub async fn seeded(c: &impl GenericClient, release: &str) -> Result<bool, Error> {
     let at = "read the seed job";
