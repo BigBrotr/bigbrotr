@@ -36,12 +36,13 @@ fn is_up_in_one_command(relays: &[String]) -> Release {
     release
 }
 
-/// Property: with a last value of collect that says one free byte, `status` gives the free space of the data disk as it
+/// Property: with an old value of collect that says one free byte, `status` gives the free space of the data disk as it
 /// is, in the service `reader` and in a container of the `cli`. Source of truth: the row written here; a disk that
 /// holds this stack has more than one byte.
 fn the_free_space_is_of_now(release: &Release) {
     text(&release.compose(&["stop", "collect"]), "stop collect");
-    let sql = "UPDATE governor SET disk_free = 1";
+    // A row of less than 30 seconds can be of another disk, that of ClickHouse, and counts (docs/spec/flow.md#disk).
+    let sql = "UPDATE governor SET disk_free = 1, at = now() - interval '1 minute'";
     let psql = ["postgres", "psql", "-U", "bigbrotr", "-Atc", sql];
     text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
     let cli = ["run", "--rm", "-T", "cli", "status", "--json"];

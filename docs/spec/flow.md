@@ -515,7 +515,7 @@ One key, `disk_free_min`, sets four thresholds: the engine refusal at × 1, the 
 | collection guard | < 240 GB | < 20% | every live subscription closes; sockets stay open with pings | above 252 GB (240 + 12), within 60 s | arrival instants; events return as `req` by the recovery of each relay ([collect.md#live](collect.md#live)) |
 | ClickHouse | < 180 GB | < 15% | the engine refuses inserts | by itself | nothing confirmed; `InsertRejected` fires |
 
-In `bigbrotr.status/1` the thresholds are free-space values in bytes: `disk.refuse_bytes` (the engine refusal), `disk.collection_guard_bytes` (the collection guard), and `disk.history_guard_bytes` (the history guard), with `disk.days_to_history_guard` from the 7-day growth ([cli.md#status](cli.md#status)).
+In `bigbrotr.status/1` the thresholds are free-space values in bytes: `disk.refuse_bytes` (the engine refusal), `disk.collection_guard_bytes` (the collection guard), and `disk.history_guard_bytes` (the history guard), with `disk.days_to_history_guard` from the 7-day growth ([cli.md#status](cli.md#status)). `disk.free_bytes` is of the moment of the question: the program asks the file system of the data folder itself ([deploy.md#disk-folder](deploy.md#disk-folder)), also with ClickHouse or collect stopped. The value of the `governor` row counts only while it is at most 30 s old and less than that, because ClickHouse can have its data on another disk.
 
 Two jobs of maintain run also under a guard: `keep`, because only a removal ends the guard, and the daily backup, because it needs no room on that disk ([deploy.md#backup](deploy.md#backup)) and a full disk is when the copy is needed most. `backup verify` restores on that disk, so it waits.
 

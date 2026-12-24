@@ -80,17 +80,26 @@ fn installed() -> Release {
     release
 }
 
-/// Property: with the roles or an engine stopped, and with a role that ended with no clean
-/// stop, the first repair that the command prints, typed as printed in the install folder, ends that fault, and no
-/// container of the installation has another id: not one of an engine, whose start again ends every other role. Source
-/// of truth: the ids that Docker gives, and docs/spec/cli.md#repairs.
+/// Property: with the roles stopped, and with a role that ended with no clean stop, the first repair that the command
+/// prints, typed as printed in the install folder, ends that fault, and no container of the installation has another
+/// id: not one of an engine, whose start again ends every other role. Source of truth: the ids that Docker gives, and
+/// docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = installed();
-    for (services, command) in STOPPED {
+    let [(roles, command), ..] = STOPPED;
+    ended_and_repaired(&release, "stop", roles, command);
+    ended_and_repaired(&release, "kill", &["collect"], "status");
+}
+
+/// Property: the same with each engine stopped.
+#[test]
+fn each_printed_repair_repairs_an_engine() {
+    let release = installed();
+    let [_, engines @ ..] = STOPPED;
+    for (services, command) in engines {
         ended_and_repaired(&release, "stop", services, command);
     }
-    ended_and_repaired(&release, "kill", &["collect"], "status");
 }
 
 /// Property: the same for ClickHouse and the roles with a change of the memory that waits, which a plain `up -d` of one
@@ -101,13 +110,6 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
     let release = installed();
     set(&release, "memory", "\"9GB\"");
     release.bigbrotr(&["config", "env"]);
-    let [roles, clickhouse, _] = STOPPED;
-    for (services, command) in [clickhouse, roles] {
-        ended_and_repaired(&release, "stop", services, command);
-    }
-
-    // maintain reads what an engine started with at its tick: ClickHouse, which was down, is compared from the next
-    // one.
     let mut doc = Value::Null;
     until("status names both engines", || {
         doc = answer(&release, "status");
@@ -116,6 +118,11 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
         named("clickhouse") && named("postgres")
     });
     assert_eq!(doc["config_applied"], false, "{doc}");
+
+    let [roles, clickhouse, _] = STOPPED;
+    for (services, command) in [clickhouse, roles] {
+        ended_and_repaired(&release, "stop", services, command);
+    }
     for fix in doc["config_fix"].as_array().unwrap() {
         let fix = fix.as_str().unwrap();
         let fix = fix.replace("bigbrotr config", "./bigbrotr config");
