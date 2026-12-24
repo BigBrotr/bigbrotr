@@ -32,4 +32,4 @@ loose=$(sed -n 's/^ *image: *\([^ ]*\).*/\1/p' "$new" | grep -Ev "$pinned" || tr
 [ -z "$loose" ] || fail "an image with no digest: $loose"
 chmod 644 "$new"
 mv "$new" "$dir/compose.yaml"
-(cd "$dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '.*' -printf '%f\n' | LC_ALL=C sort | xargs sha256sum) > "$dir/SHA256SUMS"
+"$here/release-sums" "$dir"

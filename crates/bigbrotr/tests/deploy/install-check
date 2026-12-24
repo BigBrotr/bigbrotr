@@ -13,8 +13,10 @@ case $(uname -m) in x86_64) processor=x86-64 ;; aarch64) processor=aarch64 ;; *)
 kind=$(file -b "$binary")
 [[ $kind == *"$processor"* && ($kind == *"static-pie linked"* || $kind == *"statically linked"*) ]] || fail "$binary is $kind"
 held=$(docker create "$image")
-docker cp -q "$held:/usr/local/bin/bigbrotr" - | tar -xO | cmp - "$binary" || fail "$image holds another binary"
+same=yes
+docker cp -q "$held:/usr/local/bin/bigbrotr" - | tar -xO | cmp - "$binary" || same=no
 docker rm "$held" > /dev/null
+[ "$same" = yes ] || fail "$image holds another binary"
 line=$("$binary" --version)
 [[ $line == "bigbrotr "*" · $(uname -m)-linux-musl" ]] || fail "the version line is: $line"
 

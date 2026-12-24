@@ -1,0 +1,64 @@
+#!/bin/sh
+# release-verify DIR VERSION [COMMIT]
+# The files of a release as a user has them, in DIR (docs/spec/deploy.md#signed-releases): each is there; SHA256SUMS
+# names every other file and fits it; each SBOM lists every crate of the Cargo.lock of this checkout at its version, and
+# names by their checksums the binaries that the archives hold and the images. With COMMIT also the origin: GitHub holds
+# an attestation of each file and of the two images that release.yml of this repository signed for that commit. Exit 1
+# names each thing that does not hold.
+set -eu
+[ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: release-verify DIR VERSION [COMMIT]" >&2; exit 2; }
+version=$2 commit=${3:-} failed=0 lock=$(cd "$(dirname "$0")/../../../.." && pwd)/Cargo.lock
+cd "$1"
+no() { echo "release-verify: $*" >&2; failed=1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+targets="x86_64-linux-musl aarch64-linux-musl"
+image=bigbrotr-$version-image.spdx.json
+files="SHA256SUMS compose.yaml image-digest.txt $image"
+for target in $targets; do files="$files bigbrotr-$version-$target.tar.gz bigbrotr-$version-$target.spdx.json"; done
+for file in $files; do [ -s "$file" ] || no "$file is missing"; done
+[ "$failed" = 0 ] || exit 1
+
+sha256sum -c --quiet SHA256SUMS >&2 || no "a file does not fit SHA256SUMS"
+for file in *; do
+  [ "$file" = SHA256SUMS ] || awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' SHA256SUMS || no "SHA256SUMS does not name $file"
+done
+
+# holds SBOM CHECKSUM WHAT: a package of the SBOM has the checksum.
+holds() { jq -e --arg sum "$2" 'any(.packages[].checksums[]?; .checksumValue == $sum)' "$1" > /dev/null || no "$1 does not name $3"; }
+awk -F'"' '/^\[\[package\]\]$/ { name = "" } /^name = / { name = $2 } /^version = / && name { print name, $2; name = "" }' "$lock" | sort > "$tmp/locked"
+[ -s "$tmp/locked" ] || no "no crate in $lock"
+for sbom in *.spdx.json; do
+  jq -r 'select(.spdxVersion == "SPDX-2.3") | .packages[] | "\(.name) \(.versionInfo)"' "$sbom" > "$tmp/unsorted" 2> /dev/null \
+    || { no "$sbom is no SPDX document"; continue; }
+  sort "$tmp/unsorted" > "$tmp/listed"
+  missing=$(comm -23 "$tmp/locked" "$tmp/listed" | tr '\n' ',')
+  [ -z "$missing" ] || no "$sbom does not list: ${missing%,}"
+done
+for target in $targets; do
+  binary=$(tar -xzOf "bigbrotr-$version-$target.tar.gz" bigbrotr | sha256sum | cut -c1-64)
+  for sbom in "bigbrotr-$version-$target.spdx.json" "$image"; do holds "$sbom" "$binary" "the binary of $target"; done
+done
+# The image of the tag, and the one that every service runs.
+tag=$(cat image-digest.txt)
+runtime=$(sed -n 's/^ *image: *\([^ ]*bigbrotr[^ ]*\).*/\1/p' compose.yaml | head -n 1)
+for one in "$tag" "$runtime"; do
+  case $one in *@sha256:*) holds "$image" "${one#*@sha256:}" "$one" ;; *) no "an image with no digest: $one" ;; esac
+done
+
+if [ -n "$commit" ]; then
+  # signed SUBJECT: also the workflow, or any other one of the repository could sign for it.
+  signed() {
+    gh attestation verify "$1" --repo BigBrotr/bigbrotr --source-digest "$commit" \
+      --signer-workflow BigBrotr/bigbrotr/.github/workflows/release.yml > /dev/null || no "no signed origin of $1"
+  }
+  for file in *; do signed "$file"; done
+  for one in "$tag" "$runtime"; do
+    name=${one%@*}
+    case ${name##*/} in *:*) name=${name%:*} ;; esac
+    signed "oci://$name@${one#*@}"
+  done
+fi
+[ "$failed" = 0 ] || exit 1
+echo "release-verify: every file of $version is well${commit:+, and signed for $commit}"
