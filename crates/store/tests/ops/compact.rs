@@ -1227,8 +1227,11 @@ async fn old_parts(db: &TempDb, p: i32) -> (u64, u64) {
         .unwrap()
 }
 
+/// The table of a partition and its value.
+type Name = (Table, i32);
+
 /// The rewrite of a run, and the partitions that it leaves to the next ones.
-fn step(report: &Report) -> (Option<(Table, i32)>, Vec<(Table, i32)>) {
+fn step(report: &Report) -> (Option<Name>, Vec<Name>) {
     let done = report.done.as_slice();
     (keys(done).first().copied(), keys(&report.waiting))
 }

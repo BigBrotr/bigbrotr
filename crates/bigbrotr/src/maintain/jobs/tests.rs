@@ -589,7 +589,7 @@ async fn jobs_go_between_two_partitions() {
     };
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = with_table(&db, &no_target(), &JOBS, 1).await;
-    with_go_ahead(&db, async {
+    Box::pin(with_go_ahead(&db, async {
         assert_eq!(step(&mut m, NOW).await, Some("compaction"));
         assert_eq!(left().await, 1);
         mark(&db, Locator::ByTime).await;
@@ -605,7 +605,7 @@ async fn jobs_go_between_two_partitions() {
             }
         });
         second.await;
-    })
+    }))
     .await;
 }
 
