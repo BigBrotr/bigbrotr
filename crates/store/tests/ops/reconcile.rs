@@ -16,7 +16,7 @@ use bigbrotr_store::ops::doctor::Invariants;
 use bigbrotr_store::ops::prune::{Args, History, Month};
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{SessionMethod, SessionRow};
 use bigbrotr_store::{Store, StoreCmd};
 
 use super::end_session;
@@ -72,36 +72,23 @@ fn session(
     }
 }
 
-/// One acknowledged epoch with these session rows and cursor moves, as collect writes it.
-async fn commit(db: &TempDb, sessions: Vec<SessionRow>, cursors: Vec<CursorMove>) {
+/// One acknowledged epoch with these session rows, as collect writes it.
+async fn commit(db: &TempDb, sessions: Vec<SessionRow>) {
     let mut epoch = testkit::epoch(1);
     for s in sessions {
         epoch.push_session(s);
-    }
-    for c in cursors {
-        epoch.push_cursor(c);
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
-fn history(relay: RelayId, pos: i64) -> CursorMove {
-    CursorMove {
-        relay,
-        stream: Stream::History,
-        pos: Change::Set(pos),
-        pinned: Change::Keep,
-        wanted: Vec::new(),
-    }
-}
-
 /// The lying disk: a cursor that PostgreSQL holds and no acknowledged row of ClickHouse justifies.
-async fn set_pos(db: &TempDb, relay: RelayId, stream: Stream, pos: i64) {
+async fn set_pos(db: &TempDb, relay: RelayId, pos: i64) {
     db.postgres()
         .execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, $2, $3) \
-             ON CONFLICT (relay, stream) DO UPDATE SET pos = EXCLUDED.pos",
-            &[&i32::try_from(relay.0).unwrap(), &stream.as_str(), &pos],
+            "INSERT INTO cursor (relay, pos) VALUES ($1, $2) \
+             ON CONFLICT (relay) DO UPDATE SET pos = EXCLUDED.pos",
+            &[&i32::try_from(relay.0).unwrap(), &pos],
         )
         .await
         .unwrap();
@@ -134,79 +121,36 @@ fn repaired(i: &Invariants) -> [u64; 3] {
     ]
 }
 
-/// Property: a history cursor below every window that the closed sessions of its relay wrote moves up to the nearest
-/// `t_from` above it, or to no position with no window above (no session at all, or only windows below it); a cursor
-/// inside a window does not move; an `open` row and an empty window prove nothing; a live cursor after W moves to W;
-/// the relays argument limits the run; a second run moves nothing. Doctor counts the cursors that reconcile moves, one
-/// for one, and none after it. Source of truth: the positions below, from docs/spec/data.md#sessions by hand, and
-/// `bigbrotr doctor`.
+/// Property: a cursor after W moves back to W, and before the first acknowledged epoch to no position; one at W or
+/// before it, and one with no position, do not move; no row is deleted, and a second run moves nothing. Doctor counts
+/// the cursors that reconcile moves, one for one, and none after it. Source of truth: the positions below, from
+/// docs/spec/flow.md#epoch by hand, and `bigbrotr doctor`.
 #[tokio::test]
-async fn cursor_moves_back_to_sessions() {
+async fn cursors_move_back_to_w() {
     let db = TempDb::new().await;
-    let r = relays(&db, 7).await;
-    let mut ids = db.writer().await.session_ids();
-    let mut id = Vec::new();
-    for _ in 0..8 {
-        id.push(ids.next().await.unwrap().0);
-    }
-    let (req, neg) = (SessionMethod::Req, SessionMethod::Neg);
-    let sessions = vec![
-        // r0: its cursor stands at the t_from of its last session: correct.
-        session(id[0], r[0], req, Status::Ok, (1_000, 2_000)),
-        // r1: the walk reached 1,500.
-        session(id[1], r[1], req, Status::Ok, (1_500, 2_500)),
-        // r2: two windows with a gap between them; the lower one ended interrupted at the point reached.
-        session(id[2], r[2], req, Status::Ok, (300, 400)),
-        session(id[3], r[2], req, Status::Interrupted, (100, 200)),
-        // r3: an open row over everything, and a refused row that covers nothing (t_from = t_to).
-        session(id[4], r[3], req, Status::Open, (0, 5_000)),
-        session(id[5], r[3], req, Status::Refused, (800, 800)),
-        session(id[6], r[3], neg, Status::Ok, (3_000, 4_000)),
-        // r6: one window, below its cursor.
-        session(id[7], r[6], req, Status::Ok, (100, 200)),
-    ];
-    let cursors = vec![
-        history(r[0], 1_000),
-        history(r[1], 1_500),
-        history(r[2], 100),
-        history(r[3], 3_000),
-    ];
-    commit(&db, sessions, cursors).await;
-    // The record lost what justified these positions, or never held it.
-    set_pos(&db, r[1], Stream::History, 900).await;
-    set_pos(&db, r[2], Stream::History, 250).await;
-    set_pos(&db, r[3], Stream::History, 700).await;
-    set_pos(&db, r[4], Stream::History, 700).await;
-    set_pos(&db, r[6], Stream::History, 700).await;
-    set_pos(&db, r[5], Stream::Live, W_MS + 5_000).await;
-    set_pos(&db, r[0], Stream::Live, W_MS - 1).await;
-    assert_eq!(
-        repaired(&doctor(&db).await),
-        [6, 0, 0],
-        "doctor counts what reconcile moves: r1, r2, r3, r4, r6 and the live cursor of r5"
-    );
-
-    // collect's start repair: only the relays it names.
-    let only = reconcile::cursors(db.store(), Some(&[r[1]])).await.unwrap();
-    assert_eq!((only.checked, only.back.len()), (1, 1));
-    assert_eq!(
-        (only.back[0].relay, only.back[0].from, only.back[0].to),
-        (r[1], 900, Some(1_500))
-    );
-
-    let all = reconcile::cursors(db.store(), None).await.unwrap();
-    assert_eq!(all.checked, 8);
+    let r = relays(&db, 6).await;
     let store = db.store();
-    let pos = |relay: RelayId, stream| async move { store.cursor(relay, stream).await.unwrap() };
-    assert_eq!(pos(r[0], Stream::History).await, Some(1_000));
-    assert_eq!(pos(r[1], Stream::History).await, Some(1_500));
-    assert_eq!(pos(r[2], Stream::History).await, Some(300));
-    assert_eq!(pos(r[3], Stream::History).await, Some(3_000));
-    assert_eq!(pos(r[4], Stream::History).await, None);
-    assert_eq!(pos(r[6], Stream::History).await, None);
-    assert_eq!(pos(r[5], Stream::Live).await, Some(W_MS));
-    assert_eq!(pos(r[0], Stream::Live).await, Some(W_MS - 1));
-    assert_eq!(all.back.len(), 5, "{:?}", all.back);
+    let pos = async |relay: RelayId| store.cursor(relay).await.unwrap();
+    set_pos(&db, r[0], 1).await;
+    let first = reconcile::cursors(store).await.unwrap();
+    assert_eq!((first.checked, first.moved_back), (1, 1));
+    assert_eq!(pos(r[0]).await, None);
+
+    commit(&db, Vec::new()).await;
+    set_pos(&db, r[1], W_MS + 1).await;
+    set_pos(&db, r[2], W_MS).await;
+    set_pos(&db, r[3], W_MS - 1).await;
+    set_pos(&db, r[4], i64::MAX).await;
+    assert_eq!(repaired(&doctor(&db).await), [2, 0, 0], "r1 and r4");
+
+    let all = reconcile::cursors(store).await.unwrap();
+    assert_eq!((all.checked, all.moved_back), (4, 2));
+    assert_eq!(pos(r[0]).await, None);
+    for back in &r[1..3] {
+        assert_eq!(pos(*back).await, Some(W_MS));
+    }
+    assert_eq!(pos(r[3]).await, Some(W_MS - 1));
+    assert_eq!(pos(r[4]).await, Some(W_MS));
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
     let rows: i64 = db
         .postgres()
@@ -214,64 +158,10 @@ async fn cursor_moves_back_to_sessions() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(rows, 8, "no cursor row is deleted");
+    assert_eq!(rows, 5, "no cursor row is deleted");
 
-    let again = reconcile::cursors(db.store(), None).await.unwrap();
-    assert_eq!((again.checked, again.back.len()), (6, 0));
-}
-
-/// Property (largest input): the cursors of 12,000 relays, more than one query text takes, each at the largest
-/// position. The relays with an even id have a closed window whose last second is that position, the others none:
-/// doctor counts the others, reconcile moves exactly them to no position, and doctor then counts none. Source of truth:
-/// the relays, windows and positions written here with SQL, and the cursors read back with SQL.
-#[tokio::test]
-async fn cursors_of_many_relays() {
-    const RELAYS: u64 = 12_000;
-    let db = TempDb::new().await;
-    commit(&db, Vec::new(), Vec::new()).await;
-    let pg = db.postgres();
-    pg.batch_execute(&format!(
-        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
-         SELECT 'wss://many' || n || '.example.com', 1, 'import', 'active', now(), now(), 'import:1' \
-         FROM generate_series(1, {RELAYS}) AS n; \
-         INSERT INTO cursor (relay, stream, pos) SELECT id, 'history', {} FROM relay",
-        i64::MAX
-    ))
-    .await
-    .unwrap();
-    let ids: Vec<u32> = pg
-        .query("SELECT id FROM relay WHERE id % 2 = 0", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| u32::try_from(r.get::<_, i32>(0)).unwrap())
-        .collect();
-    assert_eq!(ids.len(), 6_000);
-    let (first, last) = (ids.iter().min().unwrap(), ids.iter().max().unwrap());
-    db.clickhouse()
-        .query(&format!(
-            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status) \
-             SELECT number, number, 'anon', 'req', 0, {}, now64(3), now64(3), 'ok' \
-             FROM numbers({first}, {last} - {first} + 1) WHERE number % 2 = 0",
-            1_u64 << 63
-        ))
-        .execute()
-        .await
-        .unwrap();
-
-    assert_eq!(doctor(&db).await.cursors_beyond_acknowledged, 6_000);
-    let moved = reconcile::cursors(db.store(), None).await.unwrap();
-    assert_eq!((moved.checked, moved.back.len()), (RELAYS, 6_000));
-    let row = pg
-        .query_one(
-            "SELECT count(*) FILTER (WHERE relay % 2 = 0 AND pos = $1), \
-             count(*) FILTER (WHERE relay % 2 = 1 AND pos IS NULL) FROM cursor",
-            &[&i64::MAX],
-        )
-        .await
-        .unwrap();
-    assert_eq!((row.get(0), row.get(1)), (6_000_i64, 6_000_i64));
-    assert_eq!(doctor(&db).await.cursors_beyond_acknowledged, 0);
+    let again = reconcile::cursors(store).await.unwrap();
+    assert_eq!((again.checked, again.moved_back), (4, 0));
 }
 
 /// The rows of every table of both engines; ClickHouse counts with FINAL, so that a background merge of repeated keys
@@ -350,7 +240,7 @@ async fn relays_and_sequences() {
             (100, 200),
         ));
     }
-    commit(&db, sessions, Vec::new()).await;
+    commit(&db, sessions).await;
 
     let ch = db.clickhouse();
     let copy_of = async |id: u32| -> String {
@@ -576,7 +466,7 @@ impl Relay {
 async fn coordination(db: &TempDb) -> Vec<String> {
     let mut out = Vec::new();
     for sql in [
-        "SELECT relay || ' ' || stream || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
+        "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
         "SELECT id || ' ' || url || ' ' || coalesce(host::text, '-') FROM relay ORDER BY 1",
         "SELECT 'relay ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq",
         "SELECT 'session ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id",
@@ -605,7 +495,7 @@ async fn engine_down_exits_1() {
         .execute()
         .await
         .unwrap();
-    set_pos(&db, r[0], Stream::History, 900).await;
+    set_pos(&db, r[0], 900).await;
     db.postgres()
         .batch_execute("SELECT setval('relay_id_seq', 1, false)")
         .await
@@ -676,7 +566,7 @@ async fn ended_session_opens_again() {
         }
     }
     end_session(&db).await;
-    reconcile::cursors(db.store(), None).await.unwrap();
+    reconcile::cursors(db.store()).await.unwrap();
 
     end_session(&db).await;
     let (a, b) = tokio::join!(

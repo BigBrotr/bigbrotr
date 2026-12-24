@@ -42,7 +42,7 @@ use crate::bandwidth::{Bandwidth, Take};
 /// with room for whitespace.
 pub(crate) const HEAD: usize = 128;
 /// The bytes read from the socket at once.
-const CHUNK: usize = 8 * 1024;
+pub(crate) const CHUNK: usize = 8 * 1024;
 /// The longest frame header of RFC 6455: 2 bytes, a 64-bit length and a mask key.
 const HEADER_MAX: usize = 14;
 /// The frame of a mark: FIN, the binary opcode, no payload.

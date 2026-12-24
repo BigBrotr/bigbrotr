@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
@@ -24,7 +24,6 @@ use crate::calendar::day;
 use crate::chain::{Clock, Wall};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::ops::prune::Poorer;
-use crate::pg::Again;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{batch, level_raise, repeats};
@@ -123,9 +122,8 @@ pub struct ImportWriter {
     ids: ImportIds,
     /// The session of the job lock: every PostgreSQL request of the run goes on it. `None` once the run has ended.
     session: Mutex<Option<JobLock>>,
-    /// Whether collect knows of this import (`collect_knows`). A turn holds it shared; that wait and the pause for a prune
-    /// hold it alone, so they start after those blocks.
-    gate: RwLock<bool>,
+    /// A turn holds it shared; the pause for a prune holds it alone, so it starts after those blocks.
+    gate: RwLock<()>,
     /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
     /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
@@ -137,7 +135,7 @@ pub struct ImportWriter {
 /// The turn of one block of an import (`ImportWriter::turn`).
 pub struct Turn<'a> {
     writer: &'a ImportWriter,
-    _gate: RwLockReadGuard<'a, bool>,
+    _gate: RwLockReadGuard<'a, ()>,
 }
 
 struct Copied {
@@ -189,28 +187,8 @@ impl Store {
             clock: Arc::new(Wall),
             ids,
             session: Mutex::new(Some(lock)),
-            gate: RwLock::new(false),
+            gate: RwLock::new(()),
         })
-    }
-}
-
-impl Store {
-    /// Whether an import can write a body now: a session holds the job lock of a run whose `job` row is `running`, or an
-    /// epoch number of one is open, whose insert can land after its process died
-    /// (docs/spec/collect.md#proven-ranges, "An import beside collect").
-    pub async fn import_can_write(&self) -> Result<bool, Error> {
-        let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM open_epoch WHERE starts_with(writer, 'import:')) \
-                 OR EXISTS (SELECT 1 FROM job j WHERE starts_with(j.name, 'import:') AND j.state = 'running' AND {})",
-            lock::held_sql("hashtext(j.name)::bigint")
-        );
-        let sql = &*sql;
-        self.postgres_run(Again::Always, |pg| async move {
-            let row = pg.query_one(sql, &[]).await;
-            row.map(|r| r.get(0))
-                .map_err(pg_error("read whether an import can write"))
-        })
-        .await
     }
 }
 
@@ -300,7 +278,7 @@ async fn acknowledge(
         epoch.number,
         epoch.w_ms,
         epoch.ins,
-        epoch.rows(),
+        epoch.rows(&Found::new()),
         chain_ms,
     )
     .await?;
@@ -312,22 +290,6 @@ async fn acknowledge(
     open_epoch::acknowledged(&tx, epoch.number).await?;
     set_checkpoint(&tx, job, checkpoint).await?;
     tx.commit().await.map_err(pg_error(at))
-}
-
-/// While a session holds the collect lock, `at` of the `governor` row (`None` in it with no row yet).
-async fn collect_tick(pg: &mut Client) -> Result<Option<Option<SystemTime>>, Error> {
-    let row = pg
-        .query_one(
-            &format!(
-                "SELECT {}, (SELECT at FROM governor WHERE id = 1)",
-                lock::Key::COLLECT.held_sql()
-            ),
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the tick of collect"))?;
-    let held: bool = row.get(0);
-    Ok(held.then_some(row.get(1)))
 }
 
 /// Sets the keys of `checkpoint`, a JSON object, in the checkpoint of the job row `job`; its other keys stay.
@@ -380,10 +342,9 @@ impl ImportWriter {
 
     /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3), so a run that waits for something else, as for the go-ahead of the
-    /// governor, takes turns in that wait too, or it holds up each prune. Beside a collect the first turn waits until
-    /// collect knows of the import (`collect_knows`), and so does the first one after such a pause. No prune removes a
-    /// row while the turn lasts: what a block takes from the record is read within its turn. An error ends the run, also
-    /// when a `prune --import` ended it: the job row is then no longer `running` (docs/spec/data.md#prune-import).
+    /// governor, takes turns in that wait too, or it holds up each prune. No prune removes a row while the turn lasts: what
+    /// a block takes from the record is read within its turn. An error ends the run, also when a `prune --import` ended
+    /// it: the job row is then no longer `running` (docs/spec/data.md#prune-import).
     pub async fn turn(&self) -> Result<Turn<'_>, Error> {
         let gate = self.pass_the_gate().await?;
         let runs: bool = self
@@ -469,13 +430,15 @@ impl ImportWriter {
             s.src = self.run.get();
         }
         let epoch = &epoch;
-        self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
-        // `keep_richer` took out each body that changes no stored row.
+        // No body of it came `Unsure`: the import read its keys.
+        let found = &Found::new();
+        self.insert("by_arrival", &by_arrival_rows(epoch, found))
+            .await?;
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
         self.insert_refs("events", &bodies).await?;
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &Found::new()));
-        let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));
+        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
+        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
         tokio::try_join!(
             self.insert_refs("sightings", &sightings),
             self.insert("id_index", &id_index),
@@ -483,7 +446,7 @@ impl ImportWriter {
             self.insert("by_time", &by_time),
             self.insert("by_author", &by_author),
         )?;
-        let rows = epoch.rows();
+        let rows = epoch.rows(found);
         let ack = BlockAck {
             epoch: epoch.number,
             new,
@@ -510,60 +473,23 @@ impl ImportWriter {
         Ok(ack)
     }
 
-    /// Passes when no session holds `prune_pause` and collect knows of this import, and keeps the pause of a later block
-    /// out until the guard goes.
-    async fn pass_the_gate(&self) -> Result<RwLockReadGuard<'_, bool>, Error> {
-        let known = self.gate.read().await;
-        if *known && !self.prune_pause().await? {
-            return Ok(known);
+    /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.
+    async fn pass_the_gate(&self) -> Result<RwLockReadGuard<'_, ()>, Error> {
+        let open = self.gate.read().await;
+        if !self.prune_pause().await? {
+            return Ok(open);
         }
-        drop(known);
+        drop(open);
         // Alone once the blocks in flight have ended.
-        let mut known = self.gate.write().await;
-        loop {
-            if self.prune_pause().await? {
-                tracing::info!(
-                    run = self.run,
-                    "the import waits: a prune holds prune_pause"
-                );
-                // With the job lock free collect proves its ranges again.
-                *known = false;
-                self.wait_unlocked().await?;
-            } else if *known {
-                return Ok(known.downgrade());
-            } else {
-                self.collect_knows().await?;
-                *known = true;
-            }
+        let alone = self.gate.write().await;
+        while self.prune_pause().await? {
+            tracing::info!(
+                run = self.run,
+                "the import waits: a prune holds prune_pause"
+            );
+            self.wait_unlocked().await?;
         }
-    }
-
-    /// Waits, while a session holds the collect lock, until `governor.at` has changed twice. The dedupe map of collect
-    /// takes an id that it lacks as new in its proven ranges, and does not see the bodies of an import. collect reads
-    /// whether one can write at the start of each governor tick, and writes the row at its end: the tick of the second
-    /// value began after the first, so after the job row and the job lock of this run
-    /// (docs/spec/collect.md#proven-ranges, "An import beside collect").
-    async fn collect_knows(&self) -> Result<(), Error> {
-        let mut last: Option<Option<SystemTime>> = None;
-        let mut changes = 0;
-        loop {
-            let tick = self.on_session("read the tick of collect", collect_tick);
-            let Some(at) = tick.await? else {
-                return Ok(());
-            };
-            match last.replace(at) {
-                Some(before) if before != at => changes += 1,
-                Some(_) => {}
-                None => tracing::info!(
-                    run = self.run,
-                    "the import waits for two governor ticks of collect"
-                ),
-            }
-            if changes == 2 {
-                return Ok(());
-            }
-            tokio::time::sleep(POLL).await;
-        }
+        Ok(alone.downgrade())
     }
 
     /// Waits until no session holds `prune_pause`, with the job lock free, and takes the lock again. The session is back

@@ -151,7 +151,7 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
     );
     r.register(
         "dedupe_entries",
-        "The ids that the dedupe map of collect holds, of every fill rule, read at the 10 s tick of collect",
+        "The ids that the dedupe map of collect holds, read at the 10 s tick of collect",
         m.dedupe_entries.clone(),
     );
     m

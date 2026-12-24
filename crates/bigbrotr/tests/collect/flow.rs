@@ -162,7 +162,7 @@ impl Relays {
                 *value = hosts.join(",");
             }
         }
-        Collect::spawn(&env, &[], Stdio::null())
+        Collect::spawn(&env, &["-v"], Stdio::null())
     }
 }
 
@@ -212,7 +212,7 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
 fn lines_of(log: &str, msg: &str, relay: u32) -> Vec<serde_json::Value> {
     log.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|l| l["msg"] == msg && l["relay"] == relay)
+        .filter(|l| l["msg"] == msg && l["relay_id"] == relay)
         .collect()
 }
 
@@ -398,7 +398,7 @@ async fn pool_gauges_show_derived_sizes() {
         let want = planned(&env);
         assert_eq!(want[2], f64::from(64u32 << 20));
 
-        let c = Collect::spawn(&env, &[], Stdio::null());
+        let c = Collect::spawn(&env, &["-v"], Stdio::null());
         let addr = listening(&c).await;
         let first = std::sync::Mutex::new(HashMap::new());
         wait_until("a scrape lists the pools", &c, || async {
@@ -613,7 +613,7 @@ async fn history_pool_returns_to_zero() {
             *value = hosts.join(",");
         }
     }
-    let c = Collect::spawn(&env, &[], Stdio::null());
+    let c = Collect::spawn(&env, &["-v"], Stdio::null());
     let addr = listening(&c).await;
 
     wait_until(

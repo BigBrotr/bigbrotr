@@ -269,9 +269,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return None;
         };
         // The receive time is read after the last wait of the frame, its permit and the id of a session that it
-        // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks,
-        // with their turn on the verify pool (bounded: `crate::verify`), may lie between this instant and the
-        // channel (docs/spec/collect.md, W).
+        // opens: collect moves W to 1 s before the time of a mark on its channel, so only the checks, with their
+        // turn on the verify pool (bounded: `crate::verify`), may lie between this instant and the channel
+        // (docs/spec/flow.md#live-first).
         let recv_ms = self.ctx.shared.clock.unix_ms();
         s.cost += cost;
         let r = Received {

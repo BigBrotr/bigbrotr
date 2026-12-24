@@ -166,23 +166,6 @@ async fn refused_window_asked_once() {
         written[&relay.0].iter().all(|(f, _)| *f >= NOV_1),
         "{rows:?}"
     );
-    // No cursor moves below the refused top.
-    assert_eq!(
-        cursor(&db, relay).await,
-        Some(i64::try_from(NOV_1).unwrap())
-    );
-}
-
-/// The history cursor `pos` of `relay`; `None`: no row, or NULL.
-async fn cursor(db: &TempDb, relay: RelayId) -> Option<i64> {
-    db.postgres()
-        .query_opt(
-            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'history'",
-            &[&i32::try_from(relay.0).unwrap()],
-        )
-        .await
-        .unwrap()
-        .and_then(|r| r.get(0))
 }
 
 // scheduler::refused_size_window_goes_to_req. Property: on a relay without the broad-filters flag, a window that
@@ -646,16 +629,14 @@ async fn recovery_window_after_restart() {
     assert_eq!(gap_reqs(&net, 0).len(), 2);
 }
 
-// scheduler::recovery_window_keeps_cursor. Property: a session on a recovery window moves no history cursor. Two
-// paged replay relays, each with two live gaps one simulated day apart. Relay 0: its `cursor.pos` after its first
-// history session is unchanged by each session on a recovery window. Relay 1, restricted: it answers each `REQ` with
-// an `until` in the first 20 `STEP_S` of the plan by `CLOSED restricted:` (`Hostile::RefuseOld`), so its first session
-// is refused: its `pos` is NULL after that session, after an `ok` session on a recovery window, and after a restart
-// of the role and a move of `probed_at` that asks the refused window again. Both: no `REQ` with an `until` asks a
-// second above the top of the relay's first history session and outside the asked windows of its recoveries.
-// Oracles: `cursor` read with SQL of this test; `sessions FINAL`; the request log of each replay relay.
+// scheduler::recovery_window_moves_no_top. Property: a session on a recovery window leaves the top of the range where the
+// first history session of the relay put it: no `REQ` with an `until` asks a second above that top and outside the asked
+// windows of its recoveries. Two paged replay relays, each with two live gaps one simulated day apart. Relay 1,
+// restricted: it answers each `REQ` with an `until` in the first 20 `STEP_S` of the plan by `CLOSED restricted:`
+// (`Hostile::RefuseOld`), so its first session is refused; it is asked again after a restart of the role and a move of
+// `probed_at`. Oracles: `sessions FINAL`; the request log of each replay relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn recovery_window_keeps_cursor() {
+async fn recovery_window_moves_no_top() {
     let db = TempDb::new().await;
     let before = START_S + 20 * STEP_S;
     let classes = [
@@ -672,14 +653,11 @@ async fn recovery_window_keeps_cursor() {
     ];
     let (net, relays, mut role) = role_on(&db, &classes, 0).await;
     let (open, shut) = (relays[0].0, relays[1].0);
-    // The cursor commits in PostgreSQL with the epoch of the row, after the row is in ClickHouse.
-    let pos = Some(i64::try_from(START_S - 3_600).unwrap());
-    role.until("the cursor of the first session of relay 0", || async {
-        cursor(&db, open).await == pos
+    role.until("the first session of each relay", || async {
+        written(&db).await.contains_key(&open.0)
+            && with_status(&db, shut, "refused_auth").await == 1
     })
     .await;
-    assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
-    assert_eq!(cursor(&db, shut).await, None);
     for round in 0..2 {
         // Round 0 starts its gap past the refused span of relay 1, so its window lies above it. Round 1 starts a day
         // later, when a daily walk would be due. The clock skips there: each step reads the engines, and a day of steps
@@ -703,8 +681,6 @@ async fn recovery_window_keeps_cursor() {
             })
             .await;
         }
-        assert_eq!(cursor(&db, open).await, pos, "round {round}");
-        assert_eq!(cursor(&db, shut).await, None, "round {round}");
     }
     let at = role.steps();
     role.stop().await;
@@ -732,8 +708,6 @@ async fn recovery_window_keeps_cursor() {
     .await;
     steps_on(&mut role, 20).await;
     role.stop().await;
-    assert_eq!(cursor(&db, open).await, pos);
-    assert_eq!(cursor(&db, shut).await, None);
 
     for (i, (relay, _)) in relays.iter().enumerate() {
         let first_top = rows(&db, *relay).await[0].3;
@@ -794,6 +768,15 @@ async fn recovery_window_hostile() {
     role.stop().await;
     assert_eq!(events.iter().filter(|e| e.kind.0 == 1059).count(), 100);
     assert_eq!(gap_reqs(&net, 0).len(), 1);
+}
+
+/// A step of a runner with no task of its own, and the starts of the sessions whose local sets the step let tasks read.
+pub(super) async fn whole_step(runner: &mut Runner) {
+    runner.step().await;
+    while !runner.coming.is_empty() {
+        let (relay, coming, ready, charge) = runner.ready_rx.recv().await.unwrap();
+        runner.prepared(relay, coming, ready, charge).await;
+    }
 }
 
 /// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
@@ -875,6 +858,7 @@ pub(super) async fn runner_alone(
                 limit: 1_000_000,
             })
             .1,
+            acked: mpsc::unbounded_channel().1,
         },
         Setup {
             listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
@@ -888,7 +872,6 @@ pub(super) async fn runner_alone(
             visit: Duration::MAX,
             slow: Duration::MAX,
             clock: Arc::new(std::time::SystemTime::now),
-            room: ROOM,
             wanted: WantedRows::of(u64::MAX),
         },
     );
@@ -897,81 +880,6 @@ pub(super) async fn runner_alone(
         reports,
         relays.into_iter().map(|(id, _)| id).collect(),
     )
-}
-
-/// The windows that the runner keeps in RAM, of all relays.
-fn held(runner: &Runner) -> Vec<bigbrotr_core::Window> {
-    runner.recovered.values().flatten().copied().collect()
-}
-
-// Property: the runner keeps in RAM only the recovery windows that the stage sent and the last store read did not hold,
-// so the list stays bounded however many recoveries a relay has: 1,000 recoveries of one relay, one a minute. With
-// `since = "none"` it keeps none, also with no plan step. With `since` set, after a step whose store read holds the
-// 1,000 rows, it keeps only the one window whose row the store does not hold yet. Race: the window of a recovery whose
-// epoch waits is kept until the read holds it. Source of truth: docs/spec/collect.md#recovery-windows (with `since =
-// "none"` history asks no recovery window); the rows that the test writes by SQL as the record of acknowledged
-// epochs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn recovery_windows_bounded() {
-    let db = TempDb::new().await;
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: Vec::new(),
-        relays: 1,
-        rate: Rate::off(),
-        hostile: Vec::new(),
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let window = |i: u64| bigbrotr_core::Window {
-        t_from: START_S + i * 60 - 120,
-        t_to: START_S + i * 60 + 1,
-    };
-    for since in [None, Some(0)] {
-        let (mut runner, _reports, relays) = runner_alone(&db, &net, since).await;
-        let relay = relays[0];
-        if since.is_some() {
-            db.clickhouse()
-                .query(&format!(
-                    "INSERT INTO sessions (id, relay, method, filter, t_from, t_to, started, ended, status) \
-                     SELECT 1000000 + number, ?, 'req', \
-                       concat('{{\"since\":', toString({START_S} + number * 60 - 120), ',\"until\":', \
-                         toString({START_S} + number * 60), '}}'), \
-                       {START_S} + number * 60 + 1, {START_S} + number * 60 + 1, \
-                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), \
-                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), 'interrupted' \
-                     FROM numbers(1000)"
-                ))
-                .bind(relay.0)
-                .execute()
-                .await
-                .unwrap();
-            let stored = runner.parts.store.recoveries().await.unwrap();
-            assert_eq!(stored[&relay], (0..1_000).map(window).collect::<Vec<_>>());
-        }
-        for i in 0..1_001 {
-            runner
-                .toward(Toward::Recovered {
-                    relay,
-                    window: window(i),
-                })
-                .await;
-        }
-        match since {
-            None => assert!(held(&runner).is_empty(), "since none"),
-            Some(_) => assert_eq!(held(&runner).len(), 1_001),
-        }
-        runner.step().await;
-        let expected = match since {
-            None => Vec::new(),
-            Some(_) => vec![window(1_000)],
-        };
-        assert_eq!(held(&runner), expected, "since {since:?}");
-        for a in read_actors(&runner.parts.actors).values() {
-            a.stop(Stop::Removed);
-        }
-    }
 }
 
 // Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `no_credit`
@@ -1043,7 +951,7 @@ async fn fetch_at_credit_0_is_no_credit() {
     runner.parts.stage = stage;
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session.
     runner.parts.credit.set(64 << 20);
-    runner.step().await;
+    whole_step(&mut runner).await;
     let mut need = Vec::new();
     let end = loop {
         match next_report(&mut reports).await {
@@ -1112,7 +1020,7 @@ async fn fetch_at_credit_0_is_no_credit() {
 
     runner.parts.credit.set(64 << 20);
     clock.store(START_S + 1, Ordering::SeqCst);
-    runner.step().await;
+    whole_step(&mut runner).await;
     assert!(
         runner
             .runs
@@ -1289,7 +1197,7 @@ async fn fetch_violation_ends_session() {
     let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
     let (stage, mut finals) = mpsc::channel(16);
     runner.parts.stage = stage;
-    runner.step().await;
+    whole_step(&mut runner).await;
     let mut need = Vec::new();
     let end = loop {
         match next_report(&mut reports).await {
@@ -1361,7 +1269,7 @@ async fn skipped_body_before_credit_0() {
         runner.parts.credit.set(64 << 20);
         let (stage, mut finals) = mpsc::channel(16);
         runner.parts.stage = stage;
-        runner.step().await;
+        whole_step(&mut runner).await;
         let end = loop {
             match next_report(&mut reports).await {
                 Report::SessionEnd(end) if end.method == Method::Neg => break end,
@@ -1377,8 +1285,7 @@ async fn skipped_body_before_credit_0() {
         if forged {
             came.content = "another".to_owned();
         }
-        let held =
-            crate::collect::admit::write_map(&runner.parts.map).skip(&came, crate::date::now_ms());
+        let held = crate::collect::admit::write_map(&runner.parts.map).skip(&came);
         assert_eq!(held, !forged);
         let cut = Toward::Fetched {
             session: end.session,
@@ -1421,7 +1328,7 @@ async fn sweep_violation_waits() {
         .want(relay, std::time::SystemTime::now(), &ids)
         .await
         .unwrap();
-    runner.step().await;
+    whole_step(&mut runner).await;
     assert!(runner.runs.is_empty(), "the plan gave F a session");
     let (fetched, rejected) = fetched_of(&mut reports, relay).await;
     let Toward::Fetched {
@@ -1435,46 +1342,6 @@ async fn sweep_violation_waits() {
     assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
     assert_eq!(violation_wait(&runner, relay), (false, false));
     runner.toward(fetched).await;
-    assert_eq!(violation_wait(&runner, relay), (true, false));
-    for a in read_actors(&runner.parts.actors).values() {
-        a.stop(Stop::Removed);
-    }
-}
-
-// Property: a hold of the memory does not hide what stopped a session before it: F broke the 1% rule in one body request
-// of its session, whose other request is still open when the hold comes. The session ends in the hold, `violation`, and
-// F gets the violation wait. Race: the hold comes between the two requests. Source of truth:
-// docs/spec/flow.md#history-memory ("The hold"), docs/spec/collect.md#sessions (the status `violation`), #history-wait
-// and the first wait of `core::retry::violation`, 15 min ± 20%.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn hold_keeps_a_violation() {
-    let db = TempDb::new().await;
-    let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
-    let (stage, mut finals) = mpsc::channel(16);
-    runner.parts.stage = stage;
-    runner.step().await;
-    let end = loop {
-        match next_report(&mut reports).await {
-            Report::SessionEnd(e) if e.method == Method::Neg => break e,
-            _ => {}
-        }
-    };
-    let wanted: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
-    let now = std::time::SystemTime::now();
-    runner.parts.store.want(relay, now, &wanted).await.unwrap();
-    let session = end.session;
-    let set = u64::try_from(wanted.len()).unwrap();
-    runner.parts.hub.wants(session, set, &wanted);
-    runner.toward(Toward::End(end)).await;
-    assert_eq!(runner.asked.len(), 1, "a body request in flight");
-    runner.violated(session, relay);
-    runner.give_up().await;
-    void_rows_deleted(&mut runner, relay, session).await;
-    let Some(Report::SessionEnd(last)) = finals.recv().await else {
-        panic!("want the final row of the session");
-    };
-    assert_eq!((last.session, last.status), (session, Status::Violation));
-    assert!(last.window.is_empty(), "a violation covers nothing");
     assert_eq!(violation_wait(&runner, relay), (true, false));
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
