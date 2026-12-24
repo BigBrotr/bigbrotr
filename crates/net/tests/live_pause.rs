@@ -1180,13 +1180,13 @@ mod live {
         }
     }
 
-    /// A hold of collect (`Handle::hold_reads`, the cold quota of the relay) stops its history too
-    /// (docs/spec/flow.md#path, step 6): while it holds, the history queue sends no new request; the requests resume
-    /// when it ends. Each race: a window queued in the same instant as the hold begins; the release in the same
-    /// instant as a new window; a hold that begins while a request waits for its slot under the host ceiling (the
-    /// wait drops, and the request goes out after the hold, not when the slot frees). The relay pushes live events the
-    /// whole time, unread in each hold. Source of truth: the requests that the replay relay counts, at the instants the test
-    /// holds and frees.
+    /// A hold of the history of a relay (`Handle::hold_history`, its cold quota in the lane of history) stops nothing
+    /// of its live socket (docs/spec/flow.md#path, step 6): while it holds, the history queue sends no new request, and
+    /// the live copies come on; the requests resume when it ends. Each race: a window queued in the same instant as the
+    /// hold begins; the release in the same instant as a new window; a hold that begins while a request waits for its
+    /// slot under the host ceiling (the wait drops, and the request goes out after the hold, not when the slot frees).
+    /// The relay pushes live events the whole time. Source of truth: the requests that the replay relay counts, at the
+    /// instants the test holds and frees.
     #[tokio::test(start_paused = true)]
     async fn hold_stops_history() {
         let flood = Hostile::Flood {
@@ -1203,12 +1203,17 @@ mod live {
         let mut seen = Vec::new();
 
         run.actor.history(month, Class::Paged, SessionId(101), None);
-        run.actor.hold_reads(true);
+        run.actor.hold_history(true);
         drain(&mut run, Instant::now() + 30 * SECOND, &mut seen).await;
         assert_eq!(history_reqs(&net), 0, "a history request in the hold");
         assert!(ends(&seen, Method::Req).is_empty());
+        let live = |s: &&Seen| matches!(s, Seen::Copy { method, .. } if *method == Method::Live);
+        assert!(
+            seen.iter().filter(live).count() > 100,
+            "the live socket is read"
+        );
 
-        run.actor.hold_reads(false);
+        run.actor.hold_history(false);
         run.actor.history(month, Class::Paged, SessionId(102), None);
         walked(&mut run, &mut seen, SessionId(102)).await;
         let history = ends(&seen, Method::Req);
@@ -1224,14 +1229,14 @@ mod live {
         for _ in 0..1_000 {
             turn().await;
         }
-        run.actor.hold_reads(true);
+        run.actor.hold_history(true);
         drain(&mut run, Instant::now() + 70 * SECOND, &mut seen).await;
         assert_eq!(history_reqs(&net), before, "a history request in the hold");
         assert!(
             run.table.try_request(&run.url).is_ok(),
             "the ceiling has room"
         );
-        run.actor.hold_reads(false);
+        run.actor.hold_history(false);
         walked(&mut run, &mut seen, SessionId(103)).await;
         assert!(history_reqs(&net) > before);
         // The relay pushes on: the reports are read while the actor ends, so its last ones never wait for room.

@@ -666,10 +666,10 @@ pub struct Lag {
     /// The seconds from the receipt of an event to its admission.
     #[schemars(title = "Admission")]
     pub admit_s: Option<f64>,
-    /// The seconds that an epoch is open.
+    /// The seconds that an epoch of live events is open.
     #[schemars(title = "Epoch")]
     pub epoch_s: Option<f64>,
-    /// The seconds of the write of an epoch.
+    /// The seconds of the write of an epoch of live events.
     #[schemars(title = "Write")]
     pub chain_s: Option<f64>,
     /// The seconds until the lookup tables hold an epoch.

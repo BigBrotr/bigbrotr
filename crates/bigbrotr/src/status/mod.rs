@@ -75,7 +75,7 @@ pub(crate) struct RelayNow {
     pub(crate) credit_bytes: Option<i64>,
     /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
-    /// The most such bytes of one relay.
+    /// The most such bytes of one relay, in live and in history each.
     pub(crate) cold_per_relay_bytes: u64,
     /// The oldest receive time not acknowledged of a cold partition, Unix ms.
     pub(crate) pinned_ms: Option<i64>,

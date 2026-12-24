@@ -807,7 +807,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
         "cold",
         &[vec![
             format!(
-                "{} of {}",
+                "{} (live and history at most {} each)",
                 size(now.cold_bytes),
                 bytes(now.cold_per_relay_bytes)
             ),

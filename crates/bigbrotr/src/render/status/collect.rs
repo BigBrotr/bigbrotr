@@ -500,13 +500,21 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 )],
                 vec![duration(st.writer.oldest_ms)],
                 none(),
-                std::iter::once(format!("cold {}", bytes(st.writer.cold_bytes)))
-                    .chain(meter(
-                        style,
-                        ratio(st.writer.cold_bytes, l.cold_quota_bytes),
-                        &bytes(l.cold_quota_bytes),
-                    ))
-                    .collect(),
+                std::iter::once(format!(
+                    "cold {}{}",
+                    bytes(st.writer.cold_bytes),
+                    if st.writer.cold_holds {
+                        ", history waits"
+                    } else {
+                        ""
+                    }
+                ))
+                .chain(meter(
+                    style,
+                    ratio(st.writer.cold_bytes, l.cold_quota_bytes),
+                    &bytes(l.cold_quota_bytes),
+                ))
+                .collect(),
             ],
         ),
     ]

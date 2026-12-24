@@ -39,12 +39,13 @@ use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
+use crate::writer::{Lane, Lanes};
 use crate::{Error, pg, pg_error};
 
 /// The writer whose epochs hold what live brings.
-const LIVE: BodyWriter = BodyWriter::Collect;
+const LIVE: BodyWriter = BodyWriter::Collect(Lane::Live);
 
-/// The writer name of the `batch` rows of collect.
+/// The role name of collect in `role_start`.
 pub(crate) const COLLECT: &str = "collect";
 
 /// One PostgreSQL connection of the coordination database.
@@ -57,7 +58,7 @@ pub struct Coordination {
 pub struct Snapshot {
     /// The `governor` row, or `None` before the first tick of a governor.
     pub governor: Option<Governor>,
-    /// The newest `batch` rows of collect, the highest epoch first.
+    /// The newest `batch` rows of the live lane, the highest epoch first.
     pub epochs: Vec<Batch>,
     /// The insert days marked for a locator rebuild, by table and day.
     pub marked_days: Vec<Mark>,
@@ -65,8 +66,8 @@ pub struct Snapshot {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
-    /// The oldest epoch of collect that is not acknowledged, by its number.
-    pub open_epoch: Option<i64>,
+    /// The oldest epoch of each lane of collect that is not acknowledged, by its number.
+    pub open_epoch: Lanes<Option<i64>>,
     /// What collect has written since its first epoch, or `None` before it.
     pub seen: Option<Seen>,
 }
@@ -150,7 +151,7 @@ impl Coordination {
         }
     }
 
-    /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
+    /// The governor row, the newest `n` epochs of the live lane, the marked days, the role rows and what collect has
     /// seen, from one snapshot: a tick that commits while the read runs is in all or in none
     /// (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
@@ -244,10 +245,11 @@ impl Coordination {
         Ok(row.and_then(|r| canonical(&r.url).ok()))
     }
 
-    /// W, in Unix milliseconds: the highest `w` of collect, as `Store::w_ms` reads it; `None` before its first epoch.
+    /// W, in Unix milliseconds: the highest `w` of the live lane, as `Store::w_ms` reads it; `None` before its first
+    /// epoch.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
         self.run(Again::Always, |c| async move {
-            let w = pg::w_ms(&c).await.map_err(pg_error("read W"));
+            let w = pg::w_ms(&c, Lane::Live).await.map_err(pg_error("read W"));
             (c, w)
         })
         .await
@@ -569,7 +571,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
     let tx = read_only(c).await?;
     let snapshot = Snapshot {
         governor: governor::read(&tx).await?,
-        epochs: batch::newest(&tx, COLLECT, n).await?,
+        epochs: batch::newest(&tx, BodyWriter::Collect(Lane::Live), n).await?,
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
         sessions: role_status::sessions(&tx).await?,

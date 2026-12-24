@@ -15,11 +15,12 @@ use bigbrotr_store::ops::rebuild as whole;
 use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::ops::{Hooks, LOCATORS};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::compact::ROOM;
-use super::doctor::{break_a_part, within};
+use super::doctor::{break_a_part, waiting, within};
 use super::governor::{Held, with_go_ahead};
 use super::prune::canon_loader;
 use super::rebuild::{Mortal, actual, commit, expected, noon, ok, states};
@@ -135,6 +136,73 @@ async fn marks_after_restart() {
         .unwrap()
         .get(0);
     assert_eq!(rows, 1);
+}
+
+// Property (race): the repair after a start and the release of a stopped import mark their days in the order in which an
+// epoch transaction of collect marks its own, by day, then by table name. So a transaction that has marked one of these
+// days takes every later one while the other writer waits for it, and neither ends in a deadlock. The first mark tells
+// an order that is not by name, the second one an order by table before day. Source of truth: the deadlock check of
+// PostgreSQL on two real transactions.
+#[tokio::test]
+async fn marks_wait_in_no_cycle() {
+    let db = TempDb::new().await;
+    let connect = async || {
+        let (client, connection) =
+            tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (mut epoch, import) = (connect().await, connect().await);
+    let mut names = LOCATORS;
+    names.sort_by_key(|l| l.as_str());
+    let all: Vec<(Locator, i32)> = [D - 1, D]
+        .into_iter()
+        .flat_map(|day| names.map(|l| (l, day)))
+        .collect();
+    let writer = BodyWriter::Import(7.try_into().unwrap());
+    for of_import in [false, true] {
+        for held in [0, 1] {
+            clear_marks(&db).await;
+            let open = format!(
+                "INSERT INTO open_epoch VALUES (1, '{writer}', '{{{}, {D}}}')",
+                D - 1
+            );
+            db.postgres().batch_execute(&open).await.unwrap();
+            let tx = epoch.transaction().await.unwrap();
+            let (tbl, ins) = all[held];
+            marked_day::mark(&tx, tbl, ins, at(noon(D))).await.unwrap();
+            let boot = format!("boot-{held}");
+            let other = async {
+                if of_import {
+                    open_epoch::release(&import, writer).await.map(drop)
+                } else {
+                    repair::run(db.store(), &boot, at(noon(D))).await.map(drop)
+                }
+            };
+            let later = async {
+                waiting(&db).await;
+                for &(tbl, ins) in &all[held + 1..] {
+                    marked_day::mark(&tx, tbl, ins, at(noon(D))).await?;
+                }
+                tx.commit().await.unwrap();
+                Ok::<_, bigbrotr_store::Error>(())
+            };
+            let both = Box::pin(async { tokio::join!(other, later) });
+            let ended = within("both transactions end", both).await;
+            assert!(
+                matches!(ended, (Ok(()), Ok(()))),
+                "held {:?}, of_import {of_import}: {ended:?}",
+                all[held]
+            );
+            assert_eq!(marks(&db).await.len(), all.len());
+            db.postgres()
+                .batch_execute("DELETE FROM open_epoch")
+                .await
+                .unwrap();
+        }
+    }
 }
 
 // Property: with the `id_index` and `by_author` rows of day D taken out and D marked for both, the repair gives each a

@@ -1708,7 +1708,7 @@ fn row4_finds_a_lost_epoch() {
     .unwrap();
     for (epoch, w) in [(1, 1_000), (2, 2_000), (3, 3_000), (4, 60_000)] {
         ch.query(&format!(
-            "INSERT INTO {name}.batch VALUES ({epoch}, 'collect', fromUnixTimestamp64Milli({}), \
+            "INSERT INTO {name}.batch VALUES ({epoch}, 'live', fromUnixTimestamp64Milli({}), \
              fromUnixTimestamp64Milli({}))",
             T0 + w,
             T0 + w + 500

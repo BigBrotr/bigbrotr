@@ -27,7 +27,7 @@ mod chain {
 
     use super::*;
 
-    // The whole chain: hosts and checks in step 1 and 3, by_arrival before the bodies, by_time and by_author beside the
+    // The whole chain: hosts and checks in step 1 and 3, by_arrival beside the bodies, by_time and by_author beside the
     // other locators, samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
@@ -233,7 +233,7 @@ mod chain {
 
     // Property: a commit stopped at any step of the chain (the right to insert into the table of that step revoked for
     // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no cursor, no
-    // sighting without its body, and no body of an epoch whose `by_arrival` rows were refused. After the grant, the same epoch leaves the record of a run with no fault,
+    // sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
     // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
     // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
     // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
@@ -276,7 +276,7 @@ mod chain {
                 "a cursor moved",
             );
             t.eq(sightings_without_event(&db).await, 0);
-            if ["hosts", "relays", "by_arrival", "events"].contains(&step) {
+            if ["hosts", "relays", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;
                 t.eq(bodies, (n - 1) * u64::try_from(EVENTS).unwrap());
             }
@@ -831,6 +831,11 @@ mod chain {
                 .is_err()
         );
         drop(w);
+        // As a chain leaves it: its number is open, so the completion keeps it.
+        db.postgres()
+            .batch_execute("INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')")
+            .await
+            .unwrap();
         let want = walked_samples(&events, &relays, 1_000);
 
         // Its `samples` insert refused: no sample, the row stays.
@@ -1010,29 +1015,6 @@ mod chain {
     }
 
     const LOCATORS: [Loc; 4] = [Loc::IdIndex, Loc::Tags, Loc::ByTime, Loc::ByAuthor];
-
-    /// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
-    async fn above_300_parts(db: &TempDb, table: Loc) {
-        let ch = db.clickhouse();
-        let table = table.as_str();
-        ch.query(&format!("SYSTEM STOP MERGES {table}"))
-            .execute()
-            .await
-            .unwrap();
-        let columns = match table {
-            "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
-            "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
-            _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
-        };
-        ch.query(&format!(
-            "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
-             max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
 
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
     // and no other row, while each other locator skips its insert (above 300 parts in a partition) and `by_arrival` has
@@ -2468,10 +2450,11 @@ mod chain {
     }
 
     // Property: a writer of collect that lost its lock session while it waited at code 216 sends nothing more: once
-    // the held id goes, its request on the lock session fails (or, when it saw the end first, the lock of the other
-    // process refuses its new session: `CollectLocked`), and no sighting of that epoch is written. So a live insert of another writer with
-    // the id stops this one, and the wait never lets a writer without the lock go on. Source of truth:
-    // `pg_terminate_backend`, the lock taken here by a second store, and `sightings` and the batch rows read by SQL.
+    // the held id goes, its request on the lock session fails (or, when it saw the end first, its new session finds the
+    // token of the other collect: `CollectFenced`), and no sighting of that epoch is written. So a live insert of
+    // another writer with the id stops this one, and the wait never lets a writer without the lock go on. Source of
+    // truth: `pg_terminate_backend`, the lock taken here by a second store, and `sightings` and the batch rows read by
+    // SQL.
     #[tokio::test]
     async fn lost_lock_in_the_wait_sends_nothing() {
         let db = TempDb::without_fsync().await;
@@ -2480,9 +2463,10 @@ mod chain {
         let relays = relays(&db, 2).await;
         let collect = db.store_as("collect").await;
         let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+            .collect_writers(collect.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         a.stop_earlier_inserts().await.unwrap();
         a.commit(&walk(1, &synthetic(10), &relays, 100))
             .await
@@ -2510,10 +2494,10 @@ mod chain {
         kill_held(&db, &id).await;
         assert!(held.await.unwrap().is_err());
 
-        // The request on the ended session fails, or the writer already saw the end and its new session is refused.
+        // The request on the ended session fails, or the writer already saw the end and its new session is fenced.
         let e = task.await.unwrap().unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::CollectLocked)
+            matches!(e, bigbrotr_store::Error::CollectFenced)
                 || matches!(&e, bigbrotr_store::Error::Postgres { at, .. } if at == "prove the collect lock"),
             "{e}"
         );

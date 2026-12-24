@@ -87,7 +87,7 @@ pub(crate) async fn located(db: &TempDb) {
     .await;
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO batch VALUES ({AS_OF}, 'collect', to_timestamp({AS_OF} / 1000.0), {D}, 0, 0)"
+            "INSERT INTO batch VALUES ({AS_OF}, 'live', to_timestamp({AS_OF} / 1000.0), {D}, 0, 0)"
         ))
         .await
         .unwrap();

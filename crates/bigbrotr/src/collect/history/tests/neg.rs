@@ -1575,8 +1575,8 @@ async fn dropped_wanted_keys_leave() {
 
 // neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
 // relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
-// its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
-// reads two pages with the rows. Restricted: no copy waits for a known read
+// its `req` one. Race: the stage takes no copy, as the queue to the chain is full, while the sweep reads two pages with
+// the rows. Restricted: no copy waits for a known read
 // (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
 // this test; docs/spec/collect.md#sweep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1589,8 +1589,8 @@ async fn body_leaves_wanted_once() {
     let mut role = Role::start_with(&db, &own.relays, NOV_1, Wiring::default()).await;
     role.hold_items.send_replace(true);
     let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
-    let items = role.items.clone();
-    let full = || items.upgrade().is_some_and(|items| items.capacity() == 0);
+    let queued = role.queued.clone();
+    let full = || *queued.borrow() >= 1_000;
     role.until("the stage waits", || async { full() }).await;
     let read = tapped.lock().unwrap().pages.len();
     role.until("two pages of the sweep", || async {
@@ -3401,5 +3401,5 @@ async fn made_up_ids_end_violation() {
 // `spot::walk_replaced_version_is_no_violation`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replaced_version_is_no_violation() {
-    super::spot::set_of_the_newest().await;
+    Box::pin(super::spot::set_of_the_newest()).await;
 }

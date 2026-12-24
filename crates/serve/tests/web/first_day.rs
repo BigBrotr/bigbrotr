@@ -12,6 +12,7 @@ use bigbrotr_serve::web;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lane;
 
 use crate::common::{
     HOUR, OPS, access, app, asked, get, installation, private, query, query_storing, start, tick,
@@ -105,7 +106,7 @@ pub(crate) async fn first_hour() -> TempDb {
         ins: D,
         at: SystemTime::now() - Duration::from_secs(3_600),
     };
-    seen::add(db.postgres(), &hour).await.unwrap();
+    seen::add(db.postgres(), Lane::Live, &hour).await.unwrap();
     db
 }
 

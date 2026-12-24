@@ -207,9 +207,8 @@ pub fn roles(
     now_ms: i64,
 ) -> Vec<RoleRow> {
     // The number of an epoch is the ms of its seal.
-    let held = rows
-        .open_epoch
-        .is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
+    let old = |e: &Option<i64>| e.is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
+    let held = rows.open_epoch.both().into_iter().any(old);
     let at_ms = collect.map_or(0, |c| c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)));
     let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
     // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none

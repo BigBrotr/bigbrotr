@@ -34,6 +34,7 @@ use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
+use bigbrotr_store::writer::{Lane, Lanes};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -81,8 +82,8 @@ pub struct Rows {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
-    /// The oldest epoch of collect that is not acknowledged: its number is the ms of its seal.
-    pub open_epoch: Option<i64>,
+    /// The oldest epoch of each lane of collect that is not acknowledged: its number is the ms of its seal.
+    pub open_epoch: Lanes<Option<i64>>,
     /// The `alert_state` rows of the last tick of maintain.
     pub alerts: Vec<Alert>,
     /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
@@ -605,7 +606,6 @@ pub struct GovernorRow {
     pub at_ms: i64,
     pub credit: u64,
     pub cap: u64,
-    pub epoch_ms: u64,
     pub parts: Option<f64>,
     pub merges: Option<f64>,
     pub chain: Option<f64>,
@@ -947,7 +947,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         at_ms,
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
-        epoch_ms: unsigned(i64::from(g.epoch_ms)),
         parts: g.p.map(f64::from),
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
@@ -1090,7 +1089,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .map(|cap| traffic(transfer, cap, now_ms)),
         lag: Lag {
             admit_s: measured.and_then(|lag| lag.admit_s),
-            epoch_s: Some(float(governor.epoch_ms) / 1000.0),
+            epoch_s: Some(Lane::Live.epoch().as_secs_f64()),
             chain_s: chain_p95(&rows.epochs),
             derived_s: measured.and_then(|lag| lag.derived_s),
             live_p95_s: measured.and_then(|lag| lag.live_p95_s),
@@ -1213,8 +1212,7 @@ fn inputs(
         merges: g.merges,
         delayed: g.delayed,
         chain: g.chain,
-        cold_bytes: c.stages.writer.cold_bytes,
-        cold_quota: limits.cold_quota,
+        cold_holds: c.stages.writer.cold_holds,
         waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
         wanted: g.wanted,

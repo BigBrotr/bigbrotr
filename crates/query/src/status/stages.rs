@@ -205,6 +205,8 @@ pub struct Writer {
     pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.
     pub cold_bytes: u64,
+    /// Those of history are at their quota: it gets no new permit.
+    pub cold_holds: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -384,8 +386,8 @@ pub struct Inputs {
     pub delayed: Option<u64>,
     /// L.
     pub chain: Option<f64>,
-    pub cold_bytes: u64,
-    pub cold_quota: u64,
+    /// The cold quota holds history (docs/spec/flow.md#cold-quota).
+    pub cold_holds: bool,
     pub waiting: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
@@ -430,17 +432,12 @@ impl Inputs {
         above(self.chain, CHAIN_HOT)
     }
 
-    /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
-    pub fn cold_full(&self) -> bool {
-        self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
-    }
-
     /// Step 2: the stage at its limit furthest down the path.
     fn at_limit(&self) -> Option<Stage> {
         let checks = [
             (Stage::Engine, self.engine_hot()),
             (Stage::Chain, self.chain_hot()),
-            (Stage::Writer, self.cold_full()),
+            (Stage::Writer, self.cold_holds),
             (Stage::Dedupe, ninety(self.waiting, DEDUPE_WAITING)),
             (
                 Stage::Admission,
@@ -496,8 +493,7 @@ mod tests {
             merges: Some(0.31),
             delayed: Some(0),
             chain: Some(0.16),
-            cold_bytes: 41 * MB,
-            cold_quota: 512 * MB,
+            cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
             wanted: 12_408,
@@ -592,7 +588,7 @@ mod tests {
             (
                 "cold total at its quota",
                 Inputs {
-                    cold_bytes: 512 * MB,
+                    cold_holds: true,
                     ..calm()
                 },
                 Stage::Writer,
@@ -763,8 +759,7 @@ mod tests {
                 share(),
             ),
             (
-                big(),
-                big(),
+                any::<bool>(),
                 0..100_000u64,
                 share(),
                 (big(), 0..=5_000_000u64),
@@ -785,12 +780,11 @@ mod tests {
                 merges: b.1,
                 delayed: b.2,
                 chain: b.3,
-                cold_bytes: c.0,
-                cold_quota: c.1,
-                waiting: c.2,
-                verify_busy: c.3,
-                wanted: c.4.0,
-                wanted_max: c.4.1,
+                cold_holds: c.0,
+                waiting: c.1,
+                verify_busy: c.2,
+                wanted: c.3.0,
+                wanted_max: c.3.1,
                 live_bytes: d.0,
                 live_pool: d.1,
                 history_bytes: d.2,
