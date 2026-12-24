@@ -1008,7 +1008,7 @@ async fn role_user_cannot_verify() {
 // target and never its URL, `last_ok_ms` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
 // backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
-// not at the target is a problem `backup.files`, a target of another installation one `backup.installation`. A target that cannot be read is a
+// not at the target is a problem `backup.files`, a target of another installation a warning `backup.installation`. A target that cannot be read is a
 // problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
@@ -1166,12 +1166,13 @@ async fn doctor_reports_the_cycle() {
         .await
         .unwrap();
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
-    assert_eq!(code, 3, "{doc:?}");
+    assert_eq!(code, 0, "{doc:?}");
     let f = doc
         .findings
         .iter()
         .find(|f| f.key == "backup.installation")
         .unwrap();
+    assert_eq!(f.severity, Severity::Warning);
     assert!(f.fix[0].contains("--take-over"), "{f:?}");
     assert_eq!(doc.backup.unwrap().last_ok_ms, None);
     target.put("INSTALLATION.json", own).await.unwrap();

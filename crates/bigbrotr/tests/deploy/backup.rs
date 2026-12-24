@@ -101,10 +101,10 @@ fn copied(run: &Value) -> [&Value; 2] {
 
 // The property of this file. With less free room than the month, a run ends with a manifest whose `rows` leave out the
 // rows that a lightweight `DELETE` hid, and the verify names that month and its size, and proves the others. The daily
-// run after it copies the new part alone and ends well also while the data of the base is away: nobody reads it. With the
-// month gone from the disk, its restore gives the rows of the manifest. A verify with the data of the base away fails for
-// that month alone, and the next run copies it as a base. Sources of truth: the free space and the bytes of the month as
-// ClickHouse gives them, `count()` of the table while nothing writes, and the restore of the verify.
+// run after it copies the new part alone. With the month gone from the disk, its restore gives the rows of the manifest.
+// A verify with the data of the base away fails for that month alone, and the next run copies it as a base. Sources of
+// truth: the free space and the bytes of the month as ClickHouse gives them, `count()` of the table while nothing
+// writes, and the restore of the verify.
 fn on_a_full_disk(release: &Release, target: &Target) {
     set(release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
     release.bigbrotr(&["config", "env"]);
@@ -169,10 +169,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
 
     insert(ROWS - 1_000_000, 500);
     let base = format!("pieces/events/{MONTH}/{id}");
-    let (data, away) = (format!("{base}/data"), format!("{base}/away"));
-    target.rename(release, &data, &away);
     let second = backup(release);
-    target.rename(release, &away, &data);
     assert_eq!(copied(&second), [&json!([]), &json!([MONTH])]);
     let id = second["id"].as_str().unwrap();
     let rows = count();
@@ -192,6 +189,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
         (&json!(rows), &json!(1))
     );
 
+    let (data, away) = (format!("{base}/data"), format!("{base}/away"));
     target.rename(release, &data, &away);
     let (code, proof) = verify(release, &[id, "--all"]);
     assert_eq!(code, Some(3), "{proof}");

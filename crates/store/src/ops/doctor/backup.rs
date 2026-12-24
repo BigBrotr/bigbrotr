@@ -14,8 +14,9 @@ use crate::ops::backup::verify::{cycle_of, late};
 use crate::pg::rows::job::Cycle;
 use crate::{Error, Store, pg_error};
 
-/// What `doctor` read of the backup: the section, and the first problem of these: the target cannot be read, it is of
-/// another installation, the newest backup lacks a file there, a proof failed, a proof is late.
+/// What `doctor` read of the backup: the section, and the first of these: the target cannot be read, it is of another
+/// installation (a warning: every record is in that state after a restore, until a person chooses), the newest backup
+/// lacks a file there, a proof failed, a proof is late.
 pub(super) struct Read {
     pub(super) state: BackupState,
     pub(super) finding: Option<Finding>,
@@ -47,7 +48,10 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     let finding = match filled {
         Ok((Some((key, detail, fix)), _)) => Some(Finding {
             key: key.to_owned(),
-            severity: Severity::Problem,
+            severity: match key {
+                OF_ANOTHER => Severity::Warning,
+                _ => Severity::Problem,
+            },
             detail,
             fix,
         }),
@@ -75,6 +79,8 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     Read { state, finding }
 }
 
+const OF_ANOTHER: &str = "backup.installation";
+
 /// The key, the detail and the fix of a finding.
 type Problem = (&'static str, String, Vec<String>);
 
@@ -97,7 +103,7 @@ async fn fill(
     let of_another = match Own::read(pg).await?.at(target).await? {
         Owner::This | Owner::Nobody => None,
         Owner::Another => Some((
-            "backup.installation",
+            OF_ANOTHER,
             format!(
                 "{} holds the backups of another installation: this one has none",
                 target.shown()
