@@ -319,11 +319,11 @@ fn role_with_no_valid_file_says_what_to_run() {
     }
 }
 
-// key_file_rules (#622): the start of maintain. Property: an alert target file that its variable names and that is
-// group-readable, a FIFO, larger than 4 KiB, or holds no single http:// or https:// URL stops `bigbrotr maintain` with
-// exit 2, before it reads `bigbrotr.toml` or asks an engine (none is set here), with a reason that names the variable
-// and the file and holds no byte of the file. Source of truth: docs/spec/security.md#secrets ("File rules ... Anything
-// else stops the role with exit 2 and the reason"; one `http://` or `https://` URL), the files written here.
+// Property: an alert target file that its variable names and that is group-readable, a FIFO, larger than 4 KiB, or
+// holds no single http:// or https:// URL stops `bigbrotr maintain` with exit 2, before it reads `bigbrotr.toml` or
+// asks an engine (none is set here), with a reason that names the variable and the file and holds no byte of the file.
+// Source of truth: docs/spec/security.md#secrets ("File rules ... Anything else stops the role with exit 2 and the
+// reason"; one `http://` or `https://` URL), the files written here.
 #[test]
 fn maintain_stops_on_a_broken_alert_file() {
     use std::os::unix::fs::PermissionsExt;

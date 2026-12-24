@@ -306,7 +306,7 @@ SET temp_directory = '{spill}';",
     // parts in one pass over `ev`; `t // 3600 // 24 = t // 86400`, and both rise with `t`. Each other read of `ev`
     // names its `t` as a range: DuckDB moves only a range on `t` into the Parquet scan, so the JSON is built only for
     // the events in it. Without one, each cut built the JSON of every event of the files: the second of a cut took
-    // 68 s on one corpus file, 4 s with its range (#2022).
+    // 68 s on one corpus file, 4 s with its range.
     let sql = format!(
         "{settings}
 CREATE TEMP VIEW src AS SELECT * FROM {files} WHERE created_at IS NOT NULL AND NOT (kind BETWEEN 20000 AND 29999);

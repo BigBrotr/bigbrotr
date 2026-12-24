@@ -121,7 +121,7 @@ proptest! {
         );
     }
 
-    /// The events of a kind at `skip` page as copies do (rules 2 and 3), and the walk never asks their kind (#1784). A
+    /// The events of a kind at `skip` page as copies do (rules 2 and 3), and the walk never asks their kind. A
     /// walk over every kind that gets some kinds as skipped copies keeps none of them, returns every event of the
     /// other kinds in its window or names its second in a gap of at least a page, and covers the whole window, as in
     /// `boundary_second_not_lost`. With a relay that cuts below its page it still ends. Source of truth: the generated
@@ -851,11 +851,10 @@ fn rejected_page_moves_nothing() {
     interrupted(&walk);
 }
 
-/// The walk of #1784: a page of only copies of a kind at `skip`, below the last kept event of the window, moves
-/// `until` below them, and the walk ends at the empty page `ok` with its whole window (rules 2 and 3). No skipped copy
-/// is a copy of the run, and one that the request before returned at the boundary second is `Seen`, so the session
-/// counts it once. Before #1784 such a page ended the walk `interrupted`, covering nothing. Source of truth: rules 2
-/// and 3 of docs/spec/collect.md#req-walk applied here by hand.
+/// A page of only copies of a kind at `skip`, below the last kept event of the window, moves `until` below them, and
+/// the walk ends at the empty page `ok` with its whole window (rules 2 and 3). No skipped copy is a copy of the run,
+/// and one that the request before returned at the boundary second is `Seen`, so the session counts it once. Source of
+/// truth: rules 2 and 3 of docs/spec/collect.md#req-walk applied here by hand.
 #[test]
 fn skipped_page_moves_until() {
     let w = Window {
@@ -1288,9 +1287,8 @@ fn no_kind_asks_nothing() {
 /// Hostile: a relay that ignores `kinds` and stores ephemeral events fills second 1500 with a kind 1 event and one of a
 /// kept ephemeral kind (20001, NIP-01: 20000 <= kind < 30000). History never asks an ephemeral kind by name
 /// (docs/spec/collect.md#levels), so the split of the saturated second asks only the kinds that a walk may name: the
-/// listed kinds of a walk of a list, the non-ephemeral kinds of its page for a walk over every kind. Before the fix
-/// each walk asked `kinds:[20001]` in the split (the finding of the review of PR #1920). Source of truth: the NIP-01
-/// range of ephemeral kinds; "The saturated second" of docs/spec/collect.md#req-walk by hand.
+/// listed kinds of a walk of a list, the non-ephemeral kinds of its page for a walk over every kind. Source of truth:
+/// the NIP-01 range of ephemeral kinds; "The saturated second" of docs/spec/collect.md#req-walk by hand.
 #[test]
 fn split_never_asks_an_ephemeral_kind() {
     let w = Window {
@@ -1840,7 +1838,7 @@ async fn check_served_is_inconsistent() {
     assert_eq!(ids.last(), Some(&held));
 }
 
-/// Hostile and race (#1666): a relay that follows NIP-01 pushes new events on the walk's open subscription after its
+/// Hostile and race: a relay that follows NIP-01 pushes new events on the walk's open subscription after its
 /// `EOSE`, until it reads the next request. The tap publishes them on the replay relay when the actor sends its first
 /// frame after the first page, before the relay reads that frame: 20 events of the stretch that the first page read,
 /// above the boundary second, and 5 events of the boundary second, which the next page asks again. Each request has
@@ -1933,7 +1931,7 @@ async fn pushed_between_pages() {
     assert_eq!(reqs.iter().collect::<HashSet<_>>().len(), reqs.len());
 }
 
-/// Hostile (#1668): a relay that never answers the page `REQ` and sends other frames every 5 s for 10 minutes, more
+/// Hostile: a relay that never answers the page `REQ` and sends other frames every 5 s for 10 minutes, more
 /// often than the 30 s silence limit: a `NOTICE` that refuses nothing, an `OK`, an `EVENT` and an `EOSE` of another
 /// subscription. None answers the request, so none moves its deadline: the request ends 30 s after it went out, as a
 /// NIP-77 session, and the walk ends `interrupted` with nothing covered. Source of truth: the tokio clock when the tap
@@ -1992,12 +1990,11 @@ async fn stop_at_a_page_boundary() {
     );
 }
 
-/// Restricted (review of #1683, finding 1): collect does not read its reports for 60 s, twice the silence limit, while
-/// the last copy of a page waits for room in the report channel (64 places). The relay sends the page's `EOSE` 70 s
-/// after the `REQ`, 10 s after collect reads again. A wait of our own chain is no silence of the relay
-/// (docs/spec/collect.md#req-walk, rule 7): the page ends with its `EOSE`, and the walk ends `ok` over its window.
-/// Source of truth: the test's own paused clock, which only `advance` moves past the blocked report, and the 64
-/// reports that the channel holds while the copy waits.
+/// Restricted: collect does not read its reports for 60 s, twice the silence limit, while the last copy of a page waits
+/// for room in the report channel (64 places). The relay sends the page's `EOSE` 70 s after the `REQ`, 10 s after
+/// collect reads again. A wait of our own chain is no silence of the relay (docs/spec/collect.md#req-walk, rule 7): the
+/// page ends with its `EOSE`, and the walk ends `ok` over its window. Source of truth: the test's own paused clock,
+/// which only `advance` moves past the blocked report, and the 64 reports that the channel holds while the copy waits.
 #[tokio::test(start_paused = true)]
 async fn blocked_report_is_no_silence() {
     // One copy per place of the channel, and one more that waits for room.
@@ -2220,7 +2217,7 @@ async fn check_says_what_came_of_each_id() {
     assert!(!reports.iter().any(|r| matches!(r, Report::Checked { .. })));
 }
 
-/// Property (#1029): a copy that the walk drops gives its permit back at once. Rule 2 asks the oldest second of the
+/// Property: a copy that the walk drops gives its permit back at once. Rule 2 asks the oldest second of the
 /// first page again, so the relay sends its events twice; each second copy is `Seen` and goes nowhere. With every
 /// copy of the session held, the history pool holds exactly their bytes once the session ends: the reservation went
 /// back, and so did the permit of the dropped copy. Source of truth: the tap's log of the `EVENT`s the relay sent;
@@ -2251,11 +2248,10 @@ async fn seen_copy_gives_its_permit_back() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
-/// The review case of #1208: a relay that writes 2,000 B a second, and the credit set to 0 once the page `REQ` is
-/// out. The page is read in full out of its reservation; the next page cannot go out, so the stretch walked gets its
-/// check at credit 0, and the walk ends `no_credit` with that stretch: every second above the oldest `created_at` of
-/// the page (rule 2 asks that second again). The history pool returns to 0. Source of truth: the replay corpus and
-/// the `REQ`s that the relay counts.
+/// A relay that writes 2,000 B a second, and the credit set to 0 once the page `REQ` is out. The page is read in full
+/// out of its reservation; the next page cannot go out, so the stretch walked gets its check at credit 0, and the walk
+/// ends `no_credit` with that stretch: every second above the oldest `created_at` of the page (rule 2 asks that second
+/// again). The history pool returns to 0. Source of truth: the replay corpus and the `REQ`s that the relay counts.
 #[tokio::test(start_paused = true)]
 async fn page_at_credit_drop() {
     let corpus = fixtures::synthetic(10);
@@ -2472,9 +2468,8 @@ async fn check_after_spent_reservation() {
 /// no reservation left, waits for its slot, as every request slot of the host is taken for the minute, and the
 /// credit falls to 0 during that wait. When the slot comes the check does not go out, as it would read nothing of its
 /// answer (docs/spec/collect.md#spot-checks: a check with no reservation left at credit 0 does not go out), and the
-/// walk ends `no_credit` at its last passed check, here with nothing covered. Before the fix the check went out and its
-/// `EOSE` was past the reservation (the second caller of the finding of #606 from round 2 of the review of PR #1920).
-/// Source of truth: the corpus sizes, the replay corpus, and the `REQ`s that the relay counts.
+/// walk ends `no_credit` at its last passed check, here with nothing covered. Source of truth: the corpus sizes, the
+/// replay corpus, and the `REQ`s that the relay counts.
 #[tokio::test(start_paused = true)]
 async fn check_without_reservation_at_credit_0_after_its_slot() {
     const CAP: u64 = 500;

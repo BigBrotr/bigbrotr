@@ -1,4 +1,4 @@
-# The month generator of the full-density month (#523), sourced by gates/density/run and gates/multimonth/run: the
+# The month generator of the full-density month, sourced by gates/density/run and gates/multimonth/run: the
 # profile of one bucket of the test corpus and the INSERT ... SELECT that copies it into the record tables.
 # The caller sets DB (the database of the record tables), PROF (the database of the profile), BUCKET, RATIO and SEED,
 # and defines q SQL [SETTINGS], qt SQL [SETTINGS] (bound by the time left), log TEXT and cut TEXT.

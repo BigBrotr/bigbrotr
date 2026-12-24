@@ -131,8 +131,8 @@ impl Resolve for NoName {
 // given up does not go on waiting in PostgreSQL, so a long lock collects no connections. The login of the
 // heartbeat may read, insert and update `role_status` and nothing else, which is enough; the refusal is its UPDATE
 // revoked. A heartbeat whose `stop` is dropped, as at a run that failed, leaves the row `running`. Source of truth:
-// issue #2242 (the third box), docs/spec/data.md#postgresql (`role_status`: `stopped` at a clean stop only); `GRANT`
-// and `LOCK TABLE` of the PostgreSQL manual; the `rounds` rows and the row, read here.
+// docs/spec/data.md#postgresql (`role_status`: `stopped` at a clean stop only); `GRANT` and `LOCK TABLE` of the
+// PostgreSQL manual; the `rounds` rows and the row, read here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tick_refused_or_hung_ends_no_round() {
     let db = TempDb::new().await;

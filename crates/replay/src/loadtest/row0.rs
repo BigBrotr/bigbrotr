@@ -194,7 +194,7 @@ pub fn check_bounded(
 /// The most bytes that one join of row 0 holds in memory; past them ClickHouse splits both of its sides into buckets
 /// on disk and joins one bucket at a time (a grace hash join). A hash join holds its whole right side, and row 0 reads
 /// every pair of the run. Measured at the size of one read load phase, 360 M served lines against 360 M sightings, on
-/// a ClickHouse of 11 GiB (#2023): a hash join of 20 M of the pairs, one piece of the ids in 18, passed the 11 GiB
+/// a ClickHouse of 11 GiB: a hash join of 20 M of the pairs, one piece of the ids in 18, passed the 11 GiB
 /// alone; with this bound the `missing` join of all of them peaked at 1.63 GiB in 9.7 min, the `extra` join at
 /// 1.69 GiB in 8.8 min, each with 26 to 27 GiB on disk.
 pub const JOIN_BYTES: u64 = 1_000_000_000;

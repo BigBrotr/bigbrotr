@@ -13,12 +13,12 @@
 #
 # The harness starts the services in the order of their depends_on, one step at a time with --no-deps, and waits
 # for each with gates/wait-healthy, not with `up --wait` (Stack::start_all): tools/longrun pauses the containers while
-# a full gate runs, and Docker marks a paused container unhealthy at once, which ends a wait of Compose (#1710).
+# a full gate runs, and Docker marks a paused container unhealthy at once, which ends a wait of Compose.
 
 x-bigbrotr: &bigbrotr
   build: {context: ../.., dockerfile: tests/load/Dockerfile}
   # A tag of the project (the harness sets BB_LOAD_TAG): a run starts its containers from the image it built, also
-  # when another checkout builds its own image between that build and the start (#1955).
+  # when another checkout builds its own image between that build and the start.
   image: bigbrotr-loadtest/bigbrotr:${BB_LOAD_TAG:?}
   read_only: true
   cap_drop: [ALL]
