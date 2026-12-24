@@ -261,7 +261,8 @@ mod tests {
             &TTY,
         );
         let where_ended = "down to 2026-11-28 14:03:11, where the budget of the request ended; the walk goes on\n";
-        assert_eq!(none, format!("no events {where_ended}next: --cursor abc\n"));
+        let lines = where_ended.replace("ended; ", "ended;\n");
+        assert_eq!(none, format!("no events {lines}next: --cursor abc\n"));
         let one = page(json!([item("e1", "gm")]), &[], Some("abc"));
         assert_eq!(super::short(&ended(one.clone(), 1_795_874_591), 1), None);
         let there = super::short(&ended(one.clone(), 1_795_874_591), 2);
