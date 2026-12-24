@@ -36,7 +36,7 @@ struct Found {
     low_coverage: bool,
 }
 
-/// The denominators of `counts`, those of one answer (at most a page of 1,000), at the cut `cut`: an insert day that
+/// The denominators of `counts`, at most 5,000, which one parameter holds, at the cut `cut`: an insert day that
 /// `relay_day` and `coverage_month` have closed. At a day before the last one of `coverage_month`, or while that table
 /// has none, the coverage is computed from the sessions. One statement reads the relays, one the rest for all counts. A
 /// count that is not in the result has a month outside the time window that the configuration asked for at the cut, or

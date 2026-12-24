@@ -1,8 +1,8 @@
 //! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u); no userinfo, query or
-//! fragment is accepted; no special address is accepted.
+//! fragment is accepted; no special address is accepted; `hide_path` leaves no byte of the path.
 #![no_main]
 
-use bigbrotr_core::url::{blocked, canonical};
+use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -13,9 +13,11 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
-    let (_, rest) = u.as_str().split_once("://").expect("a scheme");
+    let (scheme, rest) = u.as_str().split_once("://").expect("a scheme");
     let authority = rest.split('/').next().unwrap_or_default();
     assert!(!authority.contains('@'), "userinfo: {u}");
+    let hidden = format!("{scheme}://{authority}{HIDDEN_PATH}");
+    assert_eq!(hide_path(u.as_str()), hidden, "{u}");
     assert!(!u.as_str().contains(['?', '#']), "query or fragment: {u}");
     assert_ne!(u.host(), "localhost");
     if let Some(ip) = u.ip() {

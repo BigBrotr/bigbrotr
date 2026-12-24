@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::sign::{Nip85Secret, RANK_ALGORITHM, SecretKey, Signer, derive_service_key};
-use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use bigbrotr_store::migrations::secret::Refused;
 
 use super::{npub_text, parse_key, shown};
 use crate::config::Finding;
@@ -278,7 +278,8 @@ pub(crate) fn file_mode(
 /// The key of the file at `path`; `Err` says what is wrong with it and how to mend it.
 fn read(file: KeyFile, path: &Path) -> Result<SecretKey, String> {
     let bad = |why: String| format!("{} cannot be used: {why}", shown(path));
-    let secret = read_secret(path).map_err(|why| match why {
+    let owner = crate::deploy::owner_of_key(path).map_err(|why| bad(why.what))?;
+    let secret = owner.read(path).map_err(|why| match why {
         Refused::Missing => file.missing(path),
         Refused::Mode(_) => bad(format!("{why}; run: chmod 600 {}", shown(path))),
         _ => bad(why.to_string()),
