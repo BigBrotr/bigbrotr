@@ -12,15 +12,16 @@ use serde_json::{Value, json};
 use super::stack::{BUCKET, KEY, Release, docker, text, with_object_store};
 use super::{EXEC, until};
 
-const SERVICES: [&str; 6] = [
+const SERVICES: [&str; 7] = [
     "clickhouse",
     "postgres",
     "migrate",
     "collect",
     "census",
     "maintain",
+    "serve",
 ];
-const ROLES: [&str; 3] = ["collect", "census", "maintain"];
+const ROLES: [&str; 4] = ["collect", "census", "maintain", "serve"];
 
 fn containers(release: &Release) -> BTreeMap<&'static str, String> {
     SERVICES.map(|s| (s, release.container(s))).into()
@@ -51,7 +52,7 @@ fn restart(release: &Release) {
         &release.compose(&[&["restart"], &ROLES[..]].concat()),
         "restart",
     );
-    for role in ["collect", "maintain"] {
+    for role in ["collect", "maintain", "serve"] {
         until(&format!("{role} is healthy again"), || {
             release.inspect(role)["State"]["Health"]["Status"] == "healthy"
         });
@@ -150,20 +151,21 @@ fn nightly_copies_the_install_files(release: &Release) {
     assert_eq!(copies_in(release, "install", &id), own_files(release));
 }
 
+/// Serve reads every key, because it shows the file, so each change of the file makes it again too.
 fn up_recreates_only_changed_roles(release: &Release) {
     let first = file_of(release, "collect");
     set(release, "since", "\"3 days\"");
     let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_eq!(made, BTreeSet::from(["collect", "serve"]));
     assert_ne!(file_of(release, "collect"), first);
     set(release, "since", "\"7 days\"");
     let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_eq!(made, BTreeSet::from(["collect", "serve"]));
     assert_eq!(file_of(release, "collect"), first);
 }
 
 /// The file that each role has as its configuration.
-fn files_of_roles(release: &Release) -> [String; 3] {
+fn files_of_roles(release: &Release) -> [String; ROLES.len()] {
     ROLES.map(|role| file_of(release, role))
 }
 
@@ -174,7 +176,7 @@ fn role_files_stay(release: &Release) {
         release.bigbrotr(&["config", "env"]);
     }
     let after = role_files(release);
-    assert_eq!(after.len(), before.len() + 3);
+    assert_eq!(after.len(), before.len() + 6, "collect and serve");
     restart(release);
     assert_eq!(files_of_roles(release), applied, "config env alone");
     for (name, file) in &before {

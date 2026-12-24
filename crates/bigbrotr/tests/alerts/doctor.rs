@@ -335,7 +335,17 @@ async fn report_has_no_path() {
         ("HOME", path(&at)),
         ("USER", format!("u-{MARK}")),
     ]);
-    secret(&secrets, "ch_admin", "a password of the admin");
+    for user in [
+        "ch_admin",
+        "ch_collect",
+        "ch_census",
+        "ch_reader",
+        "pg_bigbrotr",
+    ] {
+        secret(&secrets, user, "a password of an engine");
+    }
+    let token = format!("ops bbt_{} unlimited ops", "0".repeat(48));
+    secret(&secrets, "serve_tokens", &token);
     let owner = std::fs::metadata(&dir).unwrap();
     let dot_env = |uid: u32| {
         let text = format!(
