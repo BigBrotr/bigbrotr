@@ -72,7 +72,8 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     if !style.tty || listing.more {
         return s;
     }
-    let end = doc.until.filter(|_| !items.is_empty()).map(created);
+    let end = doc.until.filter(|_| !items.is_empty() && !by_arrival);
+    let end = end.map(created);
     if let Some(end) = end.filter(|end| end != AFTER_9999) {
         let _ = writeln!(s, "newest first, from {end} UTC back");
     }

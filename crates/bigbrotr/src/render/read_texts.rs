@@ -494,6 +494,21 @@ fn events_with_relays() -> EventsDoc {
     serde_json::from_value(doc).unwrap()
 }
 
+// Property: a terminal says under the rows where a list by `created_at` began; under one by arrival, which has another
+// order, and which can have an `until` too, it says no such thing. Source of truth: docs/spec/cli.md#author-coverage-query,
+// docs/spec/api.md#arrival.
+#[test]
+fn only_the_newest_first_begin_at_an_end() {
+    let mut doc = events_page();
+    let line = "newest first, from 2027-05-14 09:15:59 UTC back";
+    assert!(of_events(&doc, &TTY).contains(line));
+    for item in doc.items.iter_mut().flatten() {
+        item.arrived_ms = Some(1_810_285_102_250);
+    }
+    let by_arrival = of_events(&doc, &TTY);
+    assert!(!by_arrival.contains("newest first"), "{by_arrival}");
+}
+
 // Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word
 // that the registry does not have is a dash; a pipe has the cells bare. Source of truth: the document written here by
 // hand, and docs/spec/api.md#res-stats, "The key of an item".

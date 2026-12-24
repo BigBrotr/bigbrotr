@@ -691,17 +691,22 @@ async fn post_equals_get() {
         in_time(async || send(addr, "POST", target, &[], body).await).await
     };
 
-    let first = answer(addr, "/v1/events?%23t=a,b&limit=2").await.ok();
+    // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
+    let get = async |more: &str| {
+        let list = "/v1/events?%23t=a,b&until=4102444800";
+        answer(addr, &format!("{list}{more}")).await.ok()
+    };
+    let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
-    let body = r##"{"#t":["a,b"],"limit":2}"##;
+    let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
     assert_eq!(post("/v1/events/query", body).await.ok(), first);
 
     let next = first["next"].as_str().unwrap();
-    let rest = answer(addr, &format!("/v1/events?%23t=a,b&cursor={next}")).await;
-    let rest = rest.ok();
+    let rest = get(&format!("&cursor={next}")).await;
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
-    assert_eq!(post(&target, r##"{"#t":["a,b"]}"##).await.ok(), rest);
+    let body = r##"{"#t":["a,b"],"until":4102444800}"##;
+    assert_eq!(post(&target, body).await.ok(), rest);
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());
