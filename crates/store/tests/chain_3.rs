@@ -12,7 +12,7 @@ use bigbrotr_core::{Event, Level, RelayId, SessionId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch, Stream};
 
 use chain_common::*;
@@ -2210,12 +2210,13 @@ mod chain {
     // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
     // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
     // inserts run, and `marked_day` holds the day of n. The inserts of relays, by_arrival, events, sightings and
-    // sessions carry the chain id of their table; the inserts of the four other locators carry none. Source of truth: a materialized view of `id_index`
-    // into a PostgreSQL table that a second session of this test holds locked, so each `id_index` insert waits on
-    // that lock until the test ends the session, never on a clock (an insert delay of the table runs out under load,
-    // and KILL does not end it); `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the
-    // ids built here, and the marks read by SQL. The hang guard of each commit fails a writer that waits for the held
-    // insert of the epoch before.
+    // sessions carry the chain id of their table; the inserts of the four other locators carry none. What a view writes
+    // belongs to the insert of its table: `collect_span` is in the insert of sessions, under its id, and has none of its
+    // own. Source of truth: a materialized view of `id_index` into a PostgreSQL table that a second session of this test
+    // holds locked, so each `id_index` insert waits on that lock until the test ends the session, never on a clock (an
+    // insert delay of the table runs out under load, and KILL does not end it); `system.processes`, `system.query_log`
+    // and `pg_stat_activity` as the admin user, the ids built here, and the marks read by SQL. The hang guard of each
+    // commit fails a writer that waits for the held insert of the epoch before.
     #[tokio::test]
     async fn skipped_locator_runs_beside_next_epoch() {
         use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -2246,11 +2247,11 @@ mod chain {
         let ch = db.clickhouse();
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
         let ids: Vec<(String, String)> = ch
-            .query(
-                "SELECT DISTINCT splitByChar('.', tables[1])[2], query_id FROM system.query_log \
+            .query(&format!(
+                "SELECT DISTINCT {INSERT_INTO}, query_id FROM system.query_log \
                  WHERE current_database = currentDatabase() AND endsWith(user, '_collect') AND query_kind = 'Insert' \
-                 AND type = 'QueryStart'",
-            )
+                 AND type = 'QueryStart'"
+            ))
             .fetch_all()
             .await
             .unwrap();
