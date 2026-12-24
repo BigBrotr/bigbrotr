@@ -25,8 +25,9 @@ pub const RESTRICTED: [Kind; count(Mark::Restricted)] = set(Mark::Restricted);
 /// search holds by default.
 pub const READABLE: [Kind; count(Mark::Text)] = set(Mark::Text);
 
-/// Kinds with no mark that a relay can refuse to an anonymous reader as it refuses the marked ones: the direct and
-/// file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured: `Kind::is_private`).
+/// Kinds without the mark `encrypted` or `restricted` that a relay can refuse to an anonymous reader as it refuses the
+/// marked ones: the direct and file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured:
+/// `Kind::is_private`).
 const UNMARKED_PRIVATE: [Kind; 5] = [Kind(14), Kind(15), Kind(444), Kind(1058), Kind(1060)];
 
 /// One line of the registry: one kind, or a closed range of kinds.
@@ -144,7 +145,7 @@ impl Kind {
     }
 
     /// A relay can close a `REQ` that lists the kind with `auth-required:` and serve the same `REQ` without it: a kind
-    /// with a mark, or one of `UNMARKED_PRIVATE` (docs/spec/collect.md#live-filter).
+    /// with the mark `encrypted` or `restricted`, or one of `UNMARKED_PRIVATE` (docs/spec/collect.md#live-filter).
     pub fn is_private(self) -> bool {
         self.is_encrypted() || self.is_restricted() || UNMARKED_PRIVATE.contains(&self)
     }
