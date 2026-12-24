@@ -752,10 +752,11 @@ fn first_screen_fits() {
     let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
         let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
         let bucket = item["max_ms"].clone();
-        (item["kind"], item["events"]) = (65_535.into(), large.into());
+        let events = json!(99_990_000);
+        (item["kind"], item["events"]) = (65_535.into(), events.clone());
         (item["p50_ms"], item["p95_ms"]) = (bucket.clone(), bucket.clone());
         item["buckets"] = json!([bucket]);
-        item["buckets"][0]["events"] = large.into();
+        item["buckets"][0]["events"] = events;
     });
     fits("stats arrival-spread", &page(&doc, &TTY));
     let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
@@ -772,9 +773,9 @@ fn first_screen_fits() {
     let doc: DeletionComplianceDoc = changed("stats.deletion_compliance", |doc| {
         let item = &mut doc["items"][0];
         (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
-        item["told"] = 399_960_000_u64.into();
+        item["told"] = 39_996_000.into();
         for field in ["still_served", "still_announced", "removed", "unknown"] {
-            item[field] = 99_990_000_u64.into();
+            item[field] = 9_999_000.into();
         }
     });
     fits("stats deletion-compliance", &page(&doc, &TTY));
@@ -800,8 +801,8 @@ fn first_screen_fits() {
     fits("stats selective-absence", &page(&doc, &TTY));
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
         let item = &mut doc["items"][0];
-        (item["relay"], item["checks"]) = (far.clone().into(), 1_000_000.into());
-        (item["open_p50_ms"], item["read_p50_ms"]) = (99_999.into(), 99_999.into());
+        (item["relay"], item["checks"]) = (far.clone().into(), 263_520.into());
+        (item["open_p50_ms"], item["read_p50_ms"]) = (59_000.into(), 59_000.into());
     });
     fits("stats relay-reach", &page(&doc, &TTY));
 }

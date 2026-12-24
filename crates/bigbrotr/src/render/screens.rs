@@ -542,9 +542,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.stats.arrival_spread/1",
-        "the parser takes only the edges of the buckets and of the numbers of relays, and the text has them in words",
-        "/items/*/buckets/*/from_ms /items/*/buckets/*/to_ms /items/*/k_band /items/*/max_ms /items/*/p50_ms \
-         /items/*/p95_ms",
+        "the parser takes only the edges of the buckets, and the text has them as spans",
+        "/items/*/buckets/*/from_ms /items/*/buckets/*/to_ms /items/*/max_ms /items/*/p50_ms/from_ms /items/*/p95_ms",
     ),
     (
         "bigbrotr.stats.author_volume/1",
@@ -595,6 +594,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.stats.relay_reach/1",
         "the line `window` has it once for every relay",
         "/items/*/days",
+    ),
+    (
+        "bigbrotr.stats.relay_reach/1",
+        "the parser takes only the seconds of the share: a pipe has them",
+        "/items/*/unreachable_s",
     ),
     (
         "bigbrotr.stats.replication/1",
@@ -967,7 +971,6 @@ fn stands_in(value: &Value, text: &str) -> bool {
         Value::String(s) => s.clone(),
         _ => return false,
     };
-    let bare = value.to_string();
     let ends = |c: char| !c.is_alphanumeric();
     if word.contains(' ') {
         // A sentence goes over lines.
@@ -975,8 +978,7 @@ fn stands_in(value: &Value, text: &str) -> bool {
         return joined.join(" ").contains(&word);
     }
     text.split_whitespace()
-        .map(|w| w.trim_matches(ends))
-        .any(|w| w == word || w == bare)
+        .any(|w| w.trim_matches(ends) == word)
 }
 
 // Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe, with `-v` or with none,

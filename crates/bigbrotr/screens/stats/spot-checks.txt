@@ -5,7 +5,7 @@ event by its id.
 MONTH    RELAY
 2026-11  wss://relay.example.com
   announced: 48 of 1,200 not served (4.0 %); 12 with no answer
-  said to be absent: 3 of 300 served (1.0 %); 40 with no answer
+  said to be absent: 30 of 300 served (10.0 %); 40 with no answer
 2026-11  wss://relay.example.net
   announced: fewer than 20 answers: 12 served, 3 not served; 0 with no answer
   said to be absent: 0 of 40 served (0.0 %); 2 with no answer

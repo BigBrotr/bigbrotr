@@ -74,7 +74,7 @@ fn relays(style: &Style, band: KBand) -> String {
     }
     let next = KBand::ALL.into_iter().map(u8::from).find(|b| *b > least);
     match next.map(|next| next - 1) {
-        None => format!("{least} or more"),
+        None => format!("{least}+"),
         Some(most) if most == least => least.to_string(),
         Some(most) => format!("{least}-{most}"),
     }
@@ -202,6 +202,7 @@ impl Paged for SpotChecksDoc {
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let columns = Columns {
             header: &["MONTH", "RELAY"],
+            cut: Some(1),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);

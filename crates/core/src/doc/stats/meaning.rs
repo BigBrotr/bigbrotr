@@ -321,7 +321,7 @@ meanings! {
             headline: None,
         });
     NoHolderLeftMeaning = "no_holder_left", Removal, Published,
-        "\"No audited holder still has it\": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
+        "\"No audited holder still has it\": published events whose copy is gone from every relay that this installation saw holding them, each audited after it was seen there. Other relays may still hold them.",
         Some(Built {
             question: Question::NoHolderLeft,
             axis: Axis::CreatedAt,

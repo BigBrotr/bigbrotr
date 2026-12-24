@@ -1,4 +1,4 @@
-$ bigbrotr stats deletion-compliance --since 2026-10 --until 2026-11
+$ bigbrotr stats deletion-compliance --month 2026-11
 What each relay did with the published events that a deletion request of their
 author names, when it held them as the request reached it.
 

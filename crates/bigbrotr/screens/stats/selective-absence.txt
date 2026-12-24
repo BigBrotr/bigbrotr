@@ -12,7 +12,7 @@ Other causes of a missing event:
 MONTH    KIND   EXPECTED  NEVER SERVED  REMOVED  AUDITED  MISSING
 2026-11      1       800           640        0        0   80.0 %
   wss://paid.example.net
-  the relay states: it asks for a payment
+  the relay states: it asks for a payment, it asks for 20 bits of proof of work
 2026-11      1    50,000         1,200       50   40,000    2.5 %
   wss://relay.example.com
   82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2: 38 of 40
