@@ -101,8 +101,9 @@ async fn refusals_by_answer() {
 // counts::a_held_write_holds_no_heartbeat. Property: while PostgreSQL holds every write of `relay_status`, the first
 // tick and the pause of a relay that refuses among them, each tick of collect still writes its `governor` row, the
 // heartbeat, with its own time, and no relay row. Once the writes go on, the rows have what the last tick saw, the
-// pause and every request and refusal of the held time, once. Source of truth: the lock that this test holds
-// (`pg_locks`); docs/spec/flow.md#status; the request log of the replay relay.
+// pause and every request and refusal of the held time, once; a clean stop writes a request that came after the last
+// tick. Source of truth: the lock that this test holds (`pg_locks`); docs/spec/flow.md#status and
+// docs/spec/data.md#postgresql (the day counters); the request log of the replay relay, and one request counted here.
 #[tokio::test]
 async fn a_held_write_holds_no_heartbeat() {
     let db = TempDb::new().await;
@@ -149,6 +150,13 @@ async fn a_held_write_holds_no_heartbeat() {
     }
     assert_eq!(number("SELECT count(*) FROM relay_status").await, 0);
     pg.batch_execute("COMMIT").await.unwrap();
+    let newest = role.wrote.wait_for(|w| *w == Some(at(s)));
+    tokio::time::timeout(DEADLINE, newest)
+        .await
+        .expect("the newest tick was not written in time")
+        .unwrap();
+    let after_ms = i64::try_from((noon + s) * 1_000).unwrap();
+    role.shared.asks.request(relays[0].0, after_ms);
     role.stop_at(at(s + 10)).await;
 
     let written = pg
@@ -159,7 +167,7 @@ async fn a_held_write_holds_no_heartbeat() {
         )
         .await
         .unwrap();
-    let requests = i32::try_from(net.counters(0).requests.len()).unwrap();
+    let requests = i32::try_from(net.counters(0).requests.len() + 1).unwrap();
     let got = written
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
