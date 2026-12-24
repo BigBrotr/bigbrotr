@@ -51,6 +51,7 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
         &["relays_month", "relays_half", "relays_90"],
     ),
     ("replication", true, &["one_relay_share", "relays_p50"]),
+    ("relay_census_day", false, &["relays_answered"]),
 ];
 
 /// The tables of the day job that `month_coverage` reads.
@@ -173,7 +174,7 @@ mod tests {
             .find(|p| p.starts_with("| Name"))
             .unwrap();
         let mut listed = Vec::new();
-        for row in rows.lines().skip(2).filter(|r| !r.contains("(v0.5)")) {
+        for row in rows.lines().skip(2) {
             let cells: Vec<&str> = row.split(" | ").collect();
             let names = cells[0].split('`').skip(1).step_by(2);
             listed.extend(names.map(|name| (name, cells[3])));
