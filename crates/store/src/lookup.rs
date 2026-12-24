@@ -36,7 +36,7 @@ use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use crate::locator::{Incomplete, Look};
-use crate::migrations::Target;
+use crate::migrations::{Target, view};
 use crate::ops::Hooks;
 use crate::pg::rows::marked_day::Locator;
 use crate::reading::Read;
@@ -564,7 +564,10 @@ impl<'s> Reads<'s> {
     /// The body of the id `hex` through `id_index`, after the look `before`.
     async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
         let found: Option<Body> = self
-            .query(&format!("SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"))
+            .query(&format!(
+                "SELECT {BODY} FROM {}",
+                view("bb.event_by_id", &[("id", &format!("'{hex}'"))])
+            ))
             .fetch_optional()
             .await
             .map_err(ch_error("read the event by id"))?;

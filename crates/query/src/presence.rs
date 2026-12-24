@@ -15,6 +15,7 @@ use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
 use bigbrotr_store::lookup::{self, EventRelayFilter, FirstRelays, Head, LookupError, Plan, Seen};
+use bigbrotr_store::migrations::view;
 use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
@@ -351,16 +352,15 @@ impl Query {
         rest: Rest,
     ) -> Result<(), LookupError> {
         let event = &doc.event;
-        let view = if by_key {
-            format!(
-                "bb.events_of(author = '{}', kinds = [{}])",
-                event.pubkey, event.kind
-            )
+        let of_event = if by_key {
+            let author = format!("'{}'", event.pubkey);
+            let kinds = format!("[{}]", event.kind);
+            view("bb.events_of", &[("author", &author), ("kinds", &kinds)])
         } else {
-            format!("bb.event_by_id(id = '{}')", event.id)
+            view("bb.event_by_id", &[("id", &format!("'{}'", event.id))])
         };
         let sql = format!(
-            "SELECT deletion_requested, expired, vanish_requested FROM {view} WHERE id = '{}'",
+            "SELECT deletion_requested, expired, vanish_requested FROM {of_event} WHERE id = '{}'",
             event.id
         );
         let rows: Vec<(Option<bool>, bool, Option<bool>)> =

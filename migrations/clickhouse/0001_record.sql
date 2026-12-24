@@ -99,10 +99,12 @@ CREATE TABLE IF NOT EXISTS sessions (
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                 'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
   compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
-  missing_known UInt64 DEFAULT 0 CODEC(LZ4)         -- req: known ids of the walked stretches that the walk did not return (v0.3)
+  missing_known UInt64 DEFAULT 0 CODEC(LZ4),        -- req: known ids of the walked stretches that the walk did not return (v0.3)
+  PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (the presence)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
+         deduplicate_merge_projection_mode = 'rebuild';
 
 -- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit
 CREATE TABLE IF NOT EXISTS retention (
@@ -424,7 +426,9 @@ CREATE TABLE IF NOT EXISTS checks (
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
-  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4),       -- nip11: the version of those rules; 0 on other rows
+  -- since when the census and collect (method >= 128) connect to each relay (the presence)
+  PROJECTION of_relay (SELECT relay, method >= 128, min(at) GROUP BY relay, method >= 128)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
@@ -3743,12 +3747,13 @@ FROM bigbrotr.sessions FINAL
 WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND t_from <= {b:UInt64} AND t_to > {a:UInt64}
   AND ended < toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC');
 
--- Not a view of bb: the presence rule (docs/spec/data.md#presence) for the event that bb.presence found, for one canonical
--- relay or, with relay = '', for every relay that collect read up to {at}: a session started, or a connection row of
+-- Not a view of bb: the presence rule (docs/spec/data.md#presence) for one event, for one canonical relay or, with
+-- relay = '', for every relay that collect read up to {at}: a session started, or a connection row of
 -- collect in checks. A neg session proves no absence of its unserved ids: the relay said that it holds them.
 -- The engine plans a scalar again wherever a nested part uses it, and an argument of a view is a literal, so the event is
--- found once and its facts come as one argument: whether the record knows it, whether its body was removed, created_at,
--- the kind, the author (hex; the first 4 bytes of a removed one), the d tag (hex), the expiration and the insert day.
+-- found once (event_facts) and its facts come as one argument: whether the record knows it, whether its body was removed,
+-- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the hash of the d tag (hex: the tag can
+-- be as long as an event, and a statement cannot), the expiration and the insert day.
 CREATE OR REPLACE VIEW event_presence AS
 WITH
   {at:DateTime64(3)} AS t,
@@ -3814,14 +3819,15 @@ WITH
   gone = 0 AND (k IN (0, 3) OR k BETWEEN 10000 AND 19999 OR k BETWEEN 30000 AND 39999) AS repl,
   tuple(ca, bitNot(toFixedString(substring(eid, 1, 32), 32))) AS version,
   (SELECT max(w) FROM bigbrotr.current
-   WHERE repl AND kind = k AND pubkey = unhex(event.5) AND d = unhex(event.6)) AS winner,
+   WHERE repl AND kind = k AND pubkey = unhex(event.5) AND hex(sipHash128(d)) = event.6) AS winner,
   -- how many requests to delete it, and the scopes of the requests to vanish at or after it
   (SELECT (countIf(tk = 'e' OR tk = 'a' AND del_ca >= ca),
            groupArrayIf(scope, tk = 'v' AND scope != 'none' AND del_ca >= ca))
    FROM bigbrotr.deletion
    WHERE gone = 0 AND author = unhex(event.5)
      AND (tk = 'e' AND k != 5 AND target = eid
-          OR tk = 'a' AND repl AND target = concat(toString(k), ':', event.5, ':', unhex(event.6))
+          OR tk = 'a' AND repl AND startsWith(target, concat(toString(k), ':', event.5, ':'))
+             AND hex(sipHash128(substring(target, length(concat(toString(k), ':', event.5, ':')) + 1))) = event.6
           OR tk = 'v' AND target = unhex(event.5))) AS requests,
   repl AND (winner > version
             OR winner != version
@@ -3860,13 +3866,14 @@ WITH
                   -- has(unserved, eid) would drop the zero bytes at the end of an id
                   method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
                   t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
-           FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
-                 FROM bigbrotr.sessions FINAL
-                 WHERE (relay, method, id) IN (
-                   SELECT relay, method, id FROM bigbrotr.sessions
-                   WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method IN ('req', 'neg') AND status != 'open'
-                     AND (t_from <= ca AND ca < t_to OR ended >= spans_to
-                          OR dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN short)))
+           -- the last row of each: a closed session has one end, so no FINAL has to look at the others first
+           FROM (SELECT relay, method, id, access, filter, t_from, t_to, ended, missing, unserved, status,
+                        dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
+                 FROM bigbrotr.sessions
+                 WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method IN ('req', 'neg') AND status != 'open'
+                   AND (t_from <= ca AND ca < t_to OR ended >= spans_to
+                        OR dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN short)
+                 ORDER BY ended DESC LIMIT 1 BY relay, method, id)
            WHERE ended <= t),
   facts AS (SELECT c,
                    countIf(proves) AS proving,
@@ -3928,9 +3935,11 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                '{}') AS proof
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
-          SELECT relay FROM bigbrotr.sessions WHERE {relay:String} = '' AND started <= t
+          -- in the words of the projection of_relay of each table, else this reads every session and every check
+          SELECT relay FROM bigbrotr.sessions WHERE {relay:String} = '' GROUP BY relay HAVING min(started) <= t
           UNION ALL
-          SELECT relay FROM bigbrotr.checks WHERE {relay:String} = '' AND method >= 128 AND relay != 0 AND at <= t
+          SELECT relay FROM bigbrotr.checks WHERE {relay:String} = '' AND method >= 128 AND relay != 0
+          GROUP BY relay, method >= 128 HAVING min(at) <= t
           UNION ALL
           SELECT arrayJoin(addr) AS relay))
       GROUP BY id) AS u
@@ -3939,6 +3948,34 @@ LEFT JOIN facts AS f ON f.c = u.id
 LEFT JOIN removals AS n ON n.c = u.id
 WHERE known = 1 OR removed > 0
 SETTINGS join_use_nulls = 0;
+
+-- Not a view of bb: the facts of each stored event, as event_presence takes them. The rows of one id count as one: the
+-- body of the last version, the first insert day.
+CREATE OR REPLACE VIEW stored_facts AS
+SELECT kind, pubkey, created_at, id,
+       tuple(toUInt8(1), toUInt8(0), created_at, kind, lower(hex(pubkey)),
+             hex(sipHash128(argMax(if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver))),
+             argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]), ver), min(ins)) AS facts
+FROM bigbrotr.events GROUP BY kind, pubkey, created_at, id;
+
+-- Not a view of bb: the facts of the event {id}, one row: with gone = 1 those of its locator row, when the body was
+-- removed. A locator row of a stored event with another id is not that row.
+CREATE OR REPLACE VIEW event_facts AS
+WITH
+  unhex({id:String}) AS eid,
+  -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
+  -- bb.event_by_id. A text that is no whole id names no event.
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
+     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
+  (SELECT groupArray(((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)), id, facts)) FROM bigbrotr.stored_facts
+   WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
+          OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
+     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS stored,
+  arrayFilter(x -> x.2 = eid, stored) AS body,
+  arrayFilter(x -> NOT has(stored.1, x), l) AS lost
+SELECT if(notEmpty(body), body[1].3,
+          (notEmpty(lost), 1, lost[1].2, lost[1].1, lower(hex(lost[1].3)), '', 0, 0)) AS facts;
 
 CREATE OR REPLACE VIEW bb.presence (
   id           String                  COMMENT 'Event id, lower-case hex.',
@@ -3949,27 +3986,8 @@ CREATE OR REPLACE VIEW bb.presence (
   cause        Nullable(String)        COMMENT 'For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none.'
 ) AS
-WITH
-  unhex({id:String}) AS eid,
-  -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
-  -- bb.event_by_id. A text that is no whole id names no event.
-  (SELECT groupArray((kind, created_at, pk4)) FROM (
-     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
-     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
-  (SELECT groupUniqArray((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4), pubkey, id, ver, ins,
-                          if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''),
-                          toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]))) FROM bigbrotr.events
-   WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
-          OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
-     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS b,
-  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the
-  -- author. A locator row of a stored event with another id is not that row.
-  arrayReverseSort(x -> x.6, arrayFilter(x -> x.5 = eid, b)) AS body,
-  arrayFilter(x -> NOT has(arrayMap(y -> (y.1, y.2, y.3), b), x), l) AS lost
-SELECT * FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)}, event = (
-  SELECT (notEmpty(body) OR notEmpty(lost), empty(body), if(empty(body), lost[1].2, body[1].2),
-          if(empty(body), lost[1].1, body[1].1), lower(if(empty(body), hex(lost[1].3), hex(body[1].4))), hex(body[1].8),
-          body[1].9, arrayMin(arrayMap(x -> x.7, body)))))
+SELECT * FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
+                                      event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
 COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay that collect read up to {at}: bb.presence_of.';
 
 CREATE OR REPLACE VIEW bb.presence_of (
@@ -3981,7 +3999,8 @@ CREATE OR REPLACE VIEW bb.presence_of (
   cause        Nullable(String)        COMMENT 'For absent by a removal: its cause, as in bb.presence; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
 ) AS
-SELECT * FROM bb.presence(relay = '', id = {id:String}, at = {at:DateTime64(3)})
+SELECT * FROM bigbrotr.event_presence(relay = '', id = {id:String}, at = {at:DateTime64(3)},
+                                      event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
 COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.';
 
 -- The list of the views: one row per view of bb, this one included. `bigbrotr schema docs` renders it into SCHEMA.md

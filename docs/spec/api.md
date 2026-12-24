@@ -69,7 +69,7 @@ The values of one tag go to ClickHouse as one query parameter, a form field of a
 
 The core applies the read rules on every surface: "index incomplete" instead of "not found" while a lookup table is incomplete ([Read paths](#read-paths)); deletion (NIP-09), vanish (NIP-62) and expiry (NIP-40) marks at read time; storage levels as `null` fields; the four presence words with their proofs ([Presence](#presence)); the denominator of every count that depends on what was asked ([Denominators](#denominators)). The crate boundary is in [code.md](code.md#interfaces).
 
-The key reads that the CLI needs at v0.3 (one event, its sightings and its presence, one relay) are the `bb.*` lookup views of [data.md#views](data.md#views). The v0.3 commands call those views as `reader`; from v0.4 the core calls the same views for the same reads. So each key read is written once, in SQL, and the SQL user and the CLI see the same answer.
+The key reads that the CLI needs at v0.3 (one event, its sightings and its presence, one relay) are the `bb.*` lookup views of [data.md#views](data.md#views). The v0.3 commands call those views as `reader`; from v0.4 the core runs the same views for the same reads, by their text ([data.md#views](data.md#views)). So each key read is written once, in SQL, and the SQL user and the CLI see the same answer.
 
 Exit tests: v0.6, every CLI read command and the HTTP request for the same resource return the same document ([One document per object](#documents)); v0.9, the archive relay returns the same events as HTTP on 1,000 filters (`crates/serve/tests/data/filters-1000.jsonl`).
 

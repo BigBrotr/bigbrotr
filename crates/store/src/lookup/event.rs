@@ -19,6 +19,7 @@ use super::page::{self, Answer, FirstRelays};
 use super::{BODY, Body, LookupError, Reads, lists};
 use crate::calendar;
 use crate::locator::Look;
+use crate::migrations::view;
 use crate::{Error, ch_error};
 
 /// The read path of an answer (docs/spec/api.md#read-paths); informative, as `plan` of every response.
@@ -142,8 +143,14 @@ impl Reads<'_> {
     /// order is their byte order.
     async fn versions(&self, kind: Kind, pubkey: &str) -> Result<Vec<Body>, Error> {
         self.query(&format!(
-            "SELECT {BODY} FROM bb.events_of(author = '{pubkey}', kinds = [{}]) ORDER BY created_at DESC, id",
-            kind.0
+            "SELECT {BODY} FROM {} ORDER BY created_at DESC, id",
+            view(
+                "bb.events_of",
+                &[
+                    ("author", &format!("'{pubkey}'")),
+                    ("kinds", &format!("[{}]", kind.0)),
+                ]
+            )
         ))
         .fetch_all()
         .await
@@ -299,7 +306,8 @@ impl Reads<'_> {
         limit: Option<usize>,
     ) -> Result<(Seen, Option<FirstRelays>), LookupError> {
         let rows = page::seen(self, &event.id).await?;
-        let answers = page::answers(self, &event.id, at_ms).await?;
+        let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
+        let answers = page::answers(self, of, at_ms).await?;
         let list = self.write_list(event).await?;
         let seen = Seen {
             sightings: counts(&rows),
