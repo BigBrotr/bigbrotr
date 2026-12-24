@@ -18,7 +18,7 @@ Do not delete data to repair something. No step on this page needs it.
 | `compose file "deploy/compose.yaml" … is invalid` | the folder `deploy/` was deleted | `COMPOSE_FILE=compose.yaml ./bigbrotr config env`, then `docker compose up -d` |
 | `required variable BIGBROTR_MEM_… is missing a value` | the marked block of `.env` was deleted or cut | [Write the block again](#env-block) |
 | a folder that is not owned by your user | Docker made it as root, because a disk was not mounted or a folder was missing | is the disk mounted? Mount it and start again. If the folder is the right one, run the `chown` command that is printed, then apply |
-| `another build made this database` | the data is of another version | [Upgrade](upgrade.md) |
+| `another build made this database`, or `this release cannot use the record of this installation` | the data is of another version | the way back that is printed; nothing of the data was changed. Then [Upgrade](upgrade.md) |
 
 To **apply** is always the same line, `./bigbrotr config env && docker compose up -d`, and it is safe at any time.
 
@@ -28,11 +28,13 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 |---|---|---|
 | `generated files stale`, or `not applied` | `bigbrotr.toml`, `.env` or a secret file changed after the last start | apply |
 | `not applied` stays after that | a file in `deploy/` was edited by hand | `docker compose restart` with the name of the role |
+| `cannot reach ClickHouse`, or `cannot reach PostgreSQL` | the database was stopped, or it cannot start | the commands under the error, in their order: the first starts it when it does not run, the last has the reason when it does not start |
+| `bigbrotr.toml has an error, and the roles run on without the edit` | a mistake in your last edit; nothing has stopped | `./bigbrotr config check` names the line; then apply |
 | a role restarts again and again | mostly too little memory for the relays | `./bigbrotr config check` names the need; raise `memory`, or take fewer relays |
 | live is more than 5 seconds behind | a slow disk, or one that other programs use | `./bigbrotr doctor --probe` measures it and says which. A disk that is too slow: move the data to an SSD, [The disk](disk.md#move) |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
-| `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d serve`, and `docker compose logs serve` has the reason |
+| `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d --no-recreate serve`, and `docker compose logs serve` has the reason |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart clickhouse maintain` |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
 | the text index stopped: not enough memory | the search did not fit into the memory of the database; collection goes on | in `bigbrotr.toml`, table `[search]`: `enabled = false`, then apply. To have it back: set `true`, with a larger `memory` (`"10GB"` or more) or fewer `kinds`, then apply |

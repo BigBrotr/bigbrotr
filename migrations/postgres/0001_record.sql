@@ -356,7 +356,6 @@ INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE seen (                      -- v0.3: one row, made by the first epoch transaction of collect and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
   id            smallint PRIMARY KEY CHECK (id = 1),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
-  sightings     bigint NOT NULL,         -- sighting rows
   relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
   ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record

@@ -836,7 +836,7 @@ fn largest_first_screen() -> StatusDoc {
     doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.copies, seen.relays) = (LARGEST, LARGEST, u32s);
+    (seen.events, seen.relays) = (LARGEST, u32s);
     (seen.events_today, seen.events_yesterday) = (LARGEST, LARGEST);
     let traffic = doc.traffic.as_mut().unwrap();
     traffic.cap_bytes = 999_000_000_000_000;
@@ -1375,11 +1375,11 @@ fn a_record_of_one_relay() {
     let r = &mut doc.roles.collect.as_mut().unwrap().relays;
     (r.live, r.connecting, r.history, r.history_done) = (1, 0, 1, 0);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.copies, seen.relays) = (1, 1, 1);
+    (seen.events, seen.relays) = (1, 1);
     let text = status(&doc, &TTY);
     for line in [
         "\ncollect   ● running   1 of 1 relay answer\n",
-        "\nstored    1 event · 1 sighting · on 1 relay\n",
+        "\nstored    1 event on 1 relay · ",
         "\nhistory   0 of 1 relay done\n",
     ] {
         assert!(text.contains(line), "{line:?}: {text}");

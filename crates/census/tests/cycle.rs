@@ -705,7 +705,10 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
 
     let mut registry = Registry::default();
     let metrics = bigbrotr_census::metrics::register(&mut registry);
-    let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), Vec::new()).await;
+    let every = pg.query("SELECT url FROM relay WHERE network != 'import'", &[]);
+    let every = every.await.unwrap();
+    let every = every.iter().map(|r| canonical(r.get(0)).unwrap()).collect();
+    let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), every).await;
     // The task of the run has not run yet: this test has one thread.
     assert!(run.fields.borrow().is_empty());
     let read = next_fields(&mut run.fields).await;

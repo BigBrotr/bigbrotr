@@ -1291,7 +1291,11 @@ fn unclean_warnings(report: &OpsReport) -> Vec<String> {
         .filter(|f| f.key == UNCLEAN_KEY)
         .map(|f| {
             assert_eq!(f.severity, Severity::Warning, "{f:?}");
-            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            assert_eq!(
+                f.fix,
+                ["docker compose up -d --no-recreate collect"],
+                "{f:?}"
+            );
             f.detail.clone()
         })
         .collect()
@@ -2686,7 +2690,11 @@ fn cut_warnings(report: &OpsReport) -> Vec<String> {
         .filter(|f| f.severity == Severity::Warning && f.key != UNCLEAN_KEY)
         .map(|f| {
             assert_eq!(f.key, "invariants.events_without_sighting", "{f:?}");
-            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            assert_eq!(
+                f.fix,
+                ["docker compose up -d --no-recreate collect"],
+                "{f:?}"
+            );
             f.detail.clone()
         })
         .collect()

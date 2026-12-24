@@ -485,7 +485,12 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     };
     // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
+        // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
+        let store = match doctor {
+            Some(_) => Store::connect_now(&ch, &pg).await,
+            None => Store::connect(&ch, &pg).await,
+        };
+        let store = store.map_err(UserError::Engine)?;
         if users {
             whole(&store).await.map_err(UserError::Engine)?;
         }

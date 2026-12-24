@@ -697,34 +697,21 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         return;
     };
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
-    let about =
-        |v: u64| rounded(style, v).map_or_else(|| count(style, v), |v| format!("about {v}"));
-    // One `about` says it for the line.
-    let copies = if rounded(style, n.events).is_some() {
-        short(n.copies)
-    } else {
-        about(n.copies)
-    };
-    let noun = |n: u64, one, many| if n == 1 { one } else { many };
-    let events = format!("{} {}", about(n.events), noun(n.events, "event", "events"));
-    let copies = format!("{copies} {}", noun(n.copies, "copy", "copies"));
-    let relays = format!("on {}", relays(style, n.relays.into()));
-    let groups = if first {
-        [
-            vec![events, copies, relays],
-            vec![format!("since {} UTC", minute(n.since_ms))],
-        ]
-    } else {
-        [
-            vec![events, copies],
-            vec![
-                relays,
-                format!("today {}", short(n.events_today)),
-                format!("yesterday {}", short(n.events_yesterday)),
-            ],
-        ]
-    };
-    s.row("stored", &groups);
+    let events =
+        rounded(style, n.events).map_or_else(|| count(style, n.events), |v| format!("about {v}"));
+    let noun = if n.events == 1 { "event" } else { "events" };
+    let mut facts = vec![format!(
+        "{events} {noun} on {}",
+        relays(style, n.relays.into())
+    )];
+    facts.extend(match first {
+        true => vec![format!("since {} UTC", minute(n.since_ms))],
+        false => vec![
+            format!("today {}", short(n.events_today)),
+            format!("yesterday {}", short(n.events_yesterday)),
+        ],
+    });
+    s.row("stored", &[facts]);
 }
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.

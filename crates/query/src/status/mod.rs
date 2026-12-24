@@ -135,7 +135,6 @@ fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
     let today = now_ms.div_euclid(DAY_MS);
     Seen {
         events: unsigned(s.events),
-        copies: unsigned(s.sightings),
         relays: u32::try_from(s.relays).unwrap_or(0),
         since_ms: unix_ms(s.since),
         events_today: unsigned(s.events_of(today)),

@@ -9,6 +9,7 @@ use bigbrotr_core::service::Service;
 use bigbrotr_query::status::{Limits, Unread, serve_fields};
 use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
@@ -31,6 +32,7 @@ const LIMITS: Limits = Limits {
     collects: false,
     rules: &[],
     disk: || None,
+    relays: Relays::Discovered,
 };
 
 /// The row that the governor writes where no collect is to run.

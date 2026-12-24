@@ -744,9 +744,12 @@ mod errors {
                     file: "0001_record.sql".into(),
                 },
                 ("schema-mismatch", 409, 2),
-                "the schema does not match this binary",
+                "this release cannot use the record of this installation",
                 own,
-                &["bigbrotr doctor"],
+                &[
+                    "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+                    bigbrotr config env && docker compose up -d",
+                ],
             ),
             (
                 Error::Newer {
@@ -755,9 +758,12 @@ mod errors {
                     known: 1,
                 },
                 ("schema-mismatch", 409, 2),
-                "the schema does not match this binary",
+                "this release cannot use the record of this installation",
                 own,
-                &["bigbrotr doctor"],
+                &[
+                    "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+                    bigbrotr config env && docker compose up -d",
+                ],
             ),
             (
                 Error::NoBackupTarget,

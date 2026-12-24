@@ -256,10 +256,7 @@ pub struct HistoryLeft {
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    /// The copies that the relays gave or announced. A relay that gives one event live and again in its history gives
-    /// two; `sightings` of `doctor` counts each pair of an event and a relay once.
-    pub copies: u64,
-    /// The relays that gave a copy.
+    /// The relays that gave or announced one of them.
     pub relays: u32,
     /// The first acknowledged epoch.
     pub since_ms: i64,

@@ -1684,13 +1684,13 @@ async fn record_counts(db: &TempDb) -> (u64, u64, u64) {
 }
 
 /// Publishes `events`, event `k` on every relay of `net` but relay `k` modulo their number, and waits until the
-/// acknowledged epochs hold `all` events and `sightings` sightings.
+/// acknowledged epochs hold `all` events and the record `sightings` sightings.
 async fn publish(
     db: &TempDb,
     c: &common::role::Collect,
     net: &bigbrotr_replay::Handle,
     events: &[bigbrotr_core::Event],
-    (all, sightings): (i64, i64),
+    (all, sightings): (i64, u64),
 ) {
     let relays = net.urls().len();
     for (k, e) in events.iter().enumerate() {
@@ -1699,20 +1699,14 @@ async fn publish(
         }
     }
     common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
-        db.postgres()
-            .query_one(
-                "SELECT count(*) = 1 FROM seen WHERE events >= $1 AND sightings >= $2",
-                &[&all, &sightings],
-            )
-            .await
-            .unwrap()
-            .get::<_, bool>(0)
+        let events = "SELECT count(*) = 1 FROM seen WHERE events >= $1";
+        let row = db.postgres().query_one(events, &[&all]).await.unwrap();
+        row.get(0) && record_counts(db).await.1 >= sightings
     })
     .await;
 }
 
-// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events, 4,000
-// sightings and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
+// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
 // events published here and the SQL of `record_counts` on the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seen_counts() {
@@ -1725,15 +1719,12 @@ async fn seen_counts() {
     let mut sent = 0;
     for part in events.chunks(334) {
         sent += i64::try_from(part.len()).unwrap();
-        publish(&db, &c, &net, part, (sent, sent * 4)).await;
+        publish(&db, &c, &net, part, (sent, sent.cast_unsigned() * 4)).await;
     }
     assert!(common::role::epochs(&db).await >= 3);
     let seen = seen(&db);
     let n = |key: &str| seen[key].as_u64().unwrap();
-    assert_eq!(
-        (n("events"), n("sightings"), n("relays")),
-        (1_000, 4_000, 5)
-    );
+    assert_eq!((n("events"), n("relays")), (1_000, 5));
     assert_eq!(record_counts(&db).await, (1_000, 4_000, 5));
     assert_eq!(n("events_today") + n("events_yesterday"), 1_000, "{seen}");
     let since = seen["since_ms"].as_i64().unwrap();
@@ -1757,22 +1748,19 @@ async fn seen_survives_restart() {
         // The sessions of the run before are closed.
         common::role::live_open(&db, &c, 2).await;
         let all = i64::try_from(run * 20 + part.len()).unwrap();
-        publish(&db, &c, &net, part, (all, all)).await;
+        publish(&db, &c, &net, part, (all, all.cast_unsigned())).await;
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
         let seen = seen(&db);
         let n = |key: &str| seen[key].as_u64().unwrap();
-        let (events, sightings, relays) = record_counts(&db).await;
-        assert_eq!(
-            (n("events"), n("sightings"), n("relays")),
-            (events, sightings, relays)
-        );
+        let (events, _, relays) = record_counts(&db).await;
+        assert_eq!((n("events"), n("relays")), (events, relays));
         assert_eq!((events, relays), (all.cast_unsigned(), 2));
         let first = seen["since_ms"].as_i64().unwrap();
         assert_eq!(*since.get_or_insert(first), first);
         let pg = db.postgres_url();
         let text = stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
-        let line = format!("\nstored\t{all} events\t{sightings} sightings\ton 2 relays\t");
+        let line = format!("\nstored\t{all} events on 2 relays\t");
         assert!(text.contains(&line), "{text}");
     }
 }
@@ -1835,7 +1823,7 @@ async fn seen_nothing_yet_and_no_import() {
         let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
         assert_eq!((row.get(0), row.get(1)), want);
         if n == 0 {
-            let one = "INSERT INTO seen VALUES (1, 7, 8, '{1}', now(), 20000, 7, 0)";
+            let one = "INSERT INTO seen VALUES (1, 7, '{1}', now(), 20000, 7, 0)";
             db.postgres().batch_execute(one).await.unwrap();
         }
     }

@@ -177,9 +177,10 @@ x-bigbrotr: &bb
   security_opt: ["no-new-privileges:true"]
   stop_grace_period: 45s            # collect ends its live sessions, acknowledges the last epoch, closes sessions: 30 s
   restart: unless-stopped
-  logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
+  logging: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
+x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
 services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.73.10@sha256:9c1e…07b2
@@ -195,6 +196,7 @@ services:
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
     ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
+    logging: *log
     restart: unless-stopped
   postgres:                         # v0.1
     image: postgres:18.7@sha256:41d7…c90e
@@ -207,6 +209,7 @@ services:
     secrets: [pg_bigbrotr]
     volumes: ["${BIGBROTR_DATA}/postgres:/var/lib/postgresql"]
     healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"], interval: 5s, retries: 30}   # over TCP
+    logging: *log
     restart: unless-stopped
   migrate:                          # v0.1
     <<: *bb
@@ -235,6 +238,8 @@ services:
     command: maintain
     mem_limit: ${BIGBROTR_MEM_MAINTAIN:?run bigbrotr config env}
     secrets: [ch_admin, pg_bigbrotr]
+    volumes: [*disk]
+    environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
     healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
   serve:                            # v0.6
     <<: *bb
@@ -243,9 +248,12 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
+                  BIGBROTR_HTTP_PORT: "${BIGBROTR_HTTP_PORT:-7070}",   # the port of the host, which status names
+                  BIGBROTR_DISK_DIR: /disk,
                   BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}",   # no identity key: empty
                   BIGBROTR_EDGE_SUBNET: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}",   # trust rule: security.md#public-mode
                   COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
+    volumes: [*disk]
     networks: [default, edge]
     ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
@@ -269,9 +277,12 @@ services:
     command: wait
     mem_limit: 256m                 # for all reads that run at one time; six at once took 49 MB (measured)
     secrets: [ch_reader, pg_reader]
-    volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
+    volumes:
+      - {type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}
+      - *disk
     environment:
       <<: *bbenv
+      BIGBROTR_DISK_DIR: /disk
       BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
       BIGBROTR_CONFIG: /etc/bigbrotr/install/bigbrotr.toml       # the copy that the last config env made
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"
@@ -283,9 +294,11 @@ services:
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
+      - *disk
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv
+      BIGBROTR_DISK_DIR: /disk
       BIGBROTR_SECRETS_DIR: /work/secrets   # every engine password, from secrets/ (#secrets)
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
       BIGBROTR_BACKUP_CREDENTIALS_FILE: /work/secrets/backup_credentials
@@ -488,7 +501,9 @@ Release: v0.3
 
 All data of an installation lives under one folder, `BIGBROTR_DATA` in `.env`, as bind mounts: `clickhouse/`, `postgres/`, and for the optional add-ons `prometheus/` and `caddy/` (certificates). The default is `./data` inside the install folder; `init --data <dir>` puts it elsewhere, for example on a large data disk while the system disk stays small. `init` creates the folder with `clickhouse/` and `postgres/` (mode 0700) owned by the operator, measures that file system, and prints its device, type and free space in the summary. It is never a question: the default works, and the flag is for a host with a separate data disk.
 
-**Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` refuses (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and `doctor` has a problem for each beside its other checks. Both print the `chown` command that fixes it, and before it, for a folder of uid 0, the question `is its disk mounted?`: Docker makes that folder too when the backup disk is away. With the profile `observe` on, `config env` also creates the folder `local/observe` when it is missing, because `prometheus` mounts it, and with the profile `proxy` on the folder `local/caddy`; it writes nothing into them.
+**Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, `disk/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` refuses (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and `doctor` has a problem for each beside its other checks. Both print the `chown` command that fixes it, and before it, for a folder of uid 0, the question `is its disk mounted?`: Docker makes that folder too when the backup disk is away. With the profile `observe` on, `config env` also creates the folder `local/observe` when it is missing, because `prometheus` mounts it, and with the profile `proxy` on the folder `local/caddy`; it writes nothing into them.
+
+<a id="disk-folder"></a>**The folder `disk/` is empty and stays empty.** maintain, serve, the `reader` and the `cli` mount it read-only at `/disk` and ask the file system under it for its free space (`BIGBROTR_DISK_DIR`). So the free space of the data disk is read by the program that names it, also when ClickHouse and PostgreSQL cannot write any more ([flow.md#alerts](flow.md#alerts)), and none of them sees a file of an engine.
 
 <a id="outside-folder"></a>**A folder outside the install folder.** `./bigbrotr` runs in a container, which sees the install folder and what Compose mounts. So `deploy/compose.yaml` mounts a `BIGBROTR_DATA` that lies elsewhere into the `cli` at its own path, and the folder of a `file://` target at `/backups`, as into the other services. The run of `config env` that first writes such a mount does not have it yet, and a folder that it made would go with its container. So this run makes no such folder. It names each one as not mounted, prints the command that makes them on the host before `docker compose up -d` (`sudo install -d -m 700 -o <uid> -g <gid> <folder>…`; a folder that is there keeps its content), and exits 0, because its files are written. From the next command on, `config env` and `config check` read the owner of the folder. They read the owner of a `file://` folder at `/backups`, and only when the `deploy/compose.yaml` that is there names that folder as the source: after a change of the target, `/backups` is still the earlier one (test: `generated::the_cli_reads_the_owner_at_the_mount_of_the_target`). When the command for the host was left out, Docker makes the mounted folder as root. A `file://` folder is then refused with the `chown` command. In a `BIGBROTR_DATA` of root `config env` cannot make `clickhouse/` and `postgres/`: it ends with exit 1 and prints the command for the host again. Test: `generated::config_env_runs_in_the_cli`.
 
@@ -911,7 +926,7 @@ $ ./bigbrotr doctor
 What happens, step by step (test `install::upgrade`):
 
 1. `bigbrotr upgrade` with no argument names the next release. `upgrade 0.5.0` runs in the old binary. It checks that this installation can take 0.5.0 ([which release](#which-release)), downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release (or reads them from a folder with `--from <dir>`, for a candidate build that is not a release yet: [cli.md#upgrade](cli.md#upgrade)), checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
-2. When `upgrade` has changed `compose.yaml`, the wrapper runs `config env` at once, in the new binary (the `cli` service uses the new image), so an error of a key stops there and the roles run on. Without the wrapper (`docker compose run`) `upgrade` prints it as the first command of the next ones. It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing and that a new one can replace ([Secrets](#secrets)), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
+2. When `upgrade` has changed `compose.yaml`, the wrapper runs `config env` at once, in the new binary (the `cli` service uses the new image), so an error of a key stops there and the roles run on. `config env` also compares the schema of the two engines, when they answer, with that of the binary: on a record that this release cannot use it exits 2, writes nothing and says the way back, the `compose.yaml` that `upgrade` kept, so no role stops for a release that would not start. Without the wrapper (`docker compose run`) `upgrade` prints it as the first command of the next ones. It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing and that a new one can replace ([Secrets](#secrets)), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
 3. `./bigbrotr migrate --dry-run`, for a person who wants to read it first, prints each pending migration with its type, rows, disk needed and an estimate.
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
@@ -925,7 +940,7 @@ What happens, step by step (test `install::upgrade`):
 3. `migrate` waits at most 300 s (start value). When it has the lock, it applies the migrations, deletes the row and exits 0; Compose then starts the new roles.
 4. When the 300 s pass first, `migrate` deletes the row, exits 1, and names the roles that still hold the lock and the statement maintain is cancelling. The old roles see that the row is gone and resume as before; nothing waits for a person. Compose does not start the new roles, and `docker compose up -d` a few minutes later tries again.
 
-A shared hold ends with its connection (a terminated backend, a PostgreSQL restart). collect sees that end at once and takes the lock again on a new connection, for up to 20 s while PostgreSQL restarts; with no hold then, with no hold within 2 s once PostgreSQL answers, or with a schema that changed meanwhile, it exits 1 with no clean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash), "An upgrade"). The census ends at once with exit 1; maintain sees the end at its next tick and takes the lock at the one after. A role that ends so prints the problem `schema-lost` ("<role> lost its schema lock and ended with no clean stop", fix `docker compose ps <role> migrate`). PostgreSQL fences the epoch for the span before the role sees the end: the trigger `batch_fence` of the table `batch` (`migrations/postgres/0001_record.sql`) takes the schema lock in shared mode for the transaction of each `batch` row, with no wait, and refuses the row (SQLSTATE 55P03) while a session holds the lock in exclusive mode. So no epoch of any writer is acknowledged while `migrate` applies, and a transaction that wrote its row holds `migrate` off until it ends (test `migrate::batch_row_fenced_by_the_schema_lock`). The fence acts on the live table only: `backup verify` loads its copy of `batch` into a scratch schema that the same migrations make, with this trigger off, so a verify neither fails beside `migrate` nor holds it off (test `verify::verify_beside_an_exclusive_schema_hold`).
+A shared hold ends with its connection (a terminated backend, a PostgreSQL restart). collect sees that end at once and takes the lock again on a new connection, for up to 20 s while PostgreSQL restarts; with no hold then, with no hold within 2 s once PostgreSQL answers, or with a schema that changed meanwhile, it exits 1 with no clean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash), "An upgrade"). The census ends at once with exit 1; maintain sees the end at its next tick and takes the lock at the one after. A role that ends so prints the problem `schema-lost` ("<role> lost its schema lock and ended with no clean stop", fix `docker compose ps -a <role> migrate`). PostgreSQL fences the epoch for the span before the role sees the end: the trigger `batch_fence` of the table `batch` (`migrations/postgres/0001_record.sql`) takes the schema lock in shared mode for the transaction of each `batch` row, with no wait, and refuses the row (SQLSTATE 55P03) while a session holds the lock in exclusive mode. So no epoch of any writer is acknowledged while `migrate` applies, and a transaction that wrote its row holds `migrate` off until it ends (test `migrate::batch_row_fenced_by_the_schema_lock`). The fence acts on the live table only: `backup verify` loads its copy of `batch` into a scratch schema that the same migrations make, with this trigger off, so a verify neither fails beside `migrate` nor holds it off (test `verify::verify_beside_an_exclusive_schema_hold`).
 
 A cancel is not instant: ClickHouse 26.8 stops a running `BACKUP` only between files, and one large column file is copied to its end (measured on 26.8.59.11 with a 1.6 GiB partition: `KILL QUERY … SYNC` returned after 81 s and 97 s, and one of the two backups finished anyway). The wait of 300 s holds these cancels, so one `docker compose up -d` applies the migrations; step 4 is the path when a cancel takes longer. Test `upgrade_during_backup` (the gate at v0.3, on a small partition throttled so that the cancel takes 100 s): an upgrade started while a base backup runs applies the migrations in one `docker compose up -d`; a second case throttled past 300 s shows step 4: `migrate` exits 1, the row is gone, collect writes again within 2 ticks, and a second `docker compose up -d` applies them; the next backup and a restore pass. The exit row of the upgrade during a backup ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 12) passes only with the migrations applied in one `docker compose up -d`.
 
@@ -1089,6 +1104,8 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | `docker compose up` stops at the network | its error: `could not find an available, non-overlapping IPv6 address pool`, `Cannot read IPv6 setup for bridge`, or `failed to parse com.docker.network.driver.mtu value` | Docker older than 27 (the first error); `BIGBROTR_MTU` below 1280, or a kernel without IPv6 (the second); `BIGBROTR_MTU` not a number (the third) | Docker 27 or newer from Docker's own packages ([Install with Compose](#compose)); else `BIGBROTR_MTU` a number of 1280 or more, or `BIGBROTR_IPV6=false` in `.env`, which reaches no relay that has only an IPv6 address, then `bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` ([config.md#reload](config.md#reload)); `up -d` makes the network again and restarts the stack |
 | `docker compose up` stops at a port: `port is already allocated`, or `address already in use` | its error, with the port; the roles beside that service stay `Created` | another program of the host, or another installation, has the port of serve (7070), that of SQL (8123), or 80 or 443 with the profile `proxy` | a free port in `BIGBROTR_HTTP_PORT` or `BIGBROTR_SQL_PORT` of `.env`, then `bigbrotr config env` and `docker compose up -d`; 80 and 443 have no other port: end the other program |
 | `docker compose up` stops at the network `edge`: `Pool overlaps with other one on this address space` | its error | another network of the host, or another installation, has the subnet | a free one in `BIGBROTR_EDGE_SUBNET` of `.env`, then `bigbrotr config env` and `docker compose up -d` |
+| An engine does not answer | `EngineDown`, or `cannot reach ClickHouse` or `cannot reach PostgreSQL` from a command | its container was stopped, or it does not start | `docker compose up -d --no-recreate clickhouse` (or `postgres`), which starts it when it does not run; else `docker compose logs clickhouse --tail 50`, where the engine writes its warnings and errors |
+| The release cannot use the record: `SchemaRefused` | `status`, `config env` | an upgrade that skipped what its notes say, or a build of another schema | the fix that `status` prints: the `compose.yaml` that ran before, kept as `compose.yaml.<version>`, then `bigbrotr config env` and `docker compose up -d`; nothing of the record was changed |
 | collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
 | Repeated bodies above 1 % | `RepeatedBodies` | dedupe map too small for the rate | more memory; no wrong data, only repeated work |
 | Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |

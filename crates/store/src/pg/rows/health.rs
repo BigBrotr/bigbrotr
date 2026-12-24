@@ -94,6 +94,7 @@ pub async fn hold(c: &impl GenericClient, holds: &[Holds]) -> Result<(), Error> 
            WHERE r.state = 'active' ORDER BY r.id FOR NO KEY UPDATE OF r) \
          UPDATE relay r SET evidence_at = coalesce(h.evidence_at, r.evidence_at), \
            health_until = CASE WHEN h.evidence_at IS NOT NULL THEN h.until \
+             WHEN r.evidence_at IS NULL THEN r.health_until \
              ELSE greatest(r.health_until, least(h.until, r.evidence_at + interval '3 days')) END \
          FROM held h WHERE r.id = h.id",
         &[&relay, &evidence, &until],

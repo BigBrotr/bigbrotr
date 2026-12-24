@@ -1084,7 +1084,9 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),  -- the word of the last judged round; a reader shows it until health_until
+  evidence_at       timestamptz,               -- newest evidence that the census judged of the relay (census.md#health-word); NULL before the first
+  health_until      timestamptz,               -- until when that evidence keeps the word of health; NULL: no word holds
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -1184,7 +1186,6 @@ CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (i
 CREATE TABLE seen (                      -- v0.3: one row, made by the first epoch transaction of collect and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
   id            smallint PRIMARY KEY CHECK (id = 1),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
-  sightings     bigint NOT NULL,         -- sighting rows
   relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
   ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
@@ -1392,6 +1393,11 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
+);
+
+CREATE TABLE role_start (                -- one row per role that ever started after a run with no clean stop (flow.md#alerts, RoleDown)
+  role    text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
+  unclean timestamptz[] NOT NULL         -- those starts, the oldest first: the newest one and those of the 10 min before it
 );
 
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)

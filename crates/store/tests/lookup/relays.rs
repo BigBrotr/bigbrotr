@@ -539,10 +539,14 @@ async fn refusal_words() {
         ),
         (Some(429), Some("600"), Some("nginx"))
     );
-    // a refusal never changes health; 403 with cf-mitigated for 7 days is checked once a day, 429 every 30 min
+    // the words of a refusal of 7 days stand in the place of the health; 403 with cf-mitigated for 7 days is checked once
+    // a day, 429 every 30 min
     assert_eq!(
-        (cf.health, cf.state),
-        (Some(Health::Up), RelayState::Active)
+        [(p.health, p.state), (cf.health, cf.state)],
+        [
+            (Some(Health::Up), RelayState::Active),
+            (Some(Health::Unknown), RelayState::Active)
+        ]
     );
     let pace = |d: &bigbrotr_core::doc::RelayDoc| {
         let p = d.pace.as_ref().unwrap();
@@ -685,14 +689,6 @@ async fn open_success_counts() {
     );
     // the failed rounds: the rest of attempted
     assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
-}
-
-/// A census check at `at` of a round stored `unknown`: the failed `open` stored `unknown`, the `read` that it skips.
-fn unknown_round(relay: u32, host: u32, at: i64) -> [Chk; 2] {
-    [
-        Chk::census("open", relay, host, at, "unknown").reason("monitor"),
-        Chk::census("read", relay, host, at, "skip").reason("dependency"),
-    ]
 }
 
 // lookup::the_word_holds_until_its_time. Property: the list, the relay, the filter `--health`, the counts by health, the
@@ -1058,7 +1054,7 @@ const ONION: &str = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.on
 
 /// The 50 relays of the list: clearnet `wss://rNN.example` on a host each, every tenth a tor relay on one onion host;
 /// every 7th `dormant`, every 11th an alias of 1, every 13th `blocked`, the others `active` with the health
-/// `up`, `down`, `unknown` in turn.
+/// `up`, `down`, `unknown` in turn. The word of every fifth has no time.
 fn fifty() -> Vec<R> {
     (1..=50_u32)
         .map(|n| {
@@ -1068,6 +1064,7 @@ fn fifty() -> Vec<R> {
             } else {
                 R::active(n, &format!("wss://r{n:02}.example"), n, health)
             };
+            let r = r.until((n % 5 != 4).then_some(NOW + HOUR));
             match n {
                 _ if n % 11 == 0 => r.alias_of(1),
                 _ if n % 7 == 0 => r.state("dormant"),
@@ -1215,15 +1212,6 @@ async fn relay_list_filters() {
         ),
     )
     .await;
-    let fresh_since = |age: i64| {
-        format!(
-            "SELECT relay FROM checks WHERE type IN ('open', 'read') AND status IN ('ok', 'fail') AND method < 128 \
-             GROUP BY relay HAVING max(at) >= fromUnixTimestamp64Milli({})",
-            NOW - age
-        )
-    };
-    let fresh = id_list(&db, &fresh_since(90 * MIN)).await;
-    let fresh_down = id_list(&db, &fresh_since(18 * HOUR)).await;
     let cases: Vec<(RelayFilter, Vec<String>)> = vec![
         (
             RelayFilter::default(),
@@ -1237,8 +1225,7 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "r.state IN ('dormant', 'blocked')").await,
         ),
-        // the shown health: a census word with a check older than 3 intervals is `unknown` (every host here has
-        // under 30 active relays: 30 min; a `down` relay: 6 h)
+        // the shown health: the time of the word of every fifth relay is over
         (
             RelayFilter {
                 health: vec![Health::Up, Health::Down],
@@ -1246,10 +1233,7 @@ async fn relay_list_filters() {
             },
             urls_of(
                 &db,
-                &format!(
-                    "r.state = 'active' AND ((r.health = 'up' AND r.id IN ({fresh})) \
-                     OR (r.health = 'down' AND r.id IN ({fresh_down})))"
-                ),
+                "r.state = 'active' AND r.health <> 'unknown' AND r.id % 5 <> 4",
             )
             .await,
         ),
@@ -1260,11 +1244,7 @@ async fn relay_list_filters() {
             },
             urls_of(
                 &db,
-                &format!(
-                    "r.state = 'active' AND (r.health = 'unknown' \
-                     OR (r.health = 'up' AND r.id NOT IN ({fresh})) \
-                     OR (r.health = 'down' AND r.id NOT IN ({fresh_down})))"
-                ),
+                "r.state = 'active' AND (r.health = 'unknown' OR r.id % 5 = 4)",
             )
             .await,
         ),

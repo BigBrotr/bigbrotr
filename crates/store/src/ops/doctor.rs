@@ -1081,7 +1081,7 @@ async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
              formatDateTime(min(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
              formatDateTime(max(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
              FROM (SELECT relay, min(first_seen) AS seen FROM sightings GROUP BY created_at, id, relay) \
-             SETTINGS optimize_aggregation_in_order = 1, {limits}"
+             SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 4000000, {limits}"
         ))
         .fetch_one()
         .await
