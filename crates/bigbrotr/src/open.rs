@@ -126,7 +126,8 @@ async fn answers(address: &str) -> Result<(), Failure> {
         "it is not serve, and a login link would give it your token",
         &[
             "set BIGBROTR_HTTP_PORT in .env to a port that is free",
-            "docker compose up -d serve",
+            "bigbrotr config env",
+            "docker compose up -d",
         ],
     ))
 }

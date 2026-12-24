@@ -574,10 +574,12 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
         return file.finish(Some((config, derived)));
     }
     let but_seeds = file.errors.iter().all(|e| e.rule == NO_SEEDS);
-    let no_seeds = config.memory.filter(|_| but_seeds);
-    let no_seeds = no_seeds.map(|memory| (FromKeys::of(&config, memory, file.today), config));
+    let no_seeds = config.memory.filter(|_| but_seeds).map(|memory| {
+        let keys = FromKeys::of(&config, memory, file.today);
+        (config, keys)
+    });
     Checked {
-        no_seeds: no_seeds.map(|(keys, config)| (config, keys)),
+        no_seeds,
         ..file.finish(None)
     }
 }

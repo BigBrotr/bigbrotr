@@ -357,6 +357,7 @@ fn document(
             .chain([
                 "docker compose up -d".to_owned(),
                 "./bigbrotr status".to_owned(),
+                "./bigbrotr open".to_owned(),
             ])
             .collect(),
     }

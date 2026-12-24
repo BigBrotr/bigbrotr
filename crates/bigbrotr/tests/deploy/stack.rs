@@ -828,7 +828,14 @@ fn next_block_works_as_pasted() {
         .lines()
         .filter_map(|l| l.strip_prefix("next\t"));
     let next: Vec<&str> = next.collect();
-    assert_eq!(next, ["docker compose up -d", "./bigbrotr status"]);
+    assert_eq!(
+        next,
+        [
+            "docker compose up -d",
+            "./bigbrotr status",
+            "./bigbrotr open"
+        ]
+    );
     let paste = |command: &str| {
         text(
             &release.command("sh", &["-c", command]).output().unwrap(),

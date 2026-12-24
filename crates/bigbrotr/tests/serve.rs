@@ -120,7 +120,7 @@ fn open_needs_a_serve() {
         let doc: Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(code, Some(1));
         assert_eq!(doc["type"], "/docs/problems#serve-unavailable");
-        assert_eq!(doc["fix"].as_array().unwrap().len(), 2, "{doc}");
+        assert_eq!(doc["fix"][0], fix[0], "{doc}");
         assert!(!format!("{stdout}{stderr}").contains(&secret[..8]));
     };
     let up = "docker compose up -d serve";
@@ -136,7 +136,8 @@ fn open_needs_a_serve() {
     ] {
         let (port, asked) = answering(other);
         let title = format!("another program answers at 127.0.0.1:{port}");
-        refused(&port, &title, &["BIGBROTR_HTTP_PORT", up]);
+        let port_is_free = "set BIGBROTR_HTTP_PORT in .env to a port that is free";
+        refused(&port, &title, &[port_is_free, "docker compose up -d"]);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].starts_with("GET /v1 HTTP/1.1\r\n"), "{asked:?}");

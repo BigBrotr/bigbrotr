@@ -157,7 +157,13 @@ fn wrapper_from_any_folder() {
         .iter()
         .map(|c| c.as_str().unwrap())
         .collect();
-    let [make, "docker compose up -d", "./bigbrotr status"] = next[..] else {
+    let [
+        make,
+        "docker compose up -d",
+        "./bigbrotr status",
+        "./bigbrotr open",
+    ] = next[..]
+    else {
         panic!("{next:?}")
     };
     let made = Command::new("sh")
