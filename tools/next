@@ -17,8 +17,7 @@ workers with an issue of that lane (with or without an open PR): one place above
 another lane does not hold a lane for it. Any other issue is READY only while each of its lanes has fewer than lane_cap
 holders of any kind. When one of its lanes is full for any other issue, a defect starts alone: no issue rides its place.
 A lane of cap 1 is one writer at a time: no place above the cap, and the diff of a PR holds it for a defect too.
-The accepted cost: the fix can overlap an open PR of another lane, which had 2 to 2,775 lines in the lane on 2026-12-22
-(DECISIONS.md, "Lane capacity").
+The accepted cost: the fix can overlap an open PR of another lane, which had 2 to 2,775 lines in the lane on 2026-12-22.
 A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
 one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
@@ -35,8 +34,7 @@ RED     = a reporter issue: its title ends in " failed" and hosted CI or a trust
           without a milestone.
 OWNER   = ready, with the label needs-owner: only the owner does it, and it goes first.
           "[waiting N h]": the hours since it became ready (its last dependency closed, else its creation).
-READY   = dependencies closed, lanes free, locks free, and a place up to the stage after the start stage (DECISIONS.md,
-          "Plan ahead, start the earliest stage first and fill the free workers from the next one"; a "Hardening"
+READY   = dependencies closed, lanes free, locks free, and a place up to the stage after the start stage (a "Hardening"
           issue, one per lane in the milestone v1.0: a place up to the start stage). The place: the earliest stage of the issue and of the open issues
           that wait for it, through any chain. The start stage: the earliest place of an issue that can move: no wait
           label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked
@@ -125,8 +123,7 @@ publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-is
           the title, and no issue with it was created after the file's last commit (a closed title alone: a
           rewrite). The coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes come
           first.
-join    = open PRs at step fix with JOIN or more code files in common, at most BOXES boxes in all: one implementer joins them (DECISIONS.md, "One PR
-          is one bundle").
+join    = open PRs at step fix with JOIN or more code files in common, at most BOXES boxes in all: one implementer joins them.
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan. One of the next stage needs a
           worker slot left after the start line. A study held by the stage has the
@@ -233,7 +230,7 @@ PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci
 REPORT = "Close report:"  # the comment of the run that ends a close: the owner tags from it
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
 LIGHT = {"docs", "plan"}
-WAITS = ("needs-time", "needs-owner")  # the wait labels: the time or the owner, never the plan (DECISIONS.md)
+WAITS = ("needs-time", "needs-owner")  # the wait labels: the time or the owner, never the plan
 AT_WORK = ("review", "fix", None)  # the steps of tools/merge-train with an agent on the PR; None: no row there
 GROUP = {"RED": 0, "OWNER": 0, "READY": 0, "held": 1, "FLIGHT": 2, "blocked": 3, "LOOSE": 4, "parked": 5}
 PARKED = ("Hardening", "Close ", "Run:", "Study:")  # the phase build parks these titles, the label harden and "longrun/<job> failed"
@@ -486,7 +483,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
                 + "  [correctness]" * ("correctness" in labels(i)) + "  [waiting %d h]" % waited * (waited > 0))
         i["pr"], i["prs"] = pr_of.get(n), sorted(p for p, ns in closes.items() if n in ns)
         rows.append([kind, i, tail, -shown, b])
-    # The order of starts (DECISIONS.md, "Plan ahead, start the earliest stage first ..."). The place of an issue: the earliest
+    # The order of starts (READY at the head of this file). The place of an issue: the earliest
     # stage of it and of the open issues that wait for it, through any chain. It can move with no wait label when it is
     # READY, held or FLIGHT, or blocked by a question of the plan (the label blocked with no open dependency, a closed
     # replacement, a "#N?"). A Close issue moves only through what it waits for: alone, it waits for the owner. The start
@@ -626,7 +623,7 @@ def joins_of(files, size):
                 group.append(m); room -= size[m]
         if len(group) > 1:
             used |= set(group)
-            out.append("join    %s  <- %d or more code files in common, each at step fix: one PR, one repair, one review (DECISIONS.md)" % (" ".join("#%d" % m for m in group), JOIN))
+            out.append("join    %s  <- %d or more code files in common, each at step fix: one PR, one repair, one review" % (" ".join("#%d" % m for m in group), JOIN))
     return out
 
 def subjects_of(path=os.path.join(ROOT, "tools", "subjects.json")):
@@ -1088,7 +1085,7 @@ def self_test():
         "READY waits: raised; correctness first, then critical"
     every = render(rows, "v0.1", lanes, train, everything=True)
     assert "  blocked #15   -       end  <- #14" in every.splitlines() and "later milestones" not in every, "--all lists later blocked issues"
-    print("--- one stage: the start stage first, then the next one; a later stage is held (DECISIONS.md, the order of starts)")
+    print("--- one stage: the start stage first, then the next one; a later stage is held")
     two = [{"number": 90, "title": "later critical", "body": "Lane: a", "labels": [{"name": "critical"}], "milestone": {"title": "v0.10"}},
            {"number": 91, "title": "early", "body": "Lane: b\nDepends on: #89", "labels": [], "milestone": {"title": "v0.2"}},
            {"number": 92, "title": "early critical", "body": "Lane: c", "labels": [{"name": "critical"}], "milestone": {"title": "v0.2"}},
@@ -1899,7 +1896,7 @@ def self_test():
     abc, doc = ["crates/a/src/%s.rs" % x for x in "abc"], ["docs/spec/%s.md" % x for x in "abcd"]
     diffs = {5: abc, 7: abc + doc, 9: abc + ["crates/b/src/x.rs"], 8: doc, 6: doc}
     assert joins_of(diffs, {5: 9, 7: 9, 8: 1, 6: 1}) == [
-        "join    #5 #7  <- 3 or more code files in common, each at step fix: one PR, one repair, one review (DECISIONS.md)"], "#9 is not at step fix; pages of the specification alone join nothing"
+        "join    #5 #7  <- 3 or more code files in common, each at step fix: one PR, one repair, one review"], "#9 is not at step fix; pages of the specification alone join nothing"
     assert joins_of({5: abc, 7: abc[:2]}, {5: 1, 7: 1}) == [] and joins_of({}, {5: 1, 7: 1}) == [], "two files, or a diff that did not read: no line"
     assert [l.split("  <-")[0] for l in joins_of(diffs, {5: 20, 7: 21, 9: 20})] == ["join    #5 #9"] and joins_of(diffs, {5: BOXES, 7: 1}) == [], "at most BOXES in one line"
     listed = [n for ns in json.load(open(os.path.join(ROOT, "tools", "subjects.json"))).values() for n in ns] if os.path.exists(os.path.join(ROOT, "tools", "subjects.json")) else []

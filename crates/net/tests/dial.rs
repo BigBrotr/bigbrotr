@@ -283,6 +283,22 @@ mod dial {
         assert_eq!(table.asked(ONION), 0);
     }
 
+    /// The archive relay of the installation gets no lookup and no connection (docs/spec/collect.md#relays, "Never
+    /// connected"); another path of its host is another relay.
+    #[tokio::test]
+    async fn own_relay_is_not_dialled() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let table = Table::new(&[("own.test", &["127.0.0.1"])]);
+        let own = url(&format!("ws://own.test:{port}/relay"));
+        let guard = Guard::default().with_own(Some(own.clone()));
+        let dialled = dial(&own, &guard, &table, &budget(), Kind::Live, MESSAGE_MAX).await;
+        assert_eq!(dialled.unwrap_err().reason, DialError::NotApplicable);
+        assert_eq!(table.asked("own.test"), 0);
+        let other = url(&format!("ws://own.test:{port}/"));
+        assert!(guard.resolve(&other, &table).await.is_ok());
+    }
+
     /// The row "`x.onion` with Tor off" of census.md#dial-guard: not dialled. The resolver would answer with the
     /// address of a listener, which gets no connection, and the budget counts none.
     #[tokio::test]

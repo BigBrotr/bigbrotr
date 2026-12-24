@@ -34,6 +34,10 @@ pub struct CountDoc {
     pub cut: Option<Cut>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
     pub skipped_kinds: Vec<u16>,
+    // docs/spec/security.md#public-mode.
+    /// The restricted kinds that the filter can match and that the count leaves out, stored or not, because the request
+    /// has no token; `[]` with one.
+    pub restricted_kinds: Vec<u16>,
     pub missing: Missing,
     /// The read path the plan chose.
     pub plan: String,

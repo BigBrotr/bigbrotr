@@ -34,8 +34,8 @@ lock only when no in-flight issue holds it; never a stored or printed
 format or a core file (`PROTECTED` in `tools/profile`): those are boxes. The gate passes before and after. A move or a split shows
 the same test list and equal outputs before and after.
 
-**code**: start from the `Simpler:` and `Comments:` lines (not "none") of
-the `Review:` comments on the PRs merged since the last pass:
+**code**: start from the `Review:` comments on the PRs merged since the
+last pass (a second path, dead code, a longer way that a reviewer names):
 `gh pr list --state merged --search "merged:>=<its date>" --limit 500 --json mergedAt,comments`.
 A list of 500 is cut with no message: read on with
 `merged:<its date>..<the oldest mergedAt of the list>` until a list is shorter.

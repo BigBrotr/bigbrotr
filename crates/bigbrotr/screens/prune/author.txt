@@ -8,6 +8,9 @@ frees    about 2 MB (estimate), as maintain compacts
          3 partitions (2026-11 → 2026-12, 2027-04),
          one at a time at its daily heavy hour, above the history guard
          statistics keep these rows until the next rebuild
+backup   2027-05-16T0911Z holds it until 2027-06-22, but nothing that came after
+         it
+         that backup is proven in part: 42 of 112 partitions !
 collect  stands still until the prune ends: no relay is read;
          then it asks the relays for the gap
 ✓ removed 41,118 rows

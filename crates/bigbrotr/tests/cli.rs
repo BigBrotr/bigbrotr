@@ -3796,16 +3796,11 @@ fn all_conflicts_with_cursor() {
 mod doc {
     use std::os::unix::fs::PermissionsExt;
 
-    use bigbrotr_store::ops::backup::target::Target;
     use bigbrotr_store::testkit::TempDb;
     use serde_json::{Value, json};
 
+    use super::common::s3;
     use super::{bigbrotr, common, urls};
-
-    /// The bucket and the one key of the test S3 server (compose.yaml, `s3-identities`).
-    const BUCKET: &str = "bigbrotr-test";
-    const CREDENTIALS: &str = "bigbrotr-test bigbrotr-test-secret\n";
-    const ENDPOINT: &str = "http://127.0.0.1:18333";
 
     /// The example of `BACKUP.json` in docs/spec/deploy.md#backup.
     fn manifest_of_the_spec() -> String {
@@ -3814,23 +3809,6 @@ mod doc {
         let start = text.find("{ \"format\": \"bigbrotr.backup/1\"").unwrap();
         let end = start + text[start..].find("\n```").unwrap();
         text[start..end].to_owned()
-    }
-
-    /// The service s3 of compose.yaml, and the bucket of the tests in it.
-    fn s3() {
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
-        let compose = |args: &[&str]| {
-            std::process::Command::new("docker")
-                .args(["compose", "-f", file])
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let up = compose(&["up", "-d", "--wait", "--no-recreate", "s3"]);
-        assert!(up.status.success(), "{up:?}");
-        // A bucket that exists already is an error of the shell; the first write says whether there is one.
-        let bucket = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
-        compose(&["exec", "-T", "s3", "sh", "-c", &bucket]);
     }
 
     /// `out` is one line that starts with `format` then `ok`, and valid under the schema that `schema json` prints
@@ -3865,7 +3843,6 @@ mod doc {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lists_are_named_for_things() {
         let db = TempDb::new().await;
-        s3();
         let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
         std::fs::create_dir(&secrets).unwrap();
         let secret = |name: &str, text: &str| {
@@ -3874,14 +3851,15 @@ mod doc {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             path.to_str().unwrap().to_owned()
         };
-        let credentials = secret("backup_credentials", CREDENTIALS);
+        let credentials = secret("backup_credentials", s3::CREDENTIALS);
         // `backup verify` reads `disk_free_min` of the file.
         let config = secret(
             "bigbrotr.toml",
             "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n",
         );
         let seeds = common::seeds(100_000).display().to_string();
-        let url = format!("s3://{BUCKET}/{}?endpoint={ENDPOINT}", db.name());
+        let url = s3::url(db.name());
+        let target = s3::target(&url).await;
         let (ch, pg) = urls(&db);
         let backup = |args: &[&str]| {
             bigbrotr(
@@ -3901,7 +3879,6 @@ mod doc {
         assert_eq!(empty["items"], json!([]));
         assert_eq!(empty["next"], Value::Null);
 
-        let target = Target::parse(&url, || Ok(CREDENTIALS.to_owned())).unwrap();
         let manifest = manifest_of_the_spec();
         target
             .put(
@@ -3927,7 +3904,14 @@ mod doc {
             listed["items"],
             json!([{
                 "id": "2027-02-02T0300Z", "tag": null, "bytes_written": 612_004_118, "pieces": 1,
-                "pieces_shared": 0, "verified_partitions": 0, "partitions": 1
+                "pieces_shared": 0, "parts": 2, "proven": 0, "trust": "damaged",
+                "damaged": [
+                    { "table": "events", "partition": "202701", "name": "events January 2027",
+                      "detail": "pieces/events/202701/2027-01-05T0300Z is not at the target" },
+                    { "table": "pg:relay", "partition": "", "name": "the PostgreSQL table relay",
+                      "detail": "backups/2027-02-02T0300Z/postgres/relay.copy.zst is not at the target" }
+                ],
+                "take": false
             }])
         );
 

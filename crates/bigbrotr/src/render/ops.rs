@@ -2,19 +2,22 @@
 //! #short-commands): what is done, or what is not, then the facts. The names of a backup come from its manifest, a file
 //! of the target, so they pass `inert`.
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::shell_word;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::verify::{NoRoom, PartitionProof, VerifyDoc};
 use bigbrotr_store::ops::backup::{Expired, Report, RunDoc, TableDone};
 use bigbrotr_store::ops::reconcile::ReconcileDoc;
-use bigbrotr_store::ops::restore::{PublicationOff, RestoreDoc};
+use bigbrotr_store::ops::restore::{Damaged, PublicationOff, RestoreDoc};
 use bigbrotr_store::ops::scrub::ScrubDoc;
+use bigbrotr_store::pg::rows::job::TargetRoom;
 
 use super::doctor::doctor;
 use super::form::{Listing, bytes, count, counted, span, thousands};
 use super::inert::inert;
 use super::prune::prune;
-use super::screen::Screen;
+use super::screen::{Screen, WIDTH, words};
 use super::{backup, plan};
 use crate::cli::Style;
 
@@ -82,6 +85,7 @@ pub(crate) fn backup_run(doc: &RunDoc, style: &Style) -> String {
     for t in &doc.tables {
         s.row(&inert(&t.table), &copied(t, style));
     }
+    s.row("room", &[room(&doc.room, style)]);
     let pg = &doc.postgres;
     s.row(
         "postgres",
@@ -126,6 +130,25 @@ pub(crate) fn backup_run(doc: &RunDoc, style: &Style) -> String {
         },
     );
     s.end()
+}
+
+/// `1.20 TB used · 3.00 TB free · about 2.10 TB in 30 days`: an object store gives no free bytes, and one backup says
+/// nothing of the next days. A mark when the target is full before the 30 days end.
+pub(super) fn room(room: &TargetRoom, style: &Style) -> Vec<String> {
+    let mut facts = vec![format!("{} used", bytes(room.used_bytes))];
+    facts.extend(room.free_bytes.map(|free| format!("{} free", bytes(free))));
+    if let Some(later) = room.in_30_days_bytes {
+        let is_full = room
+            .free_bytes
+            .is_some_and(|free| later > room.used_bytes.saturating_add(free));
+        let mark = if is_full {
+            format!(" {}", style.attention())
+        } else {
+            String::new()
+        };
+        facts.push(format!("about {} in 30 days{mark}", bytes(later)));
+    }
+    facts
 }
 
 /// What a run copied of one table: whole partitions, and increments on the piece of an earlier backup.
@@ -183,12 +206,21 @@ pub(crate) fn backup_verify(doc: &VerifyDoc, style: &Style) -> String {
         doc.ok,
         &match (doc.ok, record) {
             (true, _) => format!("{name}: what this step restored is as it was written"),
+            (_, true) if doc.config_missing.is_empty() => {
+                format!("{name}: what this step restored is as it was written, but no other machine will know it")
+            }
             (_, true) => format!("{name} can be restored, but its config files cannot"),
             _ => format!("{name} cannot be restored as a whole"),
         },
     );
-    if !doc.ok {
+    if !record || !doc.config_missing.is_empty() {
         s.fix(0, &["bigbrotr backup run"]);
+        s.answered();
+    } else if !doc.ok {
+        s.fix(
+            0,
+            &["let the target take files, then bigbrotr backup verify"],
+        );
         s.answered();
     }
     for of_table in doc.partitions.chunk_by(|a, b| a.table == b.table) {
@@ -246,6 +278,13 @@ pub(crate) fn backup_verify(doc: &VerifyDoc, style: &Style) -> String {
                 "not at the target: {missing} {}",
                 mark(false)
             )]],
+        );
+    }
+    if let Some(why) = &doc.unwritten {
+        let why = vec![format!("{} {}", inert(why), mark(false))];
+        s.row(
+            "proofs",
+            &[vec!["not written at the target".to_owned()], why],
         );
     }
     s.row(
@@ -314,9 +353,16 @@ fn proofs(s: &mut Screen<'_>, all: &[PartitionProof], style: &Style) {
             Some(n) => format!("{} of {} rows", thousands(n), thousands(p.rows)),
         };
         lines.push(vec![inert(&p.partition), format!("{rows} {}", mark(false))]);
-        lines.extend(p.detail.as_deref().map(|d| vec![inert(d)]));
+        lines.extend(p.detail.iter().flat_map(|d| wrong(&inert(d), AT)));
     }
     s.row(&table, &lines);
+}
+
+/// What is wrong with a part, as lines from the column `at` on. The path of a file is wider than a line: it goes on in
+/// the next one, where a row would cut it before the name of the file.
+pub(super) fn wrong(detail: &str, at: usize) -> Vec<Vec<String>> {
+    let lines = words(detail, WIDTH - at);
+    lines.into_iter().map(|line| vec![line]).collect()
 }
 
 pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
@@ -324,10 +370,15 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
     let name = named(&doc.id, doc.tag.as_deref());
     s.done(
         doc.ok,
-        &match doc.ok {
-            true => format!("{name} is restored; next:"),
-            false => format!("{name} is restored, and some of its events are bad; next:"),
-        },
+        &format!(
+            "{name} is restored{}{}; next:",
+            damage(&doc.damaged, style),
+            match (doc.scrub.ok, doc.damaged.is_empty()) {
+                (true, _) => "",
+                (false, true) => ", and some of its events are bad",
+                (false, false) => ", and some of the other events are bad",
+            }
+        ),
     );
     let mut next = Vec::new();
     // The restore of a folder of `init --restore` has put it there, and ran config env.
@@ -347,6 +398,9 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         }
     }
     s.answered();
+    if !doc.damaged.is_empty() {
+        s.row("damaged", &damaged(&doc.damaged, style));
+    }
     s.row(
         "config",
         &[vec![match &doc.config {
@@ -377,6 +431,14 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
             ],
         );
     }
+    s.row(
+        "backups",
+        &[
+            vec!["off after a restore: the target is the one of the old installation".to_owned()],
+            vec!["its machine is gone: bigbrotr backup run --take-over".to_owned()],
+            vec!["it still runs: another BIGBROTR_BACKUP_URL in .env for this one".to_owned()],
+        ],
+    );
     s.row(
         "schema",
         &[vec![
@@ -451,12 +513,64 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         )]);
     }
     s.row("indexes", &index);
-    let later = [
+    let mut later = vec![
         "what a prune removed or lowered after this backup is back,",
         "that of bigbrotr prune --marked too: run each of them again",
     ];
-    s.row("pruned", &later.map(|line| vec![line.to_owned()]));
+    if doc.damaged.iter().any(|d| d.instead.is_some()) {
+        later.push("for a month of an older backup: each prune after that one too");
+    }
+    let later: Vec<_> = later
+        .into_iter()
+        .map(|line| vec![line.to_owned()])
+        .collect();
+    s.row("pruned", &later);
     s.end()
+}
+
+/// `, with 1 damaged month`; nothing with none. A run of the ranking is no month.
+fn damage(all: &[Damaged], style: &Style) -> String {
+    let names: BTreeSet<&str> = all.iter().map(|d| d.name.as_str()).collect();
+    let (one, many) = match names.iter().any(|name| name.starts_with("run ")) {
+        true => ("damaged part", "damaged parts"),
+        false => ("damaged month", "damaged months"),
+    };
+    match names.len() {
+        0 => String::new(),
+        n => format!(", with {}", counted(style, number(n), one, many)),
+    }
+}
+
+/// Each damaged part of a restored backup, what stands in its place, and what the record says of it now.
+fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
+    let mut lines = Vec::new();
+    for d in all {
+        lines.push(vec![
+            format!("{} {}", inert(&d.table), inert(&d.name)),
+            match &d.instead {
+                Some(id) => format!("as in the backup {}", inert(id)),
+                None => "empty: no older backup has it whole".to_owned(),
+            },
+        ]);
+        let detail = inert(&d.detail);
+        if style.tty {
+            lines.extend(wrong(&detail, AT));
+        } else {
+            lines.push(vec![format!("detail: {detail}")]);
+        }
+    }
+    if all
+        .iter()
+        .any(|d| matches!(d.table.as_str(), "events" | "sightings"))
+    {
+        lines.push(vec![
+            "an answer on such a month is \"unknown\", never \"not seen\"".to_owned(),
+        ]);
+        lines.push(vec![
+            "until collect has asked the relays for it again".to_owned(),
+        ]);
+    }
+    lines
 }
 
 /// `reconcile`: what it repaired from the record.

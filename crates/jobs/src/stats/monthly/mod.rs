@@ -193,8 +193,7 @@ pub enum Reads {
     Ranks,
     /// No parameter: the working table of `author_volume`, which has the events of each author of the month.
     Authors,
-    /// `{restricted}`: the kinds that a relay serves only to a party. The targets of the deletion requests, and what a
-    /// check or an audit found of them later.
+    /// No parameter: the targets of the deletion requests, and what a check or an audit found of them later.
     Requests,
     /// No parameter: the removals of the month with their causes, and the audits that could find one.
     Holders,
@@ -233,7 +232,6 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Requests => Ok(vec![restricted()]),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
                 const GROUPS: &str = "holder_groups";
@@ -242,7 +240,9 @@ impl Reads {
                 run::statement(job, session, sql::load(GROUPS)?, of, GROUPS).await?;
                 Ok(Vec::new())
             }
-            Reads::Lists | Reads::Authors | Reads::Holders | Reads::Expected => Ok(Vec::new()),
+            Reads::Lists | Reads::Authors | Reads::Requests | Reads::Holders | Reads::Expected => {
+                Ok(Vec::new())
+            }
         }
     }
 }

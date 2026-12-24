@@ -11,10 +11,19 @@ publish.workspace = true
 askama.workspace = true
 axum.workspace = true
 bigbrotr-core.workspace = true
+# The reconciliation of NIP-77, server side.
+bigbrotr-net.workspace = true
 bigbrotr-query.workspace = true
 # The etag of a document (docs/spec/api.md#conventions), the address of the static files, the avatar of a key.
 blake3.workspace = true
 clap.workspace = true
+# The WebSocket of the archive relay: its socket reads and writes only through these traits.
+futures-util.workspace = true
+# The keys of the NIP-11 document.
+hex.workspace = true
+# The upgrade of a request that axum serves, and the socket that it becomes.
+hyper.workspace = true
+hyper-util.workspace = true
 # The random half of a request id.
 rand.workspace = true
 serde.workspace = true
@@ -24,6 +33,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 socket2 = { workspace = true, features = ["all"] }
 # The listener, the deadlines of a connection and its permit.
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+# handshake: the answer to the key of a WebSocket request. The frames are those of the crate that reads the relays.
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing.workspace = true
 # The name of the document of a route comes from the type that its handler returns.
 utoipa = { workspace = true, features = ["auto_into_responses"] }
@@ -34,7 +45,6 @@ zstd.workspace = true
 # TempDb and its reader (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
 clickhouse.workspace = true
-hex.workspace = true
 # test-util: the paused clock of the deadlines of a connection.
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 tracing-subscriber.workspace = true

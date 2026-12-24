@@ -16,6 +16,7 @@ use super::screen::{WIDTH, cut, places, width, words};
 use crate::cli::Style;
 use crate::config::GB;
 use crate::date::Date;
+use crate::doc::EstimateDoc;
 
 /// `—`: a value that is not measured (docs/spec/cli.md#output, "Not measured").
 pub(crate) const DASH: &str = "—";
@@ -166,6 +167,19 @@ pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String
         Some(month) => format!("text index {about} {month} a month"),
         None => format!("text index {about} {}", disk_size(disk)),
     }
+}
+
+/// `a backup target needs about 182 GB, then about 25 GB a month`; `None` where nothing is stored or known.
+pub(crate) fn backup_need(e: &EstimateDoc) -> Option<String> {
+    let word = if e.at_most { "at most" } else { "about" };
+    let (once, month) = (e.backup_target_bytes?, e.month_bytes?);
+    e.collects.then(|| {
+        format!(
+            "a backup target needs {word} {}, then {word} {} a month",
+            disk_size(once),
+            disk_size(month)
+        )
+    })
 }
 
 /// `in about 5 years`: whole months below two years, whole years from there on, a century at most.

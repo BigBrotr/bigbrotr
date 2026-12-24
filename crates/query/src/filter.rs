@@ -9,7 +9,7 @@ use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
-use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_core::{Event, EventId, PubKey};
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value};
@@ -58,11 +58,44 @@ pub enum Bound {
     ArrivedUntil,
 }
 
+/// The clocks of authors differ from the one of this installation: an event dated up to 15 min ahead is a new one, and
+/// one dated later says nothing of when it was written.
+const AHEAD_S: u64 = 15 * 60;
+
+/// The events that a list with no `until` begins with (docs/spec/api.md#newest). An author can write any date, so each
+/// caller of the core says which it means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Newest {
+    /// Those dated up to 15 minutes after this time of the request, in milliseconds.
+    ToNow(i64),
+    /// Those with the latest dates, also in a year to come: NIP-01 has no other end.
+    OfAnyDate,
+}
+
+impl Newest {
+    /// The `until` that a list of `f` gets: the end of a minute, so that one filter asked twice in a minute is one
+    /// document and one cursor. `None`: `f` says its own end, names its events, starts later, or follows the arrivals.
+    pub fn end(self, f: &Filter) -> Option<u64> {
+        let Newest::ToNow(now_ms) = self else {
+            return None;
+        };
+        let now = u64::try_from(now_ms / 1000).unwrap_or_default();
+        let end = (now + AHEAD_S) / 60 * 60 + 59;
+        let is_open = f.until.is_none()
+            && f.sort == EventSort::CreatedAt
+            && f.ids.is_empty()
+            && f.coordinates.is_empty()
+            && f.since.is_none_or(|since| since <= end);
+        is_open.then_some(end)
+    }
+}
+
 /// The two bounds of a range, the start first.
 const CREATED: [Bound; 2] = [Bound::Since, Bound::Until];
 const ARRIVED: [Bound; 2] = [Bound::ArrivedSince, Bound::ArrivedUntil];
 
-/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival).
+/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival). And the `until` of
+/// a list that has none (`Newest`), for the hash.
 const NOW: &str = "now";
 
 impl Bound {
@@ -105,6 +138,8 @@ pub struct Filter {
     pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
+    /// With no `kinds`: every kind but the restricted ones (`party`). No surface sets it.
+    pub without_restricted: bool,
     /// Single-letter tags only (`[A-Za-z]`, NIP-01), each to its values.
     pub tags: BTreeMap<char, Vec<String>>,
     /// `created_at`, seconds, inclusive.
@@ -129,7 +164,45 @@ pub struct Filter {
     pub with_relays: bool,
 }
 
+/// The fields that a surface takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    /// With the extensions of this core.
+    All,
+    /// Those of NIP-01 and NIP-50.
+    Nostr,
+}
+
+impl Fields {
+    fn has(self, key: &str) -> bool {
+        const NOSTR: [&str; 7] = [
+            "ids", "authors", "kinds", "since", "until", "limit", "search",
+        ];
+        self == Fields::All || NOSTR.contains(&key) || tag_letter(key).is_some()
+    }
+}
+
 impl Filter {
+    /// This filter with the `until` that `newest` gives it. Each page of a walk has the end of its first one, which its
+    /// cursor holds as that of a span back from now.
+    pub(crate) fn ending(&self, newest: Newest) -> Filter {
+        let mut f = self.clone();
+        if let Some(end) = newest.end(self) {
+            f.until = Some(end);
+            f.written.insert(Bound::Until, NOW.to_owned());
+        }
+        f
+    }
+
+    /// The events of the filter that are dated after `end`, whatever the time of the reader: with an end of its own the
+    /// answer shows them later too.
+    pub fn after(&self, end: u64) -> Filter {
+        let mut later = self.clone();
+        later.written.remove(&Bound::Since);
+        (later.since, later.until) = (Some(end.saturating_add(1)), Some(u64::MAX));
+        later
+    }
+
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
     /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`, `with`,
     /// `arrived_since`, `arrived_until`). The bounds and `month` take a time value (docs/spec/api.md#time-values), a span
@@ -138,6 +211,16 @@ impl Filter {
     /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
     /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
     pub fn parse(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::All)
+    }
+
+    /// The filter of a message of a Nostr client (NIP-01, NIP-50): the extensions of this core are unknown fields, and a
+    /// `limit` over the largest page is the largest page, as the NIP-11 document says it (`max_limit`).
+    pub fn parse_nostr(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
+        Filter::read(json, now_ms, Fields::Nostr)
+    }
+
+    fn read(json: &[u8], now_ms: i64, fields: Fields) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
             Err(e) => {
@@ -160,6 +243,12 @@ impl Filter {
             let reason = match seen.get(key.as_str()) {
                 Some(true) => continue,
                 Some(false) => Some("given twice".to_owned()),
+                None if !fields.has(key) => Some("no field of a Nostr filter".to_owned()),
+                None if fields == Fields::Nostr && key == "limit" => {
+                    let largest = u64::from(MAX_LIMIT);
+                    let cut = value.as_u64().map(|n| n.min(largest).into());
+                    filter.set(key, cut.as_ref().unwrap_or(value), now_ms).err()
+                }
                 None => filter.set(key, value, now_ms).err(),
             };
             seen.insert(key, reason.is_some());
@@ -260,7 +349,7 @@ impl Filter {
             }
             "kinds" => {
                 self.kinds = list(value, |v| v.as_u64().and_then(|k| u16::try_from(k).ok()))
-                    .map_err(|e| e.words("a kind (0 to 65535)"))?;
+                    .map_err(|e| e.words("a kind: a number from 0 to 65535"))?;
             }
             "since" => self.set_bound(Bound::Since, value, now_ms)?,
             "until" => self.set_bound(Bound::Until, value, now_ms)?,
@@ -370,6 +459,28 @@ impl Filter {
         for values in self.tags.values_mut() {
             sort(values);
         }
+    }
+
+    /// Whether `event` meets every field of a filter that NIP-01 has; the filter is one that `parse` made, with sorted
+    /// lists. An event can have thousands of tags and a filter a thousand values, and serve holds each event that arrives
+    /// against each filter of a stranger. The words of a `search` are for `live::Watch`.
+    pub(crate) fn matches(&self, event: &Event) -> bool {
+        let has = |letter: char, values: &[String]| {
+            event.tags.iter().any(|tag| match tag.as_slice() {
+                [name, value, ..] => {
+                    name.chars().eq([letter]) && values.binary_search(value).is_ok()
+                }
+                _ => false,
+            })
+        };
+        let mut tags = self.tags.iter();
+        (self.kinds.is_empty() || self.kinds.contains(&event.kind.0))
+            && !(self.without_restricted && event.kind.is_restricted())
+            && self.since.is_none_or(|since| since <= event.created_at)
+            && self.until.is_none_or(|until| event.created_at <= until)
+            && (self.ids.is_empty() || self.ids.contains(&event.id))
+            && (self.authors.is_empty() || self.authors.binary_search(&event.pubkey).is_ok())
+            && tags.all(|(letter, values)| has(*letter, values))
     }
 
     /// What `parse` leaves to the request, and the limits of a filter that did not come through it.

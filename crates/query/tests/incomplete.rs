@@ -7,7 +7,7 @@ mod common;
 
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
-use bigbrotr_query::{Query, ReadError};
+use bigbrotr_query::{Newest, Query, ReadError};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, Step};
@@ -96,7 +96,10 @@ fn id(hex: &str) -> Input {
 
 /// The ids of the page of `json`, sorted.
 async fn page(q: &Query, json: &str) -> Answer<Vec<String>> {
-    let page = answer(q.events(&filter(json), None, ANSWER).await)?;
+    let page = answer(
+        q.events(&filter(json), Newest::OfAnyDate, None, ANSWER)
+            .await,
+    )?;
     let mut ids = ids_of(&page);
     ids.sort();
     Ok(ids)
@@ -300,10 +303,13 @@ async fn arrival_waits_for_its_rebuild() {
     let q = query(&db).await;
     let new = &direct(&db, "kind = 1").await[0];
     let one = filter(r#"{"sort": "arrived_ms", "limit": 1}"#);
-    let first = q.events(&one, None, ANSWER).await.unwrap();
+    let first = q
+        .events(&one, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     let next = next_of(&first).unwrap();
     let after_one = async || {
-        let page = q.events(&one, Some(&next), ANSWER).await;
+        let page = q.events(&one, Newest::OfAnyDate, Some(&next), ANSWER).await;
         answer(page).map(|page| ids_of(&page).len())
     };
     assert_eq!(after_one().await, Ok(1));

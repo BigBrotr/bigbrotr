@@ -62,6 +62,15 @@ impl<'q> Reads<'q> {
         }
     }
 
+    /// The same reads over every stored event, also of the kinds that a reader without a token does not get: only for a
+    /// number over all events, which names nobody.
+    pub(super) fn whole(self) -> Reads<'q> {
+        Reads {
+            q: self.q.whole(),
+            ..self
+        }
+    }
+
     /// The same reads, of an answer in which a client changes `fix` when it does not fit the budget.
     pub(super) fn with_fix(self, fix: &'static [&'static str]) -> Reads<'q> {
         Reads { fix, ..self }
@@ -333,7 +342,7 @@ impl<const N: usize> Frame<N> {
     pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
-            None => Some(MissingWord::NotMeasured),
+            None => Some(MissingWord::NotYet),
             Some(day) if day <= self.day && self.day == self.newest => None,
             Some(_) => Some(MissingWord::NotKeptPerInsertDay),
         }
@@ -708,7 +717,8 @@ fn split<K: Copy + Ord, T>(
 /// `Query::canonical`, inside the budget of the request.
 pub(super) async fn canonical(r: Reads<'_>, url: &RelayUrl) -> Result<(u32, String), ReadError> {
     let found = r.rest.within(r.q.canonical(url, r.rest)).await;
-    found.map_err(|e| of_relay(e, url, r.rest.budget, vec![USE_SQL.to_owned()]))
+    let found = found.map_err(|e| of_relay(e, url, r.rest.budget, vec![USE_SQL.to_owned()]));
+    r.q.known(found).await
 }
 
 /// The refusal of one parameter of a question.

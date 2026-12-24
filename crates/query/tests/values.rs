@@ -6,6 +6,7 @@
 
 mod common;
 
+use bigbrotr_query::Newest;
 use bigbrotr_query::plan::Table;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
@@ -60,7 +61,10 @@ async fn quiet_take_the_rest() {
     let expected = direct(&db, &format!("pubkey IN ({})", unhexed(&authors))).await;
     assert_eq!(expected.len(), 80);
     let reads = Reads::from_now(&db).await;
-    let page = q.events(&f, None, budget(340_000)).await.unwrap();
+    let page = q
+        .events(&f, Newest::OfAnyDate, None, budget(340_000))
+        .await
+        .unwrap();
     assert!(page.page.next.is_none());
     assert_eq!(ids_of(&page), expected);
     let reads = reads.so_far(&db).await;
@@ -86,7 +90,10 @@ async fn refusal_names_fewer() {
     let authors: Vec<String> = (0..10).map(quiet).collect();
     let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(&authors)));
     for rows in [90_000, 5_000] {
-        let err = q.events(&f, None, budget(rows)).await.unwrap_err();
+        let err = q
+            .events(&f, Newest::OfAnyDate, None, budget(rows))
+            .await
+            .unwrap_err();
         let (estimate, fix) = too_broad(&err);
         let estimate = estimate.unwrap();
         assert!(estimate > 10_000, "{estimate}");
@@ -104,7 +111,10 @@ async fn refusal_names_fewer() {
     }
     for half in authors.chunks(5) {
         let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(half)));
-        let page = q.events(&f, None, budget(100_000)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, None, budget(100_000))
+            .await
+            .unwrap();
         let expected = direct(&db, &format!("pubkey IN ({})", unhexed(half))).await;
         assert_eq!(expected.len(), 40);
         assert_eq!(ids_of(&page), expected);
@@ -129,7 +139,13 @@ async fn rare_match_small_page() {
         ));
         let reads = Reads::from_now(&db).await;
         let page = q
-            .events_by(&f, None, path_of(&f, Table::ByAuthor), budget(340_000))
+            .events_by(
+                &f,
+                Newest::OfAnyDate,
+                None,
+                path_of(&f, Table::ByAuthor),
+                budget(340_000),
+            )
             .await
             .unwrap();
         assert!(page.page.next.is_none());
@@ -153,7 +169,10 @@ async fn rare_match_small_page() {
             r#"{{"authors": ["{author}"], "kinds": [1], "relay": "wss://r1.example.com", "limit": {n}}}"#
         ));
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, None, budget(1_000_000)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, None, budget(1_000_000))
+            .await
+            .unwrap();
         assert!(page.page.next.is_some());
         assert_eq!(ids_of(&page), expected[..n], "limit {n}");
         let reads = reads.so_far(&db).await;

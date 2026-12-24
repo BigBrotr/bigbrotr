@@ -64,7 +64,7 @@ WITH
     LEFT JOIN audits ON audits.r = p.r
     ASOF LEFT JOIN steps AS s ON s.r = p.r AND s.t_from <= p.created_at
     GROUP BY p.created_at, p.id)
-SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, e.named, c.restricted,
+SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, c.restricted,
        e.superseded OR e.unplaced AND c.created_at > toUInt64(toUnixTimestamp(c.first)) + 86400 AS is_superseded,
        e.deleted, e.vanished, e.expires, l.known, l.relays, c.first,
        arrayMap(x -> (x.1, x.2, x.3, x.4, x.5, x.6,

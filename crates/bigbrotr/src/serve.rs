@@ -13,6 +13,7 @@ use bigbrotr_query::status::serve_fields;
 use bigbrotr_query::{Frame, Installation};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
+use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
@@ -160,9 +161,12 @@ async fn run(
         }
     };
     let origins = config.serve.allowed_origins.clone();
+    let relay = relay::Settings {
+        url: config.serve.url.clone(),
+    };
     let bound = start.keys.as_ref().map_or(0, |keys| keys.split.rank);
-    let app = app.trusting(trust).allowing(origins);
-    let app = Arc::new(app.walking(bound));
+    let app = app.trusting(trust).allowing(origins).walking(bound);
+    let app = Arc::new(app.relaying(relay, relay::Limits::START));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,
@@ -207,6 +211,12 @@ async fn run(
         }
     };
     let _ = stop.send(());
+    if tokio::time::timeout(STOP_WAIT, app.stop_relay())
+        .await
+        .is_err()
+    {
+        tracing::warn!("a client of the relay did not take its close: cut");
+    }
     // `stopped` is the last write of a clean run. One that failed has returned above, and its row grows old.
     let _ = clean.send(());
     let answers = tokio::time::timeout(STOP_WAIT, served);

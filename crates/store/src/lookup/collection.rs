@@ -16,6 +16,8 @@ pub struct Collections {
     pub missing: Vec<(&'static str, MissingWord)>,
     /// The reach of every relay that has a share, collected or not: the census measures it, for the relay list alone.
     pub reach: HashMap<u32, Reach>,
+    /// Why no relay has a reach; `None`: a relay without one was not measured.
+    pub no_reach: Option<MissingWord>,
 }
 
 impl Collections {
@@ -57,8 +59,8 @@ impl Collections {
     pub(super) fn fill_reach(&self, item: &mut RelayItem, relay: u32) {
         item.reach = self.reach.get(&relay).cloned();
         if item.reach.is_none() {
-            let word = ("reach".to_owned(), MissingWord::NotMeasured);
-            item.missing.0.push(word);
+            let word = self.no_reach.unwrap_or(MissingWord::NotMeasured);
+            item.missing.0.push(("reach".to_owned(), word));
         }
     }
 

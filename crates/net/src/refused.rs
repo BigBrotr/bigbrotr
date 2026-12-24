@@ -4,6 +4,7 @@
 //! class and its number, never kept or logged.
 
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::time::Date;
 
 /// One answer of a relay that can be a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +91,9 @@ pub(crate) fn http_date_ms(s: &str) -> Option<i64> {
     if weekday.len() != 4 || !weekday.ends_with(',') || day.len() != 2 || year.len() != 4 {
         return None;
     }
-    let day = digits(day).filter(|d| (1..=31).contains(d))?;
-    let month = MONTHS.iter().position(|m| m == month)?;
-    let year = i64::try_from(digits(year)?).ok()?;
+    let day = u32::try_from(digits(day)?).ok()?;
+    let month = u32::try_from(MONTHS.iter().position(|m| m == month)?).ok()? + 1;
+    let date = Date::new(i32::try_from(digits(year)?).ok()?, month, day)?;
     let hms: Vec<u64> = time
         .split(':')
         .map(|p| digits(p).filter(|_| p.len() == 2))
@@ -103,20 +104,6 @@ pub(crate) fn http_date_ms(s: &str) -> Option<i64> {
     if *h > 23 || *m > 59 || *sec > 60 {
         return None;
     }
-    let month = u32::try_from(month).ok()? + 1;
-    let days = days_from_civil(year, month, u32::try_from(day).ok()?);
-    let s = days * 86_400 + i64::try_from(*h * 3_600 + *m * 60 + *sec).ok()?;
-    Some(s * 1000)
-}
-
-/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar (H. Hinnant, `days_from_civil`).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    // March is month 0, so the leap day is the last day of the year.
-    let mp = i64::from((month + 9) % 12);
-    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    let s = i64::try_from(*h * 3_600 + *m * 60 + *sec).ok()?;
+    Some(date.start_ms() + s * 1000)
 }

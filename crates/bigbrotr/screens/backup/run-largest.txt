@@ -10,6 +10,7 @@ a_table_with_a_name_of_forty_characters_
             198 of 9,999,999,999,999 partitions copied
             whole 200112, 200212, 200312 … 96 more
             what is new in 200112, 200212, 200312 … 96 more
+room        10.00 TB used · 0.0 MB free · about 18446744.07 TB in 30 days !
 postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows · 10.00 TB
 config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
             bigbrotr.toml, .env … 1 more (no secrets)
