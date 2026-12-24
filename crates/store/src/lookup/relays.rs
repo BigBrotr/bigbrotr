@@ -50,8 +50,7 @@ pub enum Sort {
 pub enum Requires {
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     Auth,
-    /// The relay asks for a payment: its NIP-11 document says so, read from v0.5 (docs/spec/census.md#checks), so
-    /// before it no relay matches, as with `software`.
+    /// The relay asks for a payment: its NIP-11 document says so (`RelayFilter::of_the_document`).
     Payment,
 }
 
@@ -89,6 +88,19 @@ const LIVE_RELAYS: usize = 8_000;
 type Key = (Option<i64>, RelayPlace);
 
 impl RelayFilter {
+    /// The filters of this one that ask what a relay states in its NIP-11 document. A `RelayItem` has nothing of that
+    /// document, so no relay matches one of them, and a list of none would say something false.
+    pub fn of_the_document(&self) -> Vec<&'static str> {
+        [
+            ("nip", self.nip.is_some_and(|n| !TESTED.contains(&n))),
+            ("software", self.software.is_some()),
+            ("requires", self.requires == Some(Requires::Payment)),
+        ]
+        .into_iter()
+        .filter_map(|(name, is_set)| is_set.then_some(name))
+        .collect()
+    }
+
     fn hash(&self) -> String {
         let mut f = cursor::Fields::new();
         f.insert("scope", word(&self.scope));
