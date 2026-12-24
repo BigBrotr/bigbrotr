@@ -7,7 +7,7 @@ use crate::render::inert::inert_line;
 pub(crate) const HOME: &str = bigbrotr_net::site!();
 
 /// The page that lists them all, then each page, and its section, that a text can name.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "",
     "alerts",
     "backup",
@@ -20,6 +20,7 @@ const PAGES: [&str; 12] = [
     "restore#rollback",
     "setup",
     "setup#passwords",
+    "setup#rank",
 ];
 
 /// The address of `page` in the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.

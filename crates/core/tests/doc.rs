@@ -26,8 +26,8 @@ use bigbrotr_core::doc::{
     IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds, MetaDoc, MonthRelayCounts,
     MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft,
     NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemType, Proof, QUESTIONS, Question, RankDoc, RankState,
-    RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
+    PresenceCounts, ProblemDoc, ProblemType, Proof, QUESTIONS, Question, RankDoc, RankEstimateDoc,
+    RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
     RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
     SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
     SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
@@ -171,6 +171,7 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.relay_reach" => through::<RelayReachDoc>(text, pretty),
         "stats.zaps" => through::<ZapsDoc>(text, pretty),
         "rank" => through::<RankDoc>(text, pretty),
+        "rank_estimate" => through::<RankEstimateDoc>(text, pretty),
         other => panic!("{other}: a document of core::doc with no round trip in this test"),
     }
 }
@@ -2726,7 +2727,7 @@ fn cite_format() {
                 question: Question::NoHolderLeft,
                 filter: "2026-09..2026-11",
                 args: "--since 2026-09 --until 2026-11",
-                oldest_run: None,
+                oldest_run: Some("2026-11-30"),
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2745,7 +2746,7 @@ fn cite_format() {
             Cited {
                 question: Question::RelayReach,
                 filter: "2026-11-10..2026-12-09",
-                args: "--days 30 --min-checks 5 --network clearnet",
+                args: "--network clearnet",
                 oldest_run: None,
                 denominator: Denominator::Params(&clearnet),
             },
@@ -4272,23 +4273,23 @@ fn v08_unknown_is_never_zero() {
     let (doc, back) = golden_with("stats.selective_absence", |_| {});
     let back = back.unwrap();
     assert_eq!(back, doc);
-    assert_eq!(back["items"][0]["stated_limit"], Value::Null);
-    assert_eq!(back["items"][0]["missing"], json!({}));
+    assert_eq!(back["items"][1]["stated_limit"], Value::Null);
+    assert_eq!(back["items"][1]["missing"], json!({}));
     assert_eq!(back["items"][2]["missing_share"], Value::Null);
     assert_eq!(back["items"][2]["expected"], json!(0));
     let (doc, back) = golden_with("stats.selective_absence", |d| {
-        d["items"][0]["missing"] = json!({ "stated_limit": "not_measured" });
+        d["items"][1]["missing"] = json!({ "stated_limit": "not_measured" });
     });
     let back = back.unwrap();
     assert_eq!(back, doc);
-    assert_eq!(back["items"][0]["stated_limit"], Value::Null);
-    assert_eq!(back["items"][0]["missing"]["stated_limit"], "not_measured");
+    assert_eq!(back["items"][1]["stated_limit"], Value::Null);
+    assert_eq!(back["items"][1]["missing"]["stated_limit"], "not_measured");
     assert_eq!(
         schema_errors("stats.selective_absence", &doc),
         Vec::<String>::new()
     );
     let (_, back) = golden_with("stats.selective_absence", |d| {
-        d["items"][1]["missing"] = json!({ "stated_limit": "not_measured" });
+        d["items"][0]["missing"] = json!({ "stated_limit": "not_measured" });
     });
     assert!(back.is_err(), "a stated limit is measured");
     for (limit, stated) in [
@@ -4304,6 +4305,23 @@ fn v08_unknown_is_never_zero() {
             stated,
             "{fields}"
         );
+    }
+
+    // `still_served`: null with its word, and neither alone; a 0 that was measured stays a 0.
+    let (_, back) = golden_with("stats.deletion_compliance", |_| {});
+    let back = back.unwrap();
+    assert_eq!(back["items"][1]["still_served"], json!(0));
+    assert_eq!(back["items"][2]["still_served"], Value::Null);
+    assert_eq!(back["items"][2]["missing"]["still_served"], "not_measured");
+    for (path, value) in [
+        ("/items/2/still_served", json!(0)),
+        ("/items/2/missing", json!({})),
+        ("/items/1/still_served", Value::Null),
+    ] {
+        let (_, back) = golden_with("stats.deletion_compliance", |d| {
+            *d.pointer_mut(path).unwrap() = value.clone();
+        });
+        assert!(back.is_err(), "{path} = {value}");
     }
 
     // A month with no provenance, in each document whose table reads `sightings`.
@@ -4337,6 +4355,13 @@ fn v08_rows_fit_together() {
         ),
         ("stats.arrival_spread", "/items/1/k_band", json!(4)),
         ("stats.arrival_spread", "/items/1/events", json!(0)),
+        // A histogram with one event more than the band, or in another order.
+        (
+            "stats.arrival_spread",
+            "/items/1/buckets/0/events",
+            json!(700_001),
+        ),
+        ("stats.arrival_spread", "/items/1/buckets", json!([])),
         // Classes that do not add up to `told`, above it, below it and past u64.
         ("stats.deletion_compliance", "/items/0/unknown", json!(158)),
         ("stats.deletion_compliance", "/items/0/told", json!(4119)),
@@ -4352,23 +4377,34 @@ fn v08_rows_fit_together() {
             json!(5_418_127),
         ),
         ("stats.no_holder_left", "/items/3/caused", json!(u64::MAX)),
+        // A word for a column that has its number.
+        (
+            "stats.no_holder_left",
+            "/items/3/missing",
+            json!({ "caused": "not_measured" }),
+        ),
+        (
+            "stats.arrival_spread",
+            "/items/1/missing",
+            json!({ "events": "not_recorded" }),
+        ),
         // Missing events past `expected`, `removed` past `audited`, `audited` past `expected`, a share that the counts
         // do not give.
         (
             "stats.selective_absence",
-            "/items/0/refused_or_never",
+            "/items/1/refused_or_never",
             json!(49_951),
         ),
-        ("stats.selective_absence", "/items/0/removed", json!(40_001)),
-        ("stats.selective_absence", "/items/0/audited", json!(50_001)),
+        ("stats.selective_absence", "/items/1/removed", json!(40_001)),
+        ("stats.selective_absence", "/items/1/audited", json!(50_001)),
         (
             "stats.selective_absence",
-            "/items/0/missing_share",
+            "/items/1/missing_share",
             json!(0.0251),
         ),
         (
             "stats.selective_absence",
-            "/items/0/missing_share",
+            "/items/1/missing_share",
             Value::Null,
         ),
         (
@@ -4378,12 +4414,12 @@ fn v08_rows_fit_together() {
         ),
         (
             "stats.selective_absence",
-            "/items/0/missing",
+            "/items/1/missing",
             json!({ "stated_limit": "not_recorded" }),
         ),
         (
             "stats.selective_absence",
-            "/items/0/missing",
+            "/items/1/missing",
             json!({ "expected": "not_measured" }),
         ),
         ("stats.selective_absence", "/authors/0/days", json!(0)),
@@ -4520,14 +4556,14 @@ fn v08_rows_fit_together() {
     compliance["removed"] = json!(3651);
     let mut holders = row("stats.no_holder_left", "/items/1");
     holders["not_audited"] = json!(8_810_204);
-    let mut absence = row("stats.selective_absence", "/items/0");
+    let mut absence = row("stats.selective_absence", "/items/1");
     absence["audited"] = json!(49);
     let mut cell = row("stats.selective_absence", "/authors/0");
     cell["days"] = json!(0);
     for (err, words) in [
         (
             serde_json::from_value::<ArrivalSpread>(spread).unwrap_err(),
-            "2026-11 kind 1 k_band 2: the buckets are in order",
+            "2026-11 kind 1 k_band 2: events, p50_ms, p95_ms and max_ms are those of the buckets",
         ),
         (
             serde_json::from_value::<DeletionCompliance>(compliance).unwrap_err(),
@@ -4983,7 +5019,7 @@ fn v08_keys_of_api_md() {
         }
     }
     let doc: Value = serde_json::from_str(&golden("stats.selective_absence")).unwrap();
-    let stated = doc["items"][1]["stated_limit"].as_object().unwrap();
+    let stated = doc["items"][0]["stated_limit"].as_object().unwrap();
     let mut written: Vec<&str> = stated.keys().map(String::as_str).collect();
     let mut listed: Vec<&str> = limit
         .trim_matches(['{', '}'])
@@ -5049,12 +5085,13 @@ fn empty_page(name: &str, keys: &[&str]) {
     for key in keys {
         let mut left_out = doc.clone();
         left_out.as_object_mut().unwrap().remove(*key);
+        assert!(!schema_errors(name, &left_out).is_empty(), "{name}: {key}");
+        // a list that is not known is null: a page of its own, never the empty one
         let mut null = doc.clone();
         null[*key] = Value::Null;
-        for bad in [left_out, null] {
-            assert!(round_trip(name, &bad.to_string()).is_err(), "{name}: {key}");
-            assert!(!schema_errors(name, &bad).is_empty(), "{name}: {key}");
-        }
+        let read = round_trip(name, &null.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&read).unwrap(), null);
+        assert_eq!(schema_errors(name, &null), Vec::<String>::new(), "{name}");
     }
 }
 
@@ -5231,7 +5268,7 @@ fn v08_params_slot_is_params() {
 /// Property: the examples of the v0.10 documents in the specification read into their types and are written back with
 /// the same keys in the same order and the same values, and are valid under the schemas: the author of
 /// api.md#res-author with its rank, counts and follows gained and lost, and the estimate of `rank?from=`. The numbers
-/// of an example fit the ranking they name: each `rank` is the scale of its score, `method` names the walks of
+/// of an example fit the ranking they name: each `rank` is the scale of its score, `walks` is the number of
 /// `core::rank`, and the hash of the seeds is the one of their keys. Source of truth: the text of api.md, and
 /// nip19 and SHA-256 for the seeds.
 #[test]
@@ -5254,10 +5291,10 @@ fn v010_examples_round_trip() {
     let section = section("api.md", "res-rank");
     let block = &section[section.find("```json\n").unwrap() + 8..];
     let estimate = block[..block.find("\n```").unwrap()].replace(", … ]", " ]");
-    reads_back("rank", &estimate);
+    reads_back("rank_estimate", &estimate);
 
     let estimate: Value = serde_json::from_str(&estimate).unwrap();
-    assert_eq!(estimate["method"], format!("estimate by {WALKS} walks"));
+    assert_eq!(estimate["walks"], WALKS.get());
     let fits = |item: &Value, nodes: &Value, max: &Value| {
         let nodes = u32::try_from(nodes.as_u64().unwrap()).unwrap();
         let score = item["score"].as_f64().unwrap();
@@ -5292,10 +5329,10 @@ fn v010_examples_round_trip() {
     assert_eq!(run["seeds_hash"], hex::encode(hash.finalize()));
 }
 
-/// Property: the two forms of `bigbrotr.rank/1` do not mix: a run with no page, an estimate with a run number, another
-/// method, and a key that a form lacks are refused by the type and by the schema; `service_key` is absent, never
-/// `null`, while NIP-85 publication is off, and a run with no key above `min_rank` has an empty list. Source of truth:
-/// api.md#res-rank.
+/// Property: the ranking and the estimate are two documents: a run with no page, an estimate with a run number or with
+/// another meaning, one read as the other, and a key that a document lacks are refused by the type and by the schema;
+/// `service_key` is absent, never `null`, while NIP-85 publication is off, and a run with no key above `min_rank` has an
+/// empty list. Source of truth: api.md#res-rank.
 #[test]
 fn rank_forms() {
     let (off, back) = golden_with("rank", |d| {
@@ -5312,30 +5349,30 @@ fn rank_forms() {
         serde_json::from_str(&block[..block.find("\n```").unwrap()].replace(", … ]", " ]"))
             .unwrap();
     let run: Value = serde_json::from_str(&golden("rank")).unwrap();
-    let mut bad = Vec::new();
+    let mut bad = vec![("rank", estimate.clone()), ("rank_estimate", run.clone())];
     for key in ["run", "as_of", "seeds", "l1", "converged", "items", "plan"] {
         let mut doc = run.clone();
         doc.as_object_mut().unwrap().remove(key);
-        bad.push(doc);
+        bad.push(("rank", doc));
     }
-    for key in ["from", "method", "error", "run", "visits", "items"] {
+    for key in ["meaning", "from", "run", "walks", "visits", "items"] {
         let mut doc = estimate.clone();
         doc.as_object_mut().unwrap().remove(key);
-        bad.push(doc);
+        bad.push(("rank_estimate", doc));
     }
     for (path, value) in [
         ("/run", json!(412)),
-        ("/method", json!("estimate by 1000 walks")),
-        ("/error", json!("none")),
+        ("/meaning", json!("a score")),
+        ("/walks", json!("1000000")),
         ("/items/0/rank", json!(300)),
     ] {
         let mut doc = estimate.clone();
         *doc.pointer_mut(path).unwrap() = value;
-        bad.push(doc);
+        bad.push(("rank_estimate", doc));
     }
-    for doc in bad {
-        assert!(round_trip("rank", &doc.to_string()).is_err(), "{doc}");
-        assert!(!schema_errors("rank", &doc).is_empty(), "{doc}");
+    for (name, doc) in bad {
+        assert!(round_trip(name, &doc.to_string()).is_err(), "{doc}");
+        assert!(!schema_errors(name, &doc).is_empty(), "{doc}");
     }
 }
 

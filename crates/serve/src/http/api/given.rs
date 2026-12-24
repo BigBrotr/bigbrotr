@@ -4,14 +4,15 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    By, CheckType, CountBy, GroupBy, Headline, Health, Network, Period, PresenceWord, Reference,
-    RelayScope, RelayState, RelaysBy, words,
+    AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
+    Health, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
+    Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
-use bigbrotr_query::stats::Sort as StatsSort;
-use bigbrotr_query::{By as CoverageBy, Requires, Sort};
+use bigbrotr_query::stats::{MAX_REACH_DAYS, Sort as StatsSort, SpotCheckSort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
@@ -40,6 +41,15 @@ sets! {
         coordinate, `naddr1…` or `kind:pubkey:d` with each `:` as it is or as `%3A`.", text())];
     /// `{pubkey}`.
     Author = [part("pubkey", "Author", "The key of the author: 64 hex characters, `npub1…` or `nprofile1…`.", text())];
+    /// The keys of the ranking.
+    Ranked = [
+        query("pubkey", "Key", "One key, in any form of a key: its item and the run.", text()),
+        query("min_rank", "Least rank", "The least scaled rank of an item: 0 to 100.", whole(0, 100)),
+        query("from", "From", "The key to rank from, in any form of a key: the answer is an estimate by walks over the \
+            follow graph of the run. Beside it only `limit`.", text()),
+        limit_to(1, MOST_ESTIMATED, "The most items of one page: 500, or 1000 of an estimate."),
+        cursor(),
+    ];
     /// `{relay}`.
     OneRelay = [part("relay", "Relay", "The relay: its scheme, a `/`, its host and its path, as `wss/relay.example`; or \
         its URL in one percent-encoded part.", text())];
@@ -59,6 +69,13 @@ sets! {
     Days = [
         query("since", "From", "The first day or month of `created_at`: `2026-11-28` or `2026-11`.", text()),
         query("until", "To", "The last day or month of `created_at`, itself included.", text()),
+        month(),
+    ];
+    /// The same over the clock of this installation, for a question whose months are those of its requests.
+    AskedDays = [
+        query("since", "From", "The first day or month in which this installation asked: `2026-11-28` or `2026-11`.",
+            text()),
+        query("until", "To", "The last day or month in which it asked, itself included.", text()),
         month(),
     ];
     AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
@@ -120,10 +137,32 @@ sets! {
         query("relay_a", "First relay", "The URL of one relay of a pair; needs `relay_b`.", text()),
         query("relay_b", "Second relay", "The URL of the other relay of the pair; needs `relay_a`.", text()),
         query("group_containment", "Containment of a group", "The share of the events of the smaller relay that the \
-            other one has too, from which two relays are in one group: 0 to 1.",
-            ObjectBuilder::new().schema_type(Type::Number).minimum(Some(0.0)).maximum(Some(1.0)).into()),
+            other one has too, from which two relays are in one group: 0 to 1.", share(GROUP_CONTAINMENT)),
         query("group_min_shared", "Shared events of a group", "The least number of shared events of two relays in one \
-            group.", ObjectBuilder::new().schema_type(Type::Integer).minimum(Some(0)).into()),
+            group.", from(0, json!(GROUP_MIN_SHARED))),
+    ];
+    /// One relay, of a question that takes it or every one.
+    OfRelay = [query("relay", "Relay", "The URL of a relay: only its items.", text())];
+    Answered = [
+        query("min_answers", "Fewest answers", "A share of fewer answers than this one is null.",
+            from(0, json!(MIN_ANSWERS))),
+        query("sort", "Sort", "The order: `not_served_share` or `served_share`, the largest first and a null share last, \
+            or `relay`. Without it: `not_served_share`.", one_of(words::<SpotCheckSort>())),
+    ];
+    StandingOut = [
+        query("author_share", "Share of an author", "The least missing share of an author that stands out: 0 to 1.",
+            share(AUTHOR_SHARE)),
+        query("relay_share", "Share of the relay", "An author stands out only where the missing share of the relay and \
+            kind is below this one: 0 to 1.", share(RELAY_SHARE)),
+    ];
+    Measured = [
+        query("days", "Days", "The window: this many ended UTC days, up to the last one of the census.",
+            ObjectBuilder::new().schema_type(Type::Integer).minimum(Some(1)).maximum(Some(MAX_REACH_DAYS))
+                .default(Some(json!(REACH_DAYS))).into()),
+        query("min_checks", "Fewest checks", "The share of a relay with fewer checks in the window is null.",
+            from(0, json!(MIN_CHECKS))),
+        query("network", "Network", "The relays of one network: a time over Tor compares with no other.",
+            one_of(words::<Network>())),
     ];
     Identifier = [ParameterBuilder::from(query("q", "Identifier", "An id, a key, a coordinate, a NIP-19 text or the \
         URL of a relay.", text())).required(Required::True).build()];
@@ -223,17 +262,16 @@ fn cursor() -> Parameter {
 }
 
 fn limit(least: u16) -> Parameter {
+    limit_to(least, MAX_LIMIT, "The most items of one page.")
+}
+
+fn limit_to(least: u16, most: u16, meaning: &str) -> Parameter {
     let schema = ObjectBuilder::new()
         .schema_type(Type::Integer)
         .minimum(Some(least))
-        .maximum(Some(MAX_LIMIT))
+        .maximum(Some(most))
         .default(Some(json!(DEFAULT_LIMIT)));
-    query(
-        "limit",
-        "Items per page",
-        "The most items of one page.",
-        schema.into(),
-    )
+    query("limit", "Items per page", meaning, schema.into())
 }
 
 fn month() -> Parameter {
@@ -324,6 +362,25 @@ fn whole(least: u16, most: u16) -> RefOr<Schema> {
         .schema_type(Type::Integer)
         .minimum(Some(least))
         .maximum(Some(most))
+        .into()
+}
+
+/// A whole number from `least` on, with the one that stands for none given.
+fn from(least: u16, start: Value) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .minimum(Some(least))
+        .default(Some(start))
+        .into()
+}
+
+/// A share, with the one that stands for none given.
+fn share(start: f64) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Number)
+        .minimum(Some(0.0))
+        .maximum(Some(1.0))
+        .default(Some(json!(start)))
         .into()
 }
 

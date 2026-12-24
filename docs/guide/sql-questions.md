@@ -6,8 +6,9 @@ day that is in the counts. The views at the end scan the events themselves and a
 `created_at` range.
 
 `SELECT * FROM bb.help` lists the views in the database itself: the parameters of each, what a read costs and a query that
-runs. The recipes with a number are in [SQL recipes](sql-recipes.md). The last column is the release of BigBrotr that
-fills the view: before it, the view is missing or has no row.
+runs. Most of the statistics also have a command, which says what a number counts and what is missing: `bigbrotr stats`
+lists them. The recipes with a number are in [SQL recipes](sql-recipes.md). The last column is the release of BigBrotr
+that fills the view: before it, the view is missing or has no row.
 
 |Question|View|Speed|From|
 |---|---|---|---|
@@ -31,15 +32,18 @@ fills the view: before it, the view is missing or has no row.
 | Which relays hold the same events | `bb.overlap` | under 1 s, with a month | v0.4 |
 | How much history each relay gave, per month | `bb.coverage_month` | ms | v0.4 |
 | Deletion and vanish requests per month, and the current events they mark | `bb.kind_day` (kinds 5 and 62), `bb.deletion`, `bb.current_*` | ms; seconds for `bb.deletion` and `bb.current_*` | v0.4 |
-| Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | seconds: they read every row. One key in ms: `bigbrotr.author_relay` by `pk8`, `bigbrotr.follows` by `dst`, `bigbrotr.relay_list` and `bigbrotr.write_relay_span` by `pubkey`, each `= unhex('…')` | v0.4 |
+| Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | seconds: they read every row. One key in ms: `bigbrotr.author_relay` by `pk8`, `bigbrotr.list_span` by `kind` and `target`, `bigbrotr.relay_list` and `bigbrotr.write_relay_span` by `pubkey`, each `= unhex('…')` | v0.4 |
 | Authors active in any range of days; the kinds of every author; how many of the events on a relay come from authors who list it | `bb.author_day`, `bb.author_kind`; `bb.relay_declared` | seconds; ms for `bb.relay_declared` | v0.4 |
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms; about 1 s for `bb.gone_month` | v0.5 |
 | How far back each relay still holds events, beside the retention that it declares | `bb.retention_horizon` | ms | v0.5 |
 | How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day(relay)` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
-| Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
-| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
+| Relay reach | `bb.relay_reach(days)` | about 2 s with 20,000 relays and 30 days | v0.5 |
+| Zap receipt amounts (unverified) | `bb.zap_month`, `bb.zap_signer_month` | under 1 s | v0.10 |
+| Who followed a key, from when to when; who mutes it in public | `bb.follow_span`; `bb.mutes` | seconds for `bb.follow_span`, which reads every row: one key in ms is `bigbrotr.list_span` by `kind` and `target`; ms for `bb.mutes` | v0.10 |
+| How many notes and replies a key signed, how many reactions and reports it got (no one-time key) | `bb.author_counts` | seconds: it reads every row. One key in ms: `bigbrotr.author_counts` by `pubkey` | v0.10 |
+| Which keys are closest to the seeds of this installation, with their followers and counts; every run, with its seeds and its graph | `bb.rank` (`position`); `bb.rank_runs` | under 1 s | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |

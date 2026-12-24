@@ -505,9 +505,13 @@ const SILENT: &[(&str, &str, &str)] = &[
     ("bigbrotr.backups/1", "the list has one page", "/next"),
     (
         "bigbrotr.author/1",
-        "the counts and the ranking run of v0.10",
-        "/counts /follows_change/since /rank/score /rank/run/converged /rank/run/dangling /rank/run/edges \
-         /rank/run/listed /rank/run/nodes /rank/run/passes /rank/run/seeds /rank/run/seeds_hash",
+        "the run of a rank is one that converged, and `rank` names its seeds",
+        "/rank/run/converged /rank/run/seeds /rank/run/seeds_hash",
+    ),
+    (
+        "bigbrotr.rank/1",
+        "a person reads whose opinion a rank is, over which graph and of which day: how it was computed is in the JSON",
+        "/algorithm /ended_ms /floor /l1 /max_score /seeds_hash /started_ms",
     ),
     (
         "bigbrotr.author/1",
@@ -541,6 +545,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/now/series",
     ),
     (
+        "bigbrotr.stats.arrival_spread/1",
+        "the parser takes only the edges of the buckets, and the text has them as spans",
+        "/items/*/buckets/*/from_ms /items/*/buckets/*/to_ms /items/*/max_ms /items/*/p50_ms/from_ms /items/*/p95_ms",
+    ),
+    (
         "bigbrotr.stats.author_volume/1",
         "a row has the group that `--by` asks for, and the citation the oldest day of the rows",
         "/items/*/family /items/*/nip /items/*/as_of",
@@ -562,9 +571,19 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/buckets/*/from_s /items/*/buckets/*/to_s /items/*/p50_s /items/*/p95_s",
     ),
     (
+        "bigbrotr.stats.deletion_compliance/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.events/1",
         "a row has the group that `--by` asks for",
         "/items/*/family /items/*/nip",
+    ),
+    (
+        "bigbrotr.stats.no_holder_left/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
     ),
     (
         "bigbrotr.stats.overlap/1",
@@ -576,9 +595,28 @@ const SILENT: &[(&str, &str, &str)] = &[
         "the citation has the oldest day of the rows, and the row the relays that cover the month",
         "/overlap/*/as_of /overlap/*/form /seen_on_no_other/*/as_of /seen_on_no_other/*/weighted_share",
     ),
-    ("bigbrotr.stats.relay/1", "of v0.10", "/reach"),
+    (
+        "bigbrotr.stats.relay/1",
+        "the text is of this relay",
+        "/reach/relay /reach/network",
+    ),
+    (
+        "bigbrotr.stats.relay_reach/1",
+        "the line `window` has it once for every relay",
+        "/items/*/days",
+    ),
+    (
+        "bigbrotr.stats.relay_reach/1",
+        "the parser takes only the seconds of the share: a pipe has them",
+        "/items/*/unreachable_s",
+    ),
     (
         "bigbrotr.stats.replication/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
+        "bigbrotr.stats.selective_absence/1",
         "the citation has the oldest day of the rows",
         "/items/*/as_of",
     ),

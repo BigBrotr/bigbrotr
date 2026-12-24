@@ -1799,9 +1799,9 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
     m
 }
 
-/// Makes the two tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
+/// Makes the tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
 async fn graph_tables(with: &With, now: i64) {
-    let reads = ["list_span", "author_counts"];
+    let reads = ["list_span", "author_kind", "author_counts"];
     let made = rebuild::run(
         with.job(&with.store),
         &reads,

@@ -100,8 +100,8 @@ pub use problem::{
     ProblemType, Quota, Sought,
 };
 pub use rank::{
-    EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
-    RankFormat, RankedKey, RankedRun,
+    EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
+    RankFormat, RankedKey,
 };
 pub use relay::{
     AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
@@ -116,7 +116,7 @@ pub use relay::{
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
+    AUTHOR_SHARE, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
     ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
     AuthorCellFields, AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning,
     AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Axis, Built, By, ByParams, Change,
@@ -126,23 +126,23 @@ pub use stats::{
     DeletionComplianceItem, DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat,
     DeletionsMeaning, EventsMeaning, EventsParams, EventsPerPeriod, Explanation, Explanations,
     Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks,
-    IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, MonthRow, Moved, NoHolderLeft, NoHolderLeftDoc,
-    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
-    NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair,
-    OverlapParams, PageItem, ParamValue, Period, PeriodParams, QUESTIONS, QuestionLinks, Reference,
-    RelayMeaning, RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
-    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
-    ReplicationFormat, ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds,
-    SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc,
-    StatsEventsFormat, StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc,
-    StatsRelayFormat, StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks,
-    SummaryMeaning, SummaryParams, Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass,
-    ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
-    questions_of_the_build, share, top_shares,
+    IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late, MIN_ANSWERS, MIN_CHECKS,
+    Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, Moved, NoHolderLeft,
+    NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning,
+    NoParams, NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat, OverlapMeaning,
+    OverlapPair, OverlapParams, PageItem, ParamValue, Period, PeriodParams, QUESTIONS,
+    QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning, RelayOverlap, RelayReach,
+    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
+    RelaysBucket, Replication, ReplicationDoc, ReplicationFormat, ReplicationMeaning,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
+    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, Shown, ShownCoverage,
+    SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat,
+    SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, SpreadEvents, StatedLimit,
+    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
+    StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat,
+    StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -354,6 +354,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "rank",
         major: 1,
         schema: schema_of::<RankDoc>,
+    },
+    Document {
+        name: "rank_estimate",
+        major: 1,
+        schema: schema_of::<RankEstimateDoc>,
     },
 ];
 
