@@ -1,0 +1,4 @@
+$ bigbrotr upgrade
+this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28)
+          newest 1.6.0
+to upgrade: bigbrotr upgrade 1.5.0

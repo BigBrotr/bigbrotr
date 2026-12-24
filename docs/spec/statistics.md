@@ -373,7 +373,7 @@ The rule:
 5. The end of a `refetch` of kind 5 or 62 makes the rebuild of `deletion` due at the next check, with or without a mark: `deletion` is due while its last rebuild started before that end. So the marks of the events that a request at `meta` names are known again soon, also for a kind that an import or a prune left at `meta` and no `config_log` row raised ([data.md#import-meta-kinds](data.md#import-meta-kinds)).
 6. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
-`config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". A table whose rebuild time is not measured has the words "time not measured" in place of the estimate.
+`config check` names, for each raise, the tables that will be rebuilt ([config.md#config-check](config.md#config-check)), and no time: none is measured.
 
 Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
 

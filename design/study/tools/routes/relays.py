@@ -140,7 +140,7 @@ def check_cell(r):
     pause shows its last check before the pause, and the refusal line."""
     out = age(r["check"])
     if r.get("paused_until"):
-        out += under(f'paused (rate limit) until {d(r["paused_until"])} ({W.esc(r["refusal"])})')
+        out += under(f'waiting (rate limit) until {d(r["paused_until"])} ({W.esc(r["refusal"])})')
     elif r.get("reason"):
         # the words in the text face; a time or a day in them is a value
         rs = re.sub(r"(\d{4}-\d{2}-\d{2}|\d{2}:\d{2}Z)", lambda m: d(m.group(1)), W.esc(r["reason"]))
@@ -190,7 +190,7 @@ def totals(monitor=False):
              [f'{a("/relays", f"{n(S.COLLECTED)} collected")} {addresses(S.ADDRESSES, S.ADDRESSES_CDN)}',
               a("/relays?scope=known", f"{n(S.KNOWN)} known") + f" {addresses(S.KNOWN_ADDRESSES, S.KNOWN_ADDRESSES_CDN)}"])
     second = [f"{n(S.CANDIDATES)} candidates", a("/relays?scope=known&state=alias", f"{n(S.ALIASES)} aliases"),
-              f"{n(S.PAUSED)} paused (rate limit)", f"{n(S.REFUSING)} refuse this installation"]
+              f"{n(S.PAUSED)} waiting (rate limit)", f"{n(S.REFUSING)} refuse this installation"]
     return W.inline(first, "sub") + W.inline(second, "sub2")
 
 

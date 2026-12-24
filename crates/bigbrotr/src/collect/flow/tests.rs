@@ -1985,7 +1985,7 @@ async fn paused_role_waits_without_the_lock() {
         .unwrap();
     let (ticks, rx) = mpsc::channel(1);
     ticks.send(at(0)).await.unwrap();
-    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx))
+    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx, None))
         .await
         .expect("a row left by a killed migrate ends the wait at the first tick");
 
@@ -2011,12 +2011,12 @@ async fn paused_role_waits_without_the_lock() {
         () = announced(&clock) => {}
     }
     let (ticks, rx) = mpsc::channel(1);
-    let mut wait = std::pin::pin!(super::super::gone(stores, rx));
+    let mut wait = std::pin::pin!(super::super::gone(stores, rx, None));
     // One tick waits in the channel: the third goes in only once the read of the first has ended.
     for n in 0..3 {
         tokio::time::timeout(DEADLINE, async {
             tokio::select! {
-                () = &mut wait => panic!("the wait ended while the announcement is live"),
+                _ = &mut wait => panic!("the wait ended while the announcement is live"),
                 sent = ticks.send(at(n)) => sent.unwrap(),
             }
         })
@@ -2034,7 +2034,7 @@ async fn paused_role_waits_without_the_lock() {
     tokio::time::timeout(DEADLINE, async {
         for n in 3.. {
             tokio::select! {
-                () = &mut wait => return,
+                _ = &mut wait => return,
                 sent = ticks.send(at(n)) => sent.unwrap(),
             }
         }

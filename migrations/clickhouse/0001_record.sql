@@ -1460,6 +1460,8 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
+    read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
+    max_block_size = 1024 CONST,
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};

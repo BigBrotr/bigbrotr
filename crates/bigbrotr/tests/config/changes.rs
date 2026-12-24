@@ -126,7 +126,7 @@ fn config_line() {
         assert_eq!(removed(&found), ["[collect] old_key"], "{version}");
     }
     let (text, doc) = printed(changes("line", old, "0.2.0", &keys));
-    let message = "unknown key `old_key` in [collect]; remove it (every key: docs/spec/config.md)";
+    let message = "unknown key `old_key` in [collect]; remove it";
     assert_eq!(
         text,
         format!(

@@ -36,8 +36,7 @@ const SIGNED_FOR: Duration = Duration::from_secs(3_600);
 /// One request to the target, its body included, ends within this time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
-const FIX_TARGET: &str =
-    "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials (docs/spec/deploy.md#backup)";
+const FIX_TARGET: &str = "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials";
 
 /// What `BIGBROTR_BACKUP_URL` names, read by the rules of the target and with no credential: those rules give a user,
 /// a password and any other query key no place, so its text can be shown and hashed.
@@ -318,7 +317,7 @@ impl Target {
                         fix: format!(
                             "run the command again; when it fails each time, the collection holds a key that no \
                              ALTER removes, such as url[0] beside url: run DROP NAMED COLLECTION {name} as the admin \
-                             user, and the next command creates it again (docs/spec/deploy.md#backup)"
+                             user, and the next command creates it again"
                         ),
                     });
                 }

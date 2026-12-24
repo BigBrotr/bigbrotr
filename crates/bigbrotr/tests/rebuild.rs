@@ -804,7 +804,7 @@ async fn statistics_from_the_record() {
     assert_eq!(
         lines[..2],
         [
-            format!("relay_day · epoch 0 → 1 · up to insert day {day} · 3 months"),
+            format!("relay_day · version 0 → 1 · up to insert day {day} · 3 months"),
             "stop\tsafe\tthe old table answers until the last step; the same command starts the table again".to_owned()
         ]
     );
@@ -1059,7 +1059,8 @@ async fn drop_removed_asks() {
 /// them with.
 fn plan_of(rows: u64) -> Value {
     serde_json::json!({
-        "months": ["2024-11", "2024-12"], "rows": rows, "tables": [], "not_counted": [], "made_from": []
+        "months": ["2024-11", "2024-12"], "rows": rows, "tables": [], "not_counted": [], "made_from": [],
+        "depends_on": null
     })
 }
 
@@ -1082,6 +1083,66 @@ fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String
             }
         }
     })
+}
+
+// Property: a row of `relay_lag` in a month that stays needs the relay list of its author, which can be in a removed month.
+// So after `prune --before 2024-11`, which took the list of October, both forms of the rebuild say that rows of other
+// months can go, the plan of `--drop-removed` though no row of October is in the table, and the rebuild then takes the
+// row of December away; with no month removed neither says so. Source of truth: docs/spec/statistics.md#relay-lag (the
+// ASOF join with the list in force) and docs/spec/cli.md#rebuild.
+#[tokio::test]
+async fn rows_that_need_a_removed_month() {
+    const OCTOBER: u64 = NOVEMBER - 31 * 86_400;
+    const OTHERS: &str = "rows of other months can go or change too: a row needs the relay list of its author, which \
+                          can be in a removed month\n";
+    const LAG: &str =
+        "SELECT concat(toString(month), ' ', toString(n)) FROM relay_lag FINAL WHERE n != 0";
+    let (db, collect) = observed().await;
+    record::ch(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             VALUES (10002, unhex('{}'), {OCTOBER}, unhex('{}'), [['r', '{A}']], 0, 'full', {INS})",
+            record::hex_of(0xaa, 0),
+            record::hex_of(0xee, 99)
+        ),
+    )
+    .await;
+    let of_author = async || rows(&db, LAG).await.contains("202412 1");
+    for of in [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ] {
+        ran(&db, &collect, of).await;
+    }
+    let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
+    assert!(!shown.contains("other months"), "{shown}");
+    assert!(of_author().await, "{:?}", rows(&db, LAG).await);
+
+    drop(collect);
+    let month = Month::parse("2024-11").unwrap();
+    prune::before(db.store(), month, History::LiveOnly, Some("2024-11"), false)
+        .await
+        .unwrap();
+    let collect = db.store().collect_lock().await.unwrap();
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    let args = &["rebuild", "relay_lag", "--drop-removed", "--dry-run"];
+    let shown = ran(&db, &collect, args).await;
+    let nothing = "no removed month in relay_lag: nothing to drop\n";
+    assert_eq!(
+        shown,
+        format!("{nothing}{OTHERS}dry run: nothing was changed\n")
+    );
+    assert!(of_author().await);
+    for of in [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ] {
+        ran(&db, &collect, of).await;
+    }
+    let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
+    assert!(shown.starts_with(OTHERS), "{shown}");
+    assert!(!of_author().await, "{:?}", rows(&db, LAG).await);
 }
 
 // Property: without `--drop-removed` a rebuild keeps the rows of the two removed months. With it and the name of the
@@ -1741,7 +1802,10 @@ async fn relay_map_undo() {
         let before = rows(db, sums).await;
         let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
         let said = exits_0(db, &decide).await;
-        let version = format!("relay map version {} at the next day pass", map.len());
+        let version = format!(
+            "\tthe counts say it from the next day pass\trelay map version {}\n",
+            map.len()
+        );
         assert!(said.contains(&version), "{said}");
         exits_0(db, &["rebuild", "relay_day"]).await;
         maintained(db, now).await;

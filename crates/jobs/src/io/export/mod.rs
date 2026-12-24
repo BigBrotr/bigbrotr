@@ -73,6 +73,8 @@ pub struct Run<'s> {
     /// The version and the commit of the binary, as `bigbrotr --version` prints them.
     pub version: &'s str,
     pub commit: &'s str,
+    /// The home page of the software, for `README.md`.
+    pub site: &'s str,
     /// `[identity] name`, and the npub of the identity key file.
     pub source: &'s Named,
     /// `[identity] licence`.
@@ -352,7 +354,7 @@ impl ExportCmd {
                 files: Vec::new(),
             };
             manifest.cite = Some(readme::cite(&manifest));
-            let readme = |of: &Manifest| readme::readme(of, self.format);
+            let readme = |of: &Manifest| readme::readme(of, self.format, run.site);
             Ok(folder.finish(self.format, manifest, readme)?)
         };
         let manifest = done.await.map_err(|stop: Stop| Error::Failed {

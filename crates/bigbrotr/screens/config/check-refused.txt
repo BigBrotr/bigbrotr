@@ -1,0 +1,14 @@
+$ bigbrotr config check
+5 errors, 0 warnings in bigbrotr.toml. Checks across keys did not run. Nothing
+was started.
+error: bigbrotr.toml:2:38: relays[1] = "wss://…@relay.example.com":
+  credentials in a relay URL are refused; remove the part up to "@"
+error: bigbrotr.toml:3:1: unknown key `relay` in [collect]; did you mean
+  `relays`?
+error: bigbrotr.toml:4:9: since = "7 weeks": write "all", a date such as
+  "2025-01-01", a duration such as "180 days", "12 months" or "2 years", or
+  "none" for live only
+error: bigbrotr.toml:6:10: memory = "32G": unknown unit "G"; units are B, KB,
+  MB, GB, TB, KiB, MiB, GiB, TiB; write a size such as "11GB"
+error: bigbrotr.toml:7:13: bandwidth = 60: a bare number has no unit; write
+  "60MB/s", or "0" for no limit

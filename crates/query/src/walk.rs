@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::Limit;
@@ -43,7 +44,8 @@ const BATCH: usize = 500;
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
-/// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind.
+/// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
+/// profile `bb_public` has them for the user who may set none (`Query::settings`).
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
 const ESTIMATE: &str = "estimate";
@@ -571,7 +573,8 @@ impl Source {
     }
 
     /// The newest `n` rows of that range, and the others of the last group of a prefix.
-    fn newest(&self, slice: &Slice, start: &Start, n: usize) -> String {
+    /// `settings`: those of a read in key order.
+    fn newest(&self, slice: &Slice, start: &Start, n: usize, settings: &str) -> String {
         let id = self.main.id;
         let position = match self.main.pk {
             Some(pk) => {
@@ -579,7 +582,7 @@ impl Source {
             }
             None => format!("created_at, lower(hex({id})) AS idp"),
         };
-        let settings = if self.main.in_order { IN_ORDER } else { "" };
+        let settings = if self.main.in_order { settings } else { "" };
         // Rows with whole ids have no ties, and with the word the engine reads far behind the last row of the page.
         let ties = if self.main.bytes < 32 {
             "WITH TIES"
@@ -994,7 +997,9 @@ impl<'q> Reads<'q> {
             let mut more = estimate > 0;
             while more {
                 let n_rows = n + usize::from(way.source.main.reads_again(&start));
-                let sql = way.source.newest(&slice, &start, n_rows);
+                let sql = way
+                    .source
+                    .newest(&slice, &start, n_rows, self.q.settings(IN_ORDER));
                 let batch = match way.path.main {
                     Table::Sightings => Batch::Seen(self.fetch(&sql, f).await?),
                     _ => Batch::Locs(self.fetch(&sql, f).await?),
@@ -1166,7 +1171,8 @@ impl<'q> Reads<'q> {
         match batch {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
-                let bodies = |n: usize| body_reads::<T>(f, after, &locs[..n], &member);
+                let settings = self.q.settings(FINAL);
+                let bodies = |n: usize| body_reads::<T>(f, after, &locs[..n], &member, settings);
                 let n = self
                     .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
@@ -1188,6 +1194,7 @@ impl<'q> Reads<'q> {
                 {
                     self.q.missed(before).await?;
                 }
+                let settings = self.q.settings(FINAL);
                 let bodies = |n: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
                     let locs: Vec<Loc> = locs
@@ -1195,7 +1202,7 @@ impl<'q> Reads<'q> {
                         .filter(|l| of.contains(l.idp.as_str()))
                         .cloned()
                         .collect();
-                    body_reads::<T>(f, after, &locs, &Member::Ids(&ids[..n]))
+                    body_reads::<T>(f, after, &locs, &Member::Ids(&ids[..n]), settings)
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
                 Ok((self.fetch_bodies(f, &bodies(n)).await?, n))
@@ -1320,8 +1327,9 @@ impl<'q> Reads<'q> {
                 "SELECT e.kind AS kind, lower(hex(e.pubkey)) AS pk, e.created_at AS created_at, \
                  lower(hex(e.id)) AS id, e.ins AS ins, \
                  arrayFirst(t -> t[1] = 'd', e.tags)[2] AS d \
-                 FROM bigbrotr.events AS e FINAL WHERE {} {FINAL}",
-                ranges.join(" OR ")
+                 FROM bigbrotr.events AS e FINAL WHERE {} {}",
+                ranges.join(" OR "),
+                self.q.settings(FINAL)
             );
             self.estimate(&sql, f).await?;
             versions.extend(self.fetch::<Version>(&sql, f).await?);
@@ -1368,7 +1376,7 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let mut out: Vec<T> = Vec::new();
-        for sql in body_reads::<T>(f, page, locs, member) {
+        for sql in body_reads::<T>(f, page, locs, member, self.q.settings(FINAL)) {
             self.estimate(&sql, f).await?;
             out.extend(self.fetch::<T>(&sql, f).await?);
         }
@@ -1414,8 +1422,13 @@ impl<'q> Reads<'q> {
     }
 
     /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its
-    /// canonical relay. A URL that the registry does not hold is `404`.
+    /// canonical relay. A URL that the registry does not hold is `404`, and so is one whose secret path the core hides.
     async fn relay_addresses(&self, f: &Filter) -> Result<Vec<u32>, ReadError> {
+        if self.q.hides_paths && f.relay.as_ref().is_some_and(RelayUrl::secret_path) {
+            return Err(ReadError::NotFound {
+                what: Sought::Relay,
+            });
+        }
         let canonical = "dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)";
         let ids: Vec<u32> = self
             .fetch(
@@ -1494,7 +1507,8 @@ impl<'q> Reads<'q> {
         // With a row limit the engine would refuse to plan an estimate of a range over it.
         let rows = (step == READ).then_some(self.budget.max_rows_to_read);
         let log = format!("query {} {step}", self.plan.as_str());
-        let mut query = self.q.statement(sql, self.remaining(f)?, rows, log);
+        let left = self.remaining(f)?;
+        let mut query = self.q.statement(sql, left, rows, log);
         let uses = |name: &str| sql.contains(&format!("{{{name}:"));
         if uses("ids") {
             let ids: Vec<String> = f.ids.iter().map(|i| hex::encode(i.0)).collect();
@@ -1513,7 +1527,9 @@ impl<'q> Reads<'q> {
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
-        match query.fetch_all().await {
+        // The profile of `reader_public` gives each statement the time of a whole request.
+        let answer = tokio::time::timeout(left, query.fetch_all()).await;
+        match answer.unwrap_or(Err(clickhouse::error::Error::TimedOut)) {
             Ok(rows) => Ok(rows),
             // the hard limits of the budget
             Err(source) => Err(match Limit::of(&source) {
@@ -1555,12 +1571,13 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it.
+/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`.
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
     locs: &[Loc],
     member: &Member<'_>,
+    settings: &str,
 ) -> Vec<String> {
     let read = |chunk: &[Loc]| {
         let terms: Vec<String> = chunk
@@ -1595,7 +1612,7 @@ fn body_reads<T: Item>(
         };
         format!(
             "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {} \
-             ORDER BY created_at DESC, id {FINAL}",
+             ORDER BY created_at DESC, id {settings}",
             T::COLUMNS,
             terms.join(" OR "),
             exact(f, page)

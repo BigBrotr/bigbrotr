@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::PubKey;
+use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::{Nip85Secret, RANK_ALGORITHM, SecretKey, Signer, derive_service_key};
 use bigbrotr_store::migrations::secret::Refused;
 
@@ -13,7 +14,7 @@ use super::{npub_text, parse_key, shown};
 use crate::config::Finding;
 
 /// The folder of the Compose secrets in a role. The `cli` service has the same files in `BIGBROTR_SECRETS_DIR`.
-const MOUNTED: &str = "/run/secrets";
+pub(crate) const MOUNTED: &str = "/run/secrets";
 
 /// A key file of an installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,17 @@ impl KeyFile {
         }
     }
 
+    /// The variable that names its file, and the name that `bigbrotr key new` gives it in `secrets/`. `None`: `key_file`
+    /// says which file it is.
+    pub(crate) fn made(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            KeyFile::Identity => Some(("BIGBROTR_IDENTITY_KEY_FILE", "identity_key")),
+            KeyFile::Probe => Some(("BIGBROTR_PROBE_KEY_FILE", "probe_key")),
+            KeyFile::Nip85 => Some(("BIGBROTR_NIP85_KEY_FILE", "nip85_key")),
+            KeyFile::Publish => None,
+        }
+    }
+
     /// Where its file is: the path that its variable names, else the one that `bigbrotr key new` writes. A `key_file`
     /// under `/run/secrets`, the path that the census sees, is the file of that name in `BIGBROTR_SECRETS_DIR`.
     /// `None`: a `key_file` that is not set.
@@ -66,14 +78,11 @@ impl KeyFile {
         let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
         let folder =
             PathBuf::from(set("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| MOUNTED.to_owned()));
-        let made = |variable: &str, name: &str| {
-            Some(set(variable).map_or_else(|| folder.join(name), PathBuf::from))
-        };
-        match self {
-            KeyFile::Identity => made("BIGBROTR_IDENTITY_KEY_FILE", "identity_key"),
-            KeyFile::Probe => made("BIGBROTR_PROBE_KEY_FILE", "probe_key"),
-            KeyFile::Nip85 => made("BIGBROTR_NIP85_KEY_FILE", "nip85_key"),
-            KeyFile::Publish => key_file.map(|path| {
+        match self.made() {
+            Some((variable, name)) => {
+                Some(set(variable).map_or_else(|| folder.join(name), PathBuf::from))
+            }
+            None => key_file.map(|path| {
                 Path::new(path)
                     .strip_prefix(MOUNTED)
                     .map_or_else(|_| path.into(), |name| folder.join(name))
@@ -281,7 +290,10 @@ fn read(file: KeyFile, path: &Path) -> Result<SecretKey, String> {
     let owner = crate::deploy::owner_of_key(path).map_err(|why| bad(why.what))?;
     let secret = owner.read(path).map_err(|why| match why {
         Refused::Missing => file.missing(path),
-        Refused::Mode(_) => bad(format!("{why}; run: chmod 600 {}", shown(path))),
+        Refused::Mode(_) => bad(format!(
+            "{why}; run: chmod 600 {}",
+            shell_word(&shown(path))
+        )),
         _ => bad(why.to_string()),
     })?;
     parse_key(secret.bytes())

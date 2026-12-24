@@ -22,7 +22,7 @@ const LICENCES: &str = include_str!("licences.txt");
 pub(crate) const IDENTITY_NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 
 /// An empty text is a key that is not set, as in the file of `init`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Identity {
     pub(crate) name: Option<String>,
     /// A URI that the `User-Agent` can carry.

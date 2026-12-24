@@ -16,10 +16,10 @@ const READY_MS: i64 = 30_000;
 /// The check: `Err` is the line that says why collect is not ready, with each cause under an engine error. Each check
 /// connects anew, so an engine that went away and came back is seen at the next check.
 pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let store = Store::connect(ch, pg).await.map_err(|e| {
+    let store = Store::connect_once(ch, pg).await.map_err(|e| {
         format!(
             "collect is not reachable: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )
     })?;

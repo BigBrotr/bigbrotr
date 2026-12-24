@@ -1,0 +1,13 @@
+$ bigbrotr status collect
+Collect is behind: a new event is stored 31 s after it arrives. The database
+writes too slowly, mostly because of a slow disk or too little memory.
+fix: bigbrotr config check
+collect   ● running   up 6 d 3 h · last tick 3 s ago
+relays    1,642 of 1,812 relays answer · 3 connect now · 155 are down · 9 wait
+          3 refuse
+events    34.7 stored/s · 336.0 received/s
+traffic   live 10.2 MB/s · history 59.8 MB/s
+memory    collect 2.1 of 2.48 GB
+          clickhouse at most 5.49 GB
+          postgres at most 0.27 GB
+more      bigbrotr status collect -v

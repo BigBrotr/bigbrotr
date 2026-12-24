@@ -75,6 +75,7 @@ const HISTORY_BYTES: u64 = 16 << 20;
 const QUEUE: usize = 64;
 
 /// `bigbrotr.relay.probe/1`: the result of the class probe of one relay (docs/spec/collect.md#class).
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ProbeDoc {
     pub(crate) format: ProbeFormat,
@@ -110,6 +111,7 @@ pub(crate) struct ProbeDoc {
 }
 
 /// One request of the probe that went out, and its answer.
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct StepDoc {
     pub(crate) step: StepName,
@@ -138,6 +140,7 @@ pub(crate) struct StepDoc {
 }
 
 /// The step of the class probe (docs/spec/collect.md#class).
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepName {
@@ -152,6 +155,7 @@ pub(crate) enum StepName {
 }
 
 /// How the answer to a `REQ` ended.
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EndWord {
@@ -233,6 +237,7 @@ impl StepDoc {
     }
 }
 
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) enum ProbeFormat {
     #[serde(rename = "bigbrotr.relay.probe/1")]
@@ -683,9 +688,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             Exit::Usage,
             ProblemType::BlockedAddress,
             format!("{url} resolves to an address that is never dialled"),
-            format!(
-                "{ip} is private, reserved or an engine address (docs/spec/census.md#dial-guard); {nothing}"
-            ),
+            format!("{ip} is private, reserved or an engine address; {nothing}"),
             vec!["check the DNS records of the relay host".into()],
         ),
         NoClass::Dns(e) => Failure::new(
@@ -719,8 +722,8 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             ProblemType::HostPaused,
             format!("the host of {url} is paused until {}", utc(until)),
             format!(
-                "a refused answer paused every new connection of collect, the census and the CLI to this host \
-                 (docs/spec/collect.md#backoff); no socket was opened; {nothing}"
+                "a refused answer paused every new connection of collect, the census and the CLI to this host; no \
+                 socket was opened; {nothing}"
             ),
             vec![format!("after {}: {again}", utc(until))],
         ),
@@ -735,7 +738,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
                 ProblemType::ProbeLimit,
                 format!("{who} had its {n} new connections of this hour"),
                 format!(
-                    "collect, the census and the CLI share them in each UTC hour (docs/spec/collect.md#limits); the \
+                    "collect, the census and the CLI share them in each UTC hour; the \
                      next hour starts at {}; no socket was opened; {nothing}",
                     utc(until)
                 ),
@@ -786,7 +789,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
             &[
                 url,
                 dash(doc.relay_id.map(|id| id.to_string())),
-                doc.network.clone(),
+                inert_line(&doc.network),
                 word(&doc.class),
                 if doc.auth_required { "auth" } else { "anon" }.to_owned(),
                 doc.page.to_string(),
@@ -805,7 +808,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     }
     let mut about: Vec<String> = Vec::new();
     about.extend(doc.relay_id.map(|id| format!("relay {id}")));
-    about.push(doc.network.clone());
+    about.push(inert_line(&doc.network));
     s.name(&url, &about);
     for step in &doc.steps {
         let (label, facts) = step_facts(step, style);
@@ -919,7 +922,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -930,6 +933,7 @@ mod tests {
     use bigbrotr_core::{Class, EventId, Kind};
     use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
+    use bigbrotr_net::probe::{End, Probe, Probed, Reconciliation, Step};
     use bigbrotr_replay::fixtures::{self, synthetic_at};
     use bigbrotr_replay::{
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
@@ -939,7 +943,9 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe, step_ids};
+    use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
+    use crate::render::screens::{PIPE, Reference};
 
     /// Every name has `ip`: the replay relays listen on loopback, which the URL rules refuse as a literal.
     struct At(IpAddr);
@@ -1023,6 +1029,7 @@ mod tests {
                 tty: false,
                 color: false,
                 quiet: false,
+                detail: false,
                 width: 80,
             },
         )
@@ -1381,26 +1388,9 @@ mod tests {
         assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
-    // Property: the document of the example prints as the example on a terminal; in a pipe the result is one record of
-    // words and bare numbers, `-` for not measured, then one record for each step; with `-q` the class only. A check
-    // that wrote nothing says why, a relay with no class before has no `was`, and each answer of a step that did not
-    // pass has its words. No line of a terminal is longer than 80 columns. Source of truth: the example of
-    // docs/spec/collect.md#class, and the "Terminal", "Pipe" and `-q` rows of docs/spec/cli.md#output.
-    #[test]
-    fn text_on_terminal_pipe_and_quiet() {
-        use bigbrotr_net::probe::{End, Probe, Probed, Reconciliation, Step};
-
-        use crate::cli::Style;
-        let style = |tty, quiet| Style {
-            tty,
-            color: false,
-            quiet,
-            width: 80,
-        };
-        let url = canonical("wss://nos.lol").unwrap();
-        // 2026-12-09 22:14:07 UTC.
-        let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);
-        let served = Probed {
+    /// The probe of a relay that serves everything.
+    fn served() -> Probed {
+        Probed {
             probe: Probe {
                 class: Class::Nip77,
                 auth_required: false,
@@ -1430,27 +1420,12 @@ mod tests {
                     ms: 90,
                 },
             ],
-        };
-        let known = Some(RelayId(17));
-        let doc = document(&url, &served, known, Some(Class::Nip77), Some(at));
-        let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/collect.md");
-        let spec = std::fs::read_to_string(spec).unwrap();
-        let example = spec
-            .split_once("$ bigbrotr relay check wss://nos.lol\n")
-            .unwrap()
-            .1;
-        let example = &example[..example.find("```").unwrap()];
-        assert_eq!(super::text(&doc, &style(true, false)), example);
-        assert_eq!(
-            super::text(&doc, &style(false, false)),
-            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t500\t125184\tserved\tnip77\twritten\n\
-             live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
-             nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
-             history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"
-        );
-        assert_eq!(super::text(&doc, &style(false, true)), "nip77\n");
+        }
+    }
 
-        let flagged = Probed {
+    /// The probe of a relay that passes no step.
+    fn flagged() -> Probed {
+        Probed {
             probe: Probe {
                 class: Class::Live,
                 auth_required: true,
@@ -1482,55 +1457,79 @@ mod tests {
                     ms: 41,
                 },
             ],
-        };
-        let running = document(&url, &flagged, known, None, None);
-        assert_eq!(
-            super::text(&running, &style(true, false)),
-            "wss://nos.lol · relay 17 · clearnet\n\
-             \x20 live     ✗ REQ {\"limit\":0} → CLOSED auth-required in 10.0 s\n\
-             \x20 nip-77   ✗ NEG-OPEN last 1 h, empty set → not reconciled in 30 s\n\
-             \x20 history  ✗ REQ until now\u{2212}1h limit 1 → EOSE, no event in 40 ms\n\
-             \x20 by id    ! REQ 20 ids → EOSE, 7 served in 41 ms\n\
-             \x20 class    live · auth required · page 500 · broad filters refused\n\
-             \x20          not written: a collect runs and uses this relay\n"
-        );
-        let nobody = document(&url, &flagged, None, None, None);
-        assert_eq!(
-            super::text(&nobody, &style(false, false))
-                .lines()
-                .next()
-                .unwrap(),
-            "wss://nos.lol\t-\tclearnet\tlive\tauth\t500\t-\trefused\t-\tnot written"
-        );
-        let shown = super::text(&nobody, &style(true, false));
-        assert!(shown.starts_with("wss://nos.lol · clearnet\n"), "{shown}");
-        assert!(
-            shown.ends_with("not written: the registry does not hold this relay\n"),
-            "{shown}"
-        );
-        // A relay that ignores `until` or sends invalid events, with the largest numbers there are.
-        for (above, created_at, words) in [
-            (u32::MAX, Some(u64::MAX), "newer than asked"),
-            (0, None, "none valid"),
-        ] {
-            let step = Step::History {
+        }
+    }
+
+    /// The documents of `relay check`: a relay that serves everything, one that passes no step while a collect uses
+    /// it, and one that sends invalid events, or newer ones than asked, with the largest numbers there are.
+    fn checks() -> [ProbeDoc; 4] {
+        // 2026-12-09 22:14:07 UTC.
+        let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);
+        let (url, known) = (canonical("wss://nos.lol").unwrap(), Some(RelayId(17)));
+        let history = |above, created_at| Probed {
+            steps: vec![Step::History {
                 end: End::Eose,
                 events: u32::MAX,
                 below: 0,
                 above,
                 created_at,
                 ms: 180_000,
-            };
-            let probed = Probed {
-                steps: vec![step],
-                ..flagged.clone()
-            };
-            let doc = document(&url, &probed, known, None, None);
-            assert_eq!(doc.broad_filters_refused, Some(false));
-            let shown = super::text(&doc, &style(true, false));
-            assert!(shown.contains(words), "{shown}");
-            assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
-        }
+            }],
+            ..flagged()
+        };
+        let (newer, invalid) = (history(u32::MAX, Some(u64::MAX)), history(0, None));
+        let last = Some(Class::Nip77);
+        let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
+        [
+            document(&url, &served(), known, last, Some(at)),
+            document(&url, &flagged(), known, None, None),
+            document(&far, &newer, Some(RelayId(u32::MAX)), None, None),
+            document(&url, &invalid, None, None, None),
+        ]
+    }
+
+    /// The reference screens of `relay check`.
+    pub(crate) fn references() -> Vec<Reference> {
+        let names = [
+            "relay/check",
+            "relay/check-failed",
+            "relay/check-largest",
+            "relay/check-invalid",
+        ];
+        let screens = names.into_iter().zip(checks());
+        screens
+            .map(|(name, doc)| {
+                Reference::new(
+                    name,
+                    format!("bigbrotr relay check {}", doc.url),
+                    &doc,
+                    super::text,
+                )
+            })
+            .collect()
+    }
+
+    // Property: in a pipe the result is one record of words and bare numbers, `-` for not measured, then one record for
+    // each step; with `-q` the class only. Source of truth: the "Pipe" and `-q` rows of docs/spec/cli.md#output.
+    #[test]
+    fn text_in_a_pipe_and_quiet() {
+        let [doc, _, _, invalid] = checks();
+        assert_eq!(
+            super::text(&doc, &PIPE),
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t500\t125184\tserved\tnip77\twritten\n\
+             live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
+             nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
+             history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"
+        );
+        let quiet = Style {
+            quiet: true,
+            ..PIPE
+        };
+        assert_eq!(super::text(&doc, &quiet), "nip77\n");
+        assert_eq!(
+            super::text(&invalid, &PIPE).lines().next().unwrap(),
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t500\t-\tserved\t-\tnot written"
+        );
     }
 
     // Property: a host that resolves to a private address is never dialled, and Ctrl-C ends a probe at once, before

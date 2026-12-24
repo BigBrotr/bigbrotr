@@ -11,7 +11,7 @@ use crate::alerts::tests::calm;
 use crate::alerts::{Backup, Beside, inputs, role_rows};
 use crate::date::unix_ms;
 use crate::status::read;
-use crate::status::tests::{NOW, at, auto_180, derived, governor, part};
+use crate::status::tests::{NOW, at, auto_180, derived, governor, part, stopped};
 
 const MIN: i64 = 60_000;
 
@@ -75,6 +75,8 @@ fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
 async fn state_rows_follow_rules() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let t0 = NOW;
     let none = Beside::default();
     let mut prev = Previous::default();
@@ -300,6 +302,8 @@ fn time_left_disk_low() {
 async fn disk_low_follows_the_governor() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     #[allow(clippy::as_conversions)]
     let [.., history, alert] = crate::config::tests::disk_column(1).map(|gb| (gb * 1e9) as i64);
     let at_free = |ms: i64, free: i64| {
@@ -396,7 +400,7 @@ fn census(at_ms: i64, since_ms: i64, stopped: bool) -> RoleStatus {
 #[test]
 fn role_down_stopped_and_restarts() {
     let with = |rows: &[RoleStatus], now_ms: i64| Inputs {
-        roles: role_rows(rows, &Sessions::new(), now_ms),
+        roles: role_rows(rows, &Sessions::new(), None, now_ms),
         ..calm()
     };
     let e = evaluate(
@@ -629,12 +633,19 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
         |i| i.live_lag_p95_s = None,
         |i| i.live_lag_p95_s = Some(1.0),
+    ),
+    // collect is down, or holds its subscriptions closed at the collection guard.
+    (
+        "NothingLive",
+        |i| i.live = Some((0, 3)),
+        |i| i.live = None,
+        |i| i.live = Some((1, 3)),
     ),
     (
         "HistoryCreditZero",
@@ -733,10 +744,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but five: the rows of `RefusedHigh`, `ListedRelayDown`,
-// `RelayMapCycle` and `RoleLate` always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`
-// and `a_start_ends_no_role_down`. Source of truth: docs/spec/flow.md#alerts (the alert state: "a value that was not
-// read ends no alert").
+// fire starts at no such tick. Every rule is in the table but six: the rows of `RefusedHigh`, `ListedRelayDown`,
+// `RelayMapCycle` and `RoleLate` always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
+// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
@@ -744,6 +755,7 @@ fn a_reading_that_fails_ends_no_alert() {
         "RefusedHigh",
         "ListedRelayDown",
         "RelayMapCycle",
+        "EngineDown",
         "RoleDown",
         "RoleLate",
     ]);
@@ -806,6 +818,7 @@ fn a_start_ends_no_role_down() {
                 .map(|s| ("census".to_owned(), Some(at(s))))
                 .into_iter()
                 .collect(),
+            None,
             now,
         ),
         ..calm()
@@ -862,6 +875,7 @@ fn a_restart_of_maintain_ends_no_restarts_alert() {
             roles: role_rows(
                 &[census(now - age, since, false), own],
                 &Sessions::new(),
+                None,
                 now,
             ),
             ..calm()

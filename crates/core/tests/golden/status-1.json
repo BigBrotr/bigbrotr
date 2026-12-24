@@ -24,14 +24,15 @@
   "config_hash": "5e1d07c2",
   "config_applied": true,
   "generated_current": true,
+  "config_fix": [],
   "schema": {
-    "clickhouse": 9,
     "postgres": 6
   },
   "collects": true,
   "roles": {
     "collect": {
       "state": "paused",
+      "config_applied": true,
       "since_ms": 1810107600000,
       "heartbeat_age_s": 4,
       "held_by": null,
@@ -66,6 +67,7 @@
     },
     "census": {
       "state": "running",
+      "config_applied": true,
       "since_ms": 1810107600000,
       "heartbeat_age_s": 7,
       "last_check_ms": 1815125760000,
@@ -82,6 +84,7 @@
     },
     "serve": {
       "state": "running",
+      "config_applied": true,
       "since_ms": 1810107600000,
       "heartbeat_age_s": 0,
       "listen": "127.0.0.1:7070",
@@ -90,6 +93,7 @@
     },
     "maintain": {
       "state": "idle",
+      "config_applied": true,
       "since_ms": 1810107600000,
       "heartbeat_age_s": 9,
       "next": [
@@ -143,11 +147,9 @@
       "limit_bytes": 1638924288
     },
     "clickhouse": {
-      "used_bytes": null,
       "limit_bytes": 3629046637
     },
     "postgres": {
-      "used_bytes": null,
       "limit_bytes": 175599030
     }
   },
@@ -195,7 +197,7 @@
       "name": "HistoryCreditZero",
       "severity": "warn",
       "since_ms": 1815033480000,
-      "value": "credit 0 for 26 h",
+      "value": "history speed 0 %",
       "fix": [
         "bigbrotr status history"
       ],
@@ -220,5 +222,13 @@
       "ended_ms": 1815084600000
     }
   ],
-  "warnings": []
+  "warnings": [],
+  "pending": [
+    {
+      "name": "LiveLagHigh",
+      "since_ms": 1815125880000,
+      "fires_ms": 1815126180000
+    }
+  ],
+  "wrong_values": []
 }

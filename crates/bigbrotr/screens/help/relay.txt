@@ -1,0 +1,24 @@
+$ bigbrotr relay --help
+The relays: the registry, one relay, and what to collect
+
+Usage: bigbrotr relay [OPTIONS] <COMMAND>
+
+Commands:
+  list       The relays of the registry
+  show       Everything known about one relay
+  add        Add URLs as candidates and run their first validation now
+  alias      Make an address an alias of a relay, or a relay of its own again
+  block      Stop collecting and checking a relay; its past rows stay
+  unblock    Make a blocked relay dormant and check it again now
+  check      Test one relay now: its class, nip77, paged or live
+  normalize  Print the canonical form of URLs under URL rules v1; writes nothing
+  discover   Find the relay URLs of the stored events and add the new ones as
+             candidates
+
+Global options:
+  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
+      --json           Print one JSON document on stdout
+  -q, --quiet          Print only the result; on stderr only errors
+  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+      --color <WHEN>   auto, always or never; NO_COLOR is respected
+  -h, --help           Print help

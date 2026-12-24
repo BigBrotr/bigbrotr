@@ -1,0 +1,9 @@
+$ bigbrotr key new nip85
+✓ new NIP-85 secret
+          service key of the current view (algorithm 1, seeds 1093…6d96)
+          npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+file      secrets/nip85_key, mode 0600
+          it never signs
+          keep a copy off this host: it is never in a backup
+          publish with it:
+          bigbrotr config env && docker compose up -d --force-recreate maintain

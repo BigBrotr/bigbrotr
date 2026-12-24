@@ -5,8 +5,8 @@ use super::form::bytes;
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::docs;
 use crate::cli::Style;
+use crate::site::docs;
 use crate::upgrade::{STEPS, UpgradeDoc};
 
 /// The column where the text of a line starts.
@@ -163,24 +163,17 @@ fn to_upgrade(s: &mut Screen<'_>, doc: &UpgradeDoc) {
 fn step(s: &mut Screen<'_>, style: &Style, command: &str, to: &str) {
     let [env, migrate, ..] = STEPS;
     let says = if command == env {
-        vec![
-            format!("(now runs {to}: deploy/, the .env block,"),
-            " missing secrets, the key check)".into(),
-        ]
+        format!("(now runs {to}: deploy/, the .env block, missing secrets, the key check)")
     } else if command == migrate {
-        vec!["(optional: what the migrations do)".into()]
+        "(optional: what the migrations do)".into()
     } else {
-        Vec::new()
+        String::new()
     };
-    if !style.tty {
+    if style.tty {
+        s.text(&format!("  {command:<width$}", width = SAYS - 2), &says);
+    } else {
         let mut fields = vec![command.to_owned()];
-        fields.extend((!says.is_empty()).then(|| says.concat()));
+        fields.extend((!says.is_empty()).then_some(says));
         s.row("next", &[fields]);
-        return;
-    }
-    let first = says.first().map_or("", String::as_str);
-    s.line(&format!("  {command:<width$}{first}", width = SAYS - 2));
-    for more in says.iter().skip(1) {
-        s.line(&format!("{:SAYS$}{more}", ""));
     }
 }
