@@ -209,13 +209,16 @@ async fn pool_by_hand() {
 }
 
 /// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`;
-/// the registry has them, each `active` and `unknown`.
+/// the registry has them, each `active` and `unknown`. Their check points are in slice 2 of each half hour, and the 6 h
+/// of their next NIP-11 document (docs/spec/census.md#cadence) begin in the second hour: the document of the first check
+/// and that one are not in the same hour, which has no room for both beside the probes of a short list.
 async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Relay>) {
     let mut w = World::new().await;
     let mut list = Vec::new();
     for i in 0..relays {
         let host = format!("list{i}.test");
-        list.push(w.relay(&url(net, i, &host), 2, T0 - MIN).await);
+        let point = (HOUR + 2 * SLICE_MS, 6 * HOUR);
+        list.push(w.relay_of(&url(net, i, &host), point, T0 - MIN).await);
         w.hosts.set(&host, ips.to_vec());
     }
     let urls: Vec<RelayUrl> = list.iter().map(|r| canonical(&r.url).unwrap()).collect();
