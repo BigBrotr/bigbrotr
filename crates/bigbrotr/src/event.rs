@@ -216,7 +216,7 @@ fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
         next: None,
         plan: "scan".into(),
         cost: Cost::default(),
-        as_of_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
+        as_of_ms: doc.marks_as_of_ms.unwrap_or(0),
     }
 }
 
