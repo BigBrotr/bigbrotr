@@ -69,8 +69,8 @@ pub(crate) struct Job {
     /// The job starts only with `bulk = may_start`. Compaction asks by itself before each rewrite, because it writes
     /// the daily part snapshot also in a pause.
     go_ahead: bool,
-    /// The job can run for hours, and it takes a turn (`With::turns`) for each of its steps: a due backup starts beside
-    /// it and goes between two of them.
+    /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
+    /// steps: a due backup starts beside it and goes between two of them, also while a disk guard holds the next one.
     turns: bool,
 }
 
@@ -132,8 +132,8 @@ impl Job {
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most, one pass at a time, with the job that is due after them between two; then the backup, before the
-/// jobs that can run for hours, and its verify after it. A backup that is due while `locators` or `rebuilds` runs goes
-/// between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
+/// jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs goes between
+/// two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not under
 /// a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The rewrite of a
 /// heavy migration is the last heavy one: it runs one partition at a time for hours or days, and each other job that is
@@ -152,6 +152,7 @@ pub(crate) const TABLE: [Job; 13] = [
     },
     Job {
         every: Every::Checks,
+        turns: true,
         ..daily("statistics", Work::Statistics)
     },
     daily("backup", Work::Backup),
@@ -170,7 +171,10 @@ pub(crate) const TABLE: [Job; 13] = [
         turns: true,
         ..daily("rebuilds", Work::Rebuilds)
     },
-    daily("monthly", Work::Monthly),
+    Job {
+        turns: true,
+        ..daily("monthly", Work::Monthly)
+    },
     Job {
         go_ahead: false,
         ..daily("compaction", Work::Compaction)
@@ -292,6 +296,14 @@ impl With {
             postgres_url: &self.postgres_url,
             disk_free_min: self.config.disk_free_min,
             turns: None,
+        }
+    }
+
+    /// `job` of a job with `turns`.
+    fn in_turns(&self) -> block::Job<'_> {
+        block::Job {
+            turns: Some(&self.turns),
+            ..self.job(&self.store)
         }
     }
 
@@ -968,7 +980,7 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
 /// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job), then the ended days of the census that
 /// `relay_health_day` lacks.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
-    let Some(report) = Box::pin(day::run(with.job(&with.store), now, with.k())).await? else {
+    let Some(report) = Box::pin(day::run(with.in_turns(), now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
     for f in &report.failed {
@@ -979,7 +991,7 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     if report.waits && report.failed.is_empty() {
         return Ok(End::Again(AFTER_THIS_TICK_MS));
     }
-    let Some(days) = Box::pin(health::run(with.job(&with.store), now)).await? else {
+    let Some(days) = Box::pin(health::run(with.in_turns(), now)).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
     if !days.is_empty() {
@@ -994,11 +1006,7 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
 
 /// The rebuilds of the statistics tables that wait (docs/spec/statistics.md#rebuild).
 async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
-    let job = block::Job {
-        turns: Some(&with.turns),
-        ..with.job(&with.store)
-    };
-    let run = tables::trigger(job, now, with.k());
+    let run = tables::trigger(with.in_turns(), now, with.k());
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
@@ -1023,7 +1031,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
 /// (docs/spec/statistics.md#monthly). The next due month goes in another run, so a due backup goes between two. A month
 /// that fails holds back no other one: the next one has its turn in this run.
 async fn months(with: &With) -> Result<End, Error> {
-    let (job, k) = (with.job(&with.store), with.k());
+    let (job, k) = (with.in_turns(), with.k());
     let session = with.session().await?;
     let (mut more, mut busy, mut failed) = (false, false, None);
     let mut fail = |table: &str, e: Error| {

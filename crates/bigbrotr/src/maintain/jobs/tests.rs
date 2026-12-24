@@ -751,6 +751,55 @@ async fn backup_under_a_disk_guard() {
     s3.clean().await;
 }
 
+// Property: a disk guard that comes while a pass of the statistics goes on holds the pass before its next block, for as
+// long as it lasts, and holds back no backup: the daily one starts beside the pass and ends with a manifest. So does it
+// beside each job that waits in its run for the go-ahead. Source of truth: docs/spec/code.md#maintain-jobs and
+// docs/spec/deploy.md#backup, the `governor` row written here, over the free space of any disk, and the target.
+#[tokio::test]
+async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
+    let in_turns = TABLE.iter().filter(|j| j.turns).map(|j| j.name);
+    let waits = ["statistics", "locators", "rebuilds", "monthly"];
+    assert_eq!(in_turns.collect::<Vec<_>>(), waits);
+
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
+    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    clean_stop(&db).await;
+    let mut m = with_table(&db, &s3.facts, &TABLE, u64::MAX / 4).await;
+    let with = Arc::clone(&m.jobs.with);
+    // The pass waits for its first block until the guard is there.
+    let turn = with.turns.take().await;
+    let mut now = NOW;
+    loop {
+        collect(&db, 0, Bulk::MayStart, NOW).await;
+        m.tick(at(now)).await;
+        now += TICK_MS;
+        if running(&m) == ["statistics"] {
+            break;
+        }
+        ended(&mut m).await;
+    }
+    collect(&db, 0, Bulk::Stop, NOW).await;
+    drop(turn);
+    m.tick(at(now)).await;
+    assert_eq!(running(&m), ["statistics", "backup"]);
+    let backup = &mut m.jobs.running[1].task;
+    let ran = within("the backup beside the pass", backup).await.unwrap();
+    assert_eq!(ran.end, End::Done);
+    assert!(!m.jobs.running[0].task.is_finished(), "the pass ended");
+    let ids = s3.target.children("backups").await.unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+    assert!(s3.target.get(&manifest).await.unwrap().is_some());
+    m.jobs.running.remove(1);
+    m.stop(at(NOW + HOUR_MS)).await;
+    s3.clean().await;
+}
+
 // Property: the daily backup of a running maintain holds the two files of the installation as they are at its time: the
 // one of the next day, those that were renamed into their places after the first. Sources of truth: the bytes that the
 // test wrote, the objects of the target, docs/spec/deploy.md#install-files.
