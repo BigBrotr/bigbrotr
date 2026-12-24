@@ -74,7 +74,7 @@ services:
     <<: *bb
     hostname: reader
     command: wait
-    mem_limit: 512m                 # start value, for all reads that run at one time
+    mem_limit: 256m                 # for all reads that run at one time; six at once took 49 MB (measured)
     secrets: [ch_reader, pg_reader]
     volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
     environment:

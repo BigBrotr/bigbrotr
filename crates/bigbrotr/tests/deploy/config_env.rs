@@ -65,8 +65,8 @@ impl Install {
         install.set_env("");
         install.secret("ch_admin", "a password of the admin");
         install.secret("serve_tokens", "ops bbt_0b5ec4e7 unlimited ops");
-        for (name, digit) in OTHERS.iter().zip(["1", "2", "3", "4", "5", "6"]) {
-            install.secret(name, &digit.repeat(64));
+        for (name, digit) in OTHERS.iter().zip(1..) {
+            install.secret(name, &digit.to_string().repeat(64));
         }
         install
     }
