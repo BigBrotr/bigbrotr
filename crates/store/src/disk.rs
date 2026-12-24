@@ -248,14 +248,17 @@ pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec
     let want = EngineSetting::of(min, &partitions(store).await?);
     let at = "write the engine refusal";
     // A table setting shows only in `engine_full`; an unset one is the server default 0 (system.merge_tree_settings
-    // holds the server defaults, not the table values).
+    // holds the server defaults, not the table values). The engine writes that text for each table that `name` leaves:
+    // with the policy as the only filter that is every one of the database, 75 ms in place of 15.
     let tables: Vec<(String, u64, f64)> = store
         .clickhouse()
         .query(
             "SELECT name, \
                toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
                toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) \
-             FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' ORDER BY name",
+             FROM system.tables WHERE database = currentDatabase() AND name IN \
+               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
+             ORDER BY name",
         )
         .fetch_all()
         .await
