@@ -468,7 +468,7 @@ Attempts: at +0, +10 min, +1 h, +1 day, +7 days after discovery (5 attempts, sta
 
 `relay add URL` creates a candidate with `source = operator` and makes its first attempt at once, in the CLI process. The command prints the result. `relay add` on a URL that is already in the registry changes nothing and prints its state; a `blocked` URL needs `relay unblock`.
 
-**Who validates.** One validation function and one executor: the census makes every attempt after the first one of `relay add`, and every alias test. `collect` never validates. When the census role does not run, candidates wait in the queue.
+**Who validates.** One validation function and one executor: the census makes every attempt after the first one of `relay add`, and every alias test. `collect` never validates. A pass reads the 1,000 oldest due candidates of each network that the census dials, so the queue of one keeps no other out. When the census role does not run, candidates wait in the queue.
 
 Release: v0.3 (steps 1-3, by the census and the CLI), v0.5 (step 4).
 

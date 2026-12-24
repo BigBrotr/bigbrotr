@@ -5,19 +5,19 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Body, Group, Reads, join};
+use super::{Body, Group, Reads, join, now};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
 
-/// The part of the budget of a page that its other reads leave for the marks.
+/// The parts of the rows and of the time of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
+const KEPT_TIME: u32 = 8;
 /// A `d` over this many bytes goes into a statement as its first bytes and its hash: it can be longer than a statement.
 const WHOLE_D: usize = 128;
 /// The most bytes of keys in one statement, under the 256 KiB of `max_query_size`.
@@ -221,30 +221,38 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 impl Reads<'_> {
     /// From here on the reads leave the part of the marks.
     pub(super) fn keep_for_marks(&mut self) {
-        self.kept = self.budget.max_rows_to_read / KEPT;
+        self.kept = (
+            self.budget.max_rows_to_read / KEPT,
+            self.budget.max_time / KEPT_TIME,
+        );
     }
 
     /// The marks of `rows`, items of a page in its order. Where their reads do not fit what is left of the budget,
-    /// those of the first half of the rows, down to `need`; then `422`.
+    /// those of the first half of the rows, down to one; then `422`.
     pub(crate) async fn marks(
         &mut self,
         f: &Filter,
         rows: &[&Body],
-        need: usize,
     ) -> Result<Vec<Marks>, ReadError> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
+        // the rows and the time that the other reads left are for the estimates and for the reads
         let kept = std::mem::take(&mut self.kept);
+        let marks = self.marks_of(f, rows).await;
+        self.kept = kept;
+        marks
+    }
+
+    async fn marks_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Marks>, ReadError> {
+        let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let n = self
-            .fitting(f, &groups, need, |n| {
+            .fitting(f, &groups, |n| {
                 let (requests, winners) = reads(&rows[..n]);
                 requests.into_iter().chain(winners).collect()
             })
-            .await;
-        self.kept = kept;
-        let rows = &rows[..n?];
+            .await?;
+        let rows = &rows[..n];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
         let (mut is_known, mut periods) = (false, Vec::new());
@@ -268,9 +276,7 @@ impl Reads<'_> {
                 winners.insert((kind, pubkey, d), (at, id));
             }
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = now();
         Ok(rows
             .iter()
             .map(|b| {

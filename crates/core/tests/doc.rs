@@ -704,7 +704,7 @@ fn no_value_absent_zero() {
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
         ("events", vec!["arrived_ms", "not_found"]),
-        ("count", vec!["complete_to", "cut"]),
+        ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),
         ("stats.relay_reach", vec!["network"]),
@@ -2705,7 +2705,12 @@ fn v04_examples_of_api_md() {
         ),
         (
             "counts",
-            "$ curl -s 'http://localhost:7070/v1/count?",
+            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=7",
+            "count",
+        ),
+        (
+            "counts",
+            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=1&%23t=relays",
             "count",
         ),
         (
@@ -2771,8 +2776,8 @@ fn v04_examples_of_api_md() {
     assert!(back["items"][1].get("arrived_ms").is_none());
     assert_eq!(schema_errors("events", &back), Vec::<String>::new());
 
-    // A count from a statistics table says up to which insert day it is complete and carries the cut; a count of a
-    // key range has neither key.
+    // A count from a statistics table says up to which insert day it is complete and carries the cut; any other count
+    // has neither key.
     let mut count: Value = serde_json::from_str(&golden("count")).unwrap();
     assert!(count.get("cut").is_none() && count.get("complete_to").is_none());
     let replication: Value = serde_json::from_str(&golden("stats.replication")).unwrap();
@@ -2786,6 +2791,32 @@ fn v04_examples_of_api_md() {
         "stats count"
     );
     assert_eq!(schema_errors("count", &count), Vec::<String>::new());
+    // The groups of a count: each has a day, `null` after the year 9999, or a kind.
+    for (by, items) in [
+        (
+            "day",
+            json!([{ "start": "2026-11-28", "count": 9 }, { "start": null, "count": 400 }]),
+        ),
+        ("kind", json!([{ "kind": 1, "count": 409 }])),
+        ("month", json!([])),
+    ] {
+        let mut groups = count.clone();
+        groups["by"] = json!(by);
+        groups["items"] = items;
+        let back = round_trip("count", &groups.to_string()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&back).unwrap(),
+            groups,
+            "{by}"
+        );
+        assert_eq!(
+            schema_errors("count", &groups),
+            Vec::<String>::new(),
+            "{by}"
+        );
+        groups["by"] = json!("week");
+        assert!(round_trip("count", &groups.to_string()).is_err());
+    }
     count["cut"]["canon"] = json!("14");
     assert!(round_trip("count", &count.to_string()).is_err());
     assert!(!schema_errors("count", &count).is_empty());

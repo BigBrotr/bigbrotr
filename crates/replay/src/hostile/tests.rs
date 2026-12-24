@@ -2388,6 +2388,37 @@ fn page_cap_cuts_broad_answers() {
     assert_eq!(req(&mut ws, "k", &json!({"kinds": [1]})), kind1[..500]);
 }
 
+/// Property: `CloseAfter { bodies: 3 }` gives a connection three events by `ids`, over its requests, then closes in
+/// place of the fourth; a filter without `ids` counts none, and the next connection gets three again. With `bodies` 0
+/// the first one closes it, and a request for an id that the relay does not hold gets its `EOSE`. Source of truth: the
+/// corpus.
+#[test]
+fn close_after_some_bodies() {
+    let rt = running();
+    let sorted = newest_order(&fixtures::synthetic(5));
+    let modes = [3, 0].map(|bodies| Hostile::CloseAfter { bodies });
+    let handle = spawn(&rt, sorted.clone(), modes.to_vec());
+    for _ in 0..2 {
+        let mut ws = connect(&handle, 0);
+        assert_eq!(req(&mut ws, "all", &json!({})), sorted);
+        let first = ids_filter(sorted[..2].iter().map(|e| &e.id));
+        assert_eq!(req(&mut ws, "a", &first), sorted[..2]);
+        let all = ids_filter(sorted.iter().map(|e| &e.id));
+        send(&mut ws, &json!(["REQ", "b", all]));
+        let third = text(&mut ws);
+        assert_eq!(
+            verdict(raw_event(&third, "b"), &[]).unwrap().event(),
+            &sorted[0]
+        );
+        closes(&mut ws);
+    }
+    let mut ws = connect(&handle, 1);
+    let absent = ids_filter([&EventId([7; 32])]);
+    assert!(req(&mut ws, "x", &absent).is_empty());
+    send(&mut ws, &json!(["REQ", "y", ids_filter([&sorted[0].id])]));
+    closes(&mut ws);
+}
+
 /// Property: on the same relay a filter with 600 `ids` gets all 600, `COUNT` gives 2,000, and the NIP-77 set has
 /// all 2,000 ids. Source of truth: the corpus.
 #[test]

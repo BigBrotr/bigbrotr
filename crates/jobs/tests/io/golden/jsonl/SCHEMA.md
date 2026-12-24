@@ -40,7 +40,7 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 | `ended` | TIMESTAMP WITH TIME ZONE | When the session ended. |
 | `found` | UBIGINT | Copies or ids found. |
 | `missing` | UBIGINT | neg: ids that the relay announced and did not serve. |
-| `remote_ids` | UBIGINT | neg: size of the set of the relay for the window; NULL for req and live. |
+| `remote_ids` | UBIGINT | neg: size of the set of the relay for the finished pieces; NULL for req and live. |
 | `bytes` | UBIGINT | Bytes received in the session. |
 | `messages` | UBIGINT | Relay messages received. |
 | `pages` | UINTEGER | REQ pages or NEG-MSG rounds. |

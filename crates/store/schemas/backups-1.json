@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.backups/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ListDoc",
   "description": "`bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract).",
@@ -32,6 +33,7 @@
     "format",
     "ok",
     "target",
+    "next",
     "items"
   ],
   "$defs": {
@@ -80,6 +82,7 @@
       },
       "required": [
         "id",
+        "tag",
         "bytes_written",
         "pieces",
         "pieces_shared",

@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.backup.run/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "RunDoc",
   "description": "`bigbrotr.backup.run/1`: what one `backup run` wrote and removed.",
@@ -73,6 +74,7 @@
     "format",
     "ok",
     "id",
+    "tag",
     "target",
     "expiry_before",
     "postgres",

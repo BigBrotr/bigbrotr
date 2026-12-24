@@ -387,8 +387,15 @@ pub struct Socket {
     pub ws: Ws,
     /// `None` behind a proxy: the address of the relay is not known.
     pub peer: Option<SocketAddr>,
-    /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
-    _slot: SocketSlot,
+    /// The socket's place on `peer` in the per-address table: it returns when the socket drops, or at `leave`.
+    slot: Option<SocketSlot>,
+}
+
+impl Socket {
+    /// The relay closed the socket: its place returns before its owner drops it, for the dial of the next one.
+    pub(crate) fn leave(&mut self) {
+        self.slot = None;
+    }
 }
 
 /// An address family.
@@ -719,7 +726,7 @@ pub async fn dial(
         socket: Socket {
             ws,
             peer,
-            _slot: slot,
+            slot: Some(slot),
         },
         family: peer.map(Family::of),
         phases,

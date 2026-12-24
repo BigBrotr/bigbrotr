@@ -560,6 +560,24 @@ mod bandwidth {
         run.stop(Stop::Clean).await;
     }
 
+    /// Restricted: a history socket that stands without work is read (docs/spec/collect.md#limits, "History sockets") and
+    /// holds no byte of the budget meanwhile: 2 s after the end of its session one take of the whole budget is given at
+    /// once, and the socket is still open.
+    #[tokio::test(start_paused = true)]
+    async fn idle_socket_takes_nothing() {
+        let (corpus, w) = days(1, 10);
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let bw = budget(100_000);
+        let run = spawn_budget(net.addr(0), false, limits(), Some(bw.clone()), unknown());
+        run.actor.history(w, Class::Paged, SessionId(1), None);
+        let (run, ends, _) = tokio::time::timeout(LOST, drive(run, 1)).await.unwrap();
+        assert_eq!(ends[0].status, Status::Ok);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(bw.take(bw.size()).now_or_never().is_some());
+        assert_eq!(run.table.history_sockets(), 1);
+        run.stop(Stop::Clean).await;
+    }
+
     /// Hostile: a relay that answers each `REQ` first with one message of 2 MB, above the message limit. Its bytes
     /// are read under the budget like any other: the reads stay within 4 KB/s at each instant, also while the
     /// socket reads up to the head of the message, where the request ends with the gap `message_limit`.
