@@ -250,6 +250,11 @@ pub async fn run(
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;
+                // Before the end of the flight: the governor sees this chain in flight or its time, never neither.
+                if let Ok(a) = &ack {
+                    let time = Duration::from_millis(u64::from(a.chain_ms));
+                    w.times.send_modify(|t| t.push(time));
+                }
                 // Before the ack: a reader that sees the ack sees no epoch in flight.
                 w.taken.send_replace(None);
                 idle = Some(w);

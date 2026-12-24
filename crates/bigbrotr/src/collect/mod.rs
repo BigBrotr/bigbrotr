@@ -426,6 +426,7 @@ impl Inputs<'_> {
         let chain_out = flow::ChainOut {
             cold: writer.cold(),
             acks: acks_rx.clone(),
+            times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay,
         };
@@ -826,9 +827,9 @@ pub(super) fn shared<R>(
 }
 
 /// The governor of the role over the credit of the pool of `summary`, with its limits and the bound on `wanted`, and its
-/// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
-/// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
-/// (docs/spec/flow.md#neg).
+/// inputs: the cold bytes, the acknowledgements, the chain times and the chain in flight of the writer (`chain`). Its
+/// credit starts at 0 (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at
+/// each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
 /// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
 /// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
@@ -847,7 +848,6 @@ fn governed_flow(
     summary: flow::Summary,
 ) -> flow::Flow {
     let wanted = Pool::new(0, limits.max, 0).credit();
-    let (chain_times, chain_times_rx) = flow::chain_times();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let received = Received::default();
@@ -856,7 +856,7 @@ fn governed_flow(
         wanted.clone(),
         limits,
         received,
-        chain_times_rx,
+        chain.times,
         chain.running.clone(),
         epoch,
         collect_rx,
@@ -877,7 +877,6 @@ fn governed_flow(
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
-        chain_times,
         rows,
         refused,
         summary,

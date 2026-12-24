@@ -9,8 +9,8 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Limits, Live, Neg, Signals, State, WANTED_MAX,
-    step,
+    self as gov, Bulk, ChainTimes, Disk, EPOCH_MIN, Governor, Limits, Live, Neg, Signals, State,
+    WANTED_MAX, step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
@@ -502,7 +502,7 @@ fn epoch_never_below_the_chain_floor() {
 const SLOW_CHAIN_MS: u64 = 800;
 
 // Property: on a disk where each chain takes a fixed 0.8 s, the epoch follows the chain and bulk work gets its
-// go-ahead: the governor gets the chain time of each epoch of a real chain, as collect sends it, after five of the same
+// go-ahead: the governor gets a chain time for each epoch of a real chain, after five of the same
 // time, so that the first tick has its median and is no calm one; from the 20th it
 // raises the epoch to 5 x the p95 chain time, 4 s, the chain opens its next epoch at that length, L falls to 0.2, under
 // the calm 0.25, and a calm tick gives `may_start` (at the 16th tick on an engine that no other test loads). Before the
@@ -525,7 +525,7 @@ async fn slow_chain_lets_bulk_start() {
         clock: Arc::new(clock.clone()),
         ..Inputs::default()
     });
-    let (ended_tx, ended) = mpsc::channel(16);
+    let (ended_tx, ended) = watch::channel(ChainTimes::default());
     let (_collect, collect) = watch::channel(serde_json::Value::Null);
     let mut g = Governor::new(
         pool.credit(),
@@ -550,9 +550,7 @@ async fn slow_chain_lets_bulk_start() {
     let mut last_due = START_MS;
     let mut started = None;
     for _ in 0..5 {
-        ended_tx
-            .try_send(Duration::from_millis(SLOW_CHAIN_MS))
-            .unwrap();
+        ended_tx.send_modify(|t| t.push(Duration::from_millis(SLOW_CHAIN_MS)));
     }
     for n in 1..=50_u64 {
         // One epoch with a final row.
@@ -601,10 +599,8 @@ async fn slow_chain_lets_bulk_start() {
         acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == number))
             .await
             .unwrap();
-        // As collect sends the chain time of an ack (`collect::flow`).
-        ended_tx
-            .try_send(Duration::from_millis(SLOW_CHAIN_MS))
-            .unwrap();
+        // As the writer publishes the time of a chain.
+        ended_tx.send_modify(|t| t.push(Duration::from_millis(SLOW_CHAIN_MS)));
         tick_s += 10;
         let state = g.tick(db.store(), time(tick_s)).await.unwrap();
         if state.bulk == Bulk::MayStart {
@@ -850,7 +846,7 @@ const CALM_CHAIN: Duration = Duration::from_millis(200);
 /// The writer's side of a governor: the chain times, the chain in flight, the epoch length it reads; and the summary
 /// that collect gives it.
 struct Writer {
-    ended: mpsc::Sender<Duration>,
+    ended: watch::Sender<ChainTimes>,
     running: watch::Sender<Option<SystemTime>>,
     epoch: watch::Receiver<Duration>,
     collect: watch::Sender<serde_json::Value>,
@@ -883,7 +879,7 @@ fn governor_of(
     received: Received,
     m: metrics::StoreMetrics,
 ) -> (Governor, Writer) {
-    let (ended, ended_rx) = mpsc::channel(16);
+    let (ended, ended_rx) = watch::channel(ChainTimes::default());
     let (running, running_rx) = watch::channel(None);
     let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
@@ -977,7 +973,7 @@ async fn signals_from_engine() {
     .unwrap();
     // The median of L needs six.
     for _ in 0..6 {
-        w.ended.try_send(CALM_CHAIN).unwrap();
+        w.ended.send_modify(|t| t.push(CALM_CHAIN));
     }
     // Two days of `tags` and one of `id_index`; a second mark of a day adds no row.
     for (tbl, ins) in [
@@ -1377,7 +1373,7 @@ async fn one_slow_chain_holds_nothing() {
     let pool = Pool::new(MB, MAX, MB);
     let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
 
-    w.ended.try_send(slow).unwrap();
+    w.ended.send_modify(|t| t.push(slow));
     run(&mut g, &db, &[4_000]).await;
     assert_eq!(l_and_reason(&db).await.0, 0.0, "one chain is no median");
     let mut t = raise_credit(&mut g, &pool, &db, 4_010).await;
@@ -1389,7 +1385,7 @@ async fn one_slow_chain_holds_nothing() {
     ] {
         let before = pool.credit().get();
         for c in chains {
-            w.ended.try_send(c).unwrap();
+            w.ended.send_modify(|t| t.push(c));
         }
         run(&mut g, &db, &[t]).await;
         t += 10;
@@ -1417,17 +1413,93 @@ async fn one_slow_chain_holds_nothing() {
 
     // Quick chains again, then six slow ones.
     for _ in 0..6 {
-        w.ended.try_send(CALM_CHAIN).unwrap();
+        w.ended.send_modify(|t| t.push(CALM_CHAIN));
     }
     t = raise_credit(&mut g, &pool, &db, t + 30).await;
     let before = pool.credit().get();
     for _ in 0..6 {
-        w.ended.try_send(slow).unwrap();
+        w.ended.send_modify(|t| t.push(slow));
     }
     run(&mut g, &db, &[t]).await;
     let (l, reason) = l_and_reason(&db).await;
     assert_eq!(l, 15.0, "{reason}");
     assert_eq!(pool.credit().get(), before / 2, "{reason}");
+}
+
+/// A governor of `pool` on the writer of `db`, whose chain has the clock `clock`; and that writer.
+async fn fed_governor(
+    db: &TempDb,
+    pool: &Pool,
+    clock: &Manual,
+) -> (Governor, bigbrotr_store::writer::Writer) {
+    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
+    let writer = db.writer().await.with_inputs(Inputs {
+        epoch,
+        clock: Arc::new(clock.clone()),
+        ..Inputs::default()
+    });
+    let limits = Limits {
+        max: MAX,
+        disk_free_min: DiskFreeMin::Bytes(0),
+        transfer_per_month: 0,
+    };
+    let g = Governor::new(
+        pool.credit(),
+        limits,
+        Received::default(),
+        writer.chain_times(),
+        writer.chain_running(),
+        epoch_tx,
+        watch::channel(serde_json::Value::Null).1,
+        metrics::StoreMetrics::default(),
+    );
+    (g, writer)
+}
+
+// Property: a tick that comes late misses no chain: 8 epochs of a real chain end with no tick among them, and the next
+// tick reads L from the median of the last 6, so it is no calm one by default; a tick after which no chain ended, with
+// none in flight, reads 0. Source of truth: `chain_ms` of the `batch` rows, read by SQL, and docs/spec/flow.md#governor
+// (L: the nearest rank, by hand the third of 6, over the epoch of 2 s).
+#[tokio::test]
+async fn late_tick_reads_every_chain() {
+    /// 2026-12-10 00:00:00 UTC.
+    const START_MS: i64 = 1_796_860_800_000;
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let clock = Manual::new(START_MS);
+    let (mut g, writer) = fed_governor(&db, &pool, &clock).await;
+    let (tx, rx) = mpsc::channel(1);
+    let (acks_tx, mut acks) = watch::channel(None);
+    let chain = tokio::spawn(chain::run(rx, writer, acks_tx));
+    let mut deadline = clock.deadline();
+    let mut due = START_MS;
+    for _ in 0..8 {
+        let next = deadline.wait_for(|d| d.is_some_and(|d| d > due)).await;
+        due = next.unwrap().unwrap();
+        clock.set(due);
+        let number = u64::try_from(due).unwrap();
+        acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch >= number))
+            .await
+            .unwrap();
+    }
+
+    let at = u64::try_from(due / 1_000).unwrap();
+    tick(&mut g, &db, at).await;
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    let last = "SELECT chain_ms FROM batch ORDER BY epoch DESC LIMIT 6";
+    let last = db.postgres().query(last, &[]).await.unwrap();
+    let mut last: Vec<i32> = last.iter().map(|r| r.get(0)).collect();
+    last.sort_unstable();
+    let want = f64::from(last[2]) / 2_000.0;
+    let got = f64::from(r.l.unwrap());
+    assert!((got - want).abs() < 1e-6, "L {got}, want {want}: {last:?}");
+    assert_eq!(r.epoch_ms, 2_000);
+
+    tick(&mut g, &db, at + 10).await;
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!((r.at, r.l), (time(at + 10), Some(0.0)));
+    drop(tx);
+    chain.await.unwrap().unwrap();
 }
 
 // Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
@@ -1444,29 +1516,8 @@ async fn held_epoch_halves_credit() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
     let clock = Manual::new(START_MS);
-    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
-    let writer = db.writer().await.with_inputs(Inputs {
-        epoch,
-        clock: Arc::new(clock.clone()),
-        ..Inputs::default()
-    });
+    let (mut g, writer) = fed_governor(&db, &pool, &clock).await;
     let running = writer.chain_running();
-    let (_ended, ended) = mpsc::channel(16);
-    let (_collect, collect) = watch::channel(serde_json::Value::Null);
-    let mut g = Governor::new(
-        pool.credit(),
-        Limits {
-            max: MAX,
-            disk_free_min: DiskFreeMin::Bytes(0),
-            transfer_per_month: 0,
-        },
-        Received::default(),
-        ended,
-        running.clone(),
-        epoch_tx,
-        collect,
-        metrics::StoreMetrics::default(),
-    );
     // The ticks that raise the credit come before the clock of the chain, and no epoch is in flight in them.
     raise_credit(
         &mut g,

@@ -549,6 +549,27 @@ pub struct Limits {
     pub transfer_per_month: u64,
 }
 
+/// The chain times that a writer publishes (`Writer::chain_times`). A value and not a queue: a tick that comes late
+/// reads what one in time would have read, and a time needs nobody to pass it on.
+#[derive(Clone, Debug, Default)]
+pub struct ChainTimes {
+    /// Those of the last `CHAIN_WINDOW` acknowledged epochs, oldest first.
+    last: VecDeque<Duration>,
+    /// The acknowledged epochs of this writer: a tick that finds more than the one before knows that a chain ended.
+    ended: u64,
+}
+
+impl ChainTimes {
+    /// An epoch was acknowledged after a chain of `time`.
+    pub fn push(&mut self, time: Duration) {
+        if self.last.len() == CHAIN_WINDOW {
+            self.last.pop_front();
+        }
+        self.last.push_back(time);
+        self.ended += 1;
+    }
+}
+
 /// The state of the governor between ticks: its handles and the memory of the rule.
 pub struct Governor {
     credit: Credit,
@@ -562,13 +583,12 @@ pub struct Governor {
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
     month: Option<MonthCount>,
-    /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
-    /// never blocks the chain).
-    chain_times: mpsc::Receiver<Duration>,
+    /// The chain times of the writer: L and the chain floor.
+    chain_times: watch::Receiver<ChainTimes>,
     /// The writer publishes the time at which the chain took the epoch in flight, and `None` at its acknowledgement.
     chain_running: watch::Receiver<Option<SystemTime>>,
-    /// The chain times of the last `CHAIN_WINDOW` acknowledged epochs, oldest first: the chain floor.
-    chains: VecDeque<Duration>,
+    /// `ChainTimes::ended` at the last tick.
+    chains_ended: u64,
     /// The epoch length the writer uses.
     epoch_tx: watch::Sender<Duration>,
     metrics: StoreMetrics,
@@ -598,7 +618,7 @@ impl Governor {
         credit: Credit,
         limits: Limits,
         received: Received,
-        chain_times: mpsc::Receiver<Duration>,
+        chain_times: watch::Receiver<ChainTimes>,
         chain_running: watch::Receiver<Option<SystemTime>>,
         epoch_tx: watch::Sender<Duration>,
         collect: watch::Receiver<serde_json::Value>,
@@ -615,7 +635,7 @@ impl Governor {
             month: None,
             chain_times,
             chain_running,
-            chains: VecDeque::with_capacity(CHAIN_WINDOW),
+            chains_ended: 0,
             epoch_tx,
             metrics,
             state: State::START,
@@ -642,7 +662,7 @@ impl Governor {
             Pool::new(0, 0, 0).credit(),
             limits,
             Received::default(),
-            mpsc::channel(1).1,
+            watch::channel(ChainTimes::default()).1,
             watch::channel(None).1,
             watch::channel(EPOCH_MIN).0,
             watch::channel(serde_json::Value::Null).1,
@@ -699,17 +719,17 @@ impl Governor {
         self.month = Some(month);
         let spent = month.spent(cap);
         let max = self.limits.max;
-        let mut ended = false;
-        while let Ok(t) = self.chain_times.try_recv() {
-            ended = true;
-            if self.chains.len() == CHAIN_WINDOW {
-                self.chains.pop_front();
-            }
-            self.chains.push_back(t);
-        }
-        let floor = chain_floor(&self.chains);
+        // The chain in flight first: the writer publishes the time of a chain before it ends the flight, so a chain
+        // that ends between the two reads is in one of them.
         let running = *self.chain_running.borrow();
-        let chain = chain_ratio(&self.chains, ended, running, at, self.state.epoch);
+        let (floor, chain) = {
+            let ChainTimes { last, ended } = &*self.chain_times.borrow();
+            let since = std::mem::replace(&mut self.chains_ended, *ended) != *ended;
+            (
+                chain_floor(last),
+                chain_ratio(last, since, running, at, self.state.epoch),
+            )
+        };
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
         // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them

@@ -51,6 +51,7 @@ use crate::calendar::{day, partition};
 use crate::chain::Inputs;
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
+use crate::governor::ChainTimes;
 use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
@@ -771,6 +772,8 @@ pub struct Writer {
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
     pub(crate) taken: watch::Sender<Option<SystemTime>>,
+    /// The chain times of the epochs that `chain::run` acknowledged.
+    pub(crate) times: watch::Sender<ChainTimes>,
     /// The live cursors with a `pinned` time when the writer opened: the cold rows of a run that stopped without
     /// writing them. The first epoch clears each one that no cold row of this run holds.
     pub(crate) pinned: Vec<(RelayId, i64)>,
@@ -952,6 +955,7 @@ impl Writer {
                 ..ColdBytes::default()
             }),
             taken: watch::Sender::new(None),
+            times: watch::Sender::new(ChainTimes::default()),
             pinned,
             census: chain.of(Form::Census),
             chain,
@@ -1101,6 +1105,11 @@ impl Writer {
     /// An epoch sent again after a failure keeps the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
+    }
+
+    /// The times of the last chains of this writer (`chain::run`), each from before `chain_running` ends its flight.
+    pub fn chain_times(&self) -> watch::Receiver<ChainTimes> {
+        self.times.subscribe()
     }
 
     pub(crate) fn metrics(&self) -> &StoreMetrics {

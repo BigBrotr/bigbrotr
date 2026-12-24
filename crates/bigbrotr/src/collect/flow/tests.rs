@@ -1056,6 +1056,7 @@ impl Role {
         let out = ChainOut {
             cold: writer.cold(),
             acks: acks.clone(),
+            times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay: wiring.cold_per_relay,
         };
