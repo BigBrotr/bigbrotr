@@ -575,15 +575,15 @@ impl Query {
         f.kinds.iter().copied().filter(is_skipped).collect()
     }
 
-    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: W of collect, 0 before its
-    /// first epoch.
+    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,
+    /// 0 before the first epoch of collect.
     pub async fn data_time(&self) -> Result<i64, ReadError> {
         self.as_of().await
     }
 
-    /// W of collect, 0 before its first epoch.
+    /// Up to when the record is whole, 0 before the first epoch of collect.
     async fn as_of(&self) -> Result<i64, ReadError> {
-        Ok(self.store.w_ms().await?.unwrap_or(0))
+        Ok(self.store.as_of_ms().await?.unwrap_or(0))
     }
 
     /// The last epoch that a walk by arrival reads now; `None` before the first acknowledged one.

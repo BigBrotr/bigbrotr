@@ -147,6 +147,20 @@ impl Store {
         .await
     }
 
+    /// Up to when an answer is whole, in Unix milliseconds: the smaller W of the two lanes, because each can hold rows
+    /// that the other has passed, for as long as its chain stands (docs/spec/flow.md#lanes). A lane counts from its first
+    /// epoch on; `None` before any.
+    pub async fn as_of_ms(&self) -> Result<Option<i64>, Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            let sql = "SELECT (extract(epoch FROM min(w)) * 1000)::bigint \
+                       FROM (SELECT max(w) AS w FROM batch WHERE writer IN ($1, $2) GROUP BY writer) AS lanes";
+            let lanes = [Lane::Live.as_str(), Lane::Bulk.as_str()];
+            let row = pg.query_one(sql, &[&lanes[0], &lanes[1]]).await;
+            row.map(|r| r.get(0)).map_err(pg_error("read W of both lanes"))
+        })
+        .await
+    }
+
     /// Writes a `wanted` row, with time `at` and no attempt, for each id of `ids` that `relay` announced in a NIP-77
     /// `need` and whose body is not in hand (docs/spec/collect.md#nip77): the pending sighting, on disk. A pair (id,
     /// relay) that has a row keeps it, its time and its attempts, so an id named twice, or again after a restart, is

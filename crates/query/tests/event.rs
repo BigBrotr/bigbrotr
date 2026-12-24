@@ -16,8 +16,8 @@ use bigbrotr_store::testkit::TempDb;
 use std::time::SystemTime;
 
 use common::{
-    A1, ALL, ANSWER, INS, T0, acknowledge, anonymous, bodies, budget, database, done, filter,
-    query, query_storing, rebuild, run,
+    A1, ALL, ANSWER, INS, T0, acknowledge, acknowledge_of, anonymous, bodies, budget, database,
+    done, filter, query, query_storing, rebuild, run,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -690,8 +690,16 @@ async fn deletion_of_today() {
     let (q, visitor) = (query(&db).await, anonymous(&db).await);
     let target = Target::of(db.clickhouse()).await.unwrap();
     assert_eq!(get(&q, 1).await.marks_as_of_ms, None);
+    // each lane has rows that the other has passed, so the document is whole up to the lane that is behind
     let w = T0 * 1_000 + 7;
-    acknowledge(&db, &[w]).await;
+    acknowledge(&db, &[w + 60_000]).await;
+    let of_live = i64::try_from(w + 60_000).ok();
+    assert_eq!(
+        get(&q, 1).await.marks_as_of_ms,
+        of_live,
+        "no epoch of history"
+    );
+    acknowledge_of(&db, "bulk", &[w]).await;
     // the job has closed no day, then one before the requests
     for day in [None, Some(INS - 1)] {
         if let Some(day) = day {

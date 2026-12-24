@@ -39,12 +39,12 @@ pub struct Page {
     /// The read path the plan chose.
     pub plan: String,
     pub cost: Cost,
-    /// The time `w` of the last acknowledged batch: every row received before it is in the answer.
+    /// Every row that collect received before this time, by live or by history, is in the answer.
     pub as_of_ms: i64,
 }
 
 /// The keys that a page of a statistics document ends with (docs/spec/api.md#res-stats). It has no `as_of_ms`: its
-/// numbers are complete to `cut.as_of`, not to the last acknowledged batch.
+/// numbers are complete to the insert day `cut.as_of`, not to the newest epoch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsPage {
     /// The cursor of the next page, to send as `cursor`; null on the last page.
