@@ -245,11 +245,14 @@ fn on_a_full_disk_to_an_object_store() {
 // ClickHouse 26.8.73.10 ends with signal 6 (`MergeTreeData::Transaction::commit`).
 #[test]
 fn a_damaged_file_ends_no_server() {
-    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    // A backup on the file system of the data is refused, so the data is on one of its own.
+    let relay = ["--relay", "wss://relay.example.com"];
+    let release = Release::beside_services(&relay, &[], &small_disk());
     let folder = release.dir.with_file_name("backups");
     fs::create_dir(&folder).unwrap();
     let url = format!("BIGBROTR_BACKUP_URL=file://{}\n", folder.display());
     release.write_env(&["BIGBROTR_BACKUP_URL"], &url);
+    set(&release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
     release.bigbrotr(&["config", "env"]);
     release.wait_for(&["clickhouse", "postgres"]);
     release.bigbrotr(&["migrate"]);
