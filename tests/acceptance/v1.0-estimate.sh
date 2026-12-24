@@ -2,8 +2,10 @@
 # v1.0 exit, row 4 of docs/EXIT.md#v1.0: the estimate check. In the 7-day run of row 2 (v1.0-run7d.sh, run folder
 # /work/staging/run7d) on the staging stack (project bigbrotr-staging), the bytes per event of each kind group whose
 # share of the events is over 1%, and the bytes per event in total, measured by the definition of
-# docs/spec/data.md#kind-group-ids, are each within +-30% of `estimate.bytes_per_event` of `init --yes --json`
-# (start value; docs/spec/cli.md#init). Run it after the 7-day run.
+# docs/spec/data.md#kind-group-ids, are each inside the range that `init` prints, or within +-30% of its middle (start
+# value; docs/spec/deploy.md#sizing). The high end is `estimate.bytes_per_event` of `init --yes --json`; the low end is
+# that number without the content above 16 KiB, the fourth number of the `# bytes:` line of config/seeds.txt of the
+# commit under test. A group with no such content has one number, and its rule is +-30% of it. Run it after the 7-day run.
 # The run must count for the commit under test: RUN_COMMIT is an ancestor with the same record path (run_commit).
 # What init gives: `init --yes --json` of the build of the commit under test (the image of the CI artefact
 # `candidate`), in an empty temporary folder; staging runs the default levels (docs/spec/census.md#seeds), so the
@@ -105,6 +107,18 @@ soc="kind IN (0, 1, 3, 5, 6, 7, 9735, 10002)"
 total=$(ch "$DIR" "SELECT (SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
   / (SELECT uniqExact(id) FROM bigbrotr.events)")
 
+commit=$(sha) || exit 1
+seeds=$(git show "$commit:config/seeds.txt" 2> /dev/null | awk '/^# bytes: / { print $3, $4, $5, $6 + 0; next } !/^#/ { exit }') || seeds=""
+[ "$(echo "$seeds" | wc -l)" -eq 5 ] || acc_fail "config/seeds.txt of $commit has not five '# bytes:' lines"
+large() {  # large NAME: the bytes per event of large contents of a group; of the total, by the shares of the groups
+  echo "$seeds" | awk -v g="$1" '$1 != "total" { sum += $2 * $4 } $1 == g { own = $4 } END { printf "%.1f", g == "total" ? sum : own }'
+}
+judge() {  # judge NAME STORED INIT: prints the numbers; false when STORED is outside
+  awk -v g="$1" -v b="$2" -v high="$3" -v large="$(large "$1")" 'BEGIN {
+    low = high - large; middle = (low + high) / 2
+    printf "  %s: %.0f B per event stored, %.0f to %.0f B by init (%.3f of the middle)\n", g, b, low, high, b / middle
+    exit !((b >= low && b <= high) || (b >= 0.7 * middle && b <= 1.3 * middle)) }'
+}
 echo "$ACC_NAME: init of $image; the events of the whole days of the run ($((d1 - d0)) days): $run_rows"
 bad=0
 while read -r g rows bytes; do
@@ -112,13 +126,10 @@ while read -r g rows bytes; do
   if [ "${rows:-0}" -eq 0 ] || [ $((rows * 100)) -le "$run_rows" ]; then
     echo "  $g: ${rows:-0} events, 1% of the run or less: not checked"; continue
   fi
-  r=$(awk -v b="$bytes" -v n="$rows" -v i="$init" 'BEGIN { printf "%.3f", b / n / i }')
-  echo "  $g: $rows events, $(awk -v b="$bytes" -v n="$rows" 'BEGIN { printf "%.0f", b / n }') B per event stored, $init B by init (ratio $r)"
-  awk -v r="$r" 'BEGIN { exit !(r >= 0.7 && r <= 1.3) }' || bad=1
+  echo "  $g: $rows events"
+  judge "$g" "$(awk -v b="$bytes" -v n="$rows" 'BEGIN { print b / n }')" "$init" || bad=1
 done < "$dir/stored.txt"
 init=$(jq -r '.estimate.bytes_per_event.total' "$dir/init.json")
-r=$(awk -v t="$total" -v i="$init" 'BEGIN { printf "%.3f", t / i }')
-echo "  total: $(awk -v t="$total" 'BEGIN { printf "%.0f", t }') B per event stored, $init B by init (ratio $r)"
-awk -v r="$r" 'BEGIN { exit !(r >= 0.7 && r <= 1.3) }' || bad=1
-[ "$bad" = 0 ] || acc_fail "a kind group over 1% of the events, or the total, is outside +-30% of estimate.bytes_per_event"
-echo "$ACC_NAME: every kind group over 1% and the total are within +-30% of init"
+judge total "$total" "$init" || bad=1
+[ "$bad" = 0 ] || acc_fail "a kind group over 1% of the events, or the total, is outside the range of init and more than 30% from its middle"
+echo "$ACC_NAME: every kind group over 1% and the total are in the range of init, or within 30% of its middle"

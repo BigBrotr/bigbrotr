@@ -6,8 +6,9 @@
 #   are at most 60 days before the tag and not after it (the date of the tag v0.3.0, before it today);
 # - the seed header has the lines of census.md#seeds, in this order, each `# <key>: <value>`: date, staging, criteria,
 #   window (`<start>/<end>`, UTC, at least 6 h), network_rate (a number), relays_per_event (a number), then the
-#   `bytes` lines `<group> <share> <bytes per event>`: one for each kind group of data.md#kind-group-ids
-#   (encrypted, app, social, other) and one `total`, each once;
+#   `bytes` lines: `<group> <share> <bytes per event> <of large contents>`, one for each kind group of
+#   data.md#kind-group-ids (encrypted, app, social, other), the last number never above the one before it; and one
+#   `total 1 <bytes per event>`; each once;
 # - each URL line ends with `# <cumulative share> <mean relays per event>`: cumulative, so in (0, 1] and never lower
 #   than the line above; a mean over the relays that served an event, so at least 1;
 # - each range line of config/cdn-ranges.txt is `<CIDR> <provider> <source URL>`.
@@ -48,12 +49,12 @@ to=$(utc "${w#*/}") || to=""
 check "$(( to - from ))" ">=" 21600 "the validation window in s"
 val network_rate | grep -qxE '[0-9]+' || acc_fail "network_rate '$(val network_rate)' is not a number of events per day"
 val relays_per_event | grep -qxE '[0-9]+(\.[0-9]+)?' || acc_fail "relays_per_event '$(val relays_per_event)' is not a number"
-val bytes | awk '!/^(encrypted|app|social|other|total) [0-9.]+ [0-9.]+$/ { print "bad bytes line: " $0; bad = 1 }
+val bytes | awk '!/^((encrypted|app|social|other) [0-9.]+ [0-9.]+ [0-9]+|total 1 [0-9.]+)$/ || $4 + 0 > $3 + 0 { print "bad bytes line: " $0; bad = 1 }
                  { seen[$1]++ }
                  END { split("encrypted app social other total", g, " ")
                        for (i = 1; i <= 5; i++) if (seen[g[i]] != 1) { printf "%d bytes lines %s, want 1\n", seen[g[i]], g[i]; bad = 1 }
                        exit bad }' >&2 \
-  || acc_fail "the '# bytes:' lines are not one '<group> <share> <bytes per event>' for each kind group of data.md#kind-group-ids and one total"
+  || acc_fail "the '# bytes:' lines are not one '<group> <share> <bytes per event> <of large contents>' for each kind group of data.md#kind-group-ids and one 'total 1 <bytes per event>'"
 printf '%s\n' "$seeds" | grep -E '^wss?://' | awk '
   { n++ }
   !match($0, /#[ \t]*[0-9.]+[ \t]+[0-9.]+[ \t]*$/) { printf "line %d has no share and mean\n", n; bad = 1; next }
