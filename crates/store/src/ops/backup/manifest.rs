@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::COPIED;
-use super::piece::PieceFiles;
+use super::piece::PieceWritten;
 use super::target::safe_segment;
 use crate::ops::thousands;
 use crate::{Engine, Error, calendar, migrations};
@@ -49,7 +49,7 @@ pub struct Manifest {
     /// The partitions of the tables of the record.
     pub tables: Vec<TableEntry>,
     /// The files of each piece that `tables` names, those of the chains included, by the path of the piece.
-    pub files: BTreeMap<String, PieceFiles>,
+    pub files: BTreeMap<String, PieceWritten>,
     /// The files of the PostgreSQL tables.
     pub postgres: Vec<PostgresFile>,
     /// The config files, paths under the backup's folder.
@@ -373,6 +373,7 @@ pub(super) mod tests {
     /// The installation of the manifests of the tests.
     pub(in crate::ops::backup) const INSTALLATION: &str = "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11";
 
+    use super::super::piece::PieceFiles;
     use super::*;
 
     fn entry(piece: &str, chain: &[&str], rows: u64) -> TableEntry {
@@ -426,10 +427,13 @@ pub(super) mod tests {
         let base = piece_path("events", "202705", "2027-05-15T0911Z");
         let mut good = manifest(id, None, vec![entry(&at, &[&base], 1)]);
         for piece in [&at, &base] {
-            let files = PieceFiles {
-                files: 1,
-                bytes: 1,
-                names: String::new(),
+            let files = PieceWritten {
+                files: PieceFiles {
+                    files: 1,
+                    bytes: 1,
+                    names: String::new(),
+                },
+                list: String::new(),
             };
             good.files.insert(piece.clone(), files);
         }

@@ -258,7 +258,7 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   cycle     integer NOT NULL,            -- the verify cycle of this proof
   proven_at timestamptz NOT NULL,
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
-  detail    text,                        -- the failed step: restore, count, id, signature
+  detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
   ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
                                          -- piece that passed fails

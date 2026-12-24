@@ -981,11 +981,7 @@ impl<'a> Record<'a> {
         for i in 0..self.tables.len() {
             let entries: Vec<&TableEntry> = self.tables[i].1.clone();
             for e in entries.into_iter().filter(|e| e.partition != WHOLE) {
-                let detail = match self.of.there.missing(self.of.m, e) {
-                    Some(missing) => Some(missing),
-                    None => self.prove(self.of.m, e).await?,
-                };
-                let Some(detail) = detail else {
+                let Some(detail) = self.prove(self.of.m, e).await? else {
                     self.back(i, e);
                     continue;
                 };

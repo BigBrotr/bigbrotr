@@ -31,6 +31,8 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "mat
 # named here or in the member that needs it. tokio and tokio-tungstenite take their features in each member.
 blake3 = "=1.8.9"
 bytes = "=1.12.2"
+# The checksum of each file of a backup, CityHash 1.0.2 (DECISIONS.md, "Checksums of a backup").
+cityhash-rs = "=1.0.1"
 clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CONFIG (docs/spec/cli.md)
 # The completion scripts from the command tree (DECISIONS.md, "Shell completions").
 clap_complete = "=4.6.12"
@@ -50,6 +52,8 @@ hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/r
 # NFKC of the search analyzer (DECISIONS.md); idna builds the crate too.
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 idna = "=1.1.0"
+# The list of the files of a backup piece, which ClickHouse writes as XML; rusty-s3 builds the crate too.
+instant-xml = "=0.7.9"
 # The address databases of the user (DECISIONS.md, "MMDB reader of the census"). The defaults are empty: a file is read
 # into memory, never mapped.
 maxminddb = "=0.33.0"

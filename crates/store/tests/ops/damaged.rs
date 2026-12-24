@@ -127,7 +127,7 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 // source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
 // back stays, also one that lost its sightings. The plan names a lack and not a changed byte. Source of truth: the rows
-// of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove the `CHECK TABLE`.
+// of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
     let a = two_months().await;
@@ -275,7 +275,7 @@ async fn one_bad_partition() {
         };
         assert!(proof.1, "{what}: {proof:?}");
         if !seen {
-            assert!(proof.0.starts_with("checksum: "), "{what}: {proof:?}");
+            assert!(proof.0.starts_with("file: "), "{what}: {proof:?}");
         }
 
         let every_day = doctor::Args {

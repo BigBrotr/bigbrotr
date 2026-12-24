@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::files;
 use super::manifest::{Manifest, TableEntry};
 use super::manifest_of;
 use super::target::{Target, s3_tries, safe_segment};
@@ -76,6 +77,15 @@ pub struct PieceFiles {
     pub names: String,
 }
 
+/// The files of one piece in the manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PieceWritten {
+    #[serde(flatten)]
+    pub files: PieceFiles,
+    /// BLAKE3, hex, of `.backup`, the list in which ClickHouse writes the checksum of each file of the piece.
+    pub list: String,
+}
+
 /// What the target holds of each piece, from one listing of `pieces/`: names and sizes, no data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pieces(BTreeMap<String, PieceFiles>);
@@ -120,9 +130,22 @@ impl Pieces {
         )
     }
 
+    /// The pieces as a manifest holds them, with no hash of a list.
     #[cfg(test)]
-    pub(super) fn into_files(self) -> BTreeMap<String, PieceFiles> {
-        self.0
+    pub(super) fn written(self) -> BTreeMap<String, PieceWritten> {
+        let list = String::new;
+        let pieces = self.0.into_iter();
+        pieces
+            .map(|(piece, files)| {
+                (
+                    piece,
+                    PieceWritten {
+                        files,
+                        list: list(),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// The bytes of the pieces together.
@@ -137,7 +160,7 @@ impl Pieces {
     }
 
     /// What the target lacks of the pieces that `e` of `m` stands on, the oldest first; `None` when each has its files
-    /// with their sizes. A changed byte is not seen here: only a read of the data finds it.
+    /// with their sizes. A changed byte is not seen here: only a read of the files finds it (`files::damage`).
     pub fn missing(&self, m: &Manifest, e: &TableEntry) -> Option<String> {
         e.chain
             .iter()
@@ -146,9 +169,8 @@ impl Pieces {
                 let there = self.0.get(piece);
                 match (m.files.get(piece), there) {
                     (_, None) => Some(format!("{piece} is not at the target")),
-                    (Some(written), Some(there)) => {
-                        lacks(written, there).map(|what| format!("{piece} at the target {what}"))
-                    }
+                    (Some(written), Some(there)) => lacks(&written.files, there)
+                        .map(|what| format!("{piece} at the target {what}")),
                     // `Manifest::checked` refuses a manifest that does not name the files of a piece.
                     (None, Some(_)) => {
                         Some(format!("the manifest does not name the files of {piece}"))
@@ -202,15 +224,15 @@ pub(crate) struct Bring<'a> {
 pub(crate) struct Brought {
     /// The rows of the partition, counted before any merge; `None` when the `RESTORE` failed.
     pub(crate) rows: Option<u64>,
-    /// The step that failed and what the engine said: `restore`, `count` or `checksum`. `None`: the partition is as it
+    /// The step that failed and what it found: `file`, `restore`, `count` or `checksum`. `None`: the partition is as it
     /// was written.
     pub(crate) bad: Option<String>,
 }
 
 impl Bring<'_> {
-    /// Brings the partition of `e` back with its chain into the table `into` of `database`, and proves it: `RESTORE`, the
-    /// count of its rows, then the checksum of every file (`CHECK TABLE`: a changed byte in a data file passes `RESTORE`
-    /// and `count()`, measured on 26.8.59.11). The merges of the table are stopped first, so the count is the rows of the
+    /// Brings the partition of `e` back with its chain into the table `into` of `database`, and proves it. First every
+    /// file that the `RESTORE` reads, at the target (`files::damage`): ClickHouse gets no byte of a damaged piece. Then
+    /// the `RESTORE`, the count of its rows, and the checksum of every file of the parts (`CHECK TABLE`). The merges of the table are stopped first, so the count is the rows of the
     /// piece: a merge of repeat rows (`events`, `sightings`) would lower it; the caller starts them again, or drops the
     /// table. With `make` the table is made from the piece. Only an answer about the data of the piece is `bad`: a cancel,
     /// and a target that does not answer, are an error, since every other partition would fare the same.
@@ -234,6 +256,11 @@ impl Bring<'_> {
                 None,
                 format!("restore: the table {name} has a name no restore can take"),
             ));
+        }
+        let target = self.target.patient(self.tries);
+        if let Some(what) = files::damage(&target, self.m, e).await? {
+            still_there(self.target, self.m).await?;
+            return Ok(bad(None, format!("file: {what}")));
         }
         if let Err(err) = self.restore(e, database, into, make).await {
             let name = format!("{}/{}", e.table, e.partition);
@@ -440,8 +467,9 @@ mod tests {
             chain: vec![base.to_owned()],
         };
         let mut m = manifest("b", None, vec![entry.clone()]);
-        m.files = Pieces::of(&written).0;
-        assert_eq!((m.files[base].files, m.files[base].bytes), (2, 3_300));
+        m.files = Pieces::of(&written).written();
+        let files = &m.files[base].files;
+        assert_eq!((files.files, files.bytes), (2, 3_300));
         let says = |f: &dyn Fn(&mut BTreeMap<String, u64>)| {
             let mut there = written.clone();
             f(&mut there);
@@ -481,6 +509,6 @@ mod tests {
             bytes: 0,
             names: String::new(),
         };
-        assert_ne!(m.files[piece], none);
+        assert_ne!(m.files[piece].files, none);
     }
 }

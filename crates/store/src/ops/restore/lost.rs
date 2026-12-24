@@ -39,7 +39,7 @@ pub struct Damaged {
     pub partition: String,
     /// The partition in words: `March 2026`, `before 2020`, `run 12`.
     pub name: String,
-    /// What the target lacks, or the step that failed: `restore`, `count`, `checksum`, with what the engine said.
+    /// What the target lacks, or the step that failed: `file`, `restore`, `count`, `checksum`, with what it found.
     pub detail: String,
     /// The older backup whose piece stands in its place; null when no older one is good: the part is empty.
     pub instead: Option<String>,

@@ -5,6 +5,7 @@
 //! writes a key: the PostgreSQL tables and the config files hold none, and the S3 credentials go to ClickHouse only
 //! as the named collection.
 
+mod files;
 pub mod list;
 pub mod manifest;
 pub mod owner;
@@ -26,10 +27,11 @@ use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use self::files::List;
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::owner::Own;
-use self::piece::{PieceFiles, Pieces};
+use self::piece::{PieceFiles, PieceWritten, Pieces};
 use self::proof::Proofs;
 use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
@@ -1088,7 +1090,7 @@ struct Copied {
     /// The manifest entries.
     entries: Vec<TableEntry>,
     /// The files of each piece that the entries name.
-    files: BTreeMap<String, PieceFiles>,
+    files: BTreeMap<String, PieceWritten>,
     /// The bytes that the `BACKUP`s of this run wrote.
     written: u64,
 }
@@ -1227,7 +1229,10 @@ async fn copy_clickhouse(
                     entries.extend(named.cloned());
                     continue;
                 }
-                Choice::Increment { base, chain } => (Some(base), chain),
+                Choice::Increment { base, chain } => match newest {
+                    Some(m) if files::list_is_whole(target, m, &base).await? => (Some(base), chain),
+                    _ => (None, Vec::new()),
+                },
                 Choice::Base => (None, Vec::new()),
             };
             let copied = match copy_piece(store, to, ids, &p, &piece, base.as_deref(), hooks).await
@@ -1337,7 +1342,7 @@ struct Piece {
     /// The bytes that its `BACKUP`s wrote at the target.
     written: u64,
     /// The files that the target holds of the piece.
-    files: PieceFiles,
+    files: PieceWritten,
 }
 
 /// One partition copied to `piece`, chained on `base`, with the rows of the piece, and nothing of it restored
@@ -1369,7 +1374,8 @@ async fn copy_piece(
         hooks
             .reached(|at| matches!(at, Point::Copied(t) if *t == p.table))
             .await;
-        let named = parts_of(target, piece).await?;
+        let (list, hash) = List::new(target, piece).await?;
+        let named: BTreeSet<String> = list.parts().map(str::to_owned).collect();
         let mut rows = parts.rows_of(&named);
         if rows.is_none() {
             parts.read(store, ids, p).await?;
@@ -1380,7 +1386,10 @@ async fn copy_piece(
                 rows,
                 bytes: sizes.total_size,
                 written,
-                files: whole(target, piece, sizes).await?,
+                files: PieceWritten {
+                    files: whole(target, piece, sizes).await?,
+                    list: hash,
+                },
             });
         }
         target.remove(piece).await?;
@@ -1406,25 +1415,6 @@ async fn whole(target: &Target, piece: &str, sizes: Sizes) -> Result<PieceFiles,
                 sizes.compressed_size
             ))
         })
-}
-
-/// The names of the parts that the piece at `piece` holds with its chain, from the list of files in its `.backup`: the
-/// path of a file is `data/<database>/<table>/<part>/<file>`. A mutation that waits is there too, in the place of a
-/// part, and has no rows.
-async fn parts_of(target: &Target, piece: &str) -> Result<BTreeSet<String>, Error> {
-    let rel = format!("{piece}/.backup");
-    let Some(bytes) = target.get(&rel).await? else {
-        return Err(failed(format!(
-            "the piece {piece} has no .backup at the target"
-        )));
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let names = text.split("<name>data/").skip(1);
-    Ok(names
-        .filter_map(|rest| rest.split('<').next()?.split('/').nth(2))
-        .filter(|part| *part != "mutations")
-        .map(str::to_owned)
-        .collect())
 }
 
 /// The rows that a query sees of each part of a partition, by the name of the part. The name of a part is that of one

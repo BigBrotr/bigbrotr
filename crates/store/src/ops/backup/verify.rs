@@ -154,7 +154,7 @@ pub struct PartitionProof {
     pub sampled: u64,
     /// The partition was restored and every check passed.
     pub ok: bool,
-    /// The failed step: `restore`, `count`, `checksum`, `id`, `signature`; with what the engine said.
+    /// The failed step: `file`, `restore`, `count`, `checksum`, `id`, `signature`; with what it found.
     pub detail: Option<String>,
 }
 

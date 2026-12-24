@@ -342,7 +342,7 @@ mod tests {
             Pieces::of(&files)
         };
         let whole = pieces(&[&events, &relays]);
-        m.files = whole.clone().into_files();
+        m.files = whole.clone().written();
         let says = |proofs: &[PieceProof], there: &Pieces, files: &BTreeMap<String, u64>| {
             let mut all = Proofs::default();
             proofs.iter().for_each(|p| all.add(p.clone(), NOW));

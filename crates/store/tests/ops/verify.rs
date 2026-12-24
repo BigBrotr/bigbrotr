@@ -288,7 +288,7 @@ async fn every_partition_gets_a_turn() {
     let bad = &doc.partitions[0];
     assert_eq!(bad.chain, 2);
     let detail = bad.detail.as_deref().unwrap();
-    assert!(detail.starts_with("checksum: "), "{bad:?}");
+    assert!(detail.starts_with("file: "), "{bad:?}");
 
     let (copied, doc) = step().await;
     assert_eq!(copied, (changed(), Vec::new()));
@@ -628,11 +628,12 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
         .unwrap()
 }
 
-// Property (hostile): each damage of a chain that a target can show fails the proof of its partition with the step
-// it fails at, and only that one: a truncated data file, a missing one and a changed byte of a text file beside it fail the RESTORE; an increment whose
-// base lost its `.backup` (BACKUP_NOT_FOUND), or has half of it, fails the RESTORE; a PostgreSQL file whose bytes differ from the
-// manifest fails its BLAKE3 and loads nothing. After each, the file is put back and the next proof passes. Source of
-// truth: the damage planted here with the target's own reads and writes.
+// Property (hostile; docs/spec/deploy.md#backup-verify, "The files first"): each damage of a chain that a target can show
+// fails the proof of its partition, and only that one, with the path of the file: a data file that is cut, gone or has
+// one changed byte, one changed byte in the list of columns, one digit of a checksum in `.backup`, and a `.backup` of a
+// base that is gone or cut. A PostgreSQL file whose bytes differ from the manifest fails its BLAKE3 and loads nothing.
+// After each, the file is put back and the next proof passes. Source of truth: the damage planted here with the target's
+// own reads and writes. The files whose damage can end the server: `deploy::backup::a_damaged_file_ends_no_server`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_fails_on_each_damage() {
     let db = TempDb::new().await;
@@ -658,24 +659,34 @@ async fn verify_fails_on_each_damage() {
             data.clone(),
             Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202410",
-            "restore: ",
+            "file: ",
         ),
-        ("events", data.clone(), None, "202410", "restore: "),
+        ("events", data.clone(), None, "202410", "file: "),
         (
             "events",
             format!("{base}/.backup"),
             None,
             "202412",
-            "restore: ",
+            "file: ",
         ),
         (
             "events",
             format!("{base}/.backup"),
             Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202412",
-            "restore: ",
+            "file: ",
         ),
-        // One changed byte of the text files beside the data: the first type of the list of columns, the first `{`.
+        // One changed byte: in the data, in the list of columns, in the list of the files of the piece.
+        (
+            "events",
+            data.clone(),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.len() / 2;
+                b[at] ^= 1;
+            })),
+            "202410",
+            "file: ",
+        ),
         (
             "events",
             data.replace("data.bin", "columns.txt"),
@@ -684,14 +695,17 @@ async fn verify_fails_on_each_damage() {
                 b[at + 1] ^= 1;
             })),
             "202410",
-            "restore: ",
+            "file: ",
         ),
         (
             "events",
-            data.replace("data.bin", "serialization.json"),
-            Some(Box::new(|b: &mut Vec<u8>| b[0] ^= 1)),
+            format!("{}/.backup", oct.piece),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.windows(10).position(|w| w == b"<checksum>").unwrap();
+                b[at + 10] = if b[at + 10] == b'0' { b'1' } else { b'0' };
+            })),
             "202410",
-            "restore: ",
+            "file: ",
         ),
         (
             "pg:relay",
@@ -741,11 +755,9 @@ async fn verify_fails_on_each_damage() {
                 (bad[0].table.as_str(), bad[0].partition.as_str()),
                 (table, partition)
             );
-            assert!(
-                bad[0].detail.as_deref().unwrap().starts_with(step),
-                "{path}: {:?}",
-                bad[0]
-            );
+            // The step, then the file itself.
+            let detail = bad[0].detail.as_deref().unwrap();
+            assert!(detail.starts_with(&format!("{step}{path} ")), "{detail}");
             assert!(doc.postgres.iter().all(|p| p.ok), "{doc:?}");
         }
         target.put(&path, original).await.unwrap();
@@ -1118,9 +1130,12 @@ async fn doctor_reports_the_cycle() {
     let before = files(&target).await.len();
     let all = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     let p = of(&all, "events", "202412");
-    t.ok(!p.ok && p.restored == Some(bad.rows), format!("{p:?}"));
+    t.ok(!p.ok && p.restored.is_none(), format!("{p:?}"));
     let detail = p.detail.as_deref().unwrap_or_default();
-    t.ok(detail.starts_with("checksum: "), format!("{p:?}"));
+    t.ok(
+        detail.starts_with(&format!("file: {file} ")),
+        format!("{p:?}"),
+    );
     t.eq(all.partitions.iter().filter(|p| !p.ok).count(), 1);
     t.ok(!all.ok, "the proof of the backup passed");
     t.eq(OpsReport::Backup(Report::Verify(all)).exit_code(), 3);
@@ -1147,7 +1162,7 @@ async fn doctor_reports_the_cycle() {
         .find(|f| f.key == "backup.verify")
         .unwrap();
     assert_eq!(f.severity, Severity::Problem);
-    assert!(f.detail.contains("events/202412 (checksum: "), "{f:?}");
+    assert!(f.detail.contains("events/202412 (file: "), "{f:?}");
     assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
 
     t.case("the next backup");
