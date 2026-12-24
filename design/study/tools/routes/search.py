@@ -21,7 +21,7 @@ RELEASE = "0.9.0"
 ANALYZER = f'<span class="nowrap">analyzer <code>bigbrotr</code> v{d(1)}</span>'
 SCOPE_WORDS = "every stored event of a kind at level <code>full</code>"
 # the source of a search: the text index of the events table, through the core; it is not a view, so it has no SQL
-SRC_WORDS = "the text index <code>content_text</code> of <code>bigbrotr.events</code> (no view)"
+SRC_WORDS = "the text index <code>search_text</code> of <code>bigbrotr.events</code> (no view)"
 RECIPE = W.doc("api#sql-recipes")
 ORDER = ("Order of the API: whole match, then phrase match, then the number of distinct terms, then "
          "<code>created_at</code> DESC, then <code>id</code>.")

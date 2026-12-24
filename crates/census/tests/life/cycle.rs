@@ -96,8 +96,8 @@ pub(crate) async fn rounds(w: &World) -> Vec<(u32, String, String)> {
 
 // Property: collect alone moves no relay: after 7 days of failed connections to a relay that died and of deliveries
 // from one that lives, both have the state and the health of their validation, and no log row. Then the census runs,
-// and it alone moves them: the relay that answers its check is `up`, the dead one `flaky`, then `dormant` at its third
-// failed round, 7 days after its validation; the rows of collect from before the census are in no round and count for
+// and it alone moves them: the relay that answers its check is `up`, the dead one `unknown`, then `dormant` at its
+// third failed round, 7 days after its validation; the rows of collect from before the census are in no round and count for
 // nothing. Source of truth: docs/spec/census.md#exit-tests (`cycle::one_executor`) and #canary ("Gaps").
 #[tokio::test]
 async fn one_executor() {
@@ -143,14 +143,14 @@ async fn one_executor() {
     assert_eq!(
         log(&w, &dies).await,
         [
-            row(at[0].0, "flaky", "failed", "round"),
+            row(at[0].0, "unknown", "failed", "round"),
             row(at[2].0, "unknown", "failed", "down-7d"),
         ]
     );
 }
 
-// Property: `up` needs an answer of NIP-01: a relay that upgrades and never answers a `REQ` becomes `flaky`, then
-// `down`, and is never `up`; one that answers `CLOSED auth-required:` is `up` and stays so; and a connection of
+// Property: `up` needs an answer of NIP-01: a relay that upgrades and never answers a `REQ` stays `unknown`, then
+// becomes `down`, and is never `up`; one that answers `CLOSED auth-required:` is `up` and stays so; and a connection of
 // collect that opened with no `read` row is no round. Source of truth: docs/spec/census.md#exit-tests
 // (`cycle::health_needs_answer`), #health-evidence (the table of the outcomes; an `open` with no `read` is no round).
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn health_needs_answer() {
     assert_eq!(
         log(&w, &silent).await,
         [
-            row(at[0].0, "flaky", "failed", "round"),
+            row(at[0].0, "unknown", "failed", "round"),
             row(at[2].0, "down", "failed", "round"),
         ]
     );
@@ -485,7 +485,7 @@ async fn live_socket_limits() {
         after,
         [
             row(at[0], "up", "limited", "round"),
-            row(failed[0], "flaky", "failed", "round"),
+            row(failed[0], "up", "failed", "round"),
             row(failed[2], "unknown", "failed", "down-7d"),
         ]
     );
@@ -536,8 +536,8 @@ async fn refusing_live_answers() {
     assert_eq!(w.collect.event(&r).await, id);
 }
 
-// Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
-// the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
+// Property: a relay that refuses this installation is never judged by it: HTTP 429, 401, 402, 403, 451 and 503 with
+// `Retry-After` on the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
 // connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
 // "waiting (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
 // with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
@@ -550,9 +550,9 @@ async fn refused_never_judges() {
     const HALF_DAY: i64 = 12 * HOUR;
     let mut w = World::new().await;
     w.load_map().await;
-    let net = Server::spawn(replay(6, Vec::new())).await.unwrap();
+    let net = Server::spawn(replay(9, Vec::new())).await.unwrap();
     let mut relays = Vec::new();
-    for i in 0..6 {
+    for i in 0..9 {
         let url = url(&net, i, &format!("refuses{i}.test"));
         relays.push(w.relay(&url, 0, T0 - MIN).await);
     }
@@ -560,7 +560,10 @@ async fn refused_never_judges() {
     w.judge(T0 + SLICE_MS).await;
     let modes = [
         http(429),
+        http(401),
+        http(402),
         http(403),
+        http(451),
         Hostile::Refuse(Refusal::Upgrade {
             status: 503,
             retry_after_s: Some(7_200),
@@ -573,7 +576,7 @@ async fn refused_never_judges() {
     for (i, mode) in modes.into_iter().enumerate() {
         net.set_hostile(i, Some(mode)).unwrap();
     }
-    let (refusing, failing) = (&relays[..5], &relays[5]);
+    let (refusing, failing) = (&relays[..8], &relays[8]);
     // Each pause of a host as a role reads it, with the time of the read.
     let mut pauses = Vec::new();
     for k in 2..=101 {
@@ -638,12 +641,12 @@ async fn refused_never_judges() {
     assert_eq!(w.health(failing).await, words("dormant", "unknown"));
     assert_eq!(reason(&w, failing).await, "down-7d");
 
-    let upgrades = || -> Vec<usize> { (0..5).map(|i| net.counters(i).upgrades.len()).collect() };
+    let upgrades = || -> Vec<usize> { (0..8).map(|i| net.counters(i).upgrades.len()).collect() };
     let before = upgrades();
     step(&mut w, 33..=36).await;
     let daily: Vec<usize> = upgrades().iter().zip(&before).map(|(n, b)| n - b).collect();
-    assert_eq!(daily, [4; 5]);
-    for i in 0..5 {
+    assert_eq!(daily, [4; 8]);
+    for i in 0..8 {
         net.set_hostile(i, None).unwrap();
     }
     step(&mut w, 37..=38).await;
@@ -780,7 +783,7 @@ async fn blocked_403_daily() {
 }
 
 // Property: the failed connections of collect to a relay that died are rounds of it by their time, three in a row for
-// one, also over the end of a slice: the third makes it `flaky` and the ninth `down`, each at the time of its row and
+// one, also over the end of a slice: the third is a failed round and the ninth makes it `down`, each at the time of its row and
 // in the round that holds it. In rounds stored `unknown` nine failed connections give no failed round, and they start
 // no run: with two more after the outage the relay stays `up`. Source of truth: docs/spec/census.md#health-evidence
 // ("Three sources of rounds", "Rows are judged by time"), #exit-tests (`cycle::collect_rows_by_time`).
@@ -809,7 +812,7 @@ async fn collect_rows_by_time() {
         log(&w, &dies).await,
         [
             row(T0, "up", "answered", "round"),
-            row(failed[2].0, "flaky", "failed", "round"),
+            row(failed[2].0, "up", "failed", "round"),
             row(failed[8].0, "down", "failed", "round"),
         ]
     );
@@ -1634,8 +1637,8 @@ async fn alias_not_judged() {
 }
 
 // Property: an alias that `relay alias --none` makes `active` is checked in the next round that begins, not at its
-// check points (15 min and 20 min in each half hour), and that round moves its health from `unknown`: `up` when it
-// answered, `flaky` when it failed. Source of truth: docs/spec/census.md#life-cycle (`alias` to `active` · `unknown`:
+// check points (15 min and 20 min in each half hour), and that round is logged: `up` when it answered, a
+// failed one that leaves it `unknown`. Source of truth: docs/spec/census.md#life-cycle (`alias` to `active` · `unknown`:
 // "the first round comes as soon as possible"; the first answered and the first failed round); the rows read with SQL.
 #[tokio::test]
 async fn unalias_first_round() {
@@ -1658,7 +1661,7 @@ async fn unalias_first_round() {
     w.stop().await;
     for (r, status, health, outcome) in [
         (&a, "ok", "up", "answered"),
-        (&b, "fail", "flaky", "failed"),
+        (&b, "fail", "unknown", "failed"),
     ] {
         let opened = opens(&w, r).await;
         let at = opened[0].0;

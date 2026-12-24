@@ -1764,7 +1764,7 @@ fn roles_of_the_rows() {
 
     let mut counts = json!({
         "last_check_ms": NOW - 720_000, "clock_offset_s": 0,
-        "relays": { "up": 5, "flaky": 1, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
+        "relays": { "up": 5, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
     });
     let next = json!({ "next": [ { "job": "backup", "at_ms": NOW + 7_800_000 } ], EVALUATED: NOW - 9_000 });
     let doc = of(vec![
@@ -1781,7 +1781,7 @@ fn roles_of_the_rows() {
     assert_eq!(doc.verdict.state, VerdictState::Ok);
     let text = text::status(&doc, &PIPE);
     for line in [
-        "census\trunning\tlast check 12 min ago\tup 5\tflaky 1\tdown 2\trefuse 1\n",
+        "census\trunning\tlast check 12 min ago\tup 5\tdown 2\trefuse 1\n",
         "maintain\tidle\tnext: backup in 2 h 10 min\n",
     ] {
         assert!(text.contains(line), "{line}: {text}");

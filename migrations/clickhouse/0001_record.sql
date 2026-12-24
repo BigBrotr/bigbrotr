@@ -35,7 +35,12 @@ CREATE TABLE IF NOT EXISTS events (
   lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
   ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
                                   + (65535 - ins) CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
+  search_text String MATERIALIZED '' CODEC(ZSTD(3)), -- content of the kinds of the search, '' of the others: maintain
+                                                     -- sets the expression, and a comment with the kinds (docs/spec/config.md#search)
+  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  -- the tokens of analyzer v1 (docs/spec/api.md#search), the text of analyzer::v1::SQL
+  INDEX search_text search_text TYPE text(tokenizer = 'splitByNonAlpha', preprocessor =
+    replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(search_text))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{2199}\\x{21A9}-\\x{21AA}\\x{231A}-\\x{231B}\\x{2328}\\x{2388}\\x{23CF}\\x{23E9}-\\x{23F3}\\x{23F8}-\\x{23FA}\\x{24C2}\\x{25AA}-\\x{25AB}\\x{25B6}\\x{25C0}\\x{25FB}-\\x{25FE}\\x{2600}-\\x{2605}\\x{2607}-\\x{2612}\\x{2614}-\\x{2685}\\x{2690}-\\x{2705}\\x{2708}-\\x{2712}\\x{2714}\\x{2716}\\x{271D}\\x{2721}\\x{2728}\\x{2733}-\\x{2734}\\x{2744}\\x{2747}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}\\x{2763}-\\x{2767}\\x{2795}-\\x{2797}\\x{27A1}\\x{27B0}\\x{27BF}\\x{2934}-\\x{2935}\\x{2B05}-\\x{2B07}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{1F000}-\\x{1F0FF}\\x{1F10D}-\\x{1F10F}\\x{1F12F}\\x{1F16C}-\\x{1F171}\\x{1F17E}-\\x{1F17F}\\x{1F18E}\\x{1F191}-\\x{1F19A}\\x{1F1AD}-\\x{1F1E5}\\x{1F201}-\\x{1F20F}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F23A}\\x{1F23C}-\\x{1F23F}\\x{1F249}-\\x{1F3FA}\\x{1F400}-\\x{1F53D}\\x{1F546}-\\x{1F64F}\\x{1F680}-\\x{1F6FF}\\x{1F774}-\\x{1F77F}\\x{1F7D5}-\\x{1F7FF}\\x{1F80C}-\\x{1F80F}\\x{1F848}-\\x{1F84F}\\x{1F85A}-\\x{1F85F}\\x{1F888}-\\x{1F88F}\\x{1F8AE}-\\x{1F8FF}\\x{1F90C}-\\x{1F93A}\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1FAFF}\\x{1FC00}-\\x{1FFFD}\\x{FE00}-\\x{FE0F}\\x{E0100}-\\x{E01EF}])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{2199}\\x{21A9}-\\x{21AA}\\x{231A}-\\x{231B}\\x{2328}\\x{2388}\\x{23CF}\\x{23E9}-\\x{23F3}\\x{23F8}-\\x{23FA}\\x{24C2}\\x{25AA}-\\x{25AB}\\x{25B6}\\x{25C0}\\x{25FB}-\\x{25FE}\\x{2600}-\\x{2605}\\x{2607}-\\x{2612}\\x{2614}-\\x{2685}\\x{2690}-\\x{2705}\\x{2708}-\\x{2712}\\x{2714}\\x{2716}\\x{271D}\\x{2721}\\x{2728}\\x{2733}-\\x{2734}\\x{2744}\\x{2747}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}\\x{2763}-\\x{2767}\\x{2795}-\\x{2797}\\x{27A1}\\x{27B0}\\x{27BF}\\x{2934}-\\x{2935}\\x{2B05}-\\x{2B07}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{1F000}-\\x{1F0FF}\\x{1F10D}-\\x{1F10F}\\x{1F12F}\\x{1F16C}-\\x{1F171}\\x{1F17E}-\\x{1F17F}\\x{1F18E}\\x{1F191}-\\x{1F19A}\\x{1F1AD}-\\x{1F1E5}\\x{1F201}-\\x{1F20F}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F23A}\\x{1F23C}-\\x{1F23F}\\x{1F249}-\\x{1F3FA}\\x{1F400}-\\x{1F53D}\\x{1F546}-\\x{1F64F}\\x{1F680}-\\x{1F6FF}\\x{1F774}-\\x{1F77F}\\x{1F7D5}-\\x{1F7FF}\\x{1F80C}-\\x{1F80F}\\x{1F848}-\\x{1F84F}\\x{1F85A}-\\x{1F85F}\\x{1F888}-\\x{1F88F}\\x{1F8AE}-\\x{1F8FF}\\x{1F90C}-\\x{1F93A}\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1FAFF}\\x{1FC00}-\\x{1FFFD}]+\\p{M}*', ' '))
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
@@ -44,6 +49,8 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         exclude_materialize_skip_indexes_on_merge = 'search_text',  -- until maintain turns search on (docs/spec/config.md#search)
+         text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS sightings (
@@ -328,7 +335,7 @@ CREATE TABLE IF NOT EXISTS relay_state_log (
   at         DateTime64(3) CODEC(LZ4),
   from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
   to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
-  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
+  health     Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- '' when no round wrote the row
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
@@ -371,7 +378,7 @@ CREATE TABLE IF NOT EXISTS checks (
                'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
                'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
                'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
-               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+               'unsupported' = 27, 'no-name' = 28) CODEC(LZ4), -- the closed list of census.md#check-result
   reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
   http_status Nullable(UInt16) CODEC(LZ4),
   ms          Nullable(UInt32) CODEC(LZ4),       -- the time of the check; open: TCP connect start to upgrade (no DNS)
@@ -409,7 +416,6 @@ CREATE TABLE IF NOT EXISTS checks (
   tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
-  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
@@ -465,7 +471,7 @@ CREATE TABLE IF NOT EXISTS alias_tests (
   reference      UInt32                 COMMENT 'The relay it is compared with.' CODEC(LZ4),
   at             DateTime64(3)          COMMENT 'Time of the test.' CODEC(LZ4),
   method         LowCardinality(String) COMMENT 'Method of the test: live-v1.' CODEC(LZ4),
-  step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
+  step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'one-document' = 4) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
   catch_all      Nullable(UInt8)        COMMENT '1: the endpoint answers on a path that cannot exist; NULL: no step 1, or no result of it.' CODEC(LZ4),
   doc_norm_relay Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the tested address.' CODEC(LZ4),
   doc_norm_ref   Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the reference.' CODEC(LZ4),
@@ -491,7 +497,7 @@ CREATE TABLE IF NOT EXISTS relay_latest (
   ms     Nullable(UInt32),
   doc    Nullable(FixedString(32)),
   cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
-  health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
+  health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
 SETTINGS storage_policy = 'derived';
@@ -512,7 +518,7 @@ CREATE TABLE IF NOT EXISTS relay_health_day (
   open_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok open checks, ms; NULL with none.',
   read_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok read checks, ms; NULL with none.',
   state       Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State at the end of the day.',
-  health      Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health at the end of the day.',
+  health      Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) COMMENT 'Health at the end of the day.',
   doc         Nullable(FixedString(32)) COMMENT 'NIP-11 document at the end of the day: SHA-256 of the raw body, a row of docs.',
   doc_norm    Nullable(FixedString(32)) COMMENT 'Hash of the same document without its volatile fields.'
 ) ENGINE = ReplacingMergeTree
@@ -1085,7 +1091,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 CREATE TABLE IF NOT EXISTS relay_reach (
   relay         UInt32  COMMENT 'The address, as relay_state_log.relay.' CODEC(Delta, ZSTD(1)),
   day           Date    COMMENT 'The ended UTC day.' CODEC(Delta, ZSTD(1)),
-  reachable_s   UInt32  COMMENT 'Seconds with health up or flaky, inside a census round.' CODEC(ZSTD(1)),
+  reachable_s   UInt32  COMMENT 'Seconds with health up, inside a census round.' CODEC(ZSTD(1)),
   unreachable_s UInt32  COMMENT 'Seconds with health down, inside a census round.' CODEC(ZSTD(1)),
   unknown_s     UInt32  COMMENT 'The rest: no health yet or an unknown one, a round that says nothing, or no census round.' CODEC(ZSTD(1)),
   refused_s     UInt32  COMMENT 'Seconds after a refused round, whatever the health.' CODEC(ZSTD(1)),
@@ -1524,10 +1530,12 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
     use_skip_indexes_if_final = 1 CONST,
     use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
+    use_query_condition_cache = 0 CONST,       -- else the rows of a search are not counted from the index alone
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
     max_block_size = 1024 CONST,
+    max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
@@ -1621,7 +1629,7 @@ CREATE OR REPLACE VIEW bb.relay (
   network           Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Network of the address; import for the pseudo relay of an import.',
   state             Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State from the latest relay_state_log row; NULL when the address has none.',
   state_reason      Nullable(String)         COMMENT 'Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did.',
-  health            Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health from the latest relay_state_log row; NULL when the address has none.',
+  health            Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health from the latest relay_state_log row; NULL when the address has none.',
   round_outcome     Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) COMMENT 'Outcome of the latest census round that changed it; NULL when no round wrote a row.',
   alias_of          Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
   discovered_at     DateTime64(3)            COMMENT 'When the address entered the registry, UTC milliseconds.',
@@ -1634,7 +1642,7 @@ SELECT r.id AS relay_id, r.url AS url, c.url AS relay, r.network AS network,
             AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
        nullIf(toString(l.state_reason), '') AS state_reason,
        CAST(nullIf(toString(l.health), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health,
        CAST(nullIf(toString(l.round_outcome), '')
             AS Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)))
          AS round_outcome,
@@ -1728,14 +1736,14 @@ CREATE OR REPLACE VIEW bb.relay_check_latest (
   status     Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) COMMENT 'Result of the check.',
   reason     Nullable(String) COMMENT 'Why it failed or was skipped, from a closed list; NULL when ok.',
   ms         Nullable(UInt32) COMMENT 'Time of the check in milliseconds; NULL when not measured.',
-  health     Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health of the relay after its latest check; NULL when only its host was checked.'
+  health     Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health of the relay after its latest check; NULL when only its host was checked.'
 ) AS
 -- the latest row as one tuple: argMax of a Nullable column alone would skip a NULL ms
 SELECT r.url AS relay, l.type AS type, max(l.at) AS checked_at,
        argMax(tuple(l.status, toString(l.reason), l.ms), l.at) AS latest,
        latest.1 AS status, nullIf(latest.2, '') AS reason, latest.3 AS ms,
        CAST(nullIf(toString(any(h.health)), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health
 FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINAL WHERE relay != 0
       UNION ALL
       SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
@@ -1773,7 +1781,7 @@ CREATE OR REPLACE VIEW bb.relay_health_day (
   open_p50_ms Nullable(UInt32) COMMENT 'Median time of the open checks that passed, milliseconds; NULL with none.',
   read_p50_ms Nullable(UInt32) COMMENT 'Median time of the read checks that passed, milliseconds; NULL with none.',
   state       Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State at the end of the day; NULL when it had none.',
-  health      Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health at the end of the day; NULL when it had none.',
+  health      Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health at the end of the day; NULL when it had none.',
   doc         Nullable(String) COMMENT 'The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none.',
   doc_norm    Nullable(String) COMMENT 'Hash of the same document without the fields that change at each read, lower-case hex; NULL with none.'
 ) AS
@@ -1783,7 +1791,7 @@ SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered,
        CAST(nullIf(toString(h.state), '')
             AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
        CAST(nullIf(toString(h.health), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health,
        lower(hex(h.doc)) AS doc, lower(hex(h.doc_norm)) AS doc_norm
 -- a relay and its aliases can each have a row of one day, and medians do not add: the row of the canonical address
 -- stands for the day, else the one of the alias with the most rounds

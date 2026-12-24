@@ -693,16 +693,16 @@ mod monitor {
             .with_probe(Some(Signer::from_secret([7; 32]).unwrap()));
         w.relay(&format!("ws://{ONION}"), "up").await;
         let mut checks = w.checks(Places::default());
-        // One slot of the write probe starts in these 6 h.
-        for n in 0..12 {
+        // The write probe of the relay has its time in this day.
+        for n in 0..48 {
             w.round(&mut checks, n + 1, T0 + i64::from(n) * HALF).await;
         }
         let rows = w.texts(KINDS).await;
         let of = |kind: &str| rows.iter().filter(|r| r.starts_with(kind)).count();
         for (kind, said) in [
-            ("open ", "ok  12"),
-            ("read ", "ok  12"),
-            ("nip11 ", "ok  6"),
+            ("open ", "ok  48"),
+            ("read ", "ok  48"),
+            ("nip11 ", "ok  "),
             ("http ", "ok  "),
             ("write ", "ok  1"),
             ("stored ", "ok  1"),

@@ -14,7 +14,7 @@ One row per relay URL of the registry, with its state at the cut. Files: `relays
 | `network` | VARCHAR | clearnet, tor, i2p, loki, or import for the pseudo relay of an import. |
 | `state` | VARCHAR | active, dormant, alias or blocked; NULL when the URL has no state yet. |
 | `state_reason` | VARCHAR | Why the state changed last, such as down-7d or refused-30d. |
-| `health` | VARCHAR | up, flaky, down or unknown; NULL when the URL has no state yet. |
+| `health` | VARCHAR | up, down or unknown; NULL when the URL has no state yet. |
 | `round_outcome` | VARCHAR | Outcome of the latest census round that changed it; NULL when none did. |
 | `alias_of` | VARCHAR | The canonical relay of the target when state = alias, else NULL. |
 | `discovered_at` | TIMESTAMP WITH TIME ZONE | When the URL entered the registry, UTC milliseconds. |
@@ -143,7 +143,6 @@ One row per check of a relay URL or of its host. Files: `checks/part-NNNN.parque
 | `tls_version` | VARCHAR | ssl: the TLS version. |
 | `ip_edition` | VARCHAR | net, geo: edition of the address database. |
 | `probe_event` | VARCHAR | write, stored, retained: id of the probe event. |
-| `probe_slot` | VARCHAR | h or d: the slot of the probe event. |
 | `probe_age_s` | UINTEGER | retained: age of the previous probe event in seconds. |
 | `conformance` | VARCHAR[] | nip11: codes of the rules that the document breaks. |
 | `rule_version` | UTINYINT | nip11: version of those rules; NULL when none ran. |

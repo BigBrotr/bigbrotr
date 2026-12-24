@@ -289,11 +289,6 @@
           "meaning": "write, stored, retained: id of the probe event."
         },
         {
-          "name": "probe_slot",
-          "type": "VARCHAR",
-          "meaning": "h or d: the slot of the probe event."
-        },
-        {
           "name": "probe_age_s",
           "type": "UINTEGER",
           "meaning": "retained: age of the previous probe event in seconds."
@@ -388,7 +383,7 @@
         {
           "name": "health",
           "type": "VARCHAR",
-          "meaning": "up, flaky, down or unknown; NULL when the URL has no state yet."
+          "meaning": "up, down or unknown; NULL when the URL has no state yet."
         },
         {
           "name": "round_outcome",
@@ -1010,17 +1005,17 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 16579,
+      "bytes": 16506,
       "rows": null,
       "created_at": null,
-      "sha256": "e785a8915c5bb2040e14dca29259943385fdc647c3694003e424aa269e274af8"
+      "sha256": "0966af1ae6be54e3fda43e6e341a7b05bbdaa9580d249d11de2774174d4480c2"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 16838,
+      "bytes": 16547,
       "rows": 8,
       "created_at": null,
-      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
+      "sha256": "50615b6c35a6b27bcdddb3a0273001c2fbb53d0d14606f8e07b3ac7834674d2b"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",

@@ -26,14 +26,12 @@ const READ_EVERY: Duration = Duration::from_secs(10);
 /// The connections of the census to one relay in an hour, two checks and one NIP-11 `GET`
 /// (docs/spec/collect.md#limits): collect leaves them free, also before the census opens them.
 const CENSUS_PER_RELAY: usize = 3;
-/// What the census opens to one relay between two reads, at most: a `GET`, or a redirect to the relay, comes 20 s after
-/// the connection before it, and an open 1 s after that (docs/spec/census.md#pace, rule 2). A canary relay can get the
-/// two opens of a probe there (docs/spec/collect.md#limits).
-const CENSUS_PER_RELAY_READ: usize = 2;
-/// What the census opens to one host between two reads, at most: it starts one connection a second to a host
-/// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its
-/// relays.
-const CENSUS_PER_READ: usize = 10;
+/// Its part of the host in an hour (`pace::host_part`, docs/spec/census.md#host-part): collect leaves it free too.
+const CENSUS_PER_HOST: usize = 10;
+/// What the census opens to one relay or one host between two reads, at most: its connections to a host start 20 s apart
+/// (docs/spec/census.md#pace, rule 2), but a canary relay can get the two opens of a probe there
+/// (docs/spec/collect.md#limits).
+const CENSUS_PER_READ: usize = 2;
 
 /// The new connections of the others in one hour, by relay URL and by host.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,8 +64,8 @@ impl Others {
     fn told(&self, url: &str, host: &str) -> (usize, usize) {
         let of = |m: &HashMap<String, usize>, name| m.get(name).copied().unwrap_or(0);
         (
-            (of(&self.relays, url) + CENSUS_PER_RELAY_READ).max(CENSUS_PER_RELAY),
-            of(&self.hosts, host) + CENSUS_PER_READ,
+            (of(&self.relays, url) + CENSUS_PER_READ).max(CENSUS_PER_RELAY),
+            (of(&self.hosts, host) + CENSUS_PER_READ).max(CENSUS_PER_HOST),
         )
     }
 }
@@ -110,8 +108,8 @@ impl Told {
         now - now.rem_euclid(HOUR_MS)
     }
 
-    /// Tells the table of the others at each of `urls`. The table drops their counts when an hour ends; before the
-    /// first read of an hour it is told what they can open until then.
+    /// Tells the table of the others at each of `urls`: before the first read of an hour what they can open until then,
+    /// which the table takes by itself when the hour begins (`Table::others_at_first`).
     pub(super) fn tell<'a>(&self, urls: impl IntoIterator<Item = &'a RelayUrl>) {
         let hour_ms = self.hour();
         let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
@@ -147,6 +145,7 @@ impl Budget {
         board: Board,
     ) -> Budget {
         let opened = table.new_connections();
+        table.others_at_first(CENSUS_PER_RELAY, CENSUS_PER_HOST);
         let mut budget = Budget {
             coordination,
             told: Told {

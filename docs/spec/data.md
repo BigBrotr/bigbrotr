@@ -83,7 +83,7 @@ Release: v0.1
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs`, `rank` | ClickHouse | record | one computation of the ranking; one key of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
-| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
+| `host`, `endpoint`, `relay`, `candidate`, `candidate_day` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
 | `wanted`, `wanted_count` | PostgreSQL | coordination | a NIP-77 id whose body is missing; the number of these ids by relay ([#wanted-count](#wanted-count)) | transient | — | v0.2 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; 1 row | — | v0.2 |
@@ -119,7 +119,12 @@ CREATE TABLE bigbrotr.events (
   lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good (#marked-level); v0.5
   ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
                                   + (65535 - ins) CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
+  search_text String MATERIALIZED '' CODEC(ZSTD(3)), -- content of the kinds of the search, '' of the others: maintain
+                                                     -- sets the expression, and a comment with the kinds (config.md#search)
+  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  -- the tokens of analyzer v1 (api.md#search), the text of analyzer::v1::SQL
+  INDEX search_text search_text TYPE text(tokenizer = 'splitByNonAlpha', preprocessor =
+    replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(search_text))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{2199}\\x{21A9}-\\x{21AA}\\x{231A}-\\x{231B}\\x{2328}\\x{2388}\\x{23CF}\\x{23E9}-\\x{23F3}\\x{23F8}-\\x{23FA}\\x{24C2}\\x{25AA}-\\x{25AB}\\x{25B6}\\x{25C0}\\x{25FB}-\\x{25FE}\\x{2600}-\\x{2605}\\x{2607}-\\x{2612}\\x{2614}-\\x{2685}\\x{2690}-\\x{2705}\\x{2708}-\\x{2712}\\x{2714}\\x{2716}\\x{271D}\\x{2721}\\x{2728}\\x{2733}-\\x{2734}\\x{2744}\\x{2747}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}\\x{2763}-\\x{2767}\\x{2795}-\\x{2797}\\x{27A1}\\x{27B0}\\x{27BF}\\x{2934}-\\x{2935}\\x{2B05}-\\x{2B07}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{1F000}-\\x{1F0FF}\\x{1F10D}-\\x{1F10F}\\x{1F12F}\\x{1F16C}-\\x{1F171}\\x{1F17E}-\\x{1F17F}\\x{1F18E}\\x{1F191}-\\x{1F19A}\\x{1F1AD}-\\x{1F1E5}\\x{1F201}-\\x{1F20F}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F23A}\\x{1F23C}-\\x{1F23F}\\x{1F249}-\\x{1F3FA}\\x{1F400}-\\x{1F53D}\\x{1F546}-\\x{1F64F}\\x{1F680}-\\x{1F6FF}\\x{1F774}-\\x{1F77F}\\x{1F7D5}-\\x{1F7FF}\\x{1F80C}-\\x{1F80F}\\x{1F848}-\\x{1F84F}\\x{1F85A}-\\x{1F85F}\\x{1F888}-\\x{1F88F}\\x{1F8AE}-\\x{1F8FF}\\x{1F90C}-\\x{1F93A}\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1FAFF}\\x{1FC00}-\\x{1FFFD}\\x{FE00}-\\x{FE0F}\\x{E0100}-\\x{E01EF}])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{2199}\\x{21A9}-\\x{21AA}\\x{231A}-\\x{231B}\\x{2328}\\x{2388}\\x{23CF}\\x{23E9}-\\x{23F3}\\x{23F8}-\\x{23FA}\\x{24C2}\\x{25AA}-\\x{25AB}\\x{25B6}\\x{25C0}\\x{25FB}-\\x{25FE}\\x{2600}-\\x{2605}\\x{2607}-\\x{2612}\\x{2614}-\\x{2685}\\x{2690}-\\x{2705}\\x{2708}-\\x{2712}\\x{2714}\\x{2716}\\x{271D}\\x{2721}\\x{2728}\\x{2733}-\\x{2734}\\x{2744}\\x{2747}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}\\x{2763}-\\x{2767}\\x{2795}-\\x{2797}\\x{27A1}\\x{27B0}\\x{27BF}\\x{2934}-\\x{2935}\\x{2B05}-\\x{2B07}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{1F000}-\\x{1F0FF}\\x{1F10D}-\\x{1F10F}\\x{1F12F}\\x{1F16C}-\\x{1F171}\\x{1F17E}-\\x{1F17F}\\x{1F18E}\\x{1F191}-\\x{1F19A}\\x{1F1AD}-\\x{1F1E5}\\x{1F201}-\\x{1F20F}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F23A}\\x{1F23C}-\\x{1F23F}\\x{1F249}-\\x{1F3FA}\\x{1F400}-\\x{1F53D}\\x{1F546}-\\x{1F64F}\\x{1F680}-\\x{1F6FF}\\x{1F774}-\\x{1F77F}\\x{1F7D5}-\\x{1F7FF}\\x{1F80C}-\\x{1F80F}\\x{1F848}-\\x{1F84F}\\x{1F85A}-\\x{1F85F}\\x{1F888}-\\x{1F88F}\\x{1F8AE}-\\x{1F8FF}\\x{1F90C}-\\x{1F93A}\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1FAFF}\\x{1FC00}-\\x{1FFFD}]+\\p{M}*', ' '))
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
@@ -128,10 +133,12 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         exclude_materialize_skip_indexes_on_merge = 'search_text',  -- until maintain turns search on (config.md#search)
+         text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
 ```
 
-From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}EMOJI])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}EMOJI]+\\p{M}*', ' '))`, where `EMOJI` stands for the 78 code point ranges of `Extended_Pictographic` in the Unicode 16.0 file `emoji-data.txt`, written as RE2 ranges (`\\x{A9}\\x{AE}\\x{203C}…\\x{1FC00}-\\x{1FFFD}`; one constant, `analyzer::v1::SQL`, holds the whole expression). The backslashes are doubled because the expression is a ClickHouse string literal: `'\x{A9}'` would be read as a hex escape. This is analyzer v1 of [api.md#search](api.md#search). The schema file adds the index together with the table settings `exclude_materialize_skip_indexes_on_merge = 'content_text'` and `text_index_max_memory_usage_before_flush = 268435456` (256 MiB, [api.md#search](api.md#search)), so it adds no data; maintain builds it when `[search] enabled` is on ([config.md#search](config.md#search)). It adds 145 B per event with content, 104 B per event of the test corpus (measured). The index and the two table settings are additive and the settings change at run time, so none is an item of the physical hash of [#freeze](#freeze).
+The column `search_text` (v0.9) is the content of the kinds of the search, and empty for the others. It is `MATERIALIZED`: a writer names no value for it, and maintain sets its expression and its comment from `[search] kinds` ([config.md#search-kinds](config.md#search-kinds)); the schema file makes it empty. `SELECT *` leaves it out, and no view shows it. The index of the same name is that of text search ([api.md#search](api.md#search)), over the tokens of analyzer v1: its preprocessor is the text of the constant `analyzer::v1::SQL`. The long list of ranges is the property `Extended_Pictographic` of the Unicode 16.0 file `emoji-data.txt`, 78 ranges, for which RE2 has no name; the two last ranges of the first class are the variation selectors: a selector is a mark, and the spaces around it drop it as the marks after a separator. The backslashes are doubled because the expression is a ClickHouse string literal: `'\x{A9}'` would be read as a hex escape. Two settings that name the index keep its data out of the table: `exclude_materialize_skip_indexes_on_merge`, with which the schema file makes the table, and `exclude_materialize_skip_indexes_on_insert` of the user `collect`; maintain sets both while `[search] enabled` is off, and takes both away and builds the index when it is on ([config.md#search](config.md#search)). `text_index_max_memory_usage_before_flush` is 256 MiB for the memory of a merge ([api.md#search](api.md#search)). The column and the index take 82 B per stored event with the default kinds, and 267 B with every kind (measured, [config.md#search-cost](config.md#search-cost)). They and the settings are additive, and the settings, the expression and the comment change at run time, so none is a part of the layout that freezes ([#freeze](#freeze)).
 
 | Column | Why this way |
 |---|---|
@@ -245,13 +252,13 @@ One file names the kinds: `config/kinds.tsv`, shipped in the binary as the seed 
 | `name` | the name of the kind in its NIP, in lower case ("short text note") |
 | `nip` | the NIP that defines the kind, as its number or letters (`01`, `65`, `B0`); empty when no NIP of the NIPs repository defines it |
 | `family` | one word of a closed list, for a readable picture of the traffic: `profile`, `note`, `reaction`, `message`, `list`, `payment`, `relay`, `moderation`, `media`, `market`, `group`, `machine`, `other` (start list; the file is the authority) |
-| `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)) and `restricted` (the set of [collect.md#restricted](collect.md#restricted)), in this order, separated by a space; only on a line of one kind |
+| `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)), `restricted` (the set of [collect.md#restricted](collect.md#restricted)) and `text` (the default kinds of the search, [config.md#search-kinds](config.md#search-kinds)), in this order, separated by a space; only on a line of one kind |
 
 The names come from the kind table of the NIPs README in its last form (commit `8efedb1263`, 2026-12-13) and from the list that replaced it, `nostr-protocol/registry-of-kinds` (read at `c3fb60fe13`), with the kinds of NIP-90, which neither lists, and the name of kind 9010 from NIP-29; a status that a list puts beside a name, such as "(deprecated)", is no part of the name. The NIP is the one whose text defines the kind: NIP-10 for kind 1, NIP-65 for kind 10002.
 
 A kind that no line names has the family `other`, no NIP, no name and no mark. The NIP-01 class of a kind (regular, replaceable, addressable, ephemeral) is not in the file: it follows from the number.
 
-**One list.** `core::kinds` reads the file at compile time, so a line that is not in this form, or a kind on two lines, stops the build and names the line; no run reads the file, and an installation cannot change it: an operator sets levels ([config.md#kinds](config.md#kinds)), never what a kind is. It gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them, and `bigbrotr.kinds/1` is the file itself with the levels of the installation ([api.md#res-kinds](api.md#res-kinds)). The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, the job SQL takes the restricted kinds as a parameter (`{restricted}`), and the view `bb.presence` reads the mark from the table `kinds` below. The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when code outside `core::kinds` and the tests holds the `encrypted` or the `restricted` set as a list of its own. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
+**One list.** `core::kinds` reads the file at compile time, so a line that is not in this form, or a kind on two lines, stops the build and names the line; no run reads the file, and an installation cannot change it: an operator sets levels ([config.md#kinds](config.md#kinds)), never what a kind is. It gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them, and `bigbrotr.kinds/1` is the file itself with the levels of the installation ([api.md#res-kinds](api.md#res-kinds)). The `encrypted` group, the `restricted` set and the default kinds of the search are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, the job SQL takes the restricted kinds as a parameter (`{restricted}`), and the view `bb.presence` reads the mark from the table `kinds` below. The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), when the `text` lines differ from the table of [config.md#search-kinds](config.md#search-kinds), or when code outside `core::kinds` and the tests holds one of the three sets as a list of its own. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
 
 ```sql
 CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one per kind; ranges written out
@@ -567,7 +574,7 @@ CREATE TABLE bigbrotr.relay_state_log (
   at         DateTime64(3) CODEC(LZ4),
   from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
   to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
-  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
+  health     Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- outcome of the round that wrote the row ('' when no round did)
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
@@ -769,7 +776,7 @@ CREATE TABLE bigbrotr.checks (
                'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
                'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
                'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
-               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+               'unsupported' = 27, 'no-name' = 28) CODEC(LZ4), -- the closed list of census.md#check-result
   reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
   http_status Nullable(UInt16) CODEC(LZ4),
   ms          Nullable(UInt32) CODEC(LZ4),       -- open: TCP connect start to upgrade (no DNS); read: REQ to first
@@ -809,7 +816,6 @@ CREATE TABLE bigbrotr.checks (
   tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
-  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
@@ -862,7 +868,7 @@ CREATE TABLE bigbrotr.alias_tests (
   reference   UInt32 CODEC(LZ4),                 -- the relay it is compared with
   at          DateTime64(3) CODEC(LZ4),
   method      LowCardinality(String) CODEC(LZ4), -- 'live-v1'
-  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest); 'document': an alias verdict by the document rule (census.md#document-rule)
+  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'one-document' = 4) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest); 'document': an alias verdict by the document rule (census.md#document-rule)
   catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1, made in this test or cached from an earlier one (30 days): the host answers on a path that cannot exist; NULL: no step 1 (a pair test), or no result at step 1 (step 'random-path', verdict 'inconclusive')
   doc_norm_relay Nullable(FixedString(32)) CODEC(LZ4), -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
   doc_norm_ref   Nullable(FixedString(32)) CODEC(LZ4),
@@ -883,7 +889,7 @@ Rules that the columns carry:
 - There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the test corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
 - DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
-- The write probe writes up to three rows per slot: `write` (the relay's answer), `stored` (read back on a second connection), and later `retained` (the event is still there, with `probe_age_s`). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
+- The write probe writes up to three rows a day: `retained` (the event of the day before is still there, with `probe_age_s`), `write` (the relay's answer to the new one) and `stored` (that one read back on another connection). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
 - **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`; and one `live` row per relay and 5-min bucket in which its sockets delivered, with `at`, `last_at` and `events`. The census judges these rows by time, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` and `live_event_at` are only counters for `status`.
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
@@ -990,7 +996,7 @@ CREATE TABLE bigbrotr.relay_latest (
   ms     Nullable(UInt32),
   doc    Nullable(FixedString(32)),
   cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
-  health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
+  health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
 SETTINGS storage_policy = 'derived';
@@ -1011,7 +1017,7 @@ CREATE TABLE bigbrotr.relay_health_day (
   open_p50_ms  Nullable(UInt32),
   read_p50_ms  Nullable(UInt32),
   state        Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),  -- at the end of the day
-  health       Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4),  -- at the end of the day
+  health       Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3),  -- at the end of the day
   doc          Nullable(FixedString(32)),                                       -- NIP-11 at the end of the day: raw sha256 -> docs
   doc_norm     Nullable(FixedString(32))                                        -- the same document without volatile fields
 ) ENGINE = ReplacingMergeTree
@@ -1059,7 +1065,7 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'flaky', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -1083,6 +1089,14 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   next_attempt_at   timestamptz,
   last_reason       text,
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
+);
+
+CREATE TABLE candidate_day (             -- the URLs found to be no relay: how many each UTC day, and why
+  day     date NOT NULL,                       -- of the last attempt
+  network text NOT NULL,
+  reason  text NOT NULL,                       -- candidate.last_reason of that attempt
+  urls    integer NOT NULL,                    -- the candidates that it made 'expired'
+  PRIMARY KEY (day, network, reason)
 );
 
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
@@ -1319,7 +1333,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
   refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
-  refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of HTTP 403 alone (collect.md#backoff, rule 7), not one that the relay asked for
+  refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of the 403 rule (collect.md#backoff, rule 7), not one that the relay asked for
   refused_since  timestamptz,            -- first refused round of the current run of refusals; NULL after an answer or a failure
   outcome        text CHECK (outcome IN ('answered', 'failed', 'refused')),  -- last new connection, any role; a status counter (the census evidence is the checks rows)
   outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer
@@ -1330,7 +1344,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer, each once: 429, 403, 503, rate-limited, blocked, notice_rate, notice_limit, notice_slow
+  refusals_day   jsonb,                  -- refusals by answer, each once: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -1437,7 +1451,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `wanted_count`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `disk_day`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `wanted_count`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `disk_day`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.1.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
@@ -1684,11 +1698,12 @@ Release: v0.3
 <a id="exact-counts"></a>
 ## Exact counts
 
-Every public count is exact and goes through a `bb.*` view ([#views](#views)) or a statistics table ([statistics.md](statistics.md)).
+Every count that is published is exact and goes through a `bb.*` view ([#views](#views)) or a statistics table ([statistics.md](statistics.md)). A number that only decides whether a read fits its budget is no such count: it is an estimate of cost. Nor is an upper bound that is named as one.
 
 | Rule | Why |
 |---|---|
-| No code uses a plain `count()`, `sum()` or `uniq()` on `events`, `sightings`, `transitions` or `sessions`. A machine check in the gate rejects it outside `bb.*` and the job SQL files ([code.md#ci](code.md#ci)). | Unmerged rows are counted again: 3× after two replays (measured). |
+| No published count uses a plain `count()`, `sum()` or `uniq()` on `events`, `sightings`, `transitions` or `sessions`. A machine check in the gate rejects them in all code outside `bb.*`, the job SQL files and, for `count()` alone, the module of the estimates ([code.md#ci](code.md#ci)). | Unmerged rows are counted again: 3× after two replays (measured). |
+| An estimate of cost counts rows, unmerged ones too, for a read takes them. All of them are in one module, `crates/query/src/walk/estimate.rs`; no answer gives such a number as a number of events, and a refusal speaks of the rows to read. One is published as what it is, an upper bound: `matching_at_most` of a search ([api.md#search](api.md#search)), whose name and text say "at most". | The text index gives the rows of a search with no row read (p50 17 ms at 120.4 M events, measured); an exact count reads the key of each. |
 | Exact forms: `FINAL`, `GROUP BY` the full key, or `uniqExact` of the key. | All three gave 241,554,259 on 724,662,777 rows (measured). |
 | An exact count over a whole record table runs per partition and sums the results, never as one query. The scan views set `do_not_merge_across_partitions_select_final = 1` inside their definition, so a `FINAL` through them merges inside each partition only. | One `uniqExact` over 241 M keys used 28.8 GB of memory (measured); `FINAL` over the whole table with every column 17.3 GB. Per month: 1.06 to 1.22 s for 20 M rows (measured, 3 copies). `SELECT kind, count() ... GROUP BY kind` over the whole test corpus with `FINAL`, under the 4 GB reader cap: `events` (177.9 M rows) 8.8 s and 514 MiB without the setting, 1.1 s and 621 MiB with it, and 1.1 s and 634 MiB through a view that sets it; `sightings` (1.72 G rows) 11.6 s and 680 MiB without, 9.7 s and 718 MiB with (measured, audit probe). |
 | Statistics are exact as of an insert day: each value says `as_of = d`. Later insert days add to it; only a rebuild changes it otherwise (a relay map reload, a level raise, a request, `prune --import`), and the rebuild says so. A removal of whole months (`prune --before`, `--provenance`, `keep`) never removes what the statistics counted; the partial forms of `prune` leave the counts at the next rebuild ([#prune](#prune)). | Late rows are normal (history sync); a month is never "closed". |
@@ -2004,7 +2019,7 @@ compacted_at timestamptz
 | Where a body or its tags are | After the lowered row |
 |---|---|
 | `events` | SQL on this table without `FINAL` finds the old row until it leaves the disk: at a merge, at the latest with the next daily compaction that has room for the partition; a partition of the current month after that month has ended ([#compaction](#compaction)) |
-| the text index (v0.9) | a search reads the lowered row at once ([api.md#sql-limits](api.md#sql-limits), `use_skip_indexes_if_final_exact_mode`); the index data leaves with the old row |
+| the text index (v0.9) | a search reads the event as it is now ([api.md#search](api.md#search)), and so does SQL with `FINAL` ([api.md#sql-limits](api.md#sql-limits), `use_skip_indexes_if_final_exact_mode`); the index data leaves with the old row |
 | `tags` | `lean`: nothing changes. `meta`: only the `d` of an addressable event stays; the deleted rows leave the disk by the same rule ([#compaction](#compaction)). A body of the event that comes again (a repeat of the chain, fewer than 0.1% of the copies, or an import) writes its rows of `tags` again: no page shows the event for them, because it checks the tags of the stored event; a count by `tags` ([api.md#counts](api.md#counts)) would take them, so the command that lowers to `meta` makes that count read the bodies, as while a rebuild after a prune is queued; they stay until the next rebuild of `tags`, which reads the winning rows ([statistics.md#rebuild](statistics.md#rebuild)) |
 | the other locators, `sightings`, `samples`, `transitions` | hold no body and no tag: nothing changes |
 | `day_bodies`, `day_new`, from v0.8 `day_tags` | hold no content; the tags, and from v0.8 the facets, of the events of the days of the last pass, until the next pass makes the table new ([statistics.md#working-new](statistics.md#working-new)) |

@@ -366,7 +366,7 @@ async fn text_renders_from_document() {
         &db,
         &[
             R::active(1, "wss://a.example", 1, "up"),
-            R::active(2, "wss://b.example", 2, "flaky"),
+            R::active(2, "wss://b.example", 2, "up"),
         ],
         now,
     )

@@ -18,6 +18,7 @@ mod estimate;
 mod marks;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
@@ -35,11 +36,15 @@ use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
 use crate::plan::{self, Path, Table};
+use crate::search::Question;
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
 /// The rows of one batch of a count, and of a statement of a sorted read after the first one of its request.
 const BATCH: usize = 500;
+/// The rows of one statement of a search, which costs the rows with the words in its months whatever its `LIMIT`
+/// (docs/spec/api.md#search). A row takes about 60 bytes.
+const FOUND: usize = 8_192;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
@@ -154,7 +159,7 @@ impl Item for Id {
 }
 
 /// A locator row: the key range of one body in `events`, and its group (`created_at`, id prefix).
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
 struct Loc {
     kind: u16,
     created_at: u64,
@@ -304,6 +309,8 @@ pub(crate) struct Read {
     pub(crate) not_found: Option<Vec<String>>,
     /// The position that `next` holds; `None` at the end.
     pub(crate) next: Option<Key>,
+    /// The rows that a search matches in the whole range of its filter: no fewer than its events.
+    pub(crate) matching_at_most: Option<u64>,
     /// The path of the page.
     pub(crate) plan: Plan,
 }
@@ -342,7 +349,12 @@ impl Start {
     /// After `page`, else at `until`.
     fn first(page: Option<Key>, until: Option<u64>) -> Start {
         let page = page.filter(|k| until.is_none_or(|until| k.at <= until));
-        page.map_or(Start::at(until), Start::after)
+        match page {
+            // After the end of a slice (`end_of`). A search that starts in this second pays its whole month again: when the
+            // month below then does not fit, the page has no event and the same `next`, for ever.
+            Some(Key { at, id }) if at > 0 && id.0 == [0xff; 32] => Start::at(Some(at - 1)),
+            page => page.map_or(Start::at(until), Start::after),
+        }
     }
 
     fn at(at: Option<u64>) -> Start {
@@ -376,6 +388,16 @@ impl Rows {
             (!all.is_empty()).then(|| (one_of(column, &all), all.len() == 1))
         };
         let (table, key, other, pk, id, bytes, in_order, locator) = match table {
+            Table::Text => {
+                let key = Some("hasAllTokens(search_text, {tokens:Array(String)})".to_owned());
+                let authors = authors("pubkey", 32).map(|(authors, _)| authors);
+                let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
+                let other = [kinds, authors, tags].into_iter().flatten();
+                let other = other.collect::<Vec<_>>();
+                let other = (!other.is_empty()).then(|| other.join(" AND "));
+                let pk = Some("substring(pubkey, 1, 8)");
+                ("events", key, other, pk, "id", 32, false, None)
+            }
             Table::Events => {
                 let (authors, is_one) = authors("pubkey", 32).unzip();
                 let in_order = is_one == Some(true) && f.kinds.len() == 1;
@@ -589,8 +611,12 @@ impl Source {
         } else {
             ""
         };
+        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
+        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
+        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
+        let distinct = if is_of_events { "" } else { "DISTINCT" };
         format!(
-            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
+            "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
         )
     }
@@ -606,6 +632,31 @@ enum Batch {
 }
 
 impl Batch {
+    fn len(&self) -> usize {
+        match self {
+            Batch::Locs(rows) => rows.len(),
+            Batch::Seen(rows) => rows.len(),
+        }
+    }
+
+    /// Each row once: equal ones follow each other.
+    fn once(self) -> Batch {
+        match self {
+            Batch::Locs(mut rows) => {
+                rows.dedup();
+                Batch::Locs(rows)
+            }
+            seen => seen,
+        }
+    }
+
+    fn part(&self, of: Range<usize>) -> Batch {
+        match self {
+            Batch::Locs(rows) => Batch::Locs(rows[of].to_vec()),
+            Batch::Seen(rows) => Batch::Seen(rows[of].to_vec()),
+        }
+    }
+
     fn groups(&self) -> Vec<Group> {
         match self {
             Batch::Locs(rows) => rows.iter().map(|l| (l.created_at, l.idp.clone())).collect(),
@@ -644,15 +695,14 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Current>>,
+    /// The search of the filter.
+    question: Option<Question>,
     /// The end of the time of the budget.
     deadline: Instant,
 }
 
-/// The refusal of a path that this build does not read, or of a field it cannot answer; `None` for a path it reads.
-pub(crate) fn refused(plan: Option<Plan>, f: &Filter, budget: Budget) -> Option<ReadError> {
-    if f.search.is_some() {
-        return Some(ReadError::SearchUnavailable);
-    }
+/// The refusal of tag values that no statement takes.
+pub(crate) fn refused(f: &Filter) -> Option<ReadError> {
     let long: Vec<ProblemField> = f
         .tags
         .iter()
@@ -664,18 +714,7 @@ pub(crate) fn refused(plan: Option<Plan>, f: &Filter, budget: Budget) -> Option<
             )
         })
         .collect();
-    if !long.is_empty() {
-        return Some(invalid(long));
-    }
-    match plan {
-        Some(Plan::Search) => Some(ReadError::QueryTooBroad {
-            budget: Some(budget),
-            cause: TooBroad::NoPath,
-            fix: fix(f),
-            fits: None,
-        }),
-        _ => None,
-    }
+    (!long.is_empty()).then(|| invalid(long))
 }
 
 /// The bytes of a list of one or more `values` as a parameter of the engine, `['a','b']`: a quote on each side of each
@@ -739,7 +778,12 @@ fn fewer(main: Table, f: &Filter) -> Vec<String> {
 }
 
 impl<'q> Reads<'q> {
-    pub(crate) fn new(q: &'q Query, plan: Plan, budget: Budget) -> Reads<'q> {
+    pub(crate) fn new(
+        q: &'q Query,
+        plan: Plan,
+        budget: Budget,
+        question: Option<Question>,
+    ) -> Reads<'q> {
         Reads {
             q,
             plan,
@@ -750,6 +794,7 @@ impl<'q> Reads<'q> {
             at: None,
             relay: Vec::new(),
             current: None,
+            question,
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -787,6 +832,8 @@ impl<'q> Reads<'q> {
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         let marks = self.marks(f, &rows.iter().collect::<Vec<_>>()).await?;
+        // The marks have used their part: what is left of it is for the count below.
+        self.kept = (0, Duration::ZERO);
         if has_more || marks.len() < rows.len() {
             rows.truncate(marks.len());
             next = rows.last().map(Body::key).transpose()?;
@@ -794,11 +841,13 @@ impl<'q> Reads<'q> {
         let items = rows.into_iter().zip(marks);
         let items = items.map(|(body, marks)| body.item(marks, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
+        let plan = self.first.unwrap_or(self.plan);
         Ok(Read {
             not_found: self.not_found(absent, &items).await?,
             items,
             next,
-            plan: self.first.unwrap_or(self.plan),
+            matching_at_most: self.matching_at_most(f).await?,
+            plan,
         })
     }
 
@@ -883,11 +932,22 @@ impl<'q> Reads<'q> {
         match plan::fixed(f) {
             Some(Plan::IdIndex) => take(self.by_ids(f, page).await?),
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
-            // `by_arrival` reads the one, `refused` answered for the other
+            // `by_arrival` reads it
             Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
             None => {
                 let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
-                self.newest_first(f, page, paths, want, take).await?;
+                match self.newest_first(f, page, paths, want, &mut take).await {
+                    // More rows of one month hold the words than a request may read: such a word is soon met by time.
+                    Err(ReadError::QueryTooBroad { .. })
+                        if f.search.is_some() && self.spent == 0 =>
+                    {
+                        self.first = None;
+                        let paths = plan::paths_of_fields(f);
+                        let from = self.at.or(page);
+                        self.newest_first(f, from, paths, want, take).await?;
+                    }
+                    walked => walked?,
+                }
             }
         }
         Ok(())
@@ -978,7 +1038,13 @@ impl<'q> Reads<'q> {
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
         let f = w.f;
-        let mut slicer = Slicer::new(f.since, now(), self.budget.max_rows_to_read);
+        let by_words = w.ways.iter().any(|way| way.path.main == Table::Text);
+        let slicer = if by_words {
+            Slicer::of_months
+        } else {
+            Slicer::new
+        };
+        let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
         // The rows of the next statement that none before it gave.
         let mut n = want.unwrap_or(BATCH);
@@ -996,7 +1062,11 @@ impl<'q> Reads<'q> {
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
             while more {
-                let n_rows = n + usize::from(way.source.main.reads_again(&start));
+                let n_rows = if by_words {
+                    FOUND
+                } else {
+                    n + usize::from(way.source.main.reads_again(&start))
+                };
                 let sql = way
                     .source
                     .newest(&slice, &start, n_rows, self.q.settings(IN_ORDER));
@@ -1004,21 +1074,35 @@ impl<'q> Reads<'q> {
                     Table::Sightings => Batch::Seen(self.fetch(&sql, f).await?),
                     _ => Batch::Locs(self.fetch(&sql, f).await?),
                 };
+                let is_full = batch.len() >= n_rows;
+                let batch = batch.once();
                 let groups = batch.groups();
                 if groups.is_empty() {
                     break;
                 }
                 let after = start.key();
-                let decided = self.decide(f, way, after, index.as_ref(), batch, &groups);
-                let (rows, decided) = decided.await?;
-                have += rows.len();
-                take(rows);
-                let last = end_of(&groups[decided - 1]);
-                self.at = Some(last);
-                if want.is_some_and(|want| have >= want) {
-                    return Ok(());
-                }
-                more = decided < groups.len() || groups.len() >= n_rows;
+                let mut decided = 0;
+                let last = loop {
+                    // The rows of a search are many more than its page lacks.
+                    let to = if by_words { decided + n } else { groups.len() };
+                    let part = decided..to.min(groups.len());
+                    let of = (batch.part(part.clone()), &groups[part]);
+                    let read = self.decide(f, way, after, index.as_ref(), of);
+                    let (rows, more) = read.await?;
+                    have += rows.len();
+                    take(rows);
+                    decided += more;
+                    let last = end_of(&groups[decided - 1]);
+                    self.at = Some(last);
+                    if want.is_some_and(|want| have >= want) {
+                        return Ok(());
+                    }
+                    if !by_words || decided == groups.len() {
+                        break last;
+                    }
+                    n = BATCH;
+                };
+                more = decided < groups.len() || is_full;
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
                 n = if way.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);
@@ -1161,8 +1245,7 @@ impl<'q> Reads<'q> {
         way: &Way,
         after: Option<Key>,
         index: Option<&Look>,
-        batch: Batch,
-        groups: &[Group],
+        (batch, groups): (Batch, &[Group]),
     ) -> Result<(Vec<T>, usize), ReadError> {
         let relay = self.relay.clone();
         // The sightings of the first n rows, for a `relay` condition on the path of another field.
@@ -1171,8 +1254,10 @@ impl<'q> Reads<'q> {
         match batch {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
+                let words = self.words(f, way.path.main == Table::Text);
                 let settings = self.q.settings(FINAL);
-                let bodies = |n: usize| body_reads::<T>(f, after, &locs[..n], &member, settings);
+                let bodies =
+                    |n: usize| body_reads::<T>(f, after, &words, &locs[..n], &member, settings);
                 let n = self
                     .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
@@ -1194,6 +1279,7 @@ impl<'q> Reads<'q> {
                 {
                     self.q.missed(before).await?;
                 }
+                let words = self.words(f, false);
                 let settings = self.q.settings(FINAL);
                 let bodies = |n: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
@@ -1202,7 +1288,7 @@ impl<'q> Reads<'q> {
                         .filter(|l| of.contains(l.idp.as_str()))
                         .cloned()
                         .collect();
-                    body_reads::<T>(f, after, &locs, &Member::Ids(&ids[..n]), settings)
+                    body_reads::<T>(f, after, &words, &locs, &Member::Ids(&ids[..n]), settings)
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
                 Ok((self.fetch_bodies(f, &bodies(n)).await?, n))
@@ -1376,11 +1462,24 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let mut out: Vec<T> = Vec::new();
-        for sql in body_reads::<T>(f, page, locs, member, self.q.settings(FINAL)) {
+        let (words, settings) = (self.words(f, false), self.q.settings(FINAL));
+        for sql in body_reads::<T>(f, page, &words, locs, member, settings) {
             self.estimate(&sql, f).await?;
             out.extend(self.fetch::<T>(&sql, f).await?);
         }
         Ok(in_page_order(out))
+    }
+
+    /// The condition of the search of `f` on a body, after others; `found`: the index has found its id by the words. An id
+    /// fixes the content, so a body that the index has found is a match, but for a phrase, and as long as it is stored with
+    /// its content: a row that a merge has not replaced yet is in the index too.
+    fn words(&self, f: &Filter, found: bool) -> String {
+        let of = self.question.as_ref().filter(|_| f.search.is_some());
+        let of = of.map(|q| q.conditions(found));
+        of.map_or_else(String::new, |of| {
+            let all = std::iter::once("e.level = 'full'".to_owned()).chain(of);
+            all.map(|c| format!(" AND {c}")).collect()
+        })
     }
 
     /// The rows of `reads`, statements of `body_reads` that `fitting` counted, in page order.
@@ -1527,6 +1626,17 @@ impl<'q> Reads<'q> {
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
+        if let Some(q) = &self.question {
+            for (name, list) in [
+                ("tokens", &q.tokens),
+                ("phrases", &q.phrases),
+                ("runs", &q.runs),
+            ] {
+                if uses(name) {
+                    query = query.param(name, list);
+                }
+            }
+        }
         // The profile of `reader_public` gives each statement the time of a whole request.
         let answer = tokio::time::timeout(left, query.fetch_all()).await;
         match answer.unwrap_or(Err(clickhouse::error::Error::TimedOut)) {
@@ -1571,10 +1681,12 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`.
+/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`. `words`: the condition of
+/// its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
+    words: &str,
     locs: &[Loc],
     member: &Member<'_>,
     settings: &str,
@@ -1611,7 +1723,7 @@ fn body_reads<T: Item>(
             Member::Filter => String::new(),
         };
         format!(
-            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {} \
+            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{words} \
              ORDER BY created_at DESC, id {settings}",
             T::COLUMNS,
             terms.join(" OR "),
@@ -1864,9 +1976,9 @@ mod tests {
         );
 
         let fits = tagged((0..1_000).map(|i| format!("{i:064x}")).collect());
-        assert!(refused(Some(Plan::Tags), &fits, Budget::OPERATOR).is_none());
+        assert!(refused(&fits).is_none());
         let long = tagged((0..1_000).map(|i| format!("{i:0200}")).collect());
-        match refused(Some(Plan::Tags), &long, Budget::OPERATOR) {
+        match refused(&long) {
             Some(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1);
                 assert_eq!(errors[0].field, "#t");
@@ -1875,8 +1987,8 @@ mod tests {
         }
         // at the limit and one byte over
         let one = |n: usize| tagged(vec!["x".repeat(n)]);
-        assert!(refused(Some(Plan::Tags), &one(FIELD_BYTES - 4), Budget::OPERATOR).is_none());
-        assert!(refused(Some(Plan::Tags), &one(FIELD_BYTES - 3), Budget::OPERATOR).is_some());
+        assert!(refused(&one(FIELD_BYTES - 4)).is_none());
+        assert!(refused(&one(FIELD_BYTES - 3)).is_some());
     }
 
     // Property: a refused slice names fewer values of each field of the key of its path that has several, in place of

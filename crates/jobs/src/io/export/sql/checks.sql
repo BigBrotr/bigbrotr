@@ -55,7 +55,6 @@ SELECT
   CAST(c.tls_version, 'Nullable(String)') AS tls_version,
   CAST(c.ip_edition, 'Nullable(String)') AS ip_edition,
   lower(hex(c.probe_event)) AS probe_event,
-  nullIf(toString(c.probe_slot), '') AS probe_slot,
   c.probe_age_s AS probe_age_s,
   arrayMap(x -> toString(x), c.conformance) AS conformance,
   nullIf(c.rule_version, 0) AS rule_version

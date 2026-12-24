@@ -157,7 +157,7 @@ mod addr {
                 CONNECTIONS_PER_RELAY,
             ),
             (
-                "| new connections per host, all relays of the host | the rest | lengthens its interval for that host ([census.md#pace](census.md#pace)) | 60 an hour |",
+                "| new connections per host, all relays of the host | the rest | 10 an hour, 50 where collect does not run ([census.md#host-part](census.md#host-part)) | 60 an hour |",
                 60,
                 CONNECTIONS_PER_HOST,
             ),

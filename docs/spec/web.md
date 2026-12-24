@@ -118,9 +118,9 @@ The Nostr network as this installation sees it
 Open an event, an author, a relay or a kind
 [ Event id, npub, relay, kind or #hashtag                                                     ] Go
 Events seen, 2027-05          Keys that signed an event, 2027-05   Relays up, now                                               Relays seen holding a note, 2027-05
-58.2 M  ▂▃▃▄▅▅▆▆▇             431,877  ▃▃▄▄▄▅▅▅▆                   1,301                                                        3 to 5
+58.2 M  ▂▃▃▄▅▅▆▆▇             431,877  ▃▃▄▄▄▅▅▅▆                   1,362                                                        3 to 5
 +4.0 % on 2027-04 (56.0 M)    +2.1 % on 2027-04 (423,004)          of 1,482 collected on 1,103 addresses and 58 CDN addresses   median · 30.6 % of notes on one relay only
-1,993,155 on 2027-06-01       212,400 wrote a note · 38,100 new    flaky 61 · down 120                                          5 relays were seen holding half of all events, 41 holding 90 %
+1,993,155 on 2027-06-01       212,400 wrote a note · 38,100 new    down 120                                                     5 relays were seen holding half of all events, 41 holding 90 %
 2027-06-01: 1,993,155 events · 61,204 keys signed an event
 Coverage of 2027-05: 1,301 of 1,604 collected relays covered the month · 151 partly · 96 refused · 11 paused · 45 not asked · complete to 2027-06-01
 What changed since 2027-05-25
@@ -136,7 +136,7 @@ The tiles. Each value is a field of one document; the page computes nothing.
 |---|---|---|---|---|---|---|---|
 | 1 | Events seen, 2027-05 | the events of the month (`/v1/stats/events`, `by=all`, `period=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
 | 2 | Keys that signed an event, 2027-05 | the authors of the month (`/v1/stats/authors`, `period=month`) | the change on the month before, with its value (q-108) | the keys that wrote a note (q-110) and the new keys (q-111) | 13 months (q-108) | `/v1/stats/authors`, `/v1/stats/summary` | v0.4 |
-| 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `flaky` and `down` with their lens | none; 30 days with q-120 | `/v1/relays/counts?by=health` | v0.3; series v0.5 |
+| 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `down` with its lens | none; 30 days with q-120 | `/v1/relays/counts?by=health` | v0.3; series v0.5 |
 | 4 | Relays seen holding a note, 2027-05 | the median of kind 1 | the share of notes on one relay only | the relays that were seen holding half and 90 % of the events (q-112) | none | `/v1/stats/summary` (`relays_p50`, `one_relay_share`, `relays_half`, `relays_90`) | v0.4 |
 | 5 | First live arrival of a note, 2027-05 | the p50 bucket of the delay of kind 1 | the p95 bucket | the notes with a live arrival | none | `/v1/stats/delay` (`p50_s`, `p95_s`, `events_live`) | v0.5 |
 | 6 | Gone with no cause, 2027-05 | the share with the cause `unexplained` | the count, of the ids asked again | the relays audited | 13 months | the removals over all relays (q-118) | v0.5 |
@@ -188,7 +188,7 @@ The operator screen, at `/status`. At the top the verdict, then the first screen
 | Census | round, relays checked with their addresses, health counts, candidates waiting, local outage guard (canary relays), NIP-66 publishing state | status row of `census` |
 | Disk | used and free on the data volume; the engine refusal and the collection and history guards in bytes ([flow.md#disk](flow.md#disk)); growth over 7 days; days until the history guard (estimate) | status row, ClickHouse system tables |
 | Backup | backup (last, increment size, next), last `backup verify` | status row of `maintain` |
-| Maintain | scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset; from v0.9 the text index: state and progress, and after a stop for memory the reason, the text of the largest part, the ClickHouse share and the fix ([config.md#search-guard](config.md#search-guard)) | status row of `maintain` |
+| Maintain | scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset; from v0.9 the text index: state and progress, and after a stop for memory the write that failed, the time and the fix ([config.md#search-guard](config.md#search-guard)) | status row of `maintain` |
 | Roles | the last status row of each role: state, since, last sign of life | status rows |
 | Alerts | each alert with its rule, the current value, its severity and its state; resolved in the last 24 h; `notify: on|off, heartbeat: on|off` with the last delivery of each, never the URLs | `alert_state` ([flow.md#alerts](flow.md#alerts)) |
 
@@ -247,7 +247,7 @@ Relays   List · By country and network · Compare
 1,482 collected on 1,103 addresses and 58 CDN addresses · 21,604 known on 11,870 addresses and 476 CDN addresses
 1,184 candidates · 27 aliases · 9 waiting (rate limit) · 3 refuse this installation
 Tor · NIP-77 tested · Search (NIP-50) · Paid · Largest
-view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|flaky|down|unknown
+view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|down|unknown
 requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a host or a name ]   411 match · Export CSV
 [ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes          keeps                    declared by      software, NIPs
 [ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           accepted, kept  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
@@ -260,7 +260,7 @@ JSON: /v1/relays?scope=collected&network=clearnet,tor&sort=reachable_share
 http://localhost:7070/relays?view=collection&scope=collected&state=active&sort=events_30d
 relay                       health  events seen, 30 d  on no other relay, 2026-11, among 1,294 covering  gone with no cause, 2026-11  history covered  last check
 wss://relay.damus.io        up      31.4 M             0.4 %                                             0 % of 9.1 M ids             since 2021-01    2 min
-wss://relay.nostr.band      flaky   18.6 M             0.2 %                                             0.030 % of 4.4 M ids         history 41%      3 min · timeout 10:35 UTC
+wss://relay.nostr.band      up      18.6 M             0.2 %                                             0.030 % of 4.4 M ids         history 41%      3 min · timeout 10:35 UTC
 ws://b4voatfe…ct52c63.onion up      0.41 M             7.2 %                                             0.00026 % of 0.38 M ids      since 2024-06    4 min
 wss://nostr.oxtr.dev        down    0.38 M             9.1 %                                             not audited                  interrupted      5 min · dns, 4th round in a row
 ```
@@ -273,7 +273,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 - "reachable, 30 d" (with the data of relay reach: v0.10 in `api.md` today; the statistics plan #2285 builds `relay_reach` at v0.5, and the pages then have it from the start): the `reach` of the item ([api.md#res-relays](api.md#res-relays)): the reachable share, and under it the hours it rests on ("of 696 h"); the hours with no verdict are in the title ("24 h unknown"). It sorts with `sort=reachable_share`. No column joins this share and a latency.
 - "open, median 24 h": `open_p50_ms`, the median of the census `open` checks of 24 h, TCP connect to upgrade. A latency is compared only inside one network, so the column sorts only with one network in the filter; a Tor relay says "tor" under its value and a relay behind a CDN says "edge", because that time is to the CDN edge.
 - "access" (fields provisional: the list item has no access field): `open`, `auth`, `payment` or both, from the NIP-11 `limitation` and from what the checks saw.
-- "writes" (fields provisional: the list item has no field of the write probe): the write probe as words: "refused", or the words of the table of the facts, from "stored, kept 1 h" to "accepted, not readable after 1 h"; "not tested" when the probe is off ([census.md#write-probe](census.md#write-probe)).
+- "writes" (fields provisional: the list item has no field of the write probe): the write probe as words: "refused", or the words of the table of the facts, from "stored, kept 24 h" to "accepted, not readable after 24 h"; "not tested" when the probe is off ([census.md#write-probe](census.md#write-probe)).
 - "keeps": the measured retention horizon with the declared one, "90 d measured", "365 d declared", "no limit seen", or "not audited" (q-119: `horizon_s` and `declared` of `bb.retention_horizon`; fields provisional in the list item).
 - "declared by": the authors whose current kind 10002 lists the relay, seen there or not (I7 and q-116: `authors` of `relay_list_stats`, class `relay`; fields provisional in the list item).
 - "software, NIPs": the NIP-11 software and the declared NIPs; a NIP that this installation saw work ([census.md#checks](census.md#checks)) is in the strong weight, and the title of the head says so. The NIP filter uses the tested value for 42 and 77 and the declared value for the others, and says which.
@@ -300,7 +300,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 **Words and states.**
 
 - A list may shorten a long host in the middle (`b4voatfe…ct52c63.onion`); the title of the cell and the link keep the full URL.
-- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `flaky`, `down`, `unknown`. Refusals follow the one rule of [census.md#refusals](census.md#refusals): "waiting (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
+- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `down`, `unknown`; an `up` relay with failed checks says them beside the word ([census.md#failing](census.md#failing)). Refusals follow the one rule of [census.md#refusals](census.md#refusals): "waiting (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
 - One rule is added at read time, in the query core, so every surface applies it the same way: when the census does not run, or the newest evidence of the relay is older than 3 × its longest interval (the census fell behind; the rule, the evidence and the intervals are defined in [api.md#conventions](api.md#conventions)), the health reads `unknown`, beside the time of the relay's last check (`last_check_ms`). A stale `up` never shows as current.
 - Before v0.5 the census runs only the `open` and `read` checks: software, declared NIPs, access, writes and country show "—" with "not checked before v0.5 data".
 - On a phone each relay is a block: its name and health, then the facts of the view with their labels, then its box.
@@ -635,8 +635,8 @@ A search box with the grammar of [api.md](api.md#search), a page of results orde
 
 - `/search` without `q` shows the box, the grammar and the index state, and runs no search.
 - A NIP-05 name from the universal box arrives as a phrase over kind 0, and the head says "Profiles that state this name (as written, not checked)" ([#home](#home)).
-- Each result shows why it is where it is, from `match` of the item (phrase match, terms matched). The head says "results 1 to N of M", M being `matching` of the answer.
-- A query over the budget shows the `422 query-too-broad` text with `estimate.candidates` and `budget.max_candidates`; a query that gives no token shows the `422 search-unavailable` text.
+- The results are newest first. The head says "at most M events match", M being `matching_at_most` of the answer, and nothing where the answer has none. A page that its budget ended before it was full says "read down to" the day of `read_to`, with the link to go on.
+- A query that gives no token shows the `422 search-unavailable` text.
 - With `search` `building` the page says "text index building (41 %)" from `search_progress`; with `disabled` it says "search off" and lists the accepted forms of the box. The words are the ones of [#states](#states).
 
 Release: v0.9.

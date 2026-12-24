@@ -3,7 +3,8 @@ URL                           STATE     HEALTH  CLASS  OPEN P50
 wss://relay.example.org/aaa…  ● active  up      nip77  18446744073709551615 ms
 wss://nos.lol                 ● active  up      nip77  143 ms
 wss://relay.primal.net        ● active  up      paged  188 ms
-wss://relay.nostr.bg          ◐ active  flaky   paged  402 ms
+wss://relay.nostr.bg          ◐ active  up      paged  402 ms
+  it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
 wss://relay.noswhere.com      ● active  up      live   347 ms
 wss://relay.example.net       ○ active  down    —      —
 … 18,446,744,073,709,551,609 more

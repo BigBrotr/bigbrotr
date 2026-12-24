@@ -1,0 +1,54 @@
+{"text": "Bitcoin is TIME", "tokens": ["bitcoin", "is", "time"]}
+{"text": "snake_case e-mail don't", "tokens": ["snake", "case", "e", "mail", "don", "t"]}
+{"text": "https://relay.example/x?y=1#z", "tokens": ["https", "relay", "example", "x", "y", "1", "z"]}
+{"text": "nostr:npub1abc, #bitcoin! $1,000.50", "tokens": ["nostr", "npub1abc", "bitcoin", "1", "000", "50"]}
+{"text": "one\ttwo\nthree\r\nfour\u00a0five\u3000six", "tokens": ["one", "two", "three", "four", "five", "six"]}
+{"text": "a\u0000b\ufffdc", "tokens": ["a", "b", "c"]}
+{"text": "Ｂｉｔ２１", "tokens": ["bit21"]}
+{"text": "ﬁat ﬃ", "tokens": ["fiat", "ffi"]}
+{"text": "x² 10⁹ H₂O", "tokens": ["x2", "109", "h2o"]}
+{"text": "½", "tokens": ["1", "2"]}
+{"text": "① Ⅷ ㎏", "tokens": ["1", "viii", "kg"]}
+{"text": "™ ℡", "tokens": ["tm", "tel"]}
+{"text": "e\u0301te\u0301 été", "tokens": ["été", "été"]}
+{"text": "\u0301abc !\u0301def", "tokens": ["abc", "def"]}
+{"text": "x\u0323\u0307y", "tokens": ["\u1e8b\u0323y"]}
+{"text": "हिन्दी में", "tokens": ["हिन्दी", "में"]}
+{"text": "ภ\u0e32ษ\u0e32\u0e44ทย", "tokens": ["ภ\u0e32ษ\u0e32\u0e44ทย"]}
+{"text": "น\u0e49\u0e33", "tokens": ["น\u0e49\u0e4d\u0e32"]}
+{"text": "می\u200cخواهم", "tokens": ["می", "خواهم"]}
+{"text": "مُحَمَّد", "tokens": ["مُحَمَّد"]}
+{"text": "\u0130stanbul I \u0131", "tokens": ["i\u0307stanbul", "i", "\u0131"]}
+{"text": "Straße STRAẞE", "tokens": ["straße", "straße"]}
+{"text": "ΟΔΟΣ", "tokens": ["οδοσ"]}
+{"text": "ΟΔΟΣ.ΑΒ", "tokens": ["οδοσ", "αβ"]}
+{"text": "ΟΔΟΣ:ΑΒ", "tokens": ["οδοσ", "αβ"]}
+{"text": "οδος", "tokens": ["οδοσ"]}
+{"text": "ПРИВЕТ Мир", "tokens": ["привет", "мир"]}
+{"text": "٢٠٢٦ ۱۲ १०", "tokens": ["٢٠٢٦", "۱۲", "१०"]}
+{"text": "mp3 21m 4ever", "tokens": ["mp3", "21m", "4ever"]}
+{"text": "abc中def", "tokens": ["abc", "中", "def"]}
+{"text": "我爱比特币", "tokens": ["我", "爱", "比", "特", "币"]}
+{"text": "比特，币。", "tokens": ["比", "特", "币"]}
+{"text": "ひらがな", "tokens": ["ひ", "ら", "が", "な"]}
+{"text": "か\u3099", "tokens": ["が"]}
+{"text": "カード", "tokens": ["カ", "ー", "ド"]}
+{"text": "ｶﾀｶﾅ", "tokens": ["カ", "タ", "カ", "ナ"]}
+{"text": "ｶﾞ", "tokens": ["ガ"]}
+{"text": "人々", "tokens": ["人", "々"]}
+{"text": "㊗ ㌔", "tokens": ["祝", "キ", "ロ"]}
+{"text": "⽇⻁", "tokens": ["日"]}
+{"text": "葛\udb40\udd00城", "tokens": ["葛", "城"]}
+{"text": "한국어 \u1112\u1161\u11ab", "tokens": ["한국어", "한"]}
+{"text": "gm👍🏽gm", "tokens": ["gm", "👍", "gm"]}
+{"text": "👨\u200d👩\u200d👧", "tokens": ["👨", "👩", "👧"]}
+{"text": "❤\ufe0f ❤", "tokens": ["❤", "❤"]}
+{"text": "⚡⚡21", "tokens": ["⚡", "⚡", "21"]}
+{"text": "© ®", "tokens": ["©", "®"]}
+{"text": "‼", "tokens": []}
+{"text": "🇮🇹", "tokens": []}
+{"text": "™\ufe0f ℹ\ufe0f 1\ufe0f\u20e3", "tokens": ["tm", "i", "1"]}
+{"text": "", "tokens": []}
+{"text": "   \n\t", "tokens": []}
+{"text": "?! … —", "tokens": []}
+{"text": "\u0301\u200d\ufe0f", "tokens": []}

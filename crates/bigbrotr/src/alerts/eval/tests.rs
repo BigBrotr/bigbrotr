@@ -747,8 +747,9 @@ const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but six: the rows of `RefusedHigh`, `ListedRelayDown`,
-// `RelayMapCycle` and `RoleLate` always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
+// fire starts at no such tick. Every rule is in the table but seven: the rows of `RefusedHigh`, `ListedRelayDown`,
+// `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
+// over a restart) always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
 // `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`. Source of truth:
 // docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
@@ -761,6 +762,7 @@ fn a_reading_that_fails_ends_no_alert() {
         "EngineDown",
         "RoleDown",
         "RoleLate",
+        "TextIndexStopped",
     ]);
     names.sort_unstable();
     names.dedup();

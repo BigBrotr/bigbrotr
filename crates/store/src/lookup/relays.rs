@@ -219,15 +219,18 @@ pub(super) async fn relays(
     for r in registry.iter().filter(|r| r.state == RelayState::Active) {
         *active_on.entry(r.host.0).or_default() += 1;
     }
-    let facts = facts(&reads, &registry, &active_on, now_ms).await?;
+    let host_s = |r: &Registered| {
+        let active = active_on.get(&r.host.0).copied().unwrap_or(0);
+        collect.host_plan(active).interval_s
+    };
+    let facts = facts(&reads, &registry, host_s, now_ms).await?;
     let as_of_ms = reads.as_of().await?;
     let counts = counts(collect, &registry, &facts, candidates, now_ms);
     let mut items: Vec<(Key, RelayItem)> = registry
         .iter()
         .filter_map(|r| {
             let facts = facts.get(&r.id);
-            let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
-            let health = relay::health(r, facts, host_active, now_ms);
+            let health = relay::health(r, facts, host_s(r), now_ms);
             let i = item(r, health, facts, collect, collections);
             filter
                 .matches(r, &i, door.hides_paths)
@@ -254,12 +257,12 @@ pub(super) async fn relays(
     })
 }
 
-/// The facts of the relays by relay id, with the `live` rows of those whose health hangs on them. `active_on`: the
-/// active relays of each host.
+/// The facts of the relays by relay id, with the `live` rows of those whose health hangs on them. `host_s`: the interval
+/// of the host of a relay.
 async fn facts(
     reads: &Reads<'_>,
     registry: &[Registered],
-    active_on: &HashMap<u32, u64>,
+    host_s: impl Fn(&Registered) -> u32,
     now_ms: i64,
 ) -> Result<HashMap<u32, Facts>, LookupError> {
     let mut facts: HashMap<u32, Facts> = evidence::facts(reads, &Rows::List, now_ms)
@@ -270,8 +273,7 @@ async fn facts(
     let (relays, from): (Vec<(u32, u32)>, Vec<i64>) = registry
         .iter()
         .filter_map(|r| {
-            let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
-            let from = relay::live_from(r, facts.get(&r.id), host_active, now_ms)?;
+            let from = relay::live_from(r, facts.get(&r.id), host_s(r), now_ms)?;
             Some(((r.id, r.host.0), from))
         })
         .unzip();
@@ -380,7 +382,10 @@ fn item(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health,
-        down_since_ms: r.down_since_ms.filter(|_| health == Health::Down),
+        down_since_ms: r.silent_since_ms.filter(|_| health == Health::Down),
+        failing: facts
+            .and_then(Facts::failing)
+            .filter(|_| health == Health::Up),
         collected,
         live: socket.map(|socket| LiveSocket {
             socket: socket.as_str().to_owned(),

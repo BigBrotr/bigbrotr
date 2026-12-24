@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::doc::{CheckStatus, Health, RelayState};
 use crate::refusal::Refusal;
+use crate::time::Date;
 
 const DAY_MS: i64 = 86_400_000;
+/// The checks of `Failing` are those of this time.
+pub const FAILING_MS: i64 = DAY_MS;
 
-/// Failed rounds in a row that make a `flaky` relay `down`, the one that made it `flaky` included (start value).
+/// Failed rounds in a row that make a relay `down` (start value).
 pub const DOWN_AFTER: u32 = 3;
 /// Failed collect connections in a row, with no answered one between them, that make one failed round.
 pub const COLLECT_FAILS_PER_ROUND: u32 = 3;
@@ -36,7 +39,8 @@ pub enum Words {
     Paused,
     /// The run is 7 days or more: "refuses this installation".
     Refuses,
-    /// 7 days or more of HTTP 403 alone: "refuses this installation", and the relay gets one connection a day.
+    /// 7 days or more of a flat no alone (`Refusal::is_no`): "refuses this installation", and the relay gets one
+    /// connection a day.
     RefusesDaily,
     /// 7 days or more of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection", one connection a day.
     BotProtection,
@@ -103,12 +107,95 @@ impl ChangeReason {
     }
 }
 
+/// The failed checks of a relay (docs/spec/census.md#failing): "2 of 3 checks failed since 14:05". A relay that fails now
+/// and then stays `up`, and this says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Failing {
+    pub failed: u32,
+    /// The checks from `since_ms` on that the relay answered or failed; the refused ones are in `refused`.
+    pub checks: u32,
+    /// The first failed check of the last 24 h.
+    pub since_ms: i64,
+}
+
+impl Failing {
+    /// From the checks of `FAILING_MS` in the order of time, each with whether it failed; `None` when none did.
+    pub fn of(checks: &[(i64, bool)]) -> Option<Failing> {
+        let first = checks.iter().position(|(_, failed)| *failed)?;
+        let since = checks.get(first..)?;
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Some(Failing {
+            failed: count(since.iter().filter(|(_, failed)| *failed).count()),
+            checks: count(since.len()),
+            since_ms: since.first()?.0,
+        })
+    }
+}
+
+/// What a surface knows of a relay for its `sentence`.
+#[derive(Clone, Copy, Debug)]
+pub struct Standing<'a> {
+    pub state: RelayState,
+    /// The word that the surface shows: `unknown` also when the census says nothing now.
+    pub health: Health,
+    /// The URL of the target of an alias.
+    pub copy_of: Option<&'a str>,
+    /// The first failed round of a relay with no answer since.
+    pub silent_since_ms: Option<i64>,
+    /// The first round of the run of refusals, and what the relay said last.
+    pub refused: Option<(i64, &'a str)>,
+    pub failing: Option<Failing>,
+}
+
+/// What a relay is to this installation now, in one sentence (docs/spec/census.md#sentence): every surface that says it
+/// has it from here. The times are UTC.
+pub fn sentence(s: &Standing<'_>) -> String {
+    match (s.state, s.refused) {
+        (RelayState::Alias, _) => {
+            return format!("it is a copy of {}", s.copy_of.unwrap_or("another relay"));
+        }
+        (RelayState::Blocked, _) => return "you blocked it".to_owned(),
+        (_, Some((since, said))) => {
+            return format!("it refuses this installation since {} ({said})", utc(since));
+        }
+        _ => {}
+    }
+    match (s.state, s.health) {
+        (RelayState::Active, Health::Up) => s.failing.map_or_else(
+            || "it answers".to_owned(),
+            |f| {
+                let checks = if f.checks == 1 { "check" } else { "checks" };
+                let since = utc(f.since_ms);
+                format!(
+                    "it answers, but {} of {} {checks} failed since {since}",
+                    f.failed, f.checks
+                )
+            },
+        ),
+        (RelayState::Active, Health::Unknown) => "not known yet".to_owned(),
+        _ => s.silent_since_ms.map_or_else(
+            || "it does not answer".to_owned(),
+            |since| format!("it does not answer since {}", utc(since)),
+        ),
+    }
+}
+
+/// `2026-11-02 14:05 UTC`.
+fn utc(ms: i64) -> String {
+    let minute = ms.rem_euclid(DAY_MS) / 60_000;
+    let day = Date::from_days(ms.div_euclid(DAY_MS));
+    format!("{day} {:02}:{:02} UTC", minute / 60, minute % 60)
+}
+
 /// The closed reason list of a `checks` row (docs/spec/census.md#check-result); serde names them as the `reason`
 /// column stores them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckReason {
     Timeout,
+    /// The host name does not exist, or has no address.
+    NoName,
+    /// The resolver of this host gave no answer, or an error.
     Dns,
     PortClosed,
     Unreachable,
@@ -138,21 +225,22 @@ pub enum CheckReason {
 }
 
 impl CheckReason {
-    /// A `CLOSED` prefix other than `rate-limited:`: the relay answered the `REQ`.
+    /// The `CLOSED` prefixes other than `rate-limited:`: the relay answered the `REQ`.
+    pub const ANSWERS: [CheckReason; 10] = [
+        CheckReason::AuthRequired,
+        CheckReason::PaymentRequired,
+        CheckReason::Pow,
+        CheckReason::Restricted,
+        CheckReason::Blocked,
+        CheckReason::Invalid,
+        CheckReason::Unsupported,
+        CheckReason::Duplicate,
+        CheckReason::Mute,
+        CheckReason::Error,
+    ];
+
     pub fn is_answer(self) -> bool {
-        matches!(
-            self,
-            CheckReason::AuthRequired
-                | CheckReason::PaymentRequired
-                | CheckReason::Pow
-                | CheckReason::Restricted
-                | CheckReason::Blocked
-                | CheckReason::Invalid
-                | CheckReason::Unsupported
-                | CheckReason::Duplicate
-                | CheckReason::Mute
-                | CheckReason::Error
-        )
+        CheckReason::ANSWERS.contains(&self)
     }
 }
 
@@ -221,8 +309,8 @@ pub struct Relay {
     pub last_answered_ms: Option<i64>,
     /// The first refused round of the current run of refusals.
     pub refused_since_ms: Option<i64>,
-    /// Every refused round of the run was HTTP 403 on the upgrade.
-    pub refused_403_only: bool,
+    /// Every refused round of the run was a flat no on the upgrade (`Refusal::is_no`).
+    pub refused_no_only: bool,
     /// Every refused round of the run was HTTP 403 with `cf-mitigated`.
     pub cf_mitigated: bool,
     /// The run of failed rounds toward `down`.
@@ -242,7 +330,7 @@ impl Relay {
             reason: "validated".to_owned(),
             last_answered_ms: Some(at_ms),
             refused_since_ms: None,
-            refused_403_only: false,
+            refused_no_only: false,
             cf_mitigated: false,
             failed_rounds: 0,
             collect_failed_run: 0,
@@ -282,7 +370,7 @@ enum Said {
     Answered,
     Limited,
     Failed,
-    Refused { http_403: bool, cf_mitigated: bool },
+    Refused { no: bool, cf_mitigated: bool },
     Unknown,
 }
 
@@ -300,13 +388,10 @@ fn said(a: &Attempt) -> Option<Said> {
                 _ => None,
             };
             Some(match refusal {
-                Some(_) => {
-                    let http_403 = a.open.http_status == Some(403);
-                    Said::Refused {
-                        http_403,
-                        cf_mitigated: http_403 && a.open.cf_mitigated,
-                    }
-                }
+                Some(refusal) => Said::Refused {
+                    no: refusal.is_no(),
+                    cf_mitigated: refusal == Refusal::Http(403) && a.open.cf_mitigated,
+                },
                 None => Said::Failed,
             })
         }
@@ -319,7 +404,7 @@ fn said(a: &Attempt) -> Option<Said> {
                 CheckStatus::Ok => Some(Said::Answered),
                 CheckStatus::Fail => Some(match read.reason {
                     Some(CheckReason::RateLimited) => Said::Refused {
-                        http_403: false,
+                        no: false,
                         cf_mitigated: false,
                     },
                     Some(reason) if reason.is_answer() => Said::Answered,
@@ -438,8 +523,6 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
                 r.failed_rounds = r.failed_rounds.saturating_add(1);
                 if r.failed_rounds >= DOWN_AFTER {
                     r.health = Health::Down;
-                } else if r.health != Health::Down {
-                    r.health = Health::Flaky;
                 }
                 let since_answer = r.last_answered_ms.map(|t| at_ms.saturating_sub(t));
                 if r.health == Health::Down && since_answer.is_some_and(|d| d >= DOWN_DORMANT_MS) {
@@ -448,19 +531,16 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
             }
             Outcome::Failed
         }
-        Said::Refused {
-            http_403,
-            cf_mitigated,
-        } => {
+        Said::Refused { no, cf_mitigated } => {
             let since = match r.refused_since_ms {
                 Some(since) => {
-                    r.refused_403_only &= http_403;
+                    r.refused_no_only &= no;
                     r.cf_mitigated &= cf_mitigated;
                     since
                 }
                 None => {
                     r.refused_since_ms = Some(at_ms);
-                    r.refused_403_only = http_403;
+                    r.refused_no_only = no;
                     r.cf_mitigated = cf_mitigated;
                     at_ms
                 }
@@ -504,7 +584,7 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
 /// An answered, `limited` or failed round ends the run of refusals and its 403 rule.
 fn end_refusals(r: &mut Relay) {
     r.refused_since_ms = None;
-    r.refused_403_only = false;
+    r.refused_no_only = false;
     r.cf_mitigated = false;
 }
 
@@ -513,7 +593,7 @@ pub fn words(relay: &Relay, now_ms: i64) -> Option<Words> {
     let since = relay.refused_since_ms?;
     Some(if !refuses(since, now_ms) {
         Words::Paused
-    } else if !relay.refused_403_only {
+    } else if !relay.refused_no_only {
         Words::Refuses
     } else if relay.cf_mitigated {
         Words::BotProtection

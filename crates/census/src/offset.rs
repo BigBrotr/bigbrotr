@@ -15,8 +15,8 @@ const HOSTS: usize = 10;
 /// The hosts of the last round decide, so a clock that is set right is seen after one round...
 const ROUND: Duration = Duration::from_millis(crate::cycle::SLICE_MS.unsigned_abs());
 /// ...and an installation with few relays takes older values, up to this age, until it has `HOSTS`: a relay gives a
-/// document once an hour (docs/spec/census.md#cadence).
-const OLDEST: Duration = Duration::from_mins(90);
+/// document every 6 h (docs/spec/census.md#cadence).
+const OLDEST: Duration = Duration::from_hours(7);
 
 /// The last value of each host, with its time on a clock that nobody sets.
 #[derive(Default)]
@@ -99,7 +99,7 @@ mod tests {
 
     // Property: under 10 hosts the offset is not known, however often they say a time; three hosts with a wrong time
     // among 30 change nothing; a clock that is set right is seen with the hosts of one round, and with few hosts once
-    // more than half of the last 10 said a time after it; a value older than 90 min counts no more. Source of truth:
+    // more than half of the last 10 said a time after it; a value older than 7 h counts no more. Source of truth:
     // docs/spec/census.md#clock, the cases worked out by hand.
     #[test]
     fn median_of_hosts() {
@@ -116,8 +116,8 @@ mod tests {
         // The next round, with the clock right: 12 other hosts, then none.
         hear(&o, 40..52, 400, 0);
         assert_eq!(at(&o, 400), Some(0));
-        assert_eq!(at(&o, 400 + 5_400), Some(0));
-        assert_eq!(at(&o, 401 + 5_400), None);
+        assert_eq!(at(&o, 400 + 25_200), Some(0));
+        assert_eq!(at(&o, 401 + 25_200), None);
 
         let few = Offsets::default();
         hear(&few, 0..10, 0, -75);

@@ -16,7 +16,7 @@ use bigbrotr_store::migrations::users::USERS;
 use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
-use crate::config::kinds::{self, Left, level_name};
+use crate::config::kinds::{self, Left, SearchKinds, level_name};
 use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
@@ -62,6 +62,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
     ),
     ("rank", &["seeds"]),
     ("rank.publish", &["enabled", "relays"]),
+    ("search", &["enabled", "kinds"]),
     (
         "resources",
         &[
@@ -163,6 +164,9 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     if !answers.provenance {
         said.push("provenance off".into());
     }
+    if answers.search != Some(SearchKinds::Text) {
+        said.push(format!("search {}", answers.search_name()));
+    }
     said.push(format!("since {}", answers.since));
     said.push(format!(
         "memory {}",
@@ -205,7 +209,7 @@ fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &st
     let path = format!("{table}.{name}");
     let value =
         |config: &Config| config::written_value(&path, config).unwrap_or_else(|| "\"\"".to_owned());
-    let default = value(&Config::default());
+    let default = value(config::defaults());
     let now = match path.as_str() {
         "resources.quiet_hour" => format!("\"{}\"", host.quiet_hour),
         _ => value(&draft.config),
@@ -346,15 +350,13 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "identity.licence" => of_default(
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
         ),
-        "census.canary" => {
-            of_default("empty: a pool of 9 relays with the most answered checks in 7 days")
-        }
+        "census.canary" => of_default("empty: a pool of the 9 relays that answered best in 7 days"),
         "resources.memory" => {
             let need = format!(
                 "the whole installation; computed need for these answers: {} GB",
-                gb1(derived.need)
+                gb1(derived.memory_need())
             );
-            if derived.need < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
+            if derived.memory_need() < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
                 format!("{need}; the smallest supported memory")
             } else {
                 need
@@ -405,6 +407,10 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
+        ),
+        "search.enabled" => of_default("the text index of the search; false: no index, no search"),
+        "search.kinds" => of_default(
+            "the kinds that people write to be read; \"all\", or a list such as [1, \"30000-30009\"]",
         ),
         _ => String::new(),
     }

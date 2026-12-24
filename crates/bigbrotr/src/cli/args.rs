@@ -38,6 +38,9 @@ pub(crate) struct InitArgs {
     /// off: no record of which relay sent which event
     #[arg(long, value_enum, value_name = "off")]
     pub(crate) provenance: Option<Off>,
+    /// The kinds of the text search: text, all, a list as 1,30023, or off for no search
+    #[arg(long, value_name = "KINDS")]
+    pub(crate) search: Option<String>,
     /// The data folder; default: ./data
     #[arg(long, value_name = "DIR")]
     pub(crate) data: Option<String>,
@@ -298,7 +301,6 @@ pub(crate) enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }

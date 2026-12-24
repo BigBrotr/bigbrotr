@@ -510,7 +510,7 @@ async fn block_beside_a_judgement() {
         let change = [judged(
             r,
             150,
-            (RelayState::Active, Health::Flaky),
+            (RelayState::Active, Health::Down),
             (RelayState::Active, Health::Up),
         )];
         let mut both = pin!(async { tokio::join!(block.as_mut(), lock.judge(&change)) });

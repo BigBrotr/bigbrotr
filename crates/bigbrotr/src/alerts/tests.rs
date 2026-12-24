@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{RoleState, VerdictState};
+use bigbrotr_core::doc::{IndexStep, RoleState, StopReason, VerdictState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -211,10 +211,11 @@ pub(super) fn calm() -> Inputs {
     .unwrap()
 }
 
-/// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
-/// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
+/// The rules of v0.3 and v0.4, and `TextIndexStopped`, whose condition cell names no single start value that the parser
+/// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
+/// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 11] = [
+const BY_HAND: [(&str, Edit, Edit); 12] = [
     (
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
@@ -279,7 +280,7 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
         |i| {
             i.listed_down = vec![RelayDown {
                 relay: 9,
-                health: "flaky",
+                word: "failing",
             }]
         },
     ),
@@ -317,6 +318,17 @@ const BY_HAND: [(&str, Edit, Edit); 11] = [
         |i| i.scrub_failed = Some(0),
         |i| i.scrub_failed = Some(1),
     ),
+    (
+        "TextIndexStopped",
+        |i| i.index_stop = None,
+        |i| {
+            i.index_stop = Some(TextIndexStop {
+                reason: StopReason::Memory,
+                step: IndexStep::Merge,
+                at_ms: NOW,
+            })
+        },
+    ),
 ];
 
 /// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `NothingLive` "for
@@ -334,9 +346,9 @@ fn hold_by_hand(name: &str) -> u64 {
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
 // and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does
-// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped`
-// are rows of later releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read
-// from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
+// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `TextIndexStopped` is of v0.9,
+// `DerivedLag` a row of a later release. Source of truth: the alerts table and the warnings table of
+// docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -1175,19 +1187,22 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
-// Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
-// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
-// `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
+// Property: `ListedRelayDown` names each listed relay with no answer by its id and its word, and no input of the
+// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte.
+// Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
 // docs/spec/flow.md#alerts (`ListedRelayDown`).
 #[test]
 fn listed_relay_down_names_the_id() {
-    use bigbrotr_core::doc::Health;
     let beside = Beside {
         listed: vec![
-            (912, Health::Flaky),
-            (7, Health::Up),
-            (13, Health::Down),
-            (5, Health::Unknown),
+            RelayDown {
+                relay: 912,
+                word: "failing",
+            },
+            RelayDown {
+                relay: 13,
+                word: "down",
+            },
         ],
         ..Beside::default()
     };
@@ -1201,7 +1216,7 @@ fn listed_relay_down_names_the_id() {
     .unwrap();
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
-        Some("relay 912 flaky, relay 13 down")
+        Some("relay 912 failing, relay 13 down")
     );
 }
 

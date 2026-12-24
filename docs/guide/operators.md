@@ -12,7 +12,8 @@ bigbrotr/<version> (+https://bigbrotr.com/operators)
 
 - One live subscription.
 - One history subscription with one page in flight (paged `REQ` or NIP-77).
-- One check every 30 minutes on a fresh connection: open, then read.
+- One check every 30 minutes on a fresh connection: open, then read, with the filter
+  `{"kinds":[0,1,3,10002],"limit":1}`.
 
 At most 12 new connections to one relay an hour, and 60 to all relays of one host an hour (start values).
 
@@ -24,8 +25,8 @@ host, doubles the pause up to 6 hours, and never reads this as "down".
 ## How to block it
 
 Answer HTTP 403 on the upgrade for the `User-Agent` token `bigbrotr`, or block its IP address. A relay that refuses
-for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 403 only, the
-installation opens one connection a day, to see whether the block has ended.
+for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 401, 402, 403 or 451
+only, the installation opens one connection a day, to see whether the block has ended.
 
 ## What BigBrotr never does
 

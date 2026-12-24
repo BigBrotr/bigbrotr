@@ -237,7 +237,21 @@ pub struct Filter {
     pub limit: Option<u32>,
 }
 
+/// The kinds of `Filter::newest`: the profile, the notes, the follows and the relay list that most clients ask for
+/// (docs/spec/census.md#read-filter).
+const CLIENT_KINDS: [Kind; 4] = [Kind(0), Kind(1), Kind(3), Kind(10002)];
+
 impl Filter {
+    /// The newest `limit` events that a client asks for: the filter of a check, of a validation and of the alias test
+    /// (docs/spec/census.md#read-filter). A filter with no kinds is refused by relays that answer every client.
+    pub fn newest(limit: u32) -> Filter {
+        Filter {
+            kinds: Some(CLIENT_KINDS.into()),
+            limit: Some(limit),
+            ..Filter::default()
+        }
+    }
+
     /// The members of the JSON object, with no braces: `REQ` sends them, and a session row writes them with its
     /// notes (docs/spec/collect.md#sessions).
     pub fn members(&self) -> String {

@@ -1,9 +1,9 @@
 $ bigbrotr relay list --socket refused
 URL                     STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
 wss://paid.example.org  ● active  up      refused         1  12-09 10:50
-  refused since 2026-12-09 10:26 UTC · http
+  it refuses this installation since 2026-12-09 10:26 UTC (http)
 wss://busy.example.com  ● active  up      refused         5  12-09 11:34
-  refused since 2026-12-09 08:02 UTC · rate-limited
+  it refuses this installation since 2026-12-09 08:02 UTC (rate-limited)
 … 3 more
 5 matching
 collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604

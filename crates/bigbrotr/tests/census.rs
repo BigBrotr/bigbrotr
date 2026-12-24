@@ -147,7 +147,7 @@ async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
                now(), now(), 'seed' \
              FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
-                  unnest(ARRAY['up', 'flaky', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
+                  unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + 2 * j)::integer % 4) AS n; \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
@@ -432,7 +432,7 @@ mod role_status {
     /// an address or a run of refused rounds, and fewer than 10 hosts give no offset of the clock
     /// (docs/spec/census.md#clock).
     async fn counted(db: &TempDb) -> Value {
-        let mut relays = json!({"up": 0, "flaky": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
+        let mut relays = json!({"up": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
                                 "addresses_cdn": 0});
         let sql = "SELECT health, count(*) FROM relay WHERE state = 'active' GROUP BY 1";
         for r in db.postgres().query(sql, &[]).await.unwrap() {
@@ -761,11 +761,11 @@ mod status {
         let relays = [
             relay(1, "active", "up"),
             relay(2, "active", "up"),
-            relay(3, "active", "flaky"),
+            relay(3, "active", "up"),
             relay(4, "active", "down"),
             relay(5, "active", "up"),
             relay(6, "active", "up"),
-            relay(7, "active", "flaky"),
+            relay(7, "active", "up"),
             relay(8, "dormant", "down"),
             relay(9, "dormant", "down"),
             relay(10, "dormant", "down"),
@@ -934,7 +934,7 @@ mod status {
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
             "\nactive\t1 relay on 0 addresses and 0 CDN addresses\t\
-             up 0\tflaky 0\tdown 0\tunknown 0\trefuse 1\t",
+             up 0\tdown 0\tunknown 0\trefuse 1\t",
             "\tdown 0\trefuse 1\n",
         ] {
             assert!(text.contains(line), "{line:?}: {text}");
@@ -1774,8 +1774,8 @@ fn key_file(name: &str, byte: u8) -> std::path::PathBuf {
 }
 
 // Property: a census with an identity key and a probe key, publishing and the write probe on, writes its probe event with
-// the probe key to a relay whose slot begins, to no relay that is not in the registry, and reads it back. Its log holds the npub of
-// both keys, and neither secret in any form: hex, nsec or the list of its bytes.
+// the probe key to a relay whose time of the day comes, to no relay that is not in the registry, and reads it back. Its
+// log holds the npub of both keys, and neither secret in any form: hex, nsec or the list of its bytes.
 // Source of truth: docs/EXIT.md#v0.5, row 7; docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
 // own tests hold the vectors; the events that the replay relays received.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1788,8 +1788,8 @@ async fn secrets_not_logged() {
 
     const IDENTITY: u8 = 0x5e;
     const PROBE: u8 = 0x6d;
-    const SLOT_MS: i64 = 6 * 3_600_000;
-    const SLOTS_AFTER_CHECKS_MS: i64 = 15 * 60_000;
+    const DAY_MS: i64 = 24 * 3_600_000;
+    const AFTER_CHECKS_MS: i64 = 15 * 60_000;
 
     let db = TempDb::new().await;
     let net = Server::spawn_on(
@@ -1806,7 +1806,7 @@ async fn secrets_not_logged() {
     .await
     .unwrap();
     let urls = urls(&net);
-    // The id of a relay gives the time of its slot. Three slots begin one after the other, so a slow start of the census
+    // The id of a relay gives the time of its probe. Three times come one after the other, so a slow start of the census
     // misses the first ones only.
     let of = Installation::read(db.store()).await.unwrap();
     let now = std::time::SystemTime::now()
@@ -1817,8 +1817,8 @@ async fn secrets_not_logged() {
         let due = now + after_s * 1_000;
         let id = (1..=i32::MAX.unsigned_abs())
             .find(|id| {
-                let start = of.offset(RelayId(*id), 4 * SLOT_MS) + SLOTS_AFTER_CHECKS_MS;
-                (start - due).rem_euclid(SLOT_MS) < 5_000
+                let start = of.offset(RelayId(*id), DAY_MS) + AFTER_CHECKS_MS;
+                (start - due).rem_euclid(DAY_MS) < 5_000
             })
             .unwrap();
         let url = bigbrotr_core::url::canonical(&urls[relay]).unwrap();

@@ -656,12 +656,40 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(list(c.serve.surfaces.iter().map(|s| s.as_str()))),
     },
+    Key {
+        table: "search",
+        name: "enabled",
+        release: "v0.9",
+        takes: "boolean",
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("search.enabled", item) {
+                config.search.enabled = flag;
+            }
+        },
+        write: |c| Some(c.search.enabled.to_string()),
+    },
+    Key {
+        table: "search",
+        name: "kinds",
+        release: "v0.9",
+        takes: r#"`"text"`, `"all"`, or an array of kinds and ranges"#,
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(kinds) = file.search_kinds(item) {
+                config.search.kinds = kinds;
+            }
+        },
+        write: |c| Some(c.search.kinds.to_string()),
+    },
 ];
 
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
 /// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
 /// writes it with commented keys only.
-pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9"), ("[search]", "v0.9")];
+pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9")];
 
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.
 pub(super) fn tables() -> Vec<&'static str> {
@@ -691,7 +719,7 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
 /// and for `memory`, which has no default.
 pub(super) fn default_text(path: &str) -> Option<String> {
-    let text = value(path, &Config::default())?;
+    let text = value(path, super::defaults())?;
     Some(text.trim_matches('"').to_owned())
 }
 

@@ -1,0 +1,164 @@
+//! Text search over `search_text`, the content of the kinds of the search (docs/spec/api.md#search): the grammar of a
+//! query, and whether the installation can answer one. `walk` reads the events.
+
+pub mod analyzer;
+
+use bigbrotr_core::Kind;
+use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
+use bigbrotr_store::pg::rows::role_status::Role;
+
+use crate::error::NoSearch;
+use crate::filter::{Filter, invalid};
+use crate::{Query, ReadError};
+use analyzer::v1;
+
+/// The key of the text index in `fields` of the `role_status` row of maintain, a [`TextIndex`]; null while search is off.
+pub const TEXT_INDEX: &str = "text_index";
+
+/// The most bytes of the words of a query (docs/spec/security.md#input-limits). They go as query parameters, more than
+/// once, and an engine field holds 128 KiB.
+const MAX_BYTES: usize = 32 * 1024;
+
+/// A query of words and phrases.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Question {
+    /// Each token once: a match holds all of them.
+    pub(crate) tokens: Vec<String>,
+    /// The tokens of each phrase, written as [`spaced`].
+    pub(crate) phrases: Vec<String>,
+    /// The runs of characters with no space between words that a phrase holds as they are.
+    pub(crate) runs: Vec<String>,
+}
+
+/// The tokens with a space before and after each: a phrase is in a text when its writing is a part of that of the text.
+fn spaced(tokens: &[String]) -> String {
+    format!(" {} ", tokens.join(" "))
+}
+
+impl Question {
+    /// The conditions of a match on `search_text`, each in SQL. `found`: the index says that it holds the tokens.
+    pub(crate) fn conditions(&self, found: bool) -> Vec<String> {
+        let tokens = format!("tokens({}, 'splitByNonAlpha')", *v1::SQL);
+        let mut conditions = Vec::new();
+        if !found {
+            conditions.push(format!("hasAll({tokens}, {{tokens:Array(String)}})"));
+        }
+        if !self.phrases.is_empty() {
+            conditions.push(format!(
+                "arrayAll(p -> position(concat(' ', arrayStringConcat({tokens}, ' '), ' '), p) > 0, \
+                 {{phrases:Array(String)}})"
+            ));
+        }
+        if !self.runs.is_empty() {
+            conditions.push(format!(
+                "arrayAll(r -> position({}, r) > 0, {{runs:Array(String)}})",
+                v1::NORMAL_SQL
+            ));
+        }
+        conditions
+    }
+
+    /// `422 search-unavailable` for a query with no token.
+    pub(crate) fn parse(text: &str) -> Result<Question, ReadError> {
+        let mut all = Vec::new();
+        let (mut phrases, mut runs) = (Vec::new(), Vec::new());
+        for part in parts(text) {
+            let tokens = v1::tokens(part);
+            if tokens.len() > 1 {
+                phrases.push(spaced(&tokens));
+                // the token alone finds a run of one character
+                runs.extend(v1::runs(part).into_iter().filter(|r| r.chars().count() > 1));
+            }
+            all.extend(tokens);
+        }
+        if all.is_empty() {
+            return Err(ReadError::SearchUnavailable(NoSearch::NoToken));
+        }
+        if spaced(&all).len() > MAX_BYTES {
+            let reason = "the words are longer together than 32 KiB".to_owned();
+            return Err(invalid(vec![ProblemField::new("search", reason)]));
+        }
+        for list in [&mut all, &mut phrases, &mut runs] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        Ok(Question {
+            tokens: all,
+            phrases,
+            runs,
+        })
+    }
+}
+
+/// The words of `text` and the texts between two `"`. A `"` with no second one separates, as any other sign.
+fn parts(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('"') {
+        parts.extend(words(before));
+        rest = match after.split_once('"') {
+            Some((phrase, after)) => {
+                parts.push(phrase);
+                after
+            }
+            None => after,
+        };
+    }
+    parts.extend(words(rest));
+    parts
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter(|w| !is_extension(w))
+}
+
+/// A `key:value` of NIP-50, which this core has none of, so it is ignored; an `https://…` is a word.
+fn is_extension(word: &str) -> bool {
+    word.split_once(':').is_some_and(|(key, value)| {
+        key.starts_with(|c: char| c.is_ascii_alphabetic())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && !value.is_empty()
+            && !value.starts_with("//")
+    })
+}
+
+impl Query {
+    /// Nothing when the search of `f` can run, which is only with the whole index: `422 search-unavailable` with search
+    /// off, or when `f` names kinds and the index holds none of them, `503 search-building` before the end of the build.
+    /// It reads no event.
+    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
+        match self.text_index().await? {
+            Some(TextIndex {
+                state: SearchSurface::Ready,
+                kinds,
+                ..
+            }) => {
+                if f.kinds.is_empty() || f.kinds.iter().any(|k| kinds.contains(Kind(*k))) {
+                    Ok(())
+                } else {
+                    Err(ReadError::SearchUnavailable(NoSearch::Kinds(kinds)))
+                }
+            }
+            Some(TextIndex {
+                state: SearchSurface::Building,
+                progress,
+                ..
+            }) => Err(ReadError::SearchBuilding { progress }),
+            Some(TextIndex {
+                state: SearchSurface::Disabled,
+                ..
+            })
+            | None => Err(ReadError::SearchUnavailable(NoSearch::Off)),
+        }
+    }
+
+    /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.
+    async fn text_index(&self) -> Result<Option<TextIndex>, ReadError> {
+        let roles = self.coordination.lock().await.role_statuses().await?;
+        let fields = roles.into_iter().find(|r| r.role == Role::Maintain);
+        let index = fields.and_then(|r| r.fields.get(TEXT_INDEX).cloned());
+        Ok(index.and_then(|v| serde_json::from_value(v).ok()))
+    }
+}

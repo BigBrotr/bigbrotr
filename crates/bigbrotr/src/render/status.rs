@@ -17,7 +17,7 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SetupGap, StatusDoc, VerdictState,
+    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
 };
 use bigbrotr_core::sign::may_sign;
 
@@ -34,7 +34,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::{MIGRATE_LOG, PRUNE};
+use crate::status::{MIGRATE_LOG, PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -481,7 +481,6 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
     let health = [
         some("up", r.up),
-        some("flaky", r.flaky),
         some("down", r.down),
         some("unknown", r.unknown.filter(|n| *n > 0)),
         some("refuse", r.refusing),
@@ -494,7 +493,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
-/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced.
+/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
+/// and the share of the text index while it is built, or why it stopped.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -532,7 +532,14 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         let (month, keep) = (inert_line(&k.month), inert_line(&k.keep));
         vec![format!("keep removes {month} {when} (keep = {keep})")]
     });
-    std::iter::once(jobs).chain(keep).collect()
+    let index = m.text_index.as_ref().and_then(|index| match &index.stop {
+        Some(stop) => Some(vec![index_stopped(stop)]),
+        None if index.state == SearchSurface::Building => {
+            Some(vec![format!("text index build ({} %)", index.progress)])
+        }
+        None => None,
+    });
+    std::iter::once(jobs).chain(keep).chain(index).collect()
 }
 
 /// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space

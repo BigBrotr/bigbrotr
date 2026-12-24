@@ -78,7 +78,7 @@ PAIRS = [
     ("accent-strong", ["bg", "surface", "well"], TEXT, "a link under the pointer"),
     ("on-accent", ["accent", "accent-strong"], TEXT, "text on the one filled button"),
     ("ok", ["bg", "surface", "well", "ok-soft"], TEXT, "the lens and the mark of: seen, ok, active"),
-    ("warn", ["bg", "surface", "well", "warn-soft"], TEXT, "the lens and the mark of: flaky, interrupted, warning"),
+    ("warn", ["bg", "surface", "well", "warn-soft"], TEXT, "the lens and the mark of: up with failed checks, interrupted, warning"),
     ("err", ["bg", "surface", "well", "err-soft"], TEXT, "the ring of down and fail, the mark of an error"),
     ("line-strong", ["bg", "surface", "well"], MARK, "control borders, table head rule, the hatch"),
     ("bar-ink", ["bar-bg"], TEXT, "the bar: name and current place"),

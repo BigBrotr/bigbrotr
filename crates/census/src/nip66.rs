@@ -30,11 +30,13 @@ use crate::validate::word;
 pub const FREQUENCY_S: i64 = 3_600;
 /// A 30166 expires this many seconds after its `created_at` (docs/spec/nip66.md#expiration).
 pub const LIFE_S: i64 = 3 * FREQUENCY_S;
-/// No event carries a value older than this many seconds (docs/spec/nip66.md#rules, G4).
+/// No event carries a value older than this many seconds (docs/spec/nip66.md#rules, G4), but one of the write probe.
 pub const AGE_MAX_S: i64 = 28_800;
-/// The checks that an event of now can tell are not older than this: the 24 h of the medians before its `created_at`,
-/// which is up to an hour before now.
-pub const WINDOW_MS: i64 = 90_000_000;
+/// The same for the three facts of the write probe, which a relay gets once a day.
+pub const PROBE_AGE_MAX_S: i64 = 25 * 3_600;
+/// The checks that an event of now can tell are not older than this: `PROBE_AGE_MAX_S` before its `created_at`, which
+/// is up to an hour before now. The 24 h of the medians are inside it.
+pub const WINDOW_MS: i64 = (PROBE_AGE_MAX_S + 3_600) * 1_000;
 /// A relay that is checked less often is announced only while collect holds a live socket to it
 /// (docs/spec/nip66.md#cadence).
 pub const SPARSE: Duration = Duration::from_secs(2 * 3_600);
@@ -168,8 +170,7 @@ pub struct Observed<'a> {
     pub collect_runs: bool,
     /// The `created_at` of its last 30166.
     pub published_at: Option<i64>,
-    /// The census rows of the relay and of its host of the last `AGE_MAX_S` and more. A row of another subject counts
-    /// for nothing.
+    /// The census rows of the relay and of its host of the last `WINDOW_MS`. A row of another subject counts for nothing.
     pub checks: &'a [CheckRow],
     /// The rounds of `checks` that are stored `unknown`.
     pub unknown_rounds: &'a HashSet<u32>,
@@ -350,7 +351,11 @@ impl<'a> Results<'a> {
     }
 
     fn fresh(&self, c: &CheckRow) -> bool {
-        seconds(c.at_ms) >= self.created_at - AGE_MAX_S
+        let age_max_s = match c.kind {
+            CheckKind::Write | CheckKind::Stored | CheckKind::Retained => PROBE_AGE_MAX_S,
+            _ => AGE_MAX_S,
+        };
+        seconds(c.at_ms) >= self.created_at - age_max_s
     }
 
     /// The newest check of `kind`, when it ran and is fresh enough.

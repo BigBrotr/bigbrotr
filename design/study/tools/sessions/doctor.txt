@@ -16,7 +16,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free {dim}·{/} 88.6 % of the volume
               history stops at 52 GB {dim}·{/} live stops at 41 GB
               inserts refused at 31 GB
-{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} verified 41 of 112 partitions
+{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -51,4 +51,4 @@ $ bigbrotr doctor
   disk        3.19 TB free {dim}·{/} 88.6 % of the volume
               history stops at 52 GB {dim}·{/} live stops at 41 GB
               inserts refused at 31 GB
-{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} verified 41 of 112 partitions
+{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} last proven 2027-05-06 07:10 UTC
