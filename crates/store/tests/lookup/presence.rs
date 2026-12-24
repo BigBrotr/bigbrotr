@@ -455,7 +455,9 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
 #[tokio::test]
 async fn presence_words_match_bb_presence() {
     let db = fixture::database().await;
-    let rec = record(0x5eed_1234_abcd_0001);
+    // A seed with which each rule of `case_table` (each status, each kind of filter, each restricted kind) decides at least 3
+    // answers, and a walk of each group of words has 2 pages: with another one a rule can decide none, unseen.
+    let rec = record(0x5eed_1234_abcd_0075);
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
     let mut rng = Rng(7);
