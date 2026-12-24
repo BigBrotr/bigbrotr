@@ -7,7 +7,7 @@ content  first light from the relay in the attic. bigbrotr on an old laptop, 100
          relays, 6GB
 tags     2 tags: t attic, client nostrudel
 marks    its author asked for its deletion 2027-05-14 08:59:59 UTC, request
-         5e5e5e5e…5e5e; 4 relays still serve it
+         5e5e5e5e…5e5e; 4 relays served it, and no removal is known
          its author asked every relay to delete all events of this key
          2027-05-14 09:20:00 UTC, request 62626262…6262
 
