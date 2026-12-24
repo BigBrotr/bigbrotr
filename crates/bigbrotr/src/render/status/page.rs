@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{AlertSeverity, StatusDoc, VerdictState};
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_serve::web::{Context, Reader, status};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::tests::documents;
 use crate::render::screens::TTY;
@@ -227,6 +227,28 @@ fn the_backup_says_its_proof() {
     assert!(proof(Some(1_809_589_200_000), 0).contains("last proven 2027-05-06 07:40:00\u{a0}UTC"));
     assert!(proof(None, 1).contains("1 of 112 partitions not proven"));
     assert!(proof(None, 0).contains("provennone yet"));
+}
+
+// Property: the part of maintain gives the state and the progress of the text index, and after a stop for memory the write
+// that failed and its time. Source of truth: the row "Maintain" of docs/spec/web.md#status.
+#[test]
+fn the_text_index_says_its_stop() {
+    let mut doc = documents().remove(0).1;
+    let mut index = |state: &str, progress: u8, stop: Value| {
+        let index =
+            json!({ "state": state, "progress": progress, "kinds": [[1, 1]], "stop": stop });
+        let maintain = doc.roles.maintain.as_mut().unwrap();
+        maintain.text_index = serde_json::from_value(index).unwrap();
+        said(within(&page(&doc, true), "main"))
+    };
+    let building = index("building", 41, Value::Null);
+    assert!(building.contains("building\u{a0}· 41 %"), "{building}");
+    assert!(!building.contains("text index stopped"));
+    let stop = json!({ "reason": "memory", "step": "build", "at_ms": 1_810_198_260_000_i64 });
+    let stopped = index("disabled", 0, stop);
+    let line =
+        "text index stopped: not enough memory for its build\u{a0}· 2027-05-13 08:51:00\u{a0}UTC";
+    assert!(stopped.contains(line), "{stopped}");
 }
 
 // Property (`web::status_pause`, `web::status_without_script`): `refresh=off` is the same page without its script,
