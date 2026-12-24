@@ -1,6 +1,8 @@
 -- How complete the history of the created_at window [{from}, {to}) is now: the relays that collect read since {from}, and
 -- those of them whose sessions covered it. The rule is that of a month in denominators.sql (docs/spec/statistics.md
 -- #coverage), for any window and up to now: `coverage_span` has the days that its step has closed, `sessions` the rest.
+-- A window can be shorter than the day after which a live session is renewed, so a session counts here from its end and
+-- not from its start, and an open one, whose row has no end yet, always.
 -- {kinds}: the kinds of the count; empty: every kind that history asks for, all but the runs {cfg_skipped}. {relay}: the
 -- one canonical relay that is asked for, 0 for all.
 WITH
@@ -9,7 +11,7 @@ WITH
   toDateTime64(toUInt32(least({from:UInt64}, 4294967295)), 3, 'UTC') AS start,
   read AS (
     SELECT DISTINCT dictGetOrDefault('canon', 'canonical', toUInt64(address), address) AS r
-    FROM (SELECT relay AS address FROM sessions WHERE started >= start
+    FROM (SELECT relay AS address FROM sessions FINAL WHERE ended >= start OR status = 'open'
           UNION ALL
           -- the projection `last_check` answers this: the rows of the census, the most of `checks`, are not read
           SELECT relay AS address FROM checks
