@@ -79,7 +79,7 @@ fn collects(runs: bool, relays: Relays) -> Collect {
 #[tokio::test]
 async fn fields_per_installation() {
     let db = database().await;
-    let levels = r#"{"default":"full","encrypted":"lean"}"#;
+    let levels = r#"{"content_max":16384,"default":"full","encrypted":"lean"}"#;
     started(&db, FIRST, HASHES[0], "all", 0, levels).await;
     started(&db, FIRST + 60_000, HASHES[0], "all", 0, levels).await;
     let second = FIRST + 3 * DAY;
@@ -130,7 +130,7 @@ async fn fields_per_installation() {
         json!({"from_ms": from, "to_ms": to, "config_hash": hash[..12], "provenance": if off { "off" } else { "all" },
                "since": since, "networks": ["clearnet", "tor"], "levels": levels})
     };
-    let first = json!({"default": "full", "encrypted": "lean"});
+    let first = json!({"content_max": 16_384, "default": "full", "encrypted": "lean"});
     let later = json!({"default": "meta"});
     assert_eq!(
         as_json["collect"],
