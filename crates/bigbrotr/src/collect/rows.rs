@@ -1027,6 +1027,7 @@ pub(super) mod tests {
     use bigbrotr_store::testkit::TempDb;
 
     use super::*;
+    use crate::collect::flow::New;
 
     /// The rows of one collect from its start, with the sample of the role and no live socket.
     pub(crate) struct Collecting(Rows);
@@ -1055,7 +1056,11 @@ pub(super) mod tests {
                 let mut id = [0; 32];
                 id[..8].copy_from_slice(&n.to_le_bytes());
                 for (i, relay) in relays.iter().enumerate() {
-                    let (relay, new) = (id_of(*relay), (i == 0).then_some(created_s));
+                    let first = New {
+                        created_at: created_s,
+                        unsure: false,
+                    };
+                    let (relay, new) = (id_of(*relay), (i == 0).then_some(first));
                     let shares = &self.0.shares;
                     shares.copy(relay, &EventId(id), Method::Live, new, unix_ms(at));
                 }

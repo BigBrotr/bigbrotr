@@ -12,8 +12,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Kind, Method, Window};
 
 use super::{
-    Actor, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
-    THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
+    Actor, Cause, Conn, GAP, LIVE, RECOVERY_AHEAD_S, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE,
+    THRASH_PASSES, THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
 use crate::actor::status::{LiveFilter, Socket as SocketState};
 use crate::actor::{Running, unix_s};
@@ -380,11 +380,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return Ok(());
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
-        let until = unix_s(now_ms);
+        let asked = unix_s(now_ms);
         let filter = Filter {
             kinds: self.kinds(c.live.listed.as_ref()),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
-            until: Some(until),
+            until: Some(asked.saturating_add(RECOVERY_AHEAD_S)),
             limit: Some(self.ctx.page.load(Ordering::Relaxed)),
         };
         if let Some(old) = c.gap.take() {
@@ -402,8 +402,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.gap_unread = c.live.session.is_none().then_some(now_ms);
         c.gap_waits = (c.live.subscribed && c.live.session.is_none() && c.live.unanswered > 0)
             .then_some(self.live_sub);
-        // `until` is in the filter: the window asked ends after it.
-        let to = until.saturating_add(1);
+        // History asks the gap again up to the request alone: a relay answers newest first, so what is dated ahead
+        // comes before any cut.
+        let to = asked.saturating_add(1);
         let window = Window {
             t_from: to,
             t_to: to,

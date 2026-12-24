@@ -15,7 +15,7 @@ postgres    14 tables · 41,204 rows
 events      88 partitions · 857,204,118 rows
 sightings   88 partitions · 8,301,557,004 rows
 sessions    1 partition · 88,120,411 rows
-cursors     41 of 3,604 moved back to what the sessions prove
+cursors     41 of 3,604 moved back to the last live moment that is stored
 relays      2 copied to clickhouse · 0 copied to postgres
 numbers     the next relay is 19413, not 19410
 sample      100,000 events checked: every id and signature is right ✓

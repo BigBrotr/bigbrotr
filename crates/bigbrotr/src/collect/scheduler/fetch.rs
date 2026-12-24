@@ -772,14 +772,6 @@ impl Fetch {
         }
     }
 
-    /// The session leaves now, and waits for none of its open requests: `report` takes their ends without it. Its end is
-    /// `end`, or what stopped it before when that explains it better (`stop`).
-    pub(crate) fn quit(&mut self, session: SessionId, end: End) -> End {
-        let before = self.sessions.get(&session).and_then(|s| s.stop);
-        self.forget(session);
-        before.map_or(end, |e| e.max(end))
-    }
-
     /// The session leaves. An id that no session holds and no request carries goes too: its count lives on in its
     /// `wanted` row. An id it queued takes a relay again for the sessions left.
     fn forget(&mut self, session: SessionId) {

@@ -42,7 +42,6 @@
     "history_floor": 40,
     "socket_bytes": 589824,
     "message_pool_bytes": 67108864,
-    "events_per_day": 1500000,
     "live_month_bytes": 92000000000,
     "dedupe_map_bytes": 380000000,
     "working_memory_bytes": 500000000,

@@ -2181,7 +2181,7 @@ mod crash_drill {
     // window of an acknowledged epoch and dropped after the kill, counts no epoch lost, though the same drop judged
     // with no `pinned` time loses two epochs; its dropped row received at P - 1 ms counts its epoch lost; a dropped
     // row of a relay with no `pinned` time counts its epoch lost, whenever it was received. The pinned times are
-    // those of the live cursors of PostgreSQL: a history cursor and a NULL `pinned` give none. Source of truth: the
+    // those of the cursors of PostgreSQL: a NULL `pinned` gives none. Source of truth: the
     // cursor rows written by psql into the table of migrations/postgres/0001_record.sql (`pinned` in Unix ms,
     // crates/store/src/writer/cold.rs), the sightings planted and deleted by hand in the tables of the migration.
     #[test]
@@ -2200,11 +2200,7 @@ mod crash_drill {
         epoch(&db, MARKED, &[(6, T0 + 2500)]);
         psql(
             name,
-            &format!(
-                "INSERT INTO cursor (relay, stream, pos, pinned) VALUES (1, 'live', 0, {p}), \
-                 (2, 'history', 0, {}), (3, 'live', 0, NULL)",
-                T0 + 100
-            ),
+            &format!("INSERT INTO cursor (relay, pos, pinned) VALUES (1, 0, {p}), (3, 0, NULL)"),
         );
         let pinned = crash::pinned_of(&psql(name, crash::PINNED_SQL)).unwrap();
         assert_eq!(pinned, BTreeMap::from([(1, i64::try_from(p).unwrap())]));

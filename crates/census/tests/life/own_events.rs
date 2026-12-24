@@ -54,7 +54,6 @@ fn settings(relays: &[&RelayUrl]) -> Publish {
             .iter()
             .map(|r| ((*r).clone(), Limits::default()))
             .collect(),
-        geohash_precision: 4,
         ..Publish::default()
     }
 }

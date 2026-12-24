@@ -201,7 +201,7 @@ pub(super) fn with_kinds(
             *value = path;
         }
     }
-    Collect::spawn(&env, &[], Stdio::null())
+    Collect::spawn(&env, &["-v"], Stdio::null())
 }
 
 /// `(kind, level, content, signature as hex)` of each body row of `ids`.
@@ -729,6 +729,5 @@ async fn skip_rule_never_proves_absence() {
         let (word, ..) = presence(&db, &a, skipped, at_ms).await;
         assert_eq!(word, "served");
     }
-    // The invariants of `doctor/1` that hold with history: the helper `invariants` counts every history cursor.
     assert_doctor_zero(&db);
 }

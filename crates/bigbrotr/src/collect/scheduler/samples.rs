@@ -41,11 +41,11 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
 
 /// A random sample of at most `most` of the ids offered one at a time, each id equally likely (Algorithm R, J.
 /// Vitter): it holds `most` ids however many come, so a list of any length is sampled in that memory while it
-/// arrives. The caller offers each id once and no id of a kind of the restricted set; `random` does both.
+/// arrives. The caller offers each id once; `random` does it, and leaves out the kinds of the restricted set.
 #[derive(Debug)]
-pub(crate) struct Reservoir {
+pub(crate) struct Reservoir<T = Known> {
     most: usize,
-    ids: Vec<Known>,
+    ids: Vec<T>,
     offered: u64,
     state: u64,
 }
@@ -55,8 +55,10 @@ impl Reservoir {
     pub(crate) fn new(seed: u64) -> Reservoir {
         Reservoir::of(SAMPLE, seed)
     }
+}
 
-    pub(crate) fn of(most: usize, seed: u64) -> Reservoir {
+impl<T> Reservoir<T> {
+    pub(crate) fn of(most: usize, seed: u64) -> Reservoir<T> {
         Reservoir {
             most,
             ids: Vec::new(),
@@ -65,7 +67,7 @@ impl Reservoir {
         }
     }
 
-    pub(crate) fn offer(&mut self, id: Known) {
+    pub(crate) fn offer(&mut self, id: T) {
         self.offered += 1;
         if self.ids.len() < self.most {
             self.ids.push(id);
@@ -78,7 +80,7 @@ impl Reservoir {
         }
     }
 
-    pub(crate) fn ids(self) -> Vec<Known> {
+    pub(crate) fn ids(self) -> Vec<T> {
         self.ids
     }
 }

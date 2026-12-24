@@ -358,7 +358,11 @@ impl Parts {
                     gap_from_ms,
                     ..actor::Stored::default()
                 };
-                actor::spawn(relay, url, stored, shared, pool, sink)
+                let sinks = actor::Sinks {
+                    live: sink.clone(),
+                    history: sink,
+                };
+                actor::spawn(relay, url, stored, shared, pool, sinks)
             }
             Self::Probe => actor::spawn_probe(relay, url, shared, pool, sink),
         }
