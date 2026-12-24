@@ -1762,7 +1762,7 @@ fn roles_of_the_rows() {
     let next = json!({ "next": [ { "job": "backup", "at_ms": NOW + 7_800_000 } ], EVALUATED: NOW - 9_000 });
     let doc = of(vec![
         row(Role::Census, 30_000, State::Running, counts.clone()),
-        row(Role::Maintain, 9_000, State::Idle, next),
+        row(Role::Maintain, 9_000, State::Idle, next.clone()),
     ]);
     let census = doc.roles.census.as_ref().unwrap();
     assert_eq!(
@@ -1780,7 +1780,10 @@ fn roles_of_the_rows() {
         assert!(text.contains(line), "{line}: {text}");
     }
     counts["clock_offset_s"] = Value::Null;
-    let doc = of(vec![row(Role::Census, 30_000, State::Running, counts)]);
+    let doc = of(vec![
+        row(Role::Census, 30_000, State::Running, counts),
+        row(Role::Maintain, 9_000, State::Idle, next),
+    ]);
     assert_eq!(doc.verdict.state, VerdictState::Ok);
     let text = text::status(&doc, &PIPE);
     assert!(
