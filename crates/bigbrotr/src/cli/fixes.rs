@@ -385,3 +385,37 @@ fn exist_where_printed() {
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(starts.is_empty(), "no --no-recreate: {starts:#?}");
 }
+
+// fixes::rank_has_its_own_repair (#2735). Property: an installation with no ranking says what to set and how to apply it,
+// with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no problem
+// of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
+// docs/spec/cli.md#repairs, and the command tree of clap.
+#[test]
+fn rank_has_its_own_repair() {
+    use bigbrotr_core::doc::{SetupId, Sought};
+    use bigbrotr_query::ReadError;
+
+    let gaps = bigbrotr_query::status::setup_gaps(true, true, true, false);
+    let [gap] = gaps.as_slice() else {
+        panic!("{gaps:?}");
+    };
+    assert_eq!(gap.id, SetupId::Ranking);
+    let none = ReadError::NotFound {
+        what: Sought::Ranking,
+    };
+    assert_eq!(none.problem().fix, gap.fix);
+    assert!(gap.fix[0].contains("[rank] seeds"), "{:?}", gap.fix);
+    let no_run = ReadError::RankUnavailable {
+        last: None,
+        over: None,
+    };
+    for problem in [none.problem(), no_run.problem()] {
+        assert!(!problem.fix.is_empty());
+        for fix in problem.fix {
+            assert!(!fix.contains("bigbrotr rank"), "{fix}");
+            if fix.starts_with("bigbrotr ") || fix.starts_with("docker compose ") {
+                assert_eq!(wrong(&fix, &[]), None, "{fix}");
+            }
+        }
+    }
+}
