@@ -928,7 +928,7 @@ impl Staging {
         }
     }
 
-    /// `deploy/staging/install SHA`, which has to end well with every service healthy. Its stderr.
+    /// `deploy/staging/install SHA`, which has to end well with every service up and healthy. Its stderr.
     fn install(&self, sha: &str) -> String {
         let mut run = install_command(&self.repo, &self.dir, &[sha]);
         let out = run.env("BACKUP", &self.backup).output().unwrap();
@@ -971,7 +971,10 @@ impl Staging {
             "postgres",
             "serve",
         ];
-        assert_eq!(ps, services.map(|s| format!("{s} healthy")));
+        let mut want = services.map(|s| format!("{s} healthy")).to_vec();
+        want.push("reader ".to_owned()); // it runs, with no check of its own
+        want.sort_unstable();
+        assert_eq!(ps, want);
     }
 
     fn sql(&self, sql: &str) -> String {
@@ -1069,4 +1072,20 @@ fn install_keeps_the_data_of_the_same_schema() {
     let said = at.install(one);
     assert!(said.contains("another build made this database"), "{said}");
     assert_eq!(at.sql(mark), "");
+}
+
+/// Property: an installation takes the next release by the commands of docs/spec/deploy.md#upgrade, with its record, a
+/// backup from before it and the old `compose.yaml`.
+#[test]
+fn upgrade() {
+    super::moves::upgrade();
+}
+
+/// Property: with the backups and the kept identity key of a host that is gone, the commands of
+/// docs/spec/deploy.md#restore make the installation again: the same events, key and `bigbrotr.toml`. It makes no backup
+/// before a person says that the old host is gone: the first daily backup comes with the first ticks of maintain, is
+/// refused, and `status` says that the backup is off and how to go on; `backup run --take-over` ends that.
+#[test]
+fn restore_on_another_host() {
+    super::moves::restore_on_another_host();
 }

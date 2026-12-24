@@ -14,13 +14,13 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.9 GB
+  → 1,812 relays · memory need 11GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
@@ -35,7 +35,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 11GB)                 [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -51,12 +51,13 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
+            a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
 ✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 18903be3
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules

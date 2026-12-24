@@ -34,6 +34,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d serve`, and `docker compose logs serve` has the reason |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart clickhouse maintain` |
+| the backup target holds the backups of another installation | this one was restored, or two share one target | the other one is gone: `./bigbrotr backup run --take-over`. It still runs: [a target of its own](setup.md#backup) |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
 | the text index stopped: not enough memory | the search did not fit into the memory of the database; collection goes on | in `bigbrotr.toml`, table `[search]`: `enabled = false`, then apply. To have it back: set `true`, with a larger `memory` (`"10GB"` or more) or fewer `kinds`, then apply |
 | the clock is off | the host has no time service | install `chrony` |
@@ -66,7 +67,7 @@ Compose. First delete what is left of the block, with its two marks. Then:
 
 <!-- test: run:install -->
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
 docker compose up -d
 ```

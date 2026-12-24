@@ -75,11 +75,8 @@ impl Marks {
         let Some(deletion) = derived::get(pg, "deletion").await? else {
             return Ok(None);
         };
-        if deletion.done_ins <= 0 {
-            return Ok(None);
-        }
-        // A restore brings back the checkpoint and no row of the table, and a mark that is not there is no "nothing to
-        // lower".
+        // First the state: a restore leaves the table empty and with no day, and a mark that is not there is no "nothing
+        // to lower".
         let rebuild = job::states(pg, &["rebuild:deletion".to_owned()]).await?;
         if deletion.state != derived::State::Ok
             || rebuild.iter().any(|(_, state)| *state != job::State::Done)
@@ -90,6 +87,9 @@ impl Marks {
                     .to_owned(),
                 fix: "bigbrotr rebuild deletion, if no rebuild of it runs; then the same prune".to_owned(),
             });
+        }
+        if deletion.done_ins <= 0 {
+            return Ok(None);
         }
         let requests: Vec<(u8, u64)> = bulk::limited(store.clickhouse())
             .query(

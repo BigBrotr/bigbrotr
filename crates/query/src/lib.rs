@@ -21,6 +21,7 @@ mod rank;
 pub mod resolve;
 pub mod search;
 mod slice;
+mod so_far;
 pub mod stats;
 pub mod status;
 mod walk;
@@ -46,19 +47,21 @@ use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
+    SessionFilter, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
-pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
+pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
+pub use presence::{FoundEvent, SeenEvent};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use so_far::KindsSoFar;
 
 use filter::invalid;
 use search::Question;
@@ -190,24 +193,32 @@ impl Query {
     /// (docs/spec/api.md#res-events). Where `budget` ends before the page is full, the page has what was found and a
     /// `next`; it is refused with `422 query-too-broad` only when its position could not move. A page by arrival with
     /// `items` has a `next`, but at the end of a walk that `arrived_until` ends (docs/spec/api.md#arrival). A page of a
-    /// filter with `ids` or `coordinates` says which of them are `not_found`.
+    /// filter with `ids` or `coordinates` says which of them are `not_found`. `newest`: which events a list with no `until`
+    /// begins with.
     pub async fn events(
         &self,
         f: &Filter,
+        newest: Newest,
         after: Option<&Cursor>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        self.events_by(f, after, None, budget).await
+        self.events_by(f, newest, after, None, budget).await
     }
 
     /// `events` by one of `plan::paths`, or by the cheapest: the page is the same on each.
     pub async fn events_by(
         &self,
         f: &Filter,
+        newest: Newest,
         after: Option<&Cursor>,
         path: Option<Path>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
+        // a walk goes on as it began: with no end when its `since` was later than the end that a list had then
+        let f = &match after {
+            Some(after) if after.is_of(f) => f.clone(),
+            _ => f.ending(newest),
+        };
         let (fixed, page, f) = &self.admit(f, after)?;
         let question = self.question(f).await?;
         let mut doc = EventsDoc {
@@ -217,6 +228,7 @@ impl Query {
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
+            until: f.until,
             read_to: None,
             page: Page {
                 next: None,
@@ -256,6 +268,28 @@ impl Query {
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
         self.count_by(f, by, None, budget).await
+    }
+
+    /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
+    /// beside its rows, where the exact number (`count`) would read every row of the filter. `None`: no kind of `f` is
+    /// stored.
+    pub async fn count_to(
+        &self,
+        f: &Filter,
+        most: u64,
+        budget: Budget,
+    ) -> Result<Option<u64>, ReadError> {
+        let f = &Filter {
+            sort: EventSort::CreatedAt,
+            ..f.clone()
+        };
+        let (fixed, _, _) = self.admit(f, None)?;
+        let question = self.question(f).await?;
+        if is_never_stored(f, &self.skipped(f)) {
+            return Ok(None);
+        }
+        let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
+        reads.count_to(f, most).await.map(Some)
     }
 
     /// `count` by one of `plan::paths`, or by the cheapest: the number is the same on each.

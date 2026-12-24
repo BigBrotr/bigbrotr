@@ -60,13 +60,13 @@ starts it:
 ```sh
 docker version --format '{{.Server.Version}}'
 mkdir bigbrotr && cd bigbrotr
-docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 docker compose up -d
 ./bigbrotr status
 ```
 
-In the first seconds `status` can say `unknown`, or that collect has written no status row yet: type it again.
+In the first half minute `status` says `starting`: type it again.
 `./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
 best 20 relays and the third with `7d`.
 

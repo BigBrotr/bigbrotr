@@ -45,7 +45,7 @@ seeds=/usr/share/bigbrotr/seeds.txt
     echo "  $role: {volumes: [\"$at/seeds.txt:$seeds:ro\"], environment: {BIGBROTR_SEEDS: $seeds}}"
   done
 } > compose.override.yaml
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   -v "$at/seeds.txt:$seeds:ro" -e BIGBROTR_SEEDS="$seeds" "$image" \
   init --yes --force --memory 7GB --since 7d --relay wss://relay.example.com > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
 cmp compose.yaml "$files/compose.yaml" || fail "init wrote another compose.yaml"

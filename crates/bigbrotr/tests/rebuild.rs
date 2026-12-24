@@ -1595,6 +1595,44 @@ async fn exits_0(db: &TempDb, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Exports `db` into `out`, with the identity key 3 in the folder of the secrets and a `BIGBROTR_IDENTITY_NPUB` that names
+/// the key 1: the manifest names the key of the file, and `MANIFEST.sig` is its signature. Source of truth:
+/// docs/spec/data.md#export ("never from `.env`"), the public key of BIP-340 test vector 0, and BIP-340 by its text.
+async fn signed_by_its_file(db: &TempDb, home: &Path, out: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    const KEY_3: &str = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    const NPUB_1: &str = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+    let key = home.join("identity_key");
+    std::fs::write(&key, format!("{}3\n", "0".repeat(63))).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let file = config(db, Some("1GB"));
+    let run = command("bigbrotr", db.name(), &file, &["export", "--out", out])
+        .current_dir(home)
+        .env("BIGBROTR_SECRETS_DIR", home)
+        .env("BIGBROTR_IDENTITY_NPUB", NPUB_1)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let [at, sig] = ["MANIFEST.json", "MANIFEST.sig"].map(|name| Path::new(out).join(name));
+    let manifest: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    let npub = manifest["source"]["npub"].as_str().unwrap();
+    let Ok(bigbrotr_core::nip19::Input::Author(named)) = bigbrotr_core::nip19::decode(npub) else {
+        panic!("{npub} is no npub");
+    };
+    assert_eq!(hex::encode(named.0), KEY_3);
+    let holds = Command::new("python3")
+        .args(["-c", include_str!("../../jobs/tests/io/bip340.py"), KEY_3])
+        .arg(std::fs::read_to_string(sig).unwrap().trim_end())
+        .arg(&at)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&holds.stdout).trim(),
+        "true",
+        "{holds:?}"
+    );
+}
+
 /// The relays of the undo test: an import numbers the relays by their URL and the aliases last, so in this order each has
 /// the same id in every installation, also where B is an alias.
 const URLS: [&str; 3] = ["wss://0.example", A, B];
@@ -1771,7 +1809,7 @@ async fn relay_map_undo() {
     let (apart, alias) = (folder("apart"), folder("alias"));
     // An insert day can be exported when its statistics have ended.
     maintained(&source, now).await;
-    exits_0(&source, &["export", "--out", &apart]).await;
+    signed_by_its_file(&source, &home, &apart).await;
     let confirm = format!("--confirm={B}");
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
     let built = async |db: &TempDb, dir: &str, target: u32| {

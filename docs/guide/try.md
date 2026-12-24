@@ -19,7 +19,7 @@ An empty folder, one command that writes the installation, one that starts it:
 <!-- test: run:try -->
 ```sh
 mkdir bigbrotr && cd bigbrotr
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --since 7d
 docker compose up -d
 ```
@@ -32,9 +32,9 @@ The first start downloads the two databases, about 0.5 GB, which take 2 GB on th
 ```
 
 The first line is the answer: `ok` with `first start`. The lines below say how many relays answer, how many events are
-stored, and how far history is. In the first seconds it says `unknown`, or ends with `collect has written no status row
-yet`, and every number is 0: look again after a minute. [First answers](answers.md) has the commands to try next. When a
-step ends with an error: [When something goes wrong](problems.md).
+stored, and how far history is. In the first half minute it says `starting`, and every number is 0: look again after a
+minute. [First answers](answers.md) has the commands to try next. When a step ends with an error: [When something goes
+wrong](problems.md).
 
 ## Let it grow
 

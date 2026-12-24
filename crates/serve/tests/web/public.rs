@@ -124,7 +124,8 @@ async fn a_search_without_a_token() {
         assert_eq!(meta["surfaces"]["search"], state);
         meta
     };
-    let body = r#"{"search": "fast relays", "limit": 1}"#;
+    // two answers have one cursor when the list says its own end: without it the end moves with each minute
+    let body = r#"{"search": "fast relays", "limit": 1, "until": 4102444800}"#;
     let search = async || send(addr, "POST", "/v1/events/query", &[], body).await;
 
     let meta = says("building", 41).await;
@@ -158,7 +159,7 @@ async fn a_search_without_a_token() {
     let page = search().await.ok();
     assert_eq!((ids(&page), &page["plan"]), (vec![first], &json!("search")));
     assert_eq!(page["matching_at_most"], 2);
-    let words = "search=fast%20relays&limit=1";
+    let words = "search=fast%20relays&limit=1&until=4102444800";
     assert_eq!(
         get(addr, &format!("/v1/events?{words}")).await.ok()["next"],
         page["next"]

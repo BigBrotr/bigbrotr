@@ -9,19 +9,19 @@ name what changes for you.
 ## The steps
 
 1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a backup
-   with the tag `pre-0.2.0`, and keeps the old file as `compose.yaml.0.1.0`. The installation runs on as before.
+   with the tag `pre-0.2.0`, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
+   writes what this version needs, and names a key of `bigbrotr.toml` that it does not know. The installation runs on as
+   before.
 2. The rest is what it prints at its end:
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr config env
 ./bigbrotr migrate --dry-run
 docker compose up -d
 ./bigbrotr doctor
 ```
 
-`config env` runs in the new version. It writes what this version needs, and names a key of `bigbrotr.toml` that it does not
-know. `migrate --dry-run` is there to read: which changes the databases get, and how long each takes. `docker compose up -d`
+`migrate --dry-run` is there to read: which changes the databases get, and how long each takes. `docker compose up -d`
 makes the change. The old roles end their work first, so the start can take some minutes. `doctor` proves the result.
 
 With no [backup target](setup.md#backup) there is no way back, and `upgrade` asks you to confirm that.

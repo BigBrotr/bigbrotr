@@ -120,22 +120,23 @@ impl<'a> ConfigPage<'a> {
     ) -> ConfigPage<'a> {
         let facts = [
             Html::text("read-only"),
-            Html::text("the configuration in force and what the binary derived from it"),
+            Html::text("the file that this installation runs with, and what follows from it"),
         ];
         let values = doc.loaded.values.iter();
+        let json = context.json(JSON.to_owned());
         ConfigPage {
             page: Page {
                 title: "Configuration".to_owned(),
                 context,
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Config),
-                json: vec![JSON.to_owned()],
+                json: json.iter().cloned().collect(),
                 cli: Some("bigbrotr config check".to_owned()),
                 ..Page::default()
             },
             title: Title {
                 kind: "Configuration".to_owned(),
-                json: Some(JSON.to_owned()),
+                json: json.clone(),
                 facts: facts.into(),
                 ..Title::default()
             }
@@ -154,7 +155,7 @@ impl<'a> ConfigPage<'a> {
                 .collect(),
             agent,
             source: Source {
-                json: Some(JSON.to_owned()),
+                json,
                 ..Source::new(&["bigbrotr.config/1"], doc.as_of_ms)
             }
             .into(),

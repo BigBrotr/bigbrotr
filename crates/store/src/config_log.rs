@@ -126,7 +126,7 @@ pub fn policy(levels: &str) -> Option<KindPolicy> {
             content_max = Some(u32::try_from(right.as_u64()?).ok()?);
             continue;
         }
-        let level = level(right.as_str()?)?;
+        let level = Level::named(right.as_str()?)?;
         if left == "default" {
             default = Some(level);
         } else {
@@ -139,16 +139,6 @@ pub fn policy(levels: &str) -> Option<KindPolicy> {
 
 /// The member of `levels` that is no level: the limit in bytes of docs/spec/config.md#content-max.
 pub const CONTENT_MAX: &str = "content_max";
-
-fn level(name: &str) -> Option<Level> {
-    Some(match name {
-        "full" => Level::Full,
-        "lean" => Level::Lean,
-        "meta" => Level::Meta,
-        "skip" => Level::Skip,
-        _ => return None,
-    })
-}
 
 fn selector(left: &str) -> Option<Selector> {
     let kind = |text: &str| text.parse().ok().map(Kind);

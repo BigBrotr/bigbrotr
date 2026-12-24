@@ -2475,7 +2475,8 @@ fn a_role_with_no_row() {
 }
 
 // status::never_ok_without_an_evaluation. Property: with every role well and no rule firing, the verdict is `ok` only
-// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, or that a clock was set
+// when maintain evaluated the rules in the last 30 s; else it is `starting` for the first 30 s of maintain, and after
+// them `unknown` and says since when, or that a clock was set
 // back when the time is still to come, with the command that shows why, and no heartbeat is said to go; a maintain that
 // its operator stopped does not evaluate, whatever its row says. A critical rule that fires keeps `fail` while maintain
 // waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
@@ -2490,6 +2491,23 @@ fn never_ok_without_an_evaluation() {
             .collect(),
         ..ticked(Role::Maintain, NOW)
     };
+    let started = |ago: u64, evaluated: Option<i64>| RoleStatus {
+        since: UNIX_EPOCH + Duration::from_millis(u64::try_from(NOW).unwrap() - ago),
+        ..maintain(State::Idle, evaluated)
+    };
+    let first = "the first check comes in the first 30 s";
+    // maintain has no row yet, and collect started just now, or longer ago.
+    for (ago, state) in [
+        (30_000, VerdictState::Starting),
+        (30_001, VerdictState::Unknown),
+    ] {
+        let mut part = part(NOW);
+        part["since_ms"] = json!(NOW - ago);
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, state, "{ago}");
+    }
     let start = "docker compose up -d maintain";
     let log = "docker compose logs maintain --tail 50";
     for (row, value, fix) in [
@@ -2510,6 +2528,14 @@ fn never_ok_without_an_evaluation() {
             Some("maintain has checked nothing yet"),
             Some(log),
         ),
+        // Its last check was before this start.
+        (Some(started(30_000, Some(NOW - 90_000))), Some(first), None),
+        (Some(started(30_000, None)), Some(first), None),
+        (
+            Some(started(30_001, None)),
+            Some("maintain has checked nothing yet"),
+            Some(log),
+        ),
         (
             Some(maintain(State::Stopped, Some(NOW - 1_000))),
             Some("maintain does not run"),
@@ -2524,10 +2550,10 @@ fn never_ok_without_an_evaluation() {
         rows.roles.extend(row.clone());
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
         let v = &doc.verdict;
-        let state = if value.is_none() {
-            VerdictState::Ok
-        } else {
-            VerdictState::Unknown
+        let state = match value {
+            None => VerdictState::Ok,
+            Some(value) if value == first => VerdictState::Starting,
+            Some(_) => VerdictState::Unknown,
         };
         assert_eq!(
             (v.state, &v.reason, v.value.as_deref()),
@@ -2535,7 +2561,7 @@ fn never_ok_without_an_evaluation() {
             "{row:?}"
         );
         assert_eq!(v.fix.first().map(String::as_str), fix, "{row:?}");
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|value| *value != first) {
             let mut doc = doc.clone();
             doc.heartbeat = Some(Delivery {
                 on: true,
@@ -2651,9 +2677,10 @@ async fn disk_growth() {
 // status::backup_of_the_rows. Property: `backup` is `null` until maintain has written the kind of its target; its
 // target is `null` with none, and then the line is left out; the cycle and the last failure are those of the rows.
 // `status backup` gives the way on: maintain that never ran is started, no target is set up, a failed or missing backup
-// is run, a failed verify is run again, and a whole one needs nothing. Hostile: the error of a run prints inert. Source
-// of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read, and none"), docs/spec/cli.md#status
-// (the table "Parts").
+// is run, a failed verify is run again, and a whole one needs nothing. A backup that a check refuses, as after a restore,
+// is a gap of the setup, so the first screen says that it is off, beside the last good one of the old host. Hostile: the
+// error of a run prints inert. Source of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read,
+// and none"), docs/spec/cli.md#status (the table "Parts").
 #[test]
 fn backup_of_the_rows() {
     let of = |target: Option<Value>, backup: BackupStatus| {
@@ -2732,6 +2759,25 @@ fn backup_of_the_rows() {
         Some("backup\ts3\tlast ok 1 h ago\tlast proven 12 d ago")
     );
     assert_eq!(v.backup_part().fix, Vec::<String>::new());
+    let ways = ["bigbrotr backup run --take-over".to_owned()];
+    for (by, off) in [("backup run", true), ("backup verify", false)] {
+        let refused = job::Refusal {
+            by: by.to_owned(),
+            at: at(NOW - 60_000),
+            error: "the backup target holds the backups of another installation".to_owned(),
+            fix: ways.to_vec(),
+        };
+        let backup = BackupStatus {
+            refused: Some(refused),
+            ..whole.clone()
+        };
+        let v = of(Some(json!("s3")), backup);
+        let gaps = v.doc.setup.as_deref().unwrap();
+        assert_eq!(gaps.first().map(|g| &g.fix[..]), off.then_some(&ways[..]));
+        let first = text::status(&v.doc, &PIPE);
+        assert_eq!(first.contains("setup\tbackup off\thow: "), off, "{first}");
+        assert!(line(&v).unwrap().contains("last ok 1 h ago"));
+    }
 
     // A partition with no room: the last verify ended, with every other partition proven, and the backup is not proven.
     // An alert of the proof marks the proof, and the backup made an hour ago is on time.

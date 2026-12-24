@@ -10,11 +10,9 @@ gone     from every page, route and export now
          from the disk as maintain compacts 61 partitions,
          one at a time at its daily heavy hour, the current month
          after its end: 1.9 TB to write, about 5 h 20 min (estimate)
-         from the backups 35 days after that; one with a tag keeps
-         it, and the last proven one while a proof is late:
-         bigbrotr backup list
 after    an event that becomes marked later stays whole until this
          command runs again
+backup   there is none: what goes is gone for good
 Type the word marked to confirm: marked
 ✓ lowered 1,204,772 events to meta
 later    maintain compacts 61 partitions

@@ -2854,7 +2854,7 @@ async fn before_the_first_day() {
     // `as_of` 0 is "no closed day": no text shows it as a date
     let undated = |doc: &Value| assert!(!doc.to_string().contains("1970"), "{doc}");
     undated(&events);
-    let not = "not_measured";
+    let not = "not_yet";
     assert_eq!(
         whole(&db, &q, "authors").await["missing"],
         json!({"one_time_keys": not})

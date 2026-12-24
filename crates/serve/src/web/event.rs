@@ -1,7 +1,7 @@
 //! The page of one event (docs/spec/web.md#event): whether it is on the write relays of its author, which relays had
 //! it, when and with which proof, and the event as stored. Each block prints one document of the query core.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::Path;
@@ -9,21 +9,21 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     EventDoc, EventPresence, EventRelay, GoneByCause, Missing, PresenceWord, Proof, RemovalCause,
-    Sought, Stored, TransitionState, UnknownByReason, UnknownReason,
+    Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::time::Time;
-use bigbrotr_core::url::{RelayUrl, canonical, escape};
+use bigbrotr_core::time::{Time, created_day};
+use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
 use bigbrotr_query::missing::{self, Part as Origin, Reason};
-use bigbrotr_query::{Budget, EventRelayFilter, Filter, Query, ReadError};
+use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
 use super::blocks::{Notice, Source, Title};
 use super::chart::{self, Arrival, Frame, Part, Share as Of, Tables};
 use super::fmt::{self, To};
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
@@ -48,7 +48,7 @@ const VALUES: usize = 20;
 const SIGNED: usize = 16_384;
 /// The items of one page of relays, the most that a page has.
 const RELAYS: u16 = 500;
-/// The write relays with a read of their own, beside those that the page lists anyway.
+/// The declared write relays on the page beside those that it lists anyway: a list can declare any number.
 const DECLARED: usize = 10;
 
 /// `/events/{id}`, and with `presence` the list of its relays with these words.
@@ -81,16 +81,18 @@ pub(super) async fn event(
         let ms = t.resolve(bigbrotr_core::time::Axis::Clock, now_ms());
         i64::try_from(ms).unwrap_or(i64::MAX)
     });
-    let doc = visit.query().event(&asked, at_ms, visit.budget()).await?;
     let page = match list {
-        Some(asked) => super::event_relays::page(&visit, &doc, at_ms, words, &asked).await?,
+        Some(page) => {
+            let doc = visit.query().event(&asked, at_ms, visit.budget()).await?;
+            super::event_relays::page(&visit, &doc, at_ms, words, &page).await?
+        }
         None => {
             let view = View {
                 address: asked,
                 is_whole: whole.is_some(),
                 tables: tables.unwrap_or_default(),
             };
-            Box::pin(one(&visit, doc, &view)).await?
+            Box::pin(one(&visit, at_ms, &view)).await?
         }
     };
     Ok(page.into_response())
@@ -103,16 +105,21 @@ struct View {
     tables: Tables,
 }
 
-async fn one(visit: &Visit, doc: EventDoc, view: &View) -> Result<Html, Problem> {
+async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Problem> {
     let (q, budget) = (visit.query(), visit.budget());
-    let id = event_id(&doc.event.id).ok_or_else(Problem::internal)?;
-    let author = event_id(&doc.event.pubkey).ok_or_else(Problem::internal)?;
+    let found = q.event_found(&view.address, at_ms, budget).await?;
+    let author = event_id(found.pubkey()).ok_or_else(Problem::internal)?;
     let author = PubKey(author.0);
-    // One after the other: a request has one slot of its ClickHouse user.
-    let seen = relays(q, &id, &doc, budget).await?;
-    let list = relay_list(q, &doc, budget).await?;
-    let profile = q.profile(&author, budget).await?;
-    let declared = declared(q, &id, &doc, &seen.items, list, budget).await?;
+    // the presence of an event is its one long read: the short ones stand beside it
+    let marked = async {
+        let doc = q.event_marked(&found).await?;
+        Ok::<_, ReadError>((doc, q.profile(&author, budget).await?))
+    };
+    let (seen, marked) = visit.both(q.event_seen(&found, RELAYS), marked).await;
+    let (seen, (doc, profile)) = (seen?, marked?);
+    let (doc, seen) = seen.complete(doc);
+    let ends_unseen = seen.items.last().is_some_and(|i| i.sightings.is_empty());
+    let declared = declared(&seen);
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
         Some(p) => (p.at_ms, None),
@@ -120,7 +127,7 @@ async fn one(visit: &Visit, doc: EventDoc, view: &View) -> Result<Html, Problem>
     };
     let known = Beside {
         seen: &seen.items,
-        is_all: seen.is_all,
+        is_all: !seen.has_more || ends_unseen,
         declared: &declared,
         person: &person,
         unrecorded,
@@ -158,64 +165,6 @@ pub(super) fn same_instant(at_ms: i64) -> Option<Time> {
     u64::try_from(at_ms).ok().map(Time::At)
 }
 
-/// The first relays of an event.
-struct Seen {
-    items: Vec<EventRelay>,
-    /// Whether every relay with a sighting is one of them.
-    is_all: bool,
-}
-
-/// The first relays of the event, whatever their word: those with a sighting stand before the others.
-async fn relays(
-    q: &Query,
-    id: &EventId,
-    doc: &EventDoc,
-    budget: Budget,
-) -> Result<Seen, ReadError> {
-    let Some(presence) = &doc.presence else {
-        return Ok(Seen {
-            items: Vec::new(),
-            is_all: true,
-        });
-    };
-    let all = EventRelayFilter::Words(vec![
-        PresenceWord::Served,
-        PresenceWord::Announced,
-        PresenceWord::Absent,
-        PresenceWord::Unknown,
-    ]);
-    let at = same_instant(presence.at_ms);
-    let doc = q.event_relays(id, at, &all, RELAYS, None, budget).await?;
-    let ends_unseen = doc.items.last().is_some_and(|i| i.sightings.is_empty());
-    Ok(Seen {
-        is_all: doc.next.is_none() || ends_unseen,
-        items: doc.items,
-    })
-}
-
-/// The write relays of the list that held at `created_at`, by their URL.
-async fn relay_list(
-    q: &Query,
-    doc: &EventDoc,
-    budget: Budget,
-) -> Result<BTreeMap<String, RelayUrl>, ReadError> {
-    let Some(write) = &doc.write_relays else {
-        return Ok(BTreeMap::new());
-    };
-    let list = Filter::of_parameters(&[("ids".to_owned(), write.relay_list.clone())], now_ms())?;
-    let list = q.events(&list, None, budget).await?;
-    let tags = list
-        .items
-        .iter()
-        .flatten()
-        .filter_map(|item| item.event.tags.as_ref());
-    Ok(tags
-        .flatten()
-        .filter_map(|tag| write_relay(tag))
-        .map(|url| (url.as_str().to_owned(), url))
-        .collect())
-}
-
 /// The declared write relays of the author that the page names.
 #[derive(Default)]
 struct Declared {
@@ -232,32 +181,19 @@ struct Named {
     is_secret: bool,
 }
 
-/// Each relay of `list` with its item: from `seen`, else read by itself, because the list can have another address of a
-/// relay that `seen` has.
-async fn declared(
-    q: &Query,
-    id: &EventId,
-    doc: &EventDoc,
-    seen: &[EventRelay],
-    list: BTreeMap<String, RelayUrl>,
-    budget: Budget,
-) -> Result<Declared, ReadError> {
-    let at_ms = doc.presence.as_ref().map_or(0, |p| p.at_ms);
+/// The declared relays of `seen`, each once: two addresses of one relay are one relay.
+fn declared(seen: &FirstRelays) -> Declared {
     let mut declared = Declared::default();
-    let mut reads = 0;
-    for (text, url) in list {
-        let item = match seen.iter().find(|item| item.relay == text) {
-            Some(item) => Some(item.clone()),
-            None if reads == DECLARED => {
+    let mut beside = 0;
+    for (url, item) in &seen.declared {
+        let is_listed = |item: &EventRelay| seen.items.iter().any(|i| i.relay == item.relay);
+        if !item.as_ref().is_some_and(is_listed) {
+            if beside == DECLARED {
                 declared.more += 1;
                 continue;
             }
-            None => {
-                reads += 1;
-                on(q, id, at_ms, url.clone(), budget).await?
-            }
-        };
-        // two addresses of one relay are one relay
+            beside += 1;
+        }
         let relay = item
             .as_ref()
             .map_or_else(|| url.shown(), |item| item.relay.clone());
@@ -265,39 +201,12 @@ async fn declared(
         if !declared.relays.iter().any(known) {
             declared.relays.push(Named {
                 relay,
-                item,
+                item: item.clone(),
                 is_secret: url.secret_path(),
             });
         }
     }
-    Ok(declared)
-}
-
-/// The URL of a tag of a kind 10002 that declares a relay for writes (NIP-65).
-fn write_relay(tag: &[String]) -> Option<RelayUrl> {
-    let is_relay = tag.first().is_some_and(|name| name == "r");
-    let is_write = tag.get(2).is_none_or(|marker| marker == "write");
-    let url = tag.get(1).filter(|_| is_relay && is_write)?;
-    canonical(url).ok()
-}
-
-async fn on(
-    q: &Query,
-    id: &EventId,
-    at_ms: i64,
-    relay: RelayUrl,
-    budget: Budget,
-) -> Result<Option<EventRelay>, ReadError> {
-    let filter = EventRelayFilter::Relay(relay);
-    let doc = q.event_relays(id, same_instant(at_ms), &filter, 1, None, budget);
-    match doc.await {
-        Ok(doc) => Ok(doc.items.into_iter().next()),
-        // collect did not read it up to that instant
-        Err(ReadError::NotFound {
-            what: Sought::Relay,
-        }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    declared
 }
 
 /// Why the document has no presence.
@@ -390,7 +299,7 @@ struct Sighted {
     session: Option<u64>,
 }
 
-fn sighted(seen: &[EventRelay]) -> Vec<Sighted> {
+fn sighted(context: &Context, seen: &[EventRelay]) -> Vec<Sighted> {
     let had = |item: &&EventRelay| {
         matches!(
             item.presence,
@@ -402,12 +311,13 @@ fn sighted(seen: &[EventRelay]) -> Vec<Sighted> {
         let last = item.transitions.last();
         for s in &item.sightings {
             rows.push(Sighted {
-                relay: relay::link(&item.relay),
+                relay: relay::link(context, &item.relay),
                 word: word(item.presence),
                 method: s.method.as_str(),
                 import_id: s.import_id,
                 first_seen: Html::text(&fmt::moment(s.first_seen_ms, To::Milli)),
                 after: match (s.delay_ms, s.method) {
+                    (Some(ms), _) if is_ahead(ms) => ahead(ms, "before its date"),
                     (Some(ms), _) => fmt::quantities(&fmt::delay(ms)),
                     (None, Method::Req) => Html::text("found by history"),
                     (None, Method::Neg) => Html::text("listed by NIP-77"),
@@ -419,6 +329,23 @@ fn sighted(seen: &[EventRelay]) -> Vec<Sighted> {
         }
     }
     rows
+}
+
+/// Whether an event that came `ms` after its date came before it: more than two clocks differ.
+fn is_ahead(ms: i64) -> bool {
+    ms <= -2_000
+}
+
+/// `59 min 58 s before its date`, of a delay that `is_ahead`.
+fn ahead(ms: i64, words: &str) -> Html {
+    #[derive(Template)]
+    #[template(source = "{{ time }} {{ words }}", ext = "html")]
+    struct Ahead<'a> {
+        time: Html,
+        words: &'a str,
+    }
+    let time = fmt::quantities(&fmt::delay(ms.saturating_neg()));
+    Html::of(&Ahead { time, words })
 }
 
 /// The last `gone` or `back` of a relay, as stored.
@@ -446,13 +373,13 @@ struct Gone {
     cause: Html,
 }
 
-fn gone(seen: &[EventRelay]) -> Vec<Gone> {
+fn gone(context: &Context, seen: &[EventRelay]) -> Vec<Gone> {
     let rows = seen.iter().filter_map(|item| {
         let Some(Proof::Transition(t)) = &item.proof else {
             return None;
         };
         Some(Gone {
-            relay: relay::link(&item.relay),
+            relay: relay::link(context, &item.relay),
             served: Html::text(&fmt::moment(item.first_seen_ms?, To::Milli)),
             at: Html::text(&fmt::moment(t.at_ms, To::Minute)),
             session: t.session,
@@ -492,7 +419,7 @@ enum Known {
     Not(&'static str),
 }
 
-fn write(named: &Named) -> Write {
+fn write(context: &Context, named: &Named) -> Write {
     let item = named.item.as_ref();
     let presence = item.as_ref().map_or(PresenceWord::Unknown, |i| i.presence);
     let absent_ms = item.as_ref().and_then(|i| i.absent_as_of_ms);
@@ -500,7 +427,8 @@ fn write(named: &Named) -> Write {
     let why = match item {
         // one answer for a secret URL, whether this installation collects the relay or not
         None if named.is_secret => "not said, because its path can be a secret",
-        None => "not collected by this installation",
+        // it is no relay of the registry, or collect has not read it up to that time
+        None => "not read by this installation",
         Some(item) => item.reason.map_or("", reason),
     };
     let (said, proof) = match (presence, absent_ms, first) {
@@ -516,7 +444,7 @@ fn write(named: &Named) -> Write {
     };
     Write {
         relay: match named.item {
-            Some(_) => relay::link(&named.relay),
+            Some(_) => relay::link(context, &named.relay),
             // no page has this relay
             None => relay::name(&named.relay),
         },
@@ -765,6 +693,16 @@ fn coordinate(doc: &EventDoc) -> Option<String> {
     })))
 }
 
+enum FirstLive {
+    After(Html),
+    /// The event says a later time than its arrival.
+    Before(Html),
+    /// Never: a relay gave it when this installation asked for the past.
+    Found,
+    /// Never: it is here only from an import.
+    Imported,
+}
+
 #[derive(Template)]
 #[template(path = "event.html")]
 struct EventPage<'a> {
@@ -783,7 +721,8 @@ struct EventPage<'a> {
     writes: Vec<Write>,
     /// The write relays that the page does not name.
     more_writes: usize,
-    first_live: Option<Html>,
+    /// When it came live, against the date that its author wrote; `None`: not recorded.
+    first_live: Option<FirstLive>,
     requests: Vec<Request>,
     content: Content,
     tags: Vec<Tag>,
@@ -806,18 +745,22 @@ impl<'a> EventPage<'a> {
         let id = &doc.event.id;
         let path = format!("/events/{id}");
         let kind = Kind(doc.event.kind);
-        let json = format!("/v1/events/{id}");
+        let context = base.context.clone();
+        let json = context.json(format!("/v1/events/{id}"));
+        let relays_json = context.json(format!("/v1/events/{id}/relays"));
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
         let relays_sql =
             format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen_ms");
         let of_relays = Source {
-            json: Some(format!("{json}/relays?presence=served,announced")),
+            json: relays_json
+                .as_ref()
+                .map(|json| format!("{json}?presence=served,announced")),
             sql: Some(relays_sql),
             as_of: Some(fmt::instant(at, To::Second)),
             ..Source::new(&["bb.sightings_of", "bb.presence_of"], at)
         };
         let of_event = Source {
-            json: Some(json.clone()),
+            json: json.clone(),
             sql: Some(format!("SELECT * FROM bb.event_by_id(id = '{id}')")),
             ..Source::new(&["bb.event_by_id"], as_of_ms)
         };
@@ -834,24 +777,31 @@ impl<'a> EventPage<'a> {
             .collect();
         let frame = Frame {
             id: "timeline",
-            what: "When each relay first gave the event live, after its created_at",
-            source: of_relays.clone(),
+            what: "When each relay first gave the event live, after its date",
+            // the list under it has the line
+            source: Source::default(),
             tables: view.tables,
         };
-        let timeline = (!arrivals.is_empty())
+        // its axis is the time after the date: a time before it has no place there
+        let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
+        let timeline = (!arrivals.is_empty() && !has_ahead)
             .then(|| chart::timeline(&frame, doc.event.created_at, &arrivals));
         let first_live = doc.sightings.map(|s| match s.first_live_ms {
-            None => Html::text("no live sighting"),
+            None if s.by_method.req + s.by_method.neg > 0 => FirstLive::Found,
+            None => FirstLive::Imported,
             Some(ms) => {
                 let created = i64::try_from(doc.event.created_at).unwrap_or(i64::MAX);
-                fmt::quantities(&fmt::delay(ms.saturating_sub(created.saturating_mul(1000))))
+                match ms.saturating_sub(created.saturating_mul(1000)) {
+                    ms if is_ahead(ms) => FirstLive::Before(ahead(ms, "after we first saw it")),
+                    ms => FirstLive::After(fmt::quantities(&fmt::delay(ms))),
+                }
             }
         });
         let content = content(doc, view.is_whole);
         let is_cut = matches!(content, Content::Text { is_cut: true, .. });
         let signed =
             Some(signed(doc)).filter(|text| !is_cut && (view.is_whole || text.len() <= SIGNED));
-        let gone = gone(seen);
+        let gone = gone(&context, seen);
         let counted = doc.presence.as_ref().and_then(|p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
         EventPage {
@@ -864,12 +814,12 @@ impl<'a> EventPage<'a> {
                 }),
                 as_of_ms: Some(as_of_ms),
                 place: Some(Place::Events),
-                json: vec![json.clone(), format!("{json}/relays")],
+                json: json.iter().chain(&relays_json).cloned().collect(),
                 instant: Some(format!("{path}?at={}", fmt::rfc3339(at))),
                 cli: Some(format!("bigbrotr event {id}")),
                 ..base
             },
-            title: title(doc, &json),
+            title: title(&context, doc, json),
             person: known.person,
             kind,
             notice: notice(doc, view),
@@ -880,14 +830,18 @@ impl<'a> EventPage<'a> {
                 .map(|p| line(p, &path))
                 .unwrap_or_default(),
             meter: doc.presence.as_ref().map(meter).unwrap_or_default(),
-            writes: declared.relays.iter().map(write).collect(),
+            writes: declared
+                .relays
+                .iter()
+                .map(|named| write(&context, named))
+                .collect(),
             more_writes: declared.more,
             first_live,
             requests: requests(doc, seen, known.is_all),
             tags: tags(event_tags),
             tag_names: tag_names(event_tags),
             timeline,
-            sighted: sighted(seen),
+            sighted: sighted(&context, seen),
             gone_count: counted.unwrap_or(u64::try_from(gone.len()).unwrap_or(u64::MAX)),
             gone,
             signed: signed.unwrap_or_default(),
@@ -910,7 +864,7 @@ impl<'a> EventPage<'a> {
 
     fn list_day(&self) -> String {
         let list = self.doc.write_relays.as_ref();
-        list.map_or(String::new(), |list| fmt::created_day(list.list_created_at))
+        list.map_or(String::new(), |list| created_day(list.list_created_at))
     }
 
     fn level(&self) -> &'static str {
@@ -1113,13 +1067,14 @@ fn description(doc: &EventDoc) -> String {
 }
 
 /// The title of every page of one event.
-pub(super) fn title(doc: &EventDoc, json: &str) -> Html {
+pub(super) fn title(context: &Context, doc: &EventDoc, json: Option<String>) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<a href="/kinds/{{ kind }}">kind <span class="d">{{ kind }}</span></a>{% if !name.is_empty() %} ({{ name }}){% endif %}"#,
+        source = r#"{% if let Some(path) = path %}<a href="{{ path }}">kind <span class="d">{{ kind }}</span></a>{% else %}kind <span class="d">{{ kind }}</span>{% endif %}{% if !name.is_empty() %} ({{ name }}){% endif %}"#,
         ext = "html"
     )]
     struct OfKind {
+        path: Option<String>,
         kind: u16,
         name: &'static str,
     }
@@ -1131,6 +1086,7 @@ pub(super) fn title(doc: &EventDoc, json: &str) -> Html {
     let kind = Kind(doc.event.kind);
     let mut facts = vec![
         Html::of(&OfKind {
+            path: context.kind(kind.0),
             kind: kind.0,
             name: kind.name(),
         }),
@@ -1151,7 +1107,7 @@ pub(super) fn title(doc: &EventDoc, json: &str) -> Html {
     Title {
         kind: "Event".to_owned(),
         id: Some(fmt::whole_id(&doc.event.id)),
-        json: Some(json.to_owned()),
+        json,
         facts,
     }
     .into()
@@ -1258,6 +1214,42 @@ mod tests {
         let audit_ms = 1_796_224_200_000;
         assert_eq!(since(&relays.items, audit_ms), [1, 0, 0]);
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
+    }
+
+    // Property: an event with no live sighting says where it came from, and history only when history asked for it. Source
+    // of truth: `sightings.by_method` of the document written here.
+    #[test]
+    fn an_event_that_was_never_live() {
+        let page = |req, neg, import| {
+            let doc = include_str!("../../../core/tests/golden/event-1.json");
+            let mut doc: EventDoc = serde_json::from_str(doc).unwrap();
+            let seen = doc.sightings.as_mut().unwrap();
+            seen.first_live_ms = None;
+            (seen.by_method.live, seen.by_method.import) = (0, import);
+            (seen.by_method.req, seen.by_method.neg) = (req, neg);
+            let known = Beside {
+                seen: &[],
+                is_all: true,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Closed,
+            };
+            Html::of(&EventPage::new(Page::default(), &doc, &view, known)).to_string()
+        };
+        let (history, import) = ("history found it", "it came with an import");
+        for (page, says, not) in [
+            (page(1, 0, 0), history, import),
+            (page(0, 1, 2), history, import),
+            (page(0, 0, 2), import, history),
+        ] {
+            assert!(page.contains(says) && !page.contains(not), "{says}: {page}");
+        }
     }
 
     // Property: an event that more relays had than the page reads says the count of its document, not the count of the

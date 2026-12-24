@@ -1,11 +1,14 @@
 //! The reads of a table of the folder: the statement that cuts its rows into files, and the one that gives the rows of
 //! a file (docs/spec/data.md#export).
 
+use std::sync::Arc;
+
 use bigbrotr_store::coverage::ASKED;
-use clickhouse::Row;
+use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::requests::{self, Session};
 use crate::Error;
 use crate::io::folder::{Form, TABLES, Table};
 use crate::stats::run::{self, Job};
@@ -25,12 +28,14 @@ pub(super) struct Source {
     /// `created_at` (0 for a table that has none).
     pub rows: &'static str,
     pub key: &'static [Key],
+    /// The keys, the weight and the level of the rows as the cut into files reads them, where `rows` reads more for them.
+    pub cut: Option<&'static str>,
     /// True when `rows` can give one row twice, with one key: the reads take the first of each key.
     pub twice: bool,
 }
 
 /// The sources, in the order of `TABLES`.
-pub(super) const SOURCES: [Source; 8] = {
+pub(super) const SOURCES: [Source; 9] = {
     use Key::{Bytes, Number};
     let [
         relays,
@@ -40,6 +45,7 @@ pub(super) const SOURCES: [Source; 8] = {
         samples,
         checks,
         events,
+        asked,
         sightings,
     ] = &TABLES;
     [
@@ -47,30 +53,35 @@ pub(super) const SOURCES: [Source; 8] = {
             table: relays,
             rows: include_str!("sql/relays.sql"),
             key: &[Number("UInt32")],
+            cut: None,
             twice: false,
         },
         Source {
             table: sessions,
             rows: include_str!("sql/sessions.sql"),
             key: &[Number("UInt32"), Number("Int8"), Number("UInt64")],
+            cut: None,
             twice: false,
         },
         Source {
             table: transitions,
             rows: include_str!("sql/transitions.sql"),
             key: &[Number("UInt64"), Bytes, Number("UInt32"), Number("Int64")],
+            cut: None,
             twice: false,
         },
         Source {
             table: retention,
             rows: include_str!("sql/retention.sql"),
             key: &[Number("UInt32"), Number("Int64"), Number("UInt64")],
+            cut: None,
             twice: false,
         },
         Source {
             table: samples,
             rows: include_str!("sql/samples.sql"),
             key: &[Number("UInt32"), Number("UInt64"), Bytes],
+            cut: None,
             twice: false,
         },
         Source {
@@ -83,12 +94,21 @@ pub(super) const SOURCES: [Source; 8] = {
                 Number("Int64"),
                 Number("UInt64"),
             ],
+            cut: None,
             twice: true,
         },
         Source {
             table: events,
             rows: include_str!("sql/events.sql"),
             key: &[Number("UInt16"), Bytes, Number("UInt64"), Bytes],
+            cut: None,
+            twice: false,
+        },
+        Source {
+            table: asked,
+            rows: include_str!("sql/events.sql"),
+            key: &[Number("UInt16"), Bytes, Number("UInt64"), Bytes],
+            cut: Some(requests::CUT),
             twice: false,
         },
         Source {
@@ -101,6 +121,7 @@ pub(super) const SOURCES: [Source; 8] = {
                 Number("Int8"),
                 Number("UInt16"),
             ],
+            cut: None,
             twice: false,
         },
     ]
@@ -120,6 +141,26 @@ pub(super) struct Select {
     pub public: bool,
     /// The parameters that only one source names.
     pub own: Vec<(&'static str, Value)>,
+    /// Of the requests: the session of the engine whose tables hold them.
+    pub session: Option<Arc<Session>>,
+}
+
+#[cfg(test)]
+impl Select {
+    /// Every row of the record.
+    pub(super) fn everything() -> Select {
+        Select {
+            kinds: Vec::new(),
+            from: 0,
+            to: u64::MAX,
+            relay: 0,
+            first_ins: 0,
+            as_of: u16::MAX,
+            public: false,
+            own: Vec::new(),
+            session: None,
+        }
+    }
 }
 
 /// One file of a table: the keys of its first and its last row, as the engine wrote them, and what is in it.
@@ -146,29 +187,35 @@ const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
 /// The ids of a relay in one span of `created_at`: a set of `IN`, which never spills to disk and takes four times the
 /// memory above 524,288 ids.
 const SPAN_IDS: u64 = 500_000;
+/// The table of the requests outside the filter.
+pub(super) const REQUESTS: &str = "requests";
 
 impl Source {
     /// The table that the rows come from.
     pub(super) fn stored(&self) -> &'static str {
         match self.table.name {
+            REQUESTS => "events",
             "follows" | "follow_span" => "list_span",
-            _ => self.name(),
+            _ => self.label(),
         }
     }
 
-    /// The name of its files, with no folder.
-    fn name(&self) -> &'static str {
+    /// The name of its files, with no folder: in the statements that read the rows, their log and their errors.
+    pub(super) fn label(&self) -> &'static str {
         let name = self.table.name;
         name.rsplit_once('/').map_or(name, |(_, last)| last)
     }
 
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
-    /// `created_at`, any other rows in one part.
+    /// `created_at`, any other rows in one part. None for the requests of a folder that can lack none.
     pub(super) async fn spans(&self, job: Job<'_>, select: &Select) -> Result<Vec<Select>, Error> {
+        if self.table.name == REQUESTS && select.session.is_none() {
+            return Ok(Vec::new());
+        }
         if select.relay == 0 || self.table.name != "events" {
             return Ok(vec![select.clone()]);
         }
-        let mut params = params(select, None);
+        let mut params = self.params(select, None);
         params.push(("span_ids", SPAN_IDS.into()));
         let spans: Vec<(u64, u64)> = run::rows(
             job,
@@ -195,24 +242,25 @@ impl Source {
         select: &Select,
         form: Form,
     ) -> Result<Vec<Rows>, Error> {
+        let sql = include_str!("sql/files.sql").replace("{{rows}}", self.cut.unwrap_or(self.rows));
         let sql = self
-            .fill(include_str!("sql/files.sql"), select, form, "1")
+            .fill(&sql, select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.name());
+        let kind = format!("export.{}.files", self.label());
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
                 .last()
                 .map_or_else(|| "1".to_owned(), |f| self.after(&f.last));
-            let mut params = params(select, None);
+            let mut params = self.params(select, None);
             params.extend([
                 ("before", Value::from(before)),
                 ("step", STEP_ROWS.into()),
                 ("file_bytes", FILE_BYTES.into()),
             ]);
-            let mut step: Vec<Rows> =
-                run::rows(job, &sql.replace("{{after}}", &after), &params, &kind).await?;
+            let sql = sql.replace("{{after}}", &after);
+            let mut step: Vec<Rows> = read(job, select, &sql, &params, &kind).await?;
             let end = step.iter().map(|f| f.rows).sum::<u64>() < STEP_ROWS;
             if !end {
                 step.pop();
@@ -238,7 +286,34 @@ impl Source {
         let sql = self
             .fill(include_str!("sql/file.sql"), select, form, &range)
             .replace("{{columns}}", &columns.join(", "));
-        (sql, params(select, file))
+        (sql, self.params(select, file))
+    }
+
+    /// Of `events`: the statement that gives the requests that name a row of `file` to the table `named`.
+    pub(super) fn naming(
+        &self,
+        select: &Select,
+        form: Form,
+        file: &Rows,
+    ) -> (String, Vec<(&'static str, Value)>) {
+        let range = format!("{} AND {{{{only}}}}", self.range(&file.first, &file.last));
+        let sql = include_str!("sql/requests_named.sql");
+        (
+            self.fill(sql, select, form, &range),
+            self.params(select, Some(file)),
+        )
+    }
+
+    /// Of `sightings`: the events that a sighting of this installation names (`true`) and the others, each with their
+    /// count and with the own and the imported sightings of them.
+    pub(super) async fn seen(
+        &self,
+        job: Job<'_>,
+        select: &Select,
+    ) -> Result<Vec<(bool, u64, u64, u64)>, Error> {
+        let sql = self.fill(include_str!("sql/seen.sql"), select, Form::Parquet, "1");
+        let params = self.params(select, None);
+        run::rows(job, &sql, &params, "export.sightings.seen").await
     }
 
     /// The rows of `select` by the count of the engine.
@@ -254,10 +329,10 @@ impl Source {
             "SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}"
         };
         let sql = self.fill(sql, select, form, "1");
-        let kind = format!("export.{}.count", self.stored());
+        let kind = format!("export.{}.count", self.label());
         let mut rows = 0;
         for span in self.spans(job, select).await? {
-            let n: Vec<u64> = run::rows(job, &sql, &params(&span, None), &kind).await?;
+            let n: Vec<u64> = run::rows(job, &sql, &self.params(&span, None), &kind).await?;
             rows += n.iter().sum::<u64>();
         }
         Ok(rows)
@@ -269,13 +344,13 @@ impl Source {
         job: Job<'_>,
         select: &Select,
     ) -> Result<Vec<(String, u64)>, Error> {
-        let sql = self.fill(include_str!("sql/levels.sql"), select, Form::Parquet, "1");
+        let sql = include_str!("sql/levels.sql").replace("{{rows}}", self.cut.unwrap_or(self.rows));
+        let sql = self.fill(&sql, select, Form::Parquet, "1");
+        let kind = format!("export.{}.levels", self.label());
         let mut levels = Vec::new();
         for span in self.spans(job, select).await? {
-            let params = params(&span, None);
-            levels.extend(
-                run::rows::<(String, u64)>(job, &sql, &params, "export.events.levels").await?,
-            );
+            let params = self.params(&span, None);
+            levels.extend(read::<(String, u64)>(job, select, &sql, &params, &kind).await?);
         }
         Ok(levels)
     }
@@ -287,7 +362,13 @@ impl Source {
         select: &Select,
     ) -> Result<(u64, u64, Option<u64>, Option<u64>), Error> {
         let sql = self.fill(include_str!("sql/covered.sql"), select, Form::Parquet, "1");
-        let found = run::rows(job, &sql, &params(select, None), "export.sessions.covered").await?;
+        let found = run::rows(
+            job,
+            &sql,
+            &self.params(select, None),
+            "export.sessions.covered",
+        )
+        .await?;
         Ok(found.into_iter().next().unwrap_or_default())
     }
 
@@ -308,8 +389,8 @@ impl Source {
         let reads: Vec<(String, String, u64, u64, u64)> = run::rows(
             job,
             &sql,
-            &params(select, None),
-            &format!("export.{}.estimate", self.stored()),
+            &self.params(select, None),
+            &format!("export.{}.estimate", self.label()),
         )
         .await?;
         Ok(reads
@@ -320,10 +401,41 @@ impl Source {
             .unwrap_or(0))
     }
 
+    /// The values of the parameters of `rows`. The authors of `file` bound the requests of deletion that a file of events
+    /// reads: with one kind in the file, its authors are a range.
+    fn params(&self, select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
+        let mut authors = ("00", "ff".repeat(32));
+        if let Some((first, last)) = file.map(|f| (&f.first[..], &f.last[..]))
+            && let ([kind, author, _, _], [last_kind, last_author, _, _]) = (first, last)
+            && kind == last_kind
+        {
+            authors = (author, last_author.clone());
+        }
+        let mut params = vec![
+            ("kinds", select.kinds.clone().into()),
+            ("from", select.from.into()),
+            ("to", select.to.into()),
+            ("relay", select.relay.into()),
+            ("first_ins", select.first_ins.into()),
+            ("as_of", select.as_of.into()),
+            ("public", u8::from(select.public).into()),
+            ("author_from", authors.0.into()),
+            ("author_to", authors.1.into()),
+        ];
+        params.extend(select.own.iter().cloned());
+        params
+    }
+
     /// `range`: the rows of one file, which `rows` can name too.
     fn fill(&self, sql: &str, select: &Select, form: Form, range: &str) -> String {
         // JSONL holds signed events, and only a full row is one.
-        let only = if form == Form::Jsonl && self.table.name == "events" {
+        let own = match self.table.name {
+            // With no session no table holds a request, and the only file has no row.
+            REQUESTS if select.session.is_some() => include_str!("sql/requests_own.sql"),
+            _ => include_str!("sql/events_own.sql"),
+        };
+        let only = if form == Form::Jsonl && self.table.jsonl.is_some() && self.stored() == "events"
+        {
             "level = 'full'"
         } else {
             "1"
@@ -335,6 +447,7 @@ impl Source {
         };
         let once = if self.twice { "LIMIT 1 BY {{key}}" } else { "" };
         sql.replace("{{rows}}", self.rows)
+            .replace("{{own}}", own.trim_end())
             .replace("{{asked}}", ASKED)
             .replace("{{urls}}", include_str!("sql/urls.sql").trim_end())
             .replace("{{texts}}", include_str!("sql/texts.sql").trim_end())
@@ -406,27 +519,16 @@ fn literal(key: Key, text: &str) -> String {
     }
 }
 
-/// The values of the parameters of `rows`. The authors of `file` bound the requests of deletion that a file of `events`
-/// reads: with one kind in the file, its authors are a range.
-fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
-    let mut authors = ("00", "ff".repeat(32));
-    if let Some((first, last)) = file.map(|f| (&f.first[..], &f.last[..]))
-        && let ([kind, author, _, _], [last_kind, last_author, _, _]) = (first, last)
-        && kind == last_kind
-    {
-        authors = (author, last_author.clone());
+/// The rows of a statement on `select`, in its session when it has one.
+async fn read<T: RowOwned + RowRead>(
+    job: Job<'_>,
+    select: &Select,
+    sql: &str,
+    params: run::Params<'_>,
+    kind: &str,
+) -> Result<Vec<T>, Error> {
+    match &select.session {
+        Some(session) => session.rows(job, sql, params, kind).await,
+        None => run::rows(job, sql, params, kind).await,
     }
-    let mut params = vec![
-        ("kinds", select.kinds.clone().into()),
-        ("from", select.from.into()),
-        ("to", select.to.into()),
-        ("relay", select.relay.into()),
-        ("first_ins", select.first_ins.into()),
-        ("as_of", select.as_of.into()),
-        ("public", u8::from(select.public).into()),
-        ("author_from", authors.0.into()),
-        ("author_to", authors.1.into()),
-    ];
-    params.extend(select.own.iter().cloned());
-    params
 }

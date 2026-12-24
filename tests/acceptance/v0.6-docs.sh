@@ -1,6 +1,6 @@
 #!/bin/sh
 # v0.6 exit, row 8 of docs/EXIT.md#v0.6: documentation and pages (docs/spec/web.md#demo, docs/spec/api.md#openapi).
-# The instance of parts 1 and 2 is the staging stack (project bigbrotr-staging, install folder /work/staging/current,
+# The instance of parts 1 and 2 is the staging stack (project bigbrotr-staging, install folder /data/staging/current,
 # docs/EXIT.md#runs): its serve and the image of its `cli` service must be the build of the commit under test (label
 # org.opencontainers.image.revision, lib.sh `same_build`, docs/spec/code.md#artefacts), else the script fails.
 # Precheck: the address of serve is the one that `docker compose port serve 7070` gives in the staging folder, and
@@ -38,7 +38,7 @@ VNU_SHA256=d035e0e95b96ff100859bd7604e5bb1f05700d7bc60ea86d92b2cf46c6956e21
 AXE_VERSION=4.14.1
 AXE_CORE_VERSION=4.14.1
 AXE_CORE_SHA256=e6b0ce02b84d892e2e33e403485e7f3d6c29e2be6df65daf44d89ba564139745
-STAGING=/work/staging/current
+STAGING=/data/staging/current
 # Every docker compose command of this script, and of the lib.sh helpers it calls, is on the staging project.
 export COMPOSE_PROJECT_NAME=bigbrotr-staging
 work=$(mktemp -d "${TMPDIR:-/tmp}/acc-v06-docs.XXXXXX")

@@ -444,10 +444,11 @@ async fn marked_dry_run() {
     );
 }
 
-// Property: after a restore, which loads the checkpoint of `deletion` and none of its rows, the marks are not known
-// until maintain has built the table again: the command, a dry run too, exits 1, names the table and changes nothing,
-// so it never says that it lowered what is still whole; after the rebuild it lowers every marked event. Source of
-// truth: docs/spec/deploy.md#restore (a job `rebuild:<table>` for each statistics table), and the reasons in `cases`.
+// Property: after a restore, which leaves `deletion` empty, `rebuilding` and with no day, the marks are not known until
+// maintain has built the table again: the command, a dry run too, exits 1, names the table and changes nothing, so it
+// never says that it lowered what is still whole. That is so whatever the job of the rebuild says, and with a table that
+// is there again while its job waits. After the rebuild it lowers every marked event. Source of truth:
+// docs/spec/statistics.md#lost-rows (the row that a restore writes), and the reasons in `cases`.
 #[tokio::test]
 async fn marks_wait_for_the_rebuild_of_deletion() {
     let (db, cases) = setup().await;
@@ -459,11 +460,23 @@ async fn marks_wait_for_the_rebuild_of_deletion() {
     run("INSERT INTO kept SELECT * FROM deletion").await;
     run("TRUNCATE TABLE deletion").await;
     job::queue(db.postgres(), &[rebuild], &cause).await.unwrap();
-    for state in ["queued", "running", "failed"] {
-        db.postgres()
-            .execute("UPDATE job SET state = $1", &[&state])
+    let day = i32::try_from(D).unwrap();
+    let stands = async |state: &str, day: i32, job: &str| {
+        let pg = db.postgres();
+        let row = "UPDATE derived SET state = $1, done_ins = $2 WHERE tbl = 'deletion'";
+        assert_eq!(pg.execute(row, &[&state, &day]).await.unwrap(), 1);
+        pg.execute("UPDATE job SET state = $1", &[&job])
             .await
             .unwrap();
+    };
+    for (table, held, state) in [
+        ("rebuilding", 0, "queued"),
+        ("rebuilding", 0, "running"),
+        ("rebuilding", 0, "failed"),
+        ("rebuilding", 0, "done"),
+        ("ok", day, "queued"),
+    ] {
+        stands(table, held, state).await;
         for flag in ["--dry-run", "--confirm=marked"] {
             let e = command(db.store(), &["--marked", "--to", "lean", flag])
                 .await
@@ -476,10 +489,7 @@ async fn marks_wait_for_the_rebuild_of_deletion() {
     assert_eq!(record_rows(&db).await, before);
 
     run("INSERT INTO deletion SELECT * FROM kept").await;
-    db.postgres()
-        .execute("UPDATE job SET state = 'done'", &[])
-        .await
-        .unwrap();
+    stands("ok", day, "done").await;
     let doc = confirmed(db.store(), Action::Marked(Poorer::Lean)).await;
     let n = u64::try_from(marked_ids(&cases).len()).unwrap();
     assert_eq!(doc.events, Some(n));

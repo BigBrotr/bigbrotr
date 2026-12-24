@@ -1,6 +1,6 @@
 #!/bin/sh
 # v0.1 exit, row 1 of docs/EXIT.md#v0.1: 65 minutes of `collect` (one hour of span plus the start-up) on the 20 relays
-# of config/tracer-relays.txt, on the staging stack (/work/staging, project bigbrotr-staging). Two modes:
+# of config/tracer-relays.txt, on the staging stack (/data/staging, project bigbrotr-staging). Two modes:
 #   sh tests/acceptance/v0.1-collect.sh start   when collect starts: writes RUN_START (Unix ms) into $RUN_LOG and
 #                                               starts the live oracle of row 2 for 3,600 s (v0.1-oracle.sh)
 #   sh tests/acceptance/v0.1-collect.sh         the check, after the run
@@ -16,7 +16,7 @@
 set -eu
 BB=${BB:-docker compose -p bigbrotr-staging exec -T collect bigbrotr}
 CH=${CH:-docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
-RUN_LOG=${RUN_LOG:-/work/staging/run65m}
+RUN_LOG=${RUN_LOG:-/data/staging/run65m}
 fail() { echo "v0.1-collect: $*" >&2; exit 1; }
 
 if [ "${1:-}" = start ]; then

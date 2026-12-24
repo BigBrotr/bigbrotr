@@ -120,11 +120,11 @@ pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
     query_storing(db, store, KindPolicy::all(Level::Full)).await
 }
 
-/// `query_over` of an installation with these levels of the kinds.
+/// `query_over` of an installation with these levels of the kinds. It collects while one of them is kept.
 pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
-        runs: true,
+        runs: kinds != KindPolicy::all(Level::Skip),
         relays: Relays::Discovered,
     };
     let source = Source {
@@ -224,7 +224,7 @@ fn loaded() -> Loaded {
             discovered: true,
             relays: 20,
             need_bytes: 10_000_000_000,
-            seeds_date: "2026-12-01".to_owned(),
+            seeds_date: Some("2026-12-01".to_owned()),
             sockets: 40,
             live: 20,
             history_pool: 20,

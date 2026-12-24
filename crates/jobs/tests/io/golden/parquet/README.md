@@ -7,6 +7,7 @@ This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and 
 - Software: bigbrotr 0.4.0 (3f9c2ab), ClickHouse 26.8.73.10
 - Filter: all kinds · all relays · every created_at
 - Cut: insert day 2026-12-09: the rows that entered the installation up to that day
+- Seen by: this installation 29 events, 47 sightings; imported, so others state it: 0 more events, 6 sightings
 - Licence: CC0-1.0, for the observations of this installation (its sightings, sessions and checks). The events belong to their authors.
 
 ## What is in it
@@ -18,6 +19,7 @@ This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and 
 - `samples/`: 1 row in 1 file. One row per spot check: an event id that a relay was asked for again.
 - `checks/`: 8 rows in 1 file. One row per check of a relay URL or of its host.
 - `events/`: 29 rows in 4 files. One row per event id.
+- `requests/`: 0 rows in 1 file. One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the filter leaves it out, and that names an event of the filter: a mark rests on it.
 - `sightings/`: 53 rows in 4 files. One row per event, relay URL, method, access and import run: when that copy was seen first.
 - `stats/delay_first/`: 4 rows in 1 file. The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.
 - `stats/kind_day/`: 11 rows in 1 file. Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.
@@ -59,6 +61,7 @@ FROM bb.session GROUP BY ALL ORDER BY url, status;
 ## What it cannot say
 
 - One point of view: it holds what the relays served to this installation, from its place. What is not here can still exist.
+- `MANIFEST.sig` is the signature of `MANIFEST.json` by the key npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg: the holder of that key made this folder, and a file whose SHA-256 is not that of the manifest was changed since. It does not prove that a relay served an event, or when: that is the word of the maker.
 - The levels of the kinds: `full` keeps an event whole, `lean` drops its content, `meta` also its signature and most tags, and an event of a kind at `skip` is not stored. At the cut: default full, 1984 meta, 7 lean; the key `collect` of `MANIFEST.json` has the levels of every time before.
 - The coverage: 2 sessions ended ok and 2 in another way. The ok ones cover `created_at` from 2026-11 to 2026-12, each its own window of its own relay (`bb.session`): only in such a window does "not here" mean "the relay did not serve it".
 

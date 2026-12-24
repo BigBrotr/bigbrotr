@@ -12,8 +12,8 @@
 #   sh tests/acceptance/v0.10-nip85-change.sh         the report, after the 3 runs
 # Why a start mode: own_events keeps one event per signing key and address, so an assertion that a later run replaces is
 # gone; each run is counted when it ends, from its own rows. Everything comes from the script's own SQL on the staging
-# stack (install folder $STAGING, default /work/staging/current, project bigbrotr-staging, docs/spec/deploy.md#staging;
-# lib.sh ch and pg with its secrets/ch_admin). The run folder $RUN_LOG (default /work/staging/nip85-change) is apart.
+# stack (install folder $STAGING, default /data/staging/current, project bigbrotr-staging, docs/spec/deploy.md#staging;
+# lib.sh ch and pg with its secrets/ch_admin). The run folder $RUN_LOG (default /data/staging/nip85-change) is apart.
 # - rank_runs: the converged runs since RUN_START, their as_of C, floor and service key S; T of a run is the first second
 #   of day C + 1 (docs/spec/statistics.md#rank).
 # - A run whose C equals the C of the view's converged run before it should sign nothing new (nip85.md#signing: two
@@ -40,10 +40,10 @@
 # each run.
 # Tools: docker compose, python3, git.
 set -eu
-STAGING=${STAGING:-/work/staging/current}
+STAGING=${STAGING:-/data/staging/current}
 COMPOSE_PROJECT_NAME=bigbrotr-staging
 export COMPOSE_PROJECT_NAME
-RUN_LOG=${RUN_LOG:-/work/staging/nip85-change}
+RUN_LOG=${RUN_LOG:-/data/staging/nip85-change}
 SIGN_PATHS="crates/jobs crates/bigbrotr/src/maintain.rs crates/bigbrotr/src/maintain"
 ACC_NAME=v0.10-nip85-change
 # shellcheck source=tests/acceptance/lib.sh

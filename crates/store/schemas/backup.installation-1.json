@@ -1,0 +1,31 @@
+{
+  "$id": "bigbrotr.backup.installation/1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OwnerDoc",
+  "description": "`bigbrotr.backup.installation/1`, `INSTALLATION.json`: whose backups the target holds.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
+      "$ref": "#/$defs/OwnerFormat"
+    },
+    "id": {
+      "title": "ID",
+      "description": "The random id of the installation: no key, no name, no address.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "id"
+  ],
+  "$defs": {
+    "OwnerFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.backup.installation/1"
+      ]
+    }
+  }
+}

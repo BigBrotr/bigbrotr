@@ -19,6 +19,7 @@ mod keys;
 mod kinds;
 mod level;
 mod marked;
+mod past;
 mod provenance;
 mod room;
 
@@ -32,6 +33,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
+use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::pg::Again;
@@ -48,6 +50,7 @@ pub use self::import::ImportDoc;
 use self::import::Undo;
 pub use self::kinds::{KindList, named_kinds};
 pub use self::marked::MarkedDoc;
+pub use self::past::{Past, Took, past};
 pub use crate::calendar::Month;
 
 /// The first and the last month that `--before` takes: the partition expression of `events` and `POINTERS` puts every
@@ -97,7 +100,7 @@ impl Poorer {
     }
 
     pub(crate) fn as_str(self) -> &'static str {
-        level_name(self.level())
+        self.level().as_str()
     }
 
     /// The level of the name that `as_str` gives.
@@ -113,16 +116,6 @@ impl Poorer {
             Poorer::Lean => &["content"],
             Poorer::Meta => &["content", "tags", "sig"],
         }
-    }
-}
-
-/// The name of a level in `bigbrotr.toml` and in `events.level`.
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean",
-        Level::Meta => "meta",
-        Level::Skip => "skip",
     }
 }
 
@@ -447,6 +440,8 @@ pub struct PruneDoc {
     /// A drop: bytes on disk of the dropped partitions. The other forms: the bytes that the compaction of their
     /// partitions frees, an estimate.
     pub bytes: u64,
+    /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
+    pub held: Option<HeldDoc>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
@@ -457,6 +452,40 @@ pub struct PruneDoc {
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
+}
+
+// docs/spec/deploy.md#backup.
+/// The last complete backup, which holds what was in the record before it. No later one holds what a prune removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldDoc {
+    /// Its id: its start in UTC, to the minute.
+    pub id: String,
+    /// The end of the 35 days that a backup is kept, in Unix milliseconds.
+    pub until_ms: i64,
+    /// The partitions of the backup.
+    pub partitions: u64,
+    /// Those of them that passed no check yet.
+    pub unproven: u64,
+    /// Its parts, partitions and PostgreSQL files, that failed their last check: the next backup copies them whole.
+    pub damaged: u64,
+}
+
+impl HeldDoc {
+    async fn read(store: &Store) -> Result<Option<HeldDoc>, Error> {
+        let of = job::backup_status(store.postgres(), SystemTime::now()).await?;
+        Ok(of.last_ok.and_then(|(_, id)| {
+            let id = id?;
+            let until_ms = manifest::started_ms(&id)? + manifest::KEEP_DAYS * 86_400_000;
+            let (partitions, unproven) = of.cycle.map_or((0, 0), |c| (c.total, c.unproven));
+            Some(HeldDoc {
+                id,
+                until_ms,
+                partitions,
+                unproven,
+                damaged: of.failures,
+            })
+        }))
+    }
 }
 
 /// What `--kinds` does to one kind: one action, with its own `prune_log` row.
@@ -576,7 +605,8 @@ async fn act(
             };
             return Err(stopped.error(&action));
         }
-        return Ok(action.doc(plans, true, Vec::new(), None));
+        let held = HeldDoc::read(store).await?;
+        return Ok(action.doc(plans, held, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
@@ -592,7 +622,8 @@ async fn act(
     } else {
         Some(crate::disk::volume(store).await?.free)
     };
-    Ok(action.doc(plans, false, finished, free))
+    let held = HeldDoc::read(store).await?;
+    Ok(action.doc(plans, held, false, finished, free))
 }
 
 /// What `keep` removed.
@@ -898,7 +929,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
             .map(|(kind, _)| *kind)
             .collect();
         if !at.is_empty() {
-            named.push(format!("{} as {}", named_kinds(&at), level_name(level)));
+            named.push(format!("{} as {}", named_kinds(&at), level.as_str()));
             keys.push(kinds::runs(&at));
         }
     }
@@ -908,7 +939,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
     let rules: Vec<String> = keys
         .iter()
         .flat_map(|runs| runs.split(", "))
-        .map(|run| format!("\"{run}\" = \"{}\"", level_name(target)))
+        .map(|run| format!("\"{run}\" = \"{}\"", target.as_str()))
         .collect();
     Err(Error::PruneRefused {
         reason: format!(
@@ -1032,6 +1063,7 @@ impl Action {
     fn doc(
         &self,
         plans: Vec<Plan>,
+        held: Option<HeldDoc>,
         dry_run: bool,
         finished: Vec<u64>,
         free_bytes: Option<u64>,
@@ -1063,6 +1095,7 @@ impl Action {
             events: plans.iter().map(|p| p.events).sum(),
             rows: plans.iter().map(|p| p.rows).sum(),
             bytes: plans.iter().map(|p| p.bytes).sum(),
+            held,
             id: None,
             finished,
             rebuilds,
@@ -1096,7 +1129,7 @@ impl Action {
                     .zip(&plans)
                     .map(|((kind, stores), plan)| KindDoc {
                         kind: *kind,
-                        stores: level_name(*stores).to_owned(),
+                        stores: stores.as_str().to_owned(),
                         from: plan.levels.clone(),
                         months: plan.months.clone(),
                         events: plan.events.unwrap_or_default(),
@@ -1745,6 +1778,14 @@ impl Form {
     }
 }
 
+/// The error of a row of `prune_log` that `Form::parse` does not know.
+fn unread(id: u64, what: &str) -> Error {
+    Error::PruneRefused {
+        reason: format!("prune_log row {id} has a form {what} whose arg this build does not read"),
+        fix: "bigbrotr doctor --report > report.json: open an issue and attach the file".to_owned(),
+    }
+}
+
 /// One action as its `prune_log` row holds it.
 #[derive(Clone, Debug)]
 pub(super) struct Run {
@@ -1781,15 +1822,7 @@ impl Run {
             .map_err(ch_error("read the running prune actions"))?;
         rows.into_iter()
             .map(|r| {
-                let form = Form::parse(&r.what, &r.arg).ok_or_else(|| Error::PruneRefused {
-                    reason: format!(
-                        "prune_log row {} has a form {} whose arg this build does not read",
-                        r.id, r.what
-                    ),
-                    fix:
-                        "bigbrotr doctor --report > report.json: open an issue and attach the file"
-                            .to_owned(),
-                })?;
+                let form = Form::parse(&r.what, &r.arg).ok_or_else(|| unread(r.id, &r.what))?;
                 Ok(Run {
                     id: r.id,
                     at_ms: r.at_ms,

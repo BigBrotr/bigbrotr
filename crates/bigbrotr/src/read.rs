@@ -17,7 +17,7 @@ use bigbrotr_query::stats::{
     SummaryAsk, When,
 };
 use bigbrotr_query::{
-    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, RankAsk, ReadError, walk,
+    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
@@ -236,10 +236,13 @@ fn on_core(
 /// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
 /// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
 pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
-    let filter = match asked(args, now_ms()) {
+    let now_ms = now_ms();
+    let filter = match asked(args, now_ms) {
         Ok(filter) => filter,
         Err(failure) => return failure.print(out),
     };
+    let newest = Newest::ToNow(now_ms);
+    let later = newest.end(&filter).map(|end| (end, filter.after(end)));
     on_core("query", global, out, async |core| {
         if args.count {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
@@ -250,9 +253,15 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         out.pages(
             &args.page,
             async |cursor| {
-                let page = events(&core, &filter, cursor).await?;
+                let page = events(&core, &filter, newest, cursor).await?;
                 // A pipe has the rows alone, so there a short page would look like the last one.
                 let style = out.style();
+                if let (Some((end, later)), None, false) = (&later, cursor, style.quiet)
+                    && let Ok(doc) = core.count(later, None, Budget::OPERATOR).await
+                    && let Some(said) = render::query::later(&doc, *end, style)
+                {
+                    out.line(&said);
+                }
                 if !(out.json() || style.tty || style.quiet || args.page.all)
                     && let Some(short) = render::query::short(&page, filter.limit)
                 {
@@ -286,7 +295,8 @@ pub(crate) fn with_core(
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
 pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
-    on(Store::connect(ch, pg).await?, pg, config).await
+    let store = Store::connect(ch, pg).await?.ending_dropped_reads();
+    on(store, pg, config).await
 }
 
 /// The query core on `store`, whose PostgreSQL is `pg`.
@@ -342,10 +352,15 @@ pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
 }
 
 /// The page of the events of `filter` after `cursor`.
-async fn events(core: &Query, filter: &Filter, cursor: Option<&str>) -> Result<EventsDoc, Failure> {
+async fn events(
+    core: &Query,
+    filter: &Filter,
+    newest: Newest,
+    cursor: Option<&str>,
+) -> Result<EventsDoc, Failure> {
     let after = cursor.map(Cursor::parse).transpose();
     let after = after.map_err(|e| Failure::read(&e))?;
-    core.events(filter, after.as_ref(), Budget::OPERATOR)
+    core.events(filter, newest, after.as_ref(), Budget::OPERATOR)
         .await
         .map_err(|e| Failure::read(&e))
 }
