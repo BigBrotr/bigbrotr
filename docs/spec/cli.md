@@ -1136,20 +1136,9 @@ $ echo $?
 
 The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt).
 
-The plan of `--marked` is not built. Its text:
-
-```
-$ ./bigbrotr prune --marked --to lean
-plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
-         content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
-gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time; the current month after it has ended)
-         from the backups 35 days after that; one with a tag keeps it, and the last proven one while a proof is late: bigbrotr backup list
-after    an event that becomes marked later stays whole until this command runs again
-Type marked to confirm: marked
-✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
-```
-
 The other forms. Screens: [prune/provenance.txt](../../crates/bigbrotr/screens/prune/provenance.txt), [prune/author.txt](../../crates/bigbrotr/screens/prune/author.txt), [prune/kinds-lean.txt](../../crates/bigbrotr/screens/prune/kinds-lean.txt), [prune/kinds-meta.txt](../../crates/bigbrotr/screens/prune/kinds-meta.txt), [prune/import.txt](../../crates/bigbrotr/screens/prune/import.txt).
+
+`--marked --to` lowers for good the events that are deleted, expired or vanished at the end of the last closed day ([data.md#marked-level](data.md#marked-level)). Its plan says which day that is, how many events go by each reason, what stays, when the old rows leave the disk and the backups and how much the compaction writes for it, and that an event which becomes marked later stays whole until the next run. Before the first closed day, and when nothing is left to lower, it says so and writes nothing. Screens: [prune/marked-lean.txt](../../crates/bigbrotr/screens/prune/marked-lean.txt), [prune/marked-meta.txt](../../crates/bigbrotr/screens/prune/marked-meta.txt), [prune/marked-none.txt](../../crates/bigbrotr/screens/prune/marked-none.txt).
 
 `--import` removes a run that ended and one that stopped, never one that runs: while a process writes import N, the command, a dry run too, exits 1 with the problem `collect-not-stopped` and changes nothing. It does the same while a process writes another import of a folder, which can count on events that go with import N. When such an import M did not end, the plan adds the line `import M did not end: it reads its source again when it goes on` ([data.md#prune-import](data.md#prune-import)). An event stays when any other source has a sighting of it, and also when collect can have received it with no sighting to say so: provenance was `off` on its insert day or on a later day, or a `--provenance` prune of its month came after it ([data.md#prune-import-events](data.md#prune-import-events)). The plan then adds the lines `<n> events stay: collect can have received them with no trace,` and `as provenance was off or pruned since they came`. While provenance is `off`, every event stays, and only the sightings go. After it the same file is a new import with a new number.
 

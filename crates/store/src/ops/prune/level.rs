@@ -34,11 +34,7 @@ impl Rewrite {
 
     pub(super) fn parse(arg: &str) -> Option<Rewrite> {
         let a: LevelArg = serde_json::from_str(arg).ok()?;
-        let to = match a.to.as_str() {
-            "lean" => Poorer::Lean,
-            "meta" => Poorer::Meta,
-            _ => return None,
-        };
+        let to = Poorer::named(&a.to)?;
         match a.kinds[..] {
             [kind] => Some(Rewrite {
                 kind,
@@ -54,14 +50,6 @@ impl Rewrite {
             .before
             .map_or(String::new(), |m| format!(" before {m}"));
         format!("level kind {} → {}{before}", self.kind, self.to.as_str())
-    }
-
-    /// The columns that the compaction frees.
-    fn freed_columns(self) -> &'static [&'static str] {
-        match self.to {
-            Poorer::Lean => &["content"],
-            Poorer::Meta => &["content", "tags", "sig"],
-        }
     }
 }
 
@@ -103,7 +91,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
         form: Some(super::Form::Level(rewrite)),
         months: per_partition.iter().map(|(p, _)| *p).collect(),
         rows: n,
-        bytes: freed(store, "events", rewrite.freed_columns(), &per_partition).await?,
+        bytes: freed(store, "events", rewrite.to.freed_columns(), &per_partition).await?,
         events: Some(n),
         levels,
         ..Plan::default()
@@ -170,7 +158,7 @@ pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Op
 /// so a run that stopped for room takes no room twice.
 pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Stop> {
     for p in left(store, rewrite, Rewrite::uncopied).await? {
-        room::check(store, "events", p).await?;
+        room::check(store, "events", p, None).await?;
         lock.prove().await?;
         rewrite.copy(store, p).await?;
     }
@@ -183,7 +171,7 @@ pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
     for p in left(store, rewrite, Rewrite::copied).await? {
-        room::check(store, "events", p).await?;
+        room::check(store, "events", p, None).await?;
         deleted += delete_marked(
             store,
             lock,

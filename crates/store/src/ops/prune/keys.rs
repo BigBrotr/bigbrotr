@@ -274,7 +274,7 @@ impl Rows {
     pub(super) async fn delete(&self, store: &Store, lock: &Lock) -> Result<u64, Stop> {
         let mut removed = 0;
         for (p, filter) in self.left(store).await? {
-            room::check(store, self.table.as_str(), p).await?;
+            room::check(store, self.table.as_str(), p, None).await?;
             removed += delete_marked(store, lock, self.table, filter, self.key).await?;
         }
         Ok(removed)

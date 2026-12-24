@@ -9,14 +9,18 @@
 //! (`disk::thresholds`). The go-ahead `stop` of the governor is the collection guard too: while collect runs it is the
 //! one of collect's row, and with collect stopped it is the one of a tick under this refusal (`governor::go_ahead`).
 //!
+//! `--marked` writes the lowered rows beside the partition and rewrites nothing, so its room is that of these rows
+//! (docs/spec/data.md#marked-level).
+//!
 //! One rule before step 0, before a start finishes a row, and before each partition: the room of the next partition
 //! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
 //! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
-use super::{Form, Run, Stop, import, keys, level, partition_name};
+use super::{Form, Run, Stop, import, keys, level, marked, partition_name};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
+use crate::writer::Lowering;
 use crate::{Error, Store, ch_error, disk};
 
 /// The disk now, as a rewrite of one partition reads it.
@@ -53,7 +57,7 @@ impl Room {
         })
     }
 
-    /// `None` when the rewrite of a partition of `bytes` may start now; else why not.
+    /// `None` when a write of `bytes` may start now, those of the partition for a rewrite; else why not.
     fn refuses(self, bytes: u64) -> Option<String> {
         if self.stopped {
             return Some("the governor holds the collection guard".to_owned());
@@ -68,7 +72,7 @@ impl Room {
         }
         if self.free.saturating_sub(bytes) <= self.refuse {
             return Some(format!(
-                "free space {} less the partition ({}) is not above the engine refusal {}",
+                "free space {} less what it writes ({}) is not above the engine refusal {}",
                 gigabytes(self.free),
                 gigabytes(bytes),
                 gigabytes(self.refuse)
@@ -80,16 +84,14 @@ impl Room {
 
 /// The bytes on disk of each active partition of `table`.
 async fn sizes(store: &Store, table: &str) -> Result<Vec<(u32, u64)>, Error> {
-    store
-        .clickhouse()
-        .query(
-            "SELECT toUInt32(partition_id) AS p, sum(bytes_on_disk) FROM system.parts \
-             WHERE active AND database = currentDatabase() AND table = ? GROUP BY p",
-        )
-        .bind(table)
-        .fetch_all()
-        .await
-        .map_err(ch_error(format!("read the partition sizes of {table}")))
+    let parts = super::parts(store, &[table]).await?;
+    Ok(parts.iter().map(|p| (p.value, p.bytes)).collect())
+}
+
+/// The bytes that `rows` rows of the average size in a partition of `held` rows and `bytes` take.
+fn bytes_of(rows: u64, held: u64, bytes: u64) -> u64 {
+    let taken = (u128::from(rows) * u128::from(bytes)).div_ceil(u128::from(held.max(1)));
+    u64::try_from(taken).unwrap_or(u64::MAX)
 }
 
 /// `partitions` smallest first by `sizes`, then oldest first: each rewrite holds room until maintain compacts it, so
@@ -110,22 +112,32 @@ pub(super) async fn smallest_first(
     Ok(order(partitions, &sizes(store, table).await?))
 }
 
-/// Why the rewrite of partition `p` of `table` may not start now; `None` when it may.
-async fn refusal(store: &Store, table: &str, p: u32) -> Result<Option<String>, Error> {
-    let bytes = sizes(store, table)
-        .await?
-        .iter()
-        .find(|s| s.0 == p)
-        .map_or(0, |s| s.1);
+/// Why the write into partition `p` of `table` may not start now; `None` when it may. `rows`: it writes these rows beside
+/// those of the partition; `None`: it writes the partition again.
+async fn refusal(
+    store: &Store,
+    table: &str,
+    p: u32,
+    rows: Option<u64>,
+) -> Result<Option<String>, Error> {
+    let parts = super::parts(store, &[table]).await?;
+    let bytes = parts.iter().find(|part| part.value == p).map_or(0, |part| {
+        rows.map_or(part.bytes, |rows| bytes_of(rows, part.rows, part.bytes))
+    });
     Ok(Room::read(store, table)
         .await?
         .refuses(bytes)
         .map(|why| format!("{why}: partition {} of {table}", partition_name(p))))
 }
 
-/// Before the rewrite of partition `p` of `table`: `Err(NoRoom)` unless it may start now.
-pub(super) async fn check(store: &Store, table: &str, p: u32) -> Result<(), Stop> {
-    match refusal(store, table, p).await? {
+/// Before the write into partition `p` of `table`, of `rows` as in `refusal`: `Err(NoRoom)` unless it may start now.
+pub(super) async fn check(
+    store: &Store,
+    table: &str,
+    p: u32,
+    rows: Option<u64>,
+) -> Result<(), Stop> {
+    match refusal(store, table, p, rows).await? {
         None => Ok(()),
         Some(why) => Err(Stop::NoRoom(why)),
     }
@@ -145,23 +157,35 @@ async fn next_refusal(
         Form::Level(rewrite) => level::next(store, *rewrite, step)
             .await?
             .map(|p| ("events", p)),
+        Form::Marked(to) => {
+            let next = marked::next(store, Lowering { run: id, to: *to }, step).await?;
+            return match next {
+                Some((p, rows)) => refusal(store, "events", p, Some(rows)).await,
+                None => Ok(None),
+            };
+        }
         Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => None,
     };
     match next {
-        Some((table, p)) => refusal(store, table, p).await,
+        Some((table, p)) => refusal(store, table, p, None).await,
         None => Ok(None),
     }
 }
 
-/// Before step 0 of a new rewrite, which has no row and no key yet: why its first partition may not start now.
+/// Before step 0 of a new rewrite, which has no row and no key yet: why its first partition may not start now. The rows
+/// that `--marked` writes in each partition are known from its keys only, so here it needs the guards to be open.
 pub(super) async fn refuses(store: &Store, form: &Form) -> Result<Option<String>, Error> {
+    if let Form::Marked(_) = form {
+        return Ok(Room::read(store, "events").await?.refuses(0));
+    }
     next_refusal(store, form, 0, 0).await
 }
 
 /// The detail of a rewrite refused for `why` before its step 0.
 pub(super) fn refused(why: &str) -> String {
     format!(
-        "{why}; a prune by kind, author, id or import, or --to, needs room for one partition until maintain compacts it"
+        "{why}; a prune by kind, author, id or import, or --to, needs room for one partition until maintain compacts it, \
+         and --marked for the rows that it writes"
     )
 }
 
@@ -192,7 +216,7 @@ pub(super) fn fix(flags: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, order};
+    use super::{Room, bytes_of, order};
 
     // Property: a rewrite starts only at or above the collection guard (4/3 of the refusal) and while free space minus
     // the partition stays strictly above the refusal; the governor's `stop` refuses at any free space. Source of truth:
@@ -241,6 +265,19 @@ mod tests {
                 .refuses(0)
                 .is_some()
         );
+    }
+
+    // Property: the rows that a prune adds to a partition take its bytes per row, rounded up, at the largest sizes too; a
+    // partition with no row counts as one of a row. Source of truth: docs/spec/data.md#marked-level ("times its bytes
+    // per row").
+    #[test]
+    fn rows_take_the_bytes_of_the_partition() {
+        assert_eq!(bytes_of(3, 10, 1_000), 300);
+        assert_eq!(bytes_of(1, 3, 10), 4);
+        assert_eq!(bytes_of(0, 10, 1_000), 0);
+        assert_eq!(bytes_of(2, 0, 7), 14);
+        assert_eq!(bytes_of(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(bytes_of(u64::MAX, 1, u64::MAX), u64::MAX);
     }
 
     // Property: the partitions go smallest first, a tie oldest first, a partition with no part first, and each once.

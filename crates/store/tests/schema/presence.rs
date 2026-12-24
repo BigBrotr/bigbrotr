@@ -738,6 +738,35 @@ async fn prune_row(db: &TempDb, id: u64, at: i64, what: &str, arg: &str, state: 
         .unwrap();
 }
 
+// presence::level_removes_nothing. Property: a row of `prune_log` that lowered a level, of a kind or of the marked events, running or
+// done, changes no answer: a lowered event keeps its sightings. Source of truth: docs/spec/data.md#presence, and the
+// answers before the rows.
+#[tokio::test]
+async fn level_removes_nothing() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let answers = async || {
+        let mut all = Vec::new();
+        for id in [E1, E2, E4] {
+            all.push(presence_of(&db, id, AT).await);
+        }
+        all
+    };
+    let before = answers().await;
+    assert!(before.iter().all(|of| of.len() > 1), "{before:?}");
+    let at = AT - HOUR;
+    let args = [
+        "'{\"marked\":true,\"to\":\"meta\"}'",
+        "concat('{\"kinds\":', toString(range(0, 65536)), ',\"to\":\"lean\"}')",
+    ];
+    for state in ["running", "done"] {
+        for (id, arg) in (2..).zip(args) {
+            prune_row(&db, id, at, "level", arg, state).await;
+        }
+        assert_eq!(answers().await, before, "{state}");
+    }
+}
+
 // Property (hostile, restricted): the views find an id at each end of a list of 100,000 ids, and a kind in a list of
 // 65,532, as `reader` with its limits; an event whose id and kind the lists lack keeps its answer; and an id parameter
 // that is no id, but is a part of the text of `arg`, names no event. Source of truth: the arg shapes of

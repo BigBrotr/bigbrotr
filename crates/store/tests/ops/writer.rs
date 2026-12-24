@@ -131,12 +131,15 @@ async fn lowered_row_wins() {
     writer.finish().await.unwrap();
     for (e, row) in &want {
         assert_eq!(stored(*e).await, 4, "the two bodies that nothing held back");
-        assert_eq!(rows(&db, e, "events FINAL").await, [row.clone()]);
+        assert_eq!(
+            rows(&db, e, "events FINAL").await,
+            std::slice::from_ref(row)
+        );
     }
     run(&db, "SYSTEM START MERGES events").await;
     run(&db, "OPTIMIZE TABLE events FINAL").await;
     for (e, row) in &want {
-        assert_eq!(rows(&db, e, "events").await, [row.clone()]);
+        assert_eq!(rows(&db, e, "events").await, std::slice::from_ref(row));
     }
 }
 

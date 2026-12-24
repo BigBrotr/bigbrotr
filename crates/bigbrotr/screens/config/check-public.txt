@@ -17,6 +17,8 @@ exposed
                 8 requests at once and 64 waiting (then 503)
   events        marked deleted, vanished or expired: served as they are
                 stored, with their marks
+                To take their content out:
+                bigbrotr prune --marked --to lean
   relay         off: "relay" is not in [serve] surfaces
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set

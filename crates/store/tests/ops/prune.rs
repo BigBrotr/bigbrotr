@@ -27,6 +27,8 @@ use bigbrotr_store::writer::{
 };
 use bigbrotr_store::{Error, Store};
 
+mod marked;
+
 use super::doctor::{DAY_MS, within};
 use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
 
@@ -348,6 +350,7 @@ async fn refuses_while_since_asks() {
         import: None,
         provenance: false,
         kinds: None,
+        marked: false,
         to: None,
         author: None,
         id: None,

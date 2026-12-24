@@ -15,7 +15,7 @@ use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
 use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
@@ -438,6 +438,7 @@ fn ops_references() -> Vec<Reference> {
         )
     };
     let kinds = "Type the kinds to confirm: 4,1059\n";
+    let marked = "Type the word marked to confirm: marked\n";
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
@@ -457,6 +458,31 @@ fn ops_references() -> Vec<Reference> {
             "bigbrotr prune --kinds 4,1059 --to meta",
             kinds,
             pruned_kinds("meta"),
+        ),
+        prune(
+            "prune/marked-lean",
+            "bigbrotr prune --marked --to lean",
+            marked,
+            pruned_marked("lean"),
+        ),
+        prune(
+            "prune/marked-meta",
+            "bigbrotr prune --marked --to meta",
+            marked,
+            pruned_marked("meta"),
+        ),
+        Reference::new(
+            "prune/marked-none",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &PruneDoc {
+                marked: Some(MarkedDoc::default()),
+                months: Vec::new(),
+                events: Some(0),
+                rows: 0,
+                free_bytes: None,
+                ..pruned_marked("lean")
+            },
+            prune_text,
         ),
         prune(
             "prune/import",
@@ -1384,6 +1410,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
         to: Some(to.to_owned()),
+        marked: None,
         import: None,
         author: None,
         event: None,
@@ -1400,6 +1427,25 @@ fn pruned_kinds(to: &str) -> PruneDoc {
     }
 }
 
+/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`.
+fn pruned_marked(to: &str) -> PruneDoc {
+    let marked = MarkedDoc {
+        until: Some("2027-05-17".to_owned()),
+        deleted: 1_020_518,
+        expired: 181_240,
+        vanished: 3_014,
+        compaction_bytes: 1_900_000_000_000,
+    };
+    PruneDoc {
+        marked: Some(marked),
+        kinds: Vec::new(),
+        events: Some(1_204_772),
+        rows: 1_204_772,
+        id: Some(7),
+        ..pruned_kinds(to)
+    }
+}
+
 /// The document of `prune --import 2`, which counts all statistics again.
 fn pruned_import() -> PruneDoc {
     let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
@@ -1413,6 +1459,7 @@ fn pruned_import() -> PruneDoc {
         since: None,
         kinds: Vec::new(),
         to: None,
+        marked: None,
         import: Some(ImportDoc {
             import_id: 2,
             source: Some("jsonl:archive-2024".to_owned()),
