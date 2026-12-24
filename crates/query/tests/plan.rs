@@ -317,11 +317,20 @@ async fn paths_equal_direct() {
     }
 }
 
-/// 100,000 events of the last 30 days: 500 authors, the first with a tenth of them; kind 1 for most, 30023 for 100; the tag `t`
-/// is `many` on a third and `few` on 40, `p` is `many` on another third; relay 1 has every event, relay 2 one of 100.
-async fn mixed() -> TempDb {
+/// 100,000 events of the 30 days up to the end of the last whole month, and its last second: 500 authors, the first with a
+/// tenth of the events; kind 1 for most, 30023 for 100; the tag `t` is `many` on a third and `few` on 40, `p` is `many` on
+/// another third; relay 1 has every event, relay 2 one of 100.
+async fn mixed() -> (TempDb, u64) {
     let db = database().await;
-    let at = format!("{} + intDiv(number * 2592, 100)", now() - 30 * 86_400);
+    let month: u64 = db
+        .clickhouse()
+        .query("SELECT toUInt64(toUnixTimestamp(toDateTime(toStartOfMonth(toDateTime(?, 'UTC')), 'UTC')))")
+        .bind(now())
+        .fetch_one()
+        .await
+        .unwrap();
+    let end = month - 1;
+    let at = format!("{} + intDiv(number * 2592, 100)", end - 30 * 86_400);
     let row = [
         "multiIf(number % 1000 = 7, 30023, number % 5 = 0, 7, 1)",
         "if(number % 10 = 0, unhex(repeat('11', 32)), SHA256(toString(number % 499)))",
@@ -344,16 +353,18 @@ async fn mixed() -> TempDb {
         run(&db, &sql).await;
     }
     rebuild(&db, &ALL).await;
-    db
+    (db, end)
 }
 
 // Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
 // path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
 // the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one. A path stops at
-// 300,000 rows: what it read is then less than its page costs, so it hides no better path.
+// 300,000 rows: what it read is then less than its page costs, so it hides no better path. Each filter ends with a whole
+// month: a partition of a month that has just begun holds so few rows that a page of it costs less than the count before
+// the first slice (docs/spec/api.md#read-paths).
 #[tokio::test]
 async fn cheapest_path() {
-    let db = mixed().await;
+    let (db, end) = mixed().await;
     let q = query(&db).await;
     // the engine remembers the granules with no match, so the same read a second time counts fewer rows
     let reader = db.reader().await;
@@ -378,7 +389,7 @@ async fn cheapest_path() {
     let quiet = r#""relay": "wss://r2.example.com""#;
     let loud = r#""relay": "wss://r1.example.com""#;
     let (one, rare) = (r#""kinds": [1]"#, r#""kinds": [30023]"#);
-    let time = &format!(r#""since": {}"#, now() - 20 * 86_400);
+    let time = &format!(r#""since": {}"#, end - 20 * 86_400);
     let (mut starts, mut asked) = (Vec::new(), Vec::new());
     for fields in [
         &[one][..],
@@ -401,7 +412,10 @@ async fn cheapest_path() {
         &[&authors, one, few, loud],
         &[&author, rare, cited, time],
     ] {
-        let f = filter(&format!(r#"{{{}, "limit": 20}}"#, fields.join(", ")));
+        let f = filter(&format!(
+            r#"{{{}, "until": {end}, "limit": 20}}"#,
+            fields.join(", ")
+        ));
         let mut pages = Vec::new();
         let paths = plan::paths(&f);
         let mut names: Vec<String> = paths.iter().map(ToString::to_string).collect();
