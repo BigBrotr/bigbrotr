@@ -441,6 +441,13 @@
           "format": "uint64",
           "minimum": 0
         },
+        "held_by": {
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "history": {
           "$ref": "#/$defs/HistoryLeft"
         },
@@ -462,6 +469,7 @@
         "state",
         "since_ms",
         "heartbeat_age_s",
+        "held_by",
         "relays",
         "ingest",
         "governor",
@@ -1069,13 +1077,14 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives. `stale`: the heartbeat is older than\n3 ticks and no process of the role lives. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
       "type": "string",
       "enum": [
         "running",
         "idle",
         "paused",
         "stopped",
+        "late",
         "stale"
       ]
     },
@@ -1399,7 +1408,7 @@
           }
         },
         "reason": {
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the\nverdict is `ok`.",
           "type": [
             "string",
             "null"
@@ -1407,16 +1416,24 @@
         },
         "state": {
           "$ref": "#/$defs/VerdictState"
+        },
+        "value": {
+          "description": "What gave the verdict: the value of the reason; null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "state",
         "reason",
+        "value",
         "fix"
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is down or a critical alert fires; `warn`: a role is late, or any other alert or warning fires.",
       "type": "string",
       "enum": [
         "ok",

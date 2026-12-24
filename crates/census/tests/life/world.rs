@@ -115,6 +115,8 @@ pub(crate) struct World {
     pub(crate) of: Installation,
     net: Virtual,
     census: Option<Census>,
+    /// The dialer of the last census that began.
+    dials: Option<Arc<Net<Hosts>>>,
 }
 
 impl World {
@@ -144,6 +146,7 @@ impl World {
             of: STILL,
             net,
             census: None,
+            dials: None,
         }
     }
 
@@ -246,7 +249,8 @@ impl World {
         let store = self.db.store_as("census").await;
         let of = self.of;
         let held = cycle::start(&store, &self.clock, of).await.unwrap();
-        let net = self.dialer().await;
+        let net = Arc::new(self.dialer().await);
+        self.dials = Some(Arc::clone(&net));
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
         let (acks, acked) = watch::channel(None);
@@ -374,6 +378,11 @@ impl World {
     pub(crate) fn close(&self, next: i64) {
         let end = self.clock.deadline().borrow().unwrap();
         self.clock.set(next.max(end + EVIDENCE_WAIT_MS));
+    }
+
+    /// What the 10 s tick of the role does for the day counters: the rounds here run without it.
+    pub(crate) async fn tick(&self) {
+        self.dials.as_ref().unwrap().write_asks().await;
     }
 
     /// The state and health of `r` in the registry.

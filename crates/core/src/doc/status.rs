@@ -82,12 +82,15 @@ format_word!(StatusFormat, "bigbrotr.status/1");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verdict {
     pub state: VerdictState,
-    /// The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.
+    /// The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the
+    /// verdict is `ok`.
     pub reason: Option<String>,
+    /// What gave the verdict: the value of the reason; null when the verdict is `ok`.
+    pub value: Option<String>,
     pub fix: Vec<String>,
 }
 
-/// `fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.
+/// `fail`: a role is down or a critical alert fires; `warn`: a role is late, or any other alert or warning fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerdictState {
@@ -150,7 +153,8 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription
+/// `late`: the heartbeat is older than 3 ticks and the process of the role lives. `stale`: the heartbeat is older than
+/// 3 ticks and no process of the role lives. `paused`: collect at the collection guard, with every live subscription
 /// closed (docs/spec/flow.md#disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -159,15 +163,19 @@ pub enum RoleState {
     Idle,
     Paused,
     Stopped,
+    Late,
     Stale,
 }
 
 /// The `governor` row of collect (docs/spec/flow.md#governor).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CollectStatus {
     pub state: RoleState,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
+    /// `chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.
+    pub held_by: Option<String>,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub governor: Governor,
