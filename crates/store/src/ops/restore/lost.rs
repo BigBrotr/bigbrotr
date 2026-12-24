@@ -240,25 +240,25 @@ fn days(month: u32) -> Vec<String> {
 async fn without_body(store: &Store, table: &str, month: u32) -> Result<(), Error> {
     let ch = store.clickhouse();
     let at = || ch_error(format!("remove the rows of {table} whose event is lost"));
-    let events: u64 = ch
-        .query("SELECT count() FROM events WHERE _partition_id = ?")
+    let event: Option<u8> = ch
+        .query("SELECT 1 FROM events WHERE _partition_id = ? LIMIT 1")
         .bind(month.to_string())
-        .fetch_one()
+        .fetch_optional()
         .await
         .map_err(at())?;
-    if events == 0 {
+    if event.is_none() {
         return empty(ch, table, &month.to_string()).await;
     }
     for day in days(month) {
         let gone = format!(
             "{day} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {day})"
         );
-        let rows: u64 = ch
-            .query(&format!("SELECT count() FROM {table} WHERE {gone}"))
-            .fetch_one()
+        let row: Option<u8> = ch
+            .query(&format!("SELECT 1 FROM {table} WHERE {gone} LIMIT 1"))
+            .fetch_optional()
             .await
             .map_err(at())?;
-        if rows > 0 {
+        if row.is_some() {
             let sql = format!("DELETE FROM {table} IN PARTITION ID '{month}' WHERE {gone}");
             ch.query(&sql).execute().await.map_err(at())?;
         }
