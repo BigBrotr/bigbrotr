@@ -146,7 +146,7 @@ Constraints are not users. Little disk, a shared machine, a monthly traffic cap 
 | Little disk | the time window, not the kinds: `--since`, then `keep` by size (v0.4) | [config.md#example-small-disk](config.md#example-small-disk) |
 | A machine shared with other services | `--memory`: it defaults to the need, never to a share of the RAM; with less memory, fewer relays live or `--relays seeds:N` | [config.md#example-shared](config.md#example-shared) |
 | A monthly traffic cap | `transfer_per_month`; `init` and `config check` print the expected live traffic next to it | [config.md#resources](config.md#resources) |
-| Small memory | the smallest supported memory is `"6GB"`, which holds the best 327 relays of the seed list with the full history pool (`--relays seeds:327`), and 635 live sockets for the whole network; below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
+| Small memory | the smallest supported memory is what the services need together, `"3GB"` at the default keys, which holds the best 63 relays of the seed list with their full history pool (`--relays seeds:63`), and 107 live sockets for the whole network; below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
 
 The first answer of each, with the command that gives it:
 
@@ -180,7 +180,7 @@ Enter at every question gives the default installation, which is exactly the key
 - With sockets computed from the relays and the bandwidth, the whole network needs about 9 GB of memory (estimate, [config.md#shares](config.md#shares)).
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
-On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 327 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
+On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 4 GB of RAM, the best 63 relays of the seed list at `"3GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"3GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
 
 Release: v0.3
 

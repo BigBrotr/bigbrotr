@@ -21,6 +21,11 @@ fn leaves(path: &str, value: &Value, out: &mut Vec<(String, Value)>) {
                 leaves(&format!("{path}.{name}"), value, out);
             }
         }
+        Value::Array(list) if list.iter().any(Value::is_object) => {
+            for one in list {
+                leaves(path, one, out);
+            }
+        }
         Value::Null => {}
         one => out.push((path.to_owned(), one.clone())),
     }
@@ -85,8 +90,7 @@ async fn config_page() {
             Value::Array(list) => list.iter().all(|one| all_words.contains(&one.to_string())),
             _ => false,
         };
-        // the fixed part is said in its two parts
-        assert!(is_shown || path == "memory.fixed_bytes", "{path}: {value}");
+        assert!(is_shown, "{path}: {value}");
     }
     let keys = words(within(&page, "keys"));
     for value in doc["values"].as_array().unwrap() {

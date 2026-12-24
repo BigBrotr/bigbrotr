@@ -128,7 +128,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.1",
         takes: r#"array of URLs, or `"discovered"`"#,
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("collect.relays", item, true) {
                 config.relays = list.map_or(Relays::Discovered, Relays::Listed);
@@ -203,7 +203,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: LEVEL,
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
                 config.kinds.default.level = level;
@@ -218,7 +218,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: "table: rule → level",
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
                 file.kind_rules(rules, &mut config.kinds);
@@ -456,12 +456,36 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(string(&format!("{} days", c.arrivals))),
     },
-    part!("clickhouse", Part::ClickHouse, r#"`"auto"` or a size, at least `"1GiB"`"#),
-    part!("collect", Part::Collect, r#"`"auto"` or a size, at least `"790MB"`"#),
-    part!("postgres", Part::Postgres, r#"`"auto"` or a size, at least `"192MiB"`"#),
-    part!("serve", Part::Serve, r#"`"auto"` or a size, at least `"64MiB"`"#),
-    part!("census", Part::Census, r#"`"auto"` or a size, at least `"32MiB"`"#),
-    part!("maintain", Part::Maintain, r#"`"auto"` or a size, at least `"32MiB"`"#),
+    part!(
+        "clickhouse",
+        Part::ClickHouse,
+        r#"`"auto"` or a size, at least `"1GiB"`"#
+    ),
+    part!(
+        "collect",
+        Part::Collect,
+        r#"`"auto"` or a size, at least `"790MB"`"#
+    ),
+    part!(
+        "postgres",
+        Part::Postgres,
+        r#"`"auto"` or a size, at least `"192MiB"`"#
+    ),
+    part!(
+        "serve",
+        Part::Serve,
+        r#"`"auto"` or a size, at least `"64MiB"`"#
+    ),
+    part!(
+        "census",
+        Part::Census,
+        r#"`"auto"` or a size, at least `"32MiB"`"#
+    ),
+    part!(
+        "maintain",
+        Part::Maintain,
+        r#"`"auto"` or a size, at least `"32MiB"`"#
+    ),
     Key {
         table: "census",
         name: "canary",

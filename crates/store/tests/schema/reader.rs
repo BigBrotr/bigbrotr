@@ -149,8 +149,8 @@ async fn reader_cannot_write() {
 // Property: reader cannot pass its limits: a SET of memory, threads, result size, workload, the number of its queries
 // or the CPU scheduling fails, in the query and in the session; the time may go up to one hour, not beyond and not to
 // 0 (no limit); a query that asks for more memory than 4 GB, or runs longer than its time, is stopped by the engine.
-// Source of truth: the profile of docs/spec/api.md#sql-limits (max_memory_usage 4000000000 CONST, max_threads 4
-// CONST, max_concurrent_queries_for_user 16 CONST, use_concurrency_control 1 CONST, max_execution_time 600 MIN 1
+// Source of truth: the profile of docs/spec/api.md#sql-limits (max_memory_usage 4000000000 CONST, max_threads 4 MIN 1
+// MAX 4, max_concurrent_queries_for_user 16 CONST, use_concurrency_control 1 CONST, max_execution_time 600 MIN 1
 // MAX 3600, workload reads_operator CONST) and the engine's own errors. Without the CONST, a query with
 // max_concurrent_queries_for_user = 1000 runs as the 17th to 20th of 20 at once, and one with use_concurrency_control =
 // 0 takes no CPU slot of the workload. The memory case asks for one array of 600 M UInt64, 4.8 GB, in one allocation:

@@ -720,7 +720,7 @@ fn too_small(host: &Host<'_>, smallest: u64) -> Failure {
         "BigBrotr does not run on this machine".into(),
         format!(
             "{} GB of memory available, and the smallest supported memory is {}GB.\n\
-             The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
+             The smallest supported machine: 4 cores, 4 GB of RAM, 250 GB of SSD\n\
              ({}). Nothing was written.",
             gb1(host.memory.available),
             gb_short(smallest),

@@ -49,7 +49,10 @@ const WANT_STATEMENT_IDS: usize = 10_000;
 pub fn server_settings(part: u64) -> [(&'static str, String); 7] {
     [
         ("shared_buffers", format!("{}MB", part / 8 / (1 << 20))),
-        ("maintenance_work_mem", format!("{}kB", part / 16 / (1 << 10))),
+        (
+            "maintenance_work_mem",
+            format!("{}kB", part / 16 / (1 << 10)),
+        ),
         ("work_mem", format!("{}kB", part / 64 / (1 << 10))),
         ("max_connections", "60".to_owned()),
         ("autovacuum_max_workers", "2".to_owned()),

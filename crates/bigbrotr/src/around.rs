@@ -147,7 +147,13 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         None => None,
     };
     let plan = content.map(|c| {
-        SearchPlan::of(Source::Archive, c.compressed, None, c.largest, &derived.layout)
+        SearchPlan::of(
+            Source::Archive,
+            c.compressed,
+            None,
+            c.largest,
+            &derived.layout,
+        )
     });
     let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
     if let Some(row) = largest.map(IndexRow::of)

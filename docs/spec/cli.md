@@ -239,9 +239,9 @@ Release: v0.1; the column heads from the schema titles v0.6
 | 1 | Which relays? | `discovered`: every relay of the registry · the best N of the seed list, written into the file as a list · your own URLs | `discovered` | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) |
 | 2 | What to store of each event? | the level names: `full` · `lean` · `meta`; from v0.5 also `nothing` (measure relays only) | `full` | `--store full\|lean\|meta\|nothing` |
 | 3 | How far back should history go? | `all` · a duration (`180d`) · a month (`2025-01`) or a date · `none` (live only) | `all` | `--since` |
-| 4 | How much memory may BigBrotr use? | a size | the computed need of answers 1 to 3, at least `"6GB"`, rounded up to a whole GB; never a share of the RAM | `--memory` |
+| 4 | How much memory may BigBrotr use? | a size | the computed need of answers 1 to 3, rounded up to a whole GB; never a share of the RAM | `--memory` |
 
-Every question accepts what it prints. The need of question 4 is the size to type (`need: 9GB`, never 8.6 GB), and a smaller size, from `6GB` on, works too: the line below the answer says how many live sockets it holds. A relay question takes one URL, and a list gets `one relay for each answer`. Tests: `init::the_printed_need_is_accepted`, `init::one_relay_for_each_answer`.
+Every question accepts what it prints. The need of question 4 is the size to type (`need: 7GB`, never 6.2 GB), and a smaller size, from what the services need together on (`3GB` at the default keys), works too: the line below the answer says how many live sockets it holds. A relay question takes one URL, and a list gets `one relay for each answer`. Tests: `init::the_printed_need_is_accepted`, `init::one_relay_for_each_answer`.
 
 At v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds (`bigbrotr relay add`); discovery from events arrives at v0.5.
 
@@ -294,7 +294,7 @@ Screen: [init/changed.txt](../../crates/bigbrotr/screens/init/changed.txt).
 
 The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.7 GB and its text index 5.1 GB, so `disk_free_min` is 27 GB and the history guard 45 GB; (466 − 149 − 30 − 45) ÷ (25.1 + 5.1) = 8.0 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
 
-A machine below the smallest supported memory (4 GB of RAM), exit 2:
+A machine below the smallest supported memory (2 GB of RAM), exit 2:
 
 Screen: [init/too-small.txt](../../crates/bigbrotr/screens/init/too-small.txt).
 
@@ -311,7 +311,7 @@ The head of the file of the default installation; the header form and the key or
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.5.0 on 2027-05-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 9GB
+# answers: relays discovered · store full · since all · memory 7GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -333,7 +333,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # "0" = "full"                       # profiles; "30000-30099" = "lean" for a range; replaceable = "full" for a class
 
 [resources]
-memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
+memory = "7GB"                       # the whole installation; computed need for these answers: 6.2 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 ```
 

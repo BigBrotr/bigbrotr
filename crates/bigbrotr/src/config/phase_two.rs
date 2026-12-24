@@ -72,7 +72,7 @@ impl File {
                     c.live, c.history_pool
                 ),
                 _ => format!(
-                    "the collect share of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor \
+                    "the collect part of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor \
                      of {HISTORY_FLOOR}",
                     gb(derived.memory),
                     c.socket_room,
@@ -209,7 +209,7 @@ impl File {
         let reserve = u128::from(n) * u128::from(SOCKET);
         let message = format!(
             "connections = {n} needs {} GB of socket reserve ({n} × {} KiB), plus {} GB of message pool, {} GB of \
-             working memory and the {} GB pool floor: {} GB; the collect share of memory {} GB is {} GB. Write {writes}",
+             working memory and the {} GB pool floor: {} GB; the collect part of memory {} GB is {} GB. Write {writes}",
             gb(reserve),
             SOCKET / 1024,
             gb(MESSAGE_POOL),

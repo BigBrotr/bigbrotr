@@ -61,8 +61,9 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR,
-    Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap, whole_gb,
+    Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL,
+    POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap,
+    whole_gb,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -70,7 +71,7 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
-pub(crate) use loaded::loaded;
+pub(crate) use loaded::{loaded, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
@@ -200,6 +201,7 @@ impl Config {
         Layout {
             tor: self.tor(),
             rank: !self.rank.seeds.is_empty(),
+            relay: true,
             collects: self.collects(),
             parts: self.memory_parts,
         }
@@ -2100,8 +2102,8 @@ pub(crate) mod tests {
     #[test]
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |share: u64| Collect::of(share, 20, Some(BANDWIDTH), Connections::Auto);
-        let at = |memory: u64| of(Split::of(memory, Helpers::default()).collect);
-        for memory in [6, 8, 11] {
+        let at = |memory: u64| of(Split::of(memory, &Layout::default()).collect);
+        for memory in [3, 5, 7] {
             let c = at(memory * GB);
             assert_eq!(c.cold_per_relay, c.cold_total / 8, "{memory} GB");
         }
@@ -2120,7 +2122,12 @@ pub(crate) mod tests {
     #[test]
     fn smallest_memory_holds_the_floor() {
         for (tor, rank) in [(false, false), (true, false), (false, true), (true, true)] {
-            let split = Split::of(SMALLEST_MEMORY, Helpers { tor, rank });
+            let layout = Layout {
+                tor,
+                rank,
+                ..Layout::default()
+            };
+            let split = Split::of(layout.least(), &layout);
             let c = Collect::of(split.collect, 100_000, Some(BANDWIDTH), Connections::Auto);
             assert!(c.socket_room > HISTORY_FLOOR, "{tor} {rank}: {c:?}");
             assert_eq!(c.history_pool, HISTORY_FLOOR, "{tor} {rank}");
@@ -2145,7 +2152,7 @@ pub(crate) mod tests {
             let memory = (first(inputs[0]) * 1e9) as u64;
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
-            let split = Split::of(memory, Helpers::default());
+            let split = Split::of(memory, &Layout::default());
             let c = Collect::of(split.collect, relays, Some(bandwidth), Connections::Auto);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];
@@ -2194,7 +2201,7 @@ pub(crate) mod tests {
         {
             let memory = (first(&case[1]) * 1e9) as u64;
             let relays = first(&case[2]) as u64;
-            let split = Split::of(memory, Helpers::default());
+            let split = Split::of(memory, &Layout::default());
             let c = Collect::of(split.collect, relays, Some(BANDWIDTH), Connections::Auto);
             assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
             let split_cell = case[4].replace(',', "");
@@ -2210,7 +2217,7 @@ pub(crate) mod tests {
         assert_eq!(checked, 6, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
-        let split = Split::of(24 * GB, Helpers::default());
+        let split = Split::of(24 * GB, &Layout::default());
         let cap = |n| {
             let c = Collect::of(
                 split.collect,

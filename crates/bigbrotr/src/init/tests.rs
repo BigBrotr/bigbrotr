@@ -129,6 +129,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[8],
     files::ADVANCED[0],
     files::ADVANCED[1],
+    files::ADVANCED[2],
 ];
 
 /// `init FLAGS --yes`, which asks nothing.
@@ -398,8 +399,8 @@ fn store_nothing_interactive() {
             "    4 nothing: measure relays only                           —        — [1]",
             "  → nothing · collect does not run; the census measures the relays\n\n",
             "[all] \n  → collect does not run\n\n",
-            "(need: 6GB)",
-            "[6GB] \n  → collect does not run\n\n",
+            "(need: 3GB)",
+            "[3GB] \n  → collect does not run\n\n",
         ] {
             assert!(asked.text.contains(said), "{said}: {}", asked.text);
         }
@@ -412,7 +413,7 @@ fn store_nothing_interactive() {
         "history   none\n",
         "disk      the checks of the relays only\n",
         "traffic   the checks of the relays only\n",
-        "memory    6GB, the computed need · 6.9 GB available\n",
+        "memory    3GB, the computed need · 6.9 GB available\n",
     ] {
         assert!(text.contains(&format!("  {said}")), "{said}: {text}");
     }
@@ -660,8 +661,8 @@ fn refuses_below_smallest_memory() {
     let seeds = fixture(3_000_000);
     let little = Host {
         memory: Memory {
-            total: 4 * GB,
-            available: 3_400_000_000,
+            total: 2 * GB,
+            available: 1_700_000_000,
         },
         ..host(&seeds)
     };
@@ -674,7 +675,7 @@ fn refuses_below_smallest_memory() {
         let (code, text) = failure(session(flags, &little, &[]));
         assert_eq!(code, 2);
         assert!(
-            text.contains("does not run on this machine\n3.4 GB of memory available"),
+            text.contains("does not run on this machine\n1.7 GB of memory available"),
             "{text}"
         );
         assert!(files().is_empty(), "{:?}", files());
@@ -690,7 +691,7 @@ fn refuses_below_smallest_memory() {
     let exact = Host {
         memory: Memory {
             total: 8 * GB,
-            available: SMALLEST_MEMORY,
+            available: 3 * GB,
         },
         ..host(&seeds)
     };
@@ -727,7 +728,7 @@ fn names_a_slow_disk() {
     };
     let (fast, written) = run(&on(Measured::fast));
     assert_eq!(fast["warnings"], serde_json::json!([]));
-    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 9 * GB });
+    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 7 * GB });
     assert_eq!(fast["machine"]["carries"], whole);
     assert_eq!(fast["machine"]["probe"]["processor"]["needed_per_s"], 2035);
     let cases = [
@@ -1056,8 +1057,8 @@ pub(crate) fn references() -> Vec<Reference> {
     let little = Host {
         cores: 2,
         memory: Memory {
-            total: 4 * GB,
-            available: 3_400_000_000,
+            total: 2 * GB,
+            available: 1_700_000_000,
         },
         ..small(&seeds)
     };
@@ -1127,7 +1128,7 @@ fn asks_until_the_answer_is_right() {
         "wss://B.example/",
         "",
     ];
-    let rest = ["2020-13", "2025-01", "5GB", "7GB"];
+    let rest = ["2020-13", "2025-01", "2GB", "7GB"];
     let answers = [&which[..], &more, &rest].concat();
     let shown = session(&["--store", "lean"], &host(&seeds), &answers);
     assert!(!shown.text.contains("2/4"), "{}", shown.text);
@@ -1386,7 +1387,7 @@ fn data_folder_in_env() {
 /// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
 /// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
 /// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 5.3 M events a day are 50.1
-/// GB of text of every kind a month, above its first row, whose last row takes `memory = "10GB"`; the first 300 lines are
+/// GB of text of every kind a month, above its first row, whose last row takes `memory = "8GB"`; the first 300 lines are
 /// 95.7 % of them, 47.9 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
 /// kinds: 673 GB of history and 120 GB for the search, 1.1 G events in 365 days.
 #[test]
@@ -1410,19 +1411,19 @@ fn need_of_the_text_index() {
     let list = ["--relays", "seeds:400"];
 
     let (with, text) = of(&list, large, wide);
-    assert_eq!(with, 10 * GB);
-    let row = "memory 10GB, the computed need, that of the text index";
+    assert_eq!(with, 8 * GB);
+    let row = "memory 8GB, the computed need, that of the text index";
     assert!(text.contains(row), "{text}");
     let (without, text) = of(&[&list[..], &["--search", "off"]].concat(), large, wide);
-    assert!(without < 10 * GB, "{without}");
+    assert!(without < 8 * GB, "{without}");
     assert!(!text.contains("text index"), "{text}");
 
-    let (_, text) = of(&list, 9 * GB, wide);
+    let (_, text) = of(&list, 7 * GB, wide);
     let says =
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
     assert!(text.contains(says), "{text}");
     assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
-    let (_, text) = of(&[], 8 * GB, wide);
+    let (_, text) = of(&[], 6 * GB, wide);
     let (_, narrower) = text
         .split_once("Narrower: --relays seeds:300 needs")
         .unwrap();
@@ -1571,7 +1572,7 @@ fn env_names_the_project() {
 /// Property: in a build with no seed list `init` takes the relays that the person names, with a flag or at the
 /// question, and writes a file that `config check` accepts there; each number that comes from the list is not known, and
 /// no answer offers the list. With no relay it is refused with the command that works, and writes nothing. Source of
-/// truth: docs/spec/config.md#shares ("Without a seed list"): 534,000 events a day for one relay, so 6GB.
+/// truth: docs/spec/config.md#shares ("Without a seed list"): 2 sockets for one relay, so 3GB.
 #[test]
 fn own_relays_need_no_list() {
     let none = Seeds::none();
@@ -1596,7 +1597,7 @@ fn own_relays_need_no_list() {
         let shown = session(flags, &host, answers);
         let doc = shown.doc.unwrap();
         assert_eq!(doc.answers.relays, relay, "{}", shown.text);
-        assert_eq!(doc.answers.memory_bytes, 6 * GB);
+        assert_eq!(doc.answers.memory_bytes, 3 * GB);
         assert_eq!(
             (doc.estimate.month_bytes, doc.estimate.live_month_bytes),
             (None, None)
@@ -1630,7 +1631,7 @@ fn own_relays_need_no_list() {
 
 /// Property: question 4 accepts the need that it prints, for one relay, for many and for the whole registry, and the
 /// smallest size too, with fewer live sockets where the relays need more. Source of truth: the questions themselves:
-/// each size is typed; docs/spec/config.md#shares (635 live sockets at 6GB).
+/// each size is typed; docs/spec/config.md#shares (107 live sockets at 3GB).
 #[test]
 fn the_printed_need_is_accepted() {
     let seeds = fixture(3_000_000);
@@ -1657,13 +1658,13 @@ fn the_printed_need_is_accepted() {
         let shown = session(&[], &host, &[&to_four[..], &[need.as_str()]].concat());
         assert_eq!(shown.doc.unwrap().answers.memory_bytes, whole * GB);
         empty(name);
-        let shown = session(&[], &host, &[&to_four[..], &["6GB"]].concat());
+        let shown = session(&[], &host, &[&to_four[..], &["3GB"]].concat());
         assert_eq!(
-            shown.text.contains("live first: 635 of 1,812 live sockets"),
-            whole > 6,
+            shown.text.contains("live first: 107 of 1,812 live sockets"),
+            whole > 3,
             "{name}"
         );
-        assert_eq!(shown.doc.unwrap().answers.memory_bytes, 6 * GB);
+        assert_eq!(shown.doc.unwrap().answers.memory_bytes, 3 * GB);
     }
 }
 

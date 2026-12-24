@@ -1,6 +1,6 @@
 # bigbrotr.toml · written by bigbrotr init 0.3.0 on 2027-05-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays seeds:20 · store full · since all · memory 6GB
+# answers: relays seeds:20 · store full · since all · memory 3GB
 # same file: bigbrotr init --yes --relays seeds:20
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -72,7 +72,7 @@ relays = [                           # the best 20 of seeds.txt (2027-01-20), in
 # kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
-memory = "6GB"                       # the whole installation; computed need for these answers: 5.0 GB; the smallest supported memory
+memory = "3GB"                       # the whole installation; computed need for these answers: 2.9 GB; the smallest that this file can have
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
@@ -85,7 +85,7 @@ memory = "6GB"                       # the whole installation; computed need for
 # trusted_proxies = []
 # surfaces = ["web", "api"]
 
-# advanced: rarely set; to set one, write its line in its table above
+# advanced: rarely set; to set one, write its line under the name of its table
 # [census]
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
@@ -93,3 +93,10 @@ memory = "6GB"                       # the whole installation; computed need for
 # connections = "auto"               # now 40: live first, one per active relay, then 20 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
+# [resources.memory_parts]
+# clickhouse = "auto"                # now 1.43 GB: 1.34 GB to work, and 69% of what is left
+# collect = "auto"                   # now 0.83 GB: 0.79 GB to work, and 31% of what is left
+# postgres = "auto"                  # now 0.27 GB: buffers, connections and a health check
+# serve = "auto"                     # now 0.27 GB: answers and the archive relay
+# census = "auto"                    # now 0.13 GB: a round of checks
+# maintain = "auto"                  # now 0.07 GB: its jobs

@@ -807,12 +807,12 @@ mod chain {
     /// A PostgreSQL of the test's own (docs/spec/code.md#own-engine, case 3): a container `t_<unix>_<random>` of the
     /// image of the `postgres` service of compose.yaml, on a port of 127.0.0.1 that Docker chooses, with the
     /// settings of an installation. It starts under the `mem_limit` of compose.yaml and runs under the
-    /// PostgreSQL share of the staging of v0.2 from `limit` on. `Drop` removes the container and its volume.
+    /// PostgreSQL part of the default keys from `limit` on. `Drop` removes the container and its volume.
     struct Share {
         name: String,
         /// The admin URL, with no database.
         url: String,
-        /// The PostgreSQL share of `memory = "9GB"`, in bytes.
+        /// The PostgreSQL part of the default keys (docs/spec/config.md#shares), in bytes.
         memory: u64,
     }
 
@@ -835,9 +835,9 @@ mod chain {
             };
             let image = value(dev, "image:");
             let start_memory = value(dev, "mem_limit:");
-            let memory = 205_575_490;
+            let memory = 256 << 20;
             let settings = bigbrotr_store::pg::server_settings(memory);
-            let [buffers, work] = settings.map(|(name, value)| format!("{name}={value}"));
+            let settings = settings.map(|(name, value)| format!("{name}={value}"));
             let name = testkit::fresh_name();
             let docker = |args: &[&str]| {
                 let out = std::process::Command::new("docker")
@@ -849,7 +849,7 @@ mod chain {
                     String::from_utf8_lossy(&out.stdout).trim().to_owned(),
                 )
             };
-            let (ran, _) = docker(&[
+            let mut run = vec![
                 "run",
                 "-d",
                 "--name",
@@ -864,11 +864,9 @@ mod chain {
                 "POSTGRES_PASSWORD=bigbrotr",
                 &image,
                 "postgres",
-                "-c",
-                &buffers,
-                "-c",
-                &work,
-            ]);
+            ];
+            run.extend(settings.iter().flat_map(|setting| ["-c", setting]));
+            let (ran, _) = docker(&run);
             let mut share = Share {
                 url: String::new(),
                 name,

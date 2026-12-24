@@ -3,8 +3,7 @@
 
 use super::{Host, InitDoc, SecretsDoc, cores_text};
 use crate::cli::Style;
-use crate::config::HistoryDownload;
-use crate::config::size;
+use crate::config::{HistoryDownload, Part, size};
 use crate::deploy::owner::Owner;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
@@ -334,7 +333,11 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     }
     row("traffic", &traffic);
     let need = estimate.memory_need_bytes;
-    let of_index = estimate.search.as_ref().and_then(|s| s.memory_bytes);
+    // Below its need ClickHouse has room for the index anyway, so the relays decide.
+    let is_small = |index: u64| 2 * index <= Part::ClickHouse.need();
+    let search = estimate.search.as_ref();
+    let search = search.filter(|s| !s.index_memory_bytes.is_some_and(is_small));
+    let of_index = search.and_then(|s| s.memory_bytes);
     let memory = if answers.memory_bytes == super::whole_gb(need) {
         let what = if of_index == Some(need) {
             ", that of the text index"

@@ -472,7 +472,10 @@ impl Stack {
         let part = |service: &str| {
             let parts = doc["memory"]["parts"].as_array().into_iter().flatten();
             let of = |part: &&Value| part["service"] == service;
-            let bytes = parts.into_iter().find(of).and_then(|part| part["bytes"].as_u64());
+            let bytes = parts
+                .into_iter()
+                .find(of)
+                .and_then(|part| part["bytes"].as_u64());
             bytes.ok_or_else(|| failed("config check --json", format!("no part of {service}")))
         };
         Ok(Shape {

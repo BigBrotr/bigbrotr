@@ -30,11 +30,16 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
-            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 0.77 of its 2.48 GB
+memory      11GB for the whole installation:
+            clickhouse   6.95 GB  1.34 GB to work, and 69% of what is left
+            collect      3.31 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 0.77 of its 3.31 GB
             every listed relay has a live socket;
-            history pool 1 (room for 3,602 sockets)
+            history pool 1 (room for 5,346 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)

@@ -4,7 +4,9 @@
 
 use std::fmt::Write;
 
-use bigbrotr_query::config::{CollectPlan, FilterPlan, MemoryPart, MemorySplit, Threshold, TrafficPlan};
+use bigbrotr_query::config::{
+    CollectPlan, FilterPlan, MemoryPart, MemorySplit, Threshold, TrafficPlan,
+};
 use serde_json::Value;
 
 use super::form::{
@@ -646,8 +648,14 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         value.map_or("", |v| v.written.as_str())
     };
     let part = |p: &MemoryPart| format!("{:<11}{:>6} GB  {}", p.service, gb(p.bytes), p.why);
-    let whole = format!("{} for the whole installation:", written("resources.memory"));
-    let memory: Vec<String> = [whole].into_iter().chain(m.parts.iter().map(part)).collect();
+    let whole = format!(
+        "{} for the whole installation:",
+        written("resources.memory")
+    );
+    let memory: Vec<String> = [whole]
+        .into_iter()
+        .chain(m.parts.iter().map(part))
+        .collect();
     summary(s, style, "memory", &memory);
 
     if e.collects {
@@ -1093,7 +1101,7 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     vec![
         text_index(disk, p.month_bytes, p.at_most),
         format!(
-            "memory {least}{} GB of the clickhouse share {} GB,",
+            "memory {least}{} GB of the clickhouse part {} GB,",
             gb(index),
             gb(share)
         ),

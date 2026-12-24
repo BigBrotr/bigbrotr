@@ -345,10 +345,14 @@ impl Part {
     }
 
     /// The ranking is a part of it.
-    pub(crate) fn ranks(self) -> bool {
+    fn ranks(self) -> bool {
         matches!(self, Part::Maintain | Part::Serve)
     }
 }
+
+/// What serve needs beside its answers for the sets of the NIP-77 sessions of the archive relay: 40 B a record, twice that
+/// while a session opens, so one set at its cap of 1,000,000 records and room for smaller ones.
+const SESSIONS: u64 = 128 * MIB;
 
 /// `[resources.memory_parts]` as written, in the order of `Part::ALL`; `None` is `"auto"`.
 pub(crate) type Parts = [Option<u64>; 6];
@@ -360,6 +364,8 @@ pub(crate) struct Layout {
     pub(crate) tor: bool,
     /// The ranking job of maintain.
     pub(crate) rank: bool,
+    /// The archive relay of serve.
+    pub(crate) relay: bool,
     pub(crate) collects: bool,
     pub(crate) parts: Parts,
 }
@@ -369,6 +375,7 @@ impl Default for Layout {
         Layout {
             tor: false,
             rank: false,
+            relay: true,
             collects: true,
             parts: Parts::default(),
         }
@@ -380,6 +387,12 @@ impl Layout {
         self.parts[part as usize]
     }
 
+    /// What `part` needs to work here, the ranking apart.
+    pub(crate) fn need(&self, part: Part) -> u64 {
+        let sessions = part == Part::Serve && self.relay;
+        part.need() + if sessions { SESSIONS } else { 0 }
+    }
+
     fn runs(&self, part: Part) -> bool {
         part != Part::Collect || self.collects
     }
@@ -389,7 +402,7 @@ impl Layout {
         match self.set(part) {
             _ if !self.runs(part) => 0,
             Some(bytes) => bytes,
-            None => part.need(),
+            None => self.need(part),
         }
     }
 
@@ -473,7 +486,10 @@ impl Split {
             let ranking = part.ranks() && layout.set(part).is_none();
             layout.first(part) + if ranking { rank } else { 0 }
         };
-        let taken = Part::ALL.map(first).iter().fold(tor, |a, b| a.saturating_add(*b));
+        let taken = Part::ALL
+            .map(first)
+            .iter()
+            .fold(tor, |a, b| a.saturating_add(*b));
         let left = memory.saturating_sub(taken);
         let of = |part: Part| first(part) + mul_div(left, layout.weight(part), 100);
         Split {
@@ -697,29 +713,125 @@ pub(super) fn mul_div(value: u64, num: u64, den: u64) -> u64 {
 mod tests {
     use super::*;
 
-    // Property: the bounds of `wanted` follow the PostgreSQL share of `memory` up to 5,000,000 rows in all and
-    // 1,000,000 of one relay, and four relays at their cap leave room for the sessions of the others. Source of truth:
-    // the rule of docs/spec/flow.md#wanted-share by hand (3% of what the helper roles leave, 180 B a row, a fifth for
-    // one relay); its table names the same numbers.
+    fn layouts() -> impl Iterator<Item = Layout> {
+        let parts = [
+            Parts::default(),
+            [Some(3 * GB), None, None, None, None, None],
+            [None, Some(2 * GB), None, None, Some(200 * MIB), None],
+            [
+                Some(2 * GB),
+                Some(GB),
+                Some(GB),
+                Some(GB),
+                Some(GB),
+                Some(GB),
+            ],
+        ];
+        (0..16_u8).flat_map(move |bits| {
+            parts.map(|parts| Layout {
+                tor: bits & 1 > 0,
+                rank: bits & 2 > 0,
+                collects: bits & 4 > 0,
+                relay: bits & 8 > 0,
+                parts,
+            })
+        })
+    }
+
+    // Property (#2774): from the least memory of a layout up, each service that runs has what it needs, a part that the
+    // file sets is kept to the byte, a service that does not run has none, and together the parts are at most the memory;
+    // they are all of it where ClickHouse or collect takes the rest. Below the least memory they are more than it, which
+    // the check of the file refuses. Source of truth: the rules of docs/spec/config.md#shares.
     #[test]
-    fn wanted_rows_follow_the_share() {
-        for (gb, total, per_relay) in [
-            (6, 642_086, 128_417),
-            (9, 1_142_086, 228_417),
-            (16, 2_308_752, 461_750),
-            (64, 5_000_000, 1_000_000),
-        ] {
-            let rows = WantedRows::of(Split::of(gb * GB, Helpers::default()).postgres);
-            assert_eq!(rows, WantedRows { total, per_relay }, "{gb} GB");
-            assert!(4 * rows.per_relay < rows.total, "{gb} GB");
-        }
-        assert_eq!(
-            WantedRows::of(0),
-            WantedRows {
-                total: 0,
-                per_relay: 0
+    fn each_service_gets_what_it_needs() {
+        for layout in layouts() {
+            let least = layout.least();
+            for memory in [least, least + 1, whole_gb(least), 16 * GB, 64 * GB] {
+                let split = Split::of(memory, &layout);
+                for part in Part::ALL {
+                    let (bytes, case) = (split.part(part), format!("{part:?} {memory} {layout:?}"));
+                    match layout.set(part) {
+                        _ if part == Part::Collect && !layout.collects => {
+                            assert_eq!(bytes, 0, "{case}")
+                        }
+                        Some(set) => assert_eq!(bytes, set, "{case}"),
+                        None if part.ranks() => {
+                            assert_eq!(bytes, layout.need(part) + split.rank, "{case}");
+                        }
+                        None => assert!(bytes >= layout.need(part), "{case}"),
+                    }
+                }
+                let all = split.tor + Part::ALL.map(|p| split.part(p)).iter().sum::<u64>();
+                assert!(all <= memory, "{all} of {memory}: {layout:?}");
+                let rest = [Part::ClickHouse, Part::Collect].map(|p| layout.weight(p));
+                assert!(
+                    rest == [0, 0] || memory - all < 4,
+                    "{all} of {memory}: {layout:?}"
+                );
             }
-        );
+            let below = Split::of(least - 10, &layout);
+            let all = below.tor + Part::ALL.map(|p| below.part(p)).iter().sum::<u64>();
+            assert!(all > least - 10, "{layout:?}");
+        }
+    }
+
+    // Property (#2774): the memory of a computed need gives collect the sockets that it was computed for, and 1 MB less
+    // does not; where the file sets the part of collect below them, no memory does. Source of truth: `Collect::of`, which
+    // opens the sockets.
+    #[test]
+    fn need_holds_the_sockets() {
+        for layout in layouts().filter(|l| l.collects) {
+            for sockets in [2, 200, 1_400, 2_214] {
+                let room = |memory: u64| room(Split::of(memory, &layout).collect);
+                let Some(memory) = need(sockets, &layout) else {
+                    let set = layout.set(Part::Collect).unwrap();
+                    assert!(room(1_000 * GB) < sockets && set < sockets * SOCKET + FIXED_PARTS);
+                    continue;
+                };
+                assert!(room(memory) >= sockets, "{sockets} {layout:?}");
+                assert!(
+                    memory == layout.least() || room(memory - MB) < sockets,
+                    "{sockets} {layout:?}"
+                );
+            }
+        }
+    }
+
+    // Property (#2774): the memory that `init` proposes for the default answers, by the number of relays. Source of
+    // truth: the table of docs/spec/config.md#shares, "Computed need".
+    #[test]
+    fn need_by_the_relays() {
+        for (relays, gb) in [
+            (1, 3),
+            (20, 3),
+            (100, 4),
+            (1_000, 5),
+            (1_814, 7),
+            (2_000, 7),
+        ] {
+            let sockets = sockets_of_need(relays, Some(5 * MB));
+            assert_eq!(
+                memory_for(sockets, &Layout::default()),
+                Some(gb),
+                "{relays}"
+            );
+        }
+    }
+
+    // Property: the bounds of `wanted` follow the PostgreSQL part up to 5,000,000 rows in all and 1,000,000 of one relay,
+    // and four relays at their cap leave room for the sessions of the others. Source of truth: the rule of
+    // docs/spec/flow.md#wanted-share by hand (180 B a row, a fifth for one relay).
+    #[test]
+    fn wanted_rows_follow_the_part() {
+        for (bytes, total, per_relay) in [
+            (Part::Postgres.need(), 1_491_308, 298_261),
+            (GB, 5_000_000, 1_000_000),
+            (0, 0, 0),
+        ] {
+            let rows = WantedRows::of(bytes);
+            assert_eq!(rows, WantedRows { total, per_relay }, "{bytes}");
+            assert!(total == 0 || 4 * rows.per_relay < rows.total, "{bytes}");
+        }
     }
 
     // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉

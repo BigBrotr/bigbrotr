@@ -5,7 +5,7 @@ and the traffic are the cost.
 
 ## The host
 
-- Linux on x86_64 or on arm64 (aarch64), with 4 cores, 8 GB of memory and an SSD of 250 GB or more. A laptop is good enough
+- Linux on x86_64 or on arm64 (aarch64), with 4 cores, 4 GB of memory and an SSD of 250 GB or more. A laptop is good enough
   to try it. On a Mac or on Windows it runs in Docker Desktop, to try it only.
 - Docker Engine 27 or newer, with the Compose plugin. Some distributions have an older one (Debian 13 has 26.1): take
   the packages of [Docker itself](https://docs.docker.com/engine/install/).
@@ -27,8 +27,8 @@ on, and **history** is what it has from before.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 6 GB | 9 GB |
+| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
+| Memory for BigBrotr | 3 GB | 7 GB |
 | Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
 | Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
 | Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |

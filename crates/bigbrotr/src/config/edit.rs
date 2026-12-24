@@ -154,7 +154,10 @@ const CONTENT_MAX: &str = "collect.content_max";
 const SURFACES: &str = "serve.surfaces";
 /// The engines that get another part of `memory` (docs/spec/config.md#shares).
 fn resized(was: &Split, now: &Split) -> Option<&'static str> {
-    match (was.clickhouse != now.clickhouse, was.postgres != now.postgres) {
+    match (
+        was.clickhouse != now.clickhouse,
+        was.postgres != now.postgres,
+    ) {
         (true, true) => Some("ClickHouse and PostgreSQL"),
         (true, false) => Some("ClickHouse"),
         (false, true) => Some("PostgreSQL"),

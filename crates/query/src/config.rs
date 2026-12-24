@@ -107,9 +107,7 @@ pub struct MemoryPart {
     pub service: String,
     /// Its memory limit, in bytes.
     pub bytes: u64,
-    /// `[resources.memory_parts]` sets it.
-    pub set: bool,
-    /// What the part is for.
+    /// What the part is for, or the key that sets it.
     pub why: String,
 }
 

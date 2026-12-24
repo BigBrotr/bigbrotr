@@ -453,7 +453,7 @@ fn commands_whole_and_collect_stops() {
 
 /// Property: a change that moves a limit of an engine names the engine that Compose makes again, once for each key that
 /// moves it; the same value written in another way, and a change of a list that turns neither Tor nor the ranking on or
-/// off, name none. Source of truth: the rows `memory`, `cores`, `networks` and `[rank] seeds` of
+/// off, name none. Source of truth: the rows `memory`, `[resources.memory_parts]`, `cores`, `networks` and `[rank] seeds` of
 /// docs/spec/config.md#reload.
 #[test]
 fn engines_made_again_are_named() {
@@ -466,12 +466,17 @@ fn engines_made_again_are_named() {
     let tor = "networks = [\"clearnet\", \"tor\"]";
     let seeds = format!("seeds = [\"{SEED}\"]");
     let base = || of("", "memory = \"11GB\"\ncores = 2", "");
-    let both = "ClickHouse and PostgreSQL";
+    let more = "memory = \"11GB\"\ncores = 2\nmemory_parts = { postgres = \"400MB\" }";
     for (new, key, engines) in [
         (
             of("", "memory = \"12GB\"\ncores = 2", ""),
             "resources.memory",
-            Some(both),
+            Some("ClickHouse"),
+        ),
+        (
+            of("", more, ""),
+            "resources.memory_parts.postgres",
+            Some("ClickHouse and PostgreSQL"),
         ),
         (
             of("", "memory = \"11GB\"\ncores = 1", ""),
@@ -481,12 +486,12 @@ fn engines_made_again_are_named() {
         (
             of(tor, "memory = \"11GB\"\ncores = 2", ""),
             "collect.networks",
-            Some(both),
+            Some("ClickHouse"),
         ),
         (
             of("", "memory = \"11GB\"\ncores = 2", &seeds),
             "rank.seeds",
-            Some(both),
+            Some("ClickHouse"),
         ),
         (
             of("since = \"3 days\"", "memory = \"11000MB\"\ncores = 2", ""),

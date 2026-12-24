@@ -1790,7 +1790,7 @@ ALTER SETTINGS PROFILE bb_reader SETTINGS
     readonly = 2,                              -- SELECT; SET only inside these constraints
     max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
     max_memory_usage = 4000000000 CONST,
-    max_threads = 4 CONST,
+    max_threads = 4 MIN 1 MAX 4,
     max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
     use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,

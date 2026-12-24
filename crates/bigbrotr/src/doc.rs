@@ -13,8 +13,8 @@ use crate::around::Around;
 use crate::config::edit::{Change, Probe, probes};
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
-    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow, Layout,
-    Setting, Text, index_bytes, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow,
+    Layout, Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
 use crate::render::form::{disk_size, range};
@@ -541,7 +541,13 @@ impl SearchPlan {
         match text {
             Ok(t) => SearchPlan {
                 at_most: t.at_most,
-                ..SearchPlan::of(Source::Estimate, t.history, Some(t.month), t.largest, layout)
+                ..SearchPlan::of(
+                    Source::Estimate,
+                    t.history,
+                    Some(t.month),
+                    t.largest,
+                    layout,
+                )
             },
             Err(why) => SearchPlan {
                 source: Source::Estimate,

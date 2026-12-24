@@ -10,8 +10,8 @@ use bigbrotr_store::disk;
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Part, Relays,
-    SOCKET, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part,
+    Relays, SOCKET, Split, WORKING_MEMORY,
 };
 use crate::render::form::gb;
 
@@ -60,38 +60,40 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
 /// The part of each service that runs, with its reason (docs/spec/config.md#shares).
 fn parts(keys: &FromKeys) -> Vec<MemoryPart> {
     let split = &keys.split;
-    let of_part = |part: Part| {
-        let set = keys.layout.set(part).is_some();
-        let mut why = match part {
-            _ if set => format!("{} in [resources.memory_parts]", part.name()),
-            Part::ClickHouse | Part::Collect => format!(
-                "{} GB to work, and {}% of what is left",
-                gb(part.need()),
-                keys.layout.weight(part)
-            ),
-            Part::Postgres => "its buffers, the connections of every role, a health check".into(),
-            Part::Serve => "the answers on their way to a reader".into(),
-            Part::Census => "a round of checks and the new addresses that it hears".into(),
-            Part::Maintain => "its jobs, whose data stays in the engines".into(),
-        };
-        if split.rank > 0 && !set && part.ranks() {
-            why = format!("{why}, {} GB for the ranking", gb(split.rank));
-        }
-        MemoryPart {
-            service: part.name().to_owned(),
-            bytes: split.part(part),
-            set,
-            why,
-        }
+    let of_part = |part: Part| MemoryPart {
+        service: part.name().to_owned(),
+        bytes: split.part(part),
+        why: why(part, &keys.layout, split),
     };
     let tor = MemoryPart {
         service: "tor".to_owned(),
         bytes: split.tor,
-        set: false,
         why: "the Tor proxy".to_owned(),
     };
     let all = Part::ALL.into_iter().map(of_part).chain([tor]);
     all.filter(|part| part.bytes > 0).collect()
+}
+
+/// What `part` is for, or the table that sets it.
+pub(crate) fn why(part: Part, layout: &Layout, split: &Split) -> String {
+    let ranking = match split.rank {
+        0 => String::new(),
+        bytes => format!(", and {} GB for the ranking", gb(bytes)),
+    };
+    match part {
+        _ if layout.set(part).is_some() => "set in [resources.memory_parts]".to_owned(),
+        Part::Collect if !layout.collects => "collect does not run".to_owned(),
+        Part::ClickHouse | Part::Collect => format!(
+            "{} GB to work, and {}% of what is left",
+            gb(layout.need(part)),
+            layout.weight(part)
+        ),
+        Part::Postgres => "buffers, connections and a health check".to_owned(),
+        Part::Serve if layout.relay => format!("answers and the archive relay{ranking}"),
+        Part::Serve => format!("answers on their way to a reader{ranking}"),
+        Part::Census => "a round of checks".to_owned(),
+        Part::Maintain => format!("its jobs{ranking}"),
+    }
 }
 
 fn collect_plan(config: &Config, derived: &Derived) -> CollectPlan {

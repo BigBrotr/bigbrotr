@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 42] = [
+pub(super) const SET: [(&str, &str); 48] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -60,6 +60,12 @@ pub(super) const SET: [(&str, &str); 42] = [
     ("resources.new_connections_per_second", "7"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("resources.arrivals", "\"60 days\""),
+    ("resources.memory_parts.clickhouse", "\"5GB\""),
+    ("resources.memory_parts.collect", "\"2GB\""),
+    ("resources.memory_parts.postgres", "\"300MB\""),
+    ("resources.memory_parts.serve", "\"200MB\""),
+    ("resources.memory_parts.census", "\"100MB\""),
+    ("resources.memory_parts.maintain", "\"90MB\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -139,6 +145,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 surfaces,
             },
         memory,
+        memory_parts: [clickhouse, collect, postgres, of_serve, of_census, maintain],
         disk_free_min,
         bandwidth,
         transfer_per_month,
@@ -190,6 +197,12 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("trusted_proxies", format!("{trusted_proxies:?}")),
         ("surfaces", format!("{surfaces:?}")),
         ("memory", format!("{memory:?}")),
+        ("part of clickhouse", format!("{clickhouse:?}")),
+        ("part of collect", format!("{collect:?}")),
+        ("part of postgres", format!("{postgres:?}")),
+        ("part of serve", format!("{of_serve:?}")),
+        ("part of census", format!("{of_census:?}")),
+        ("part of maintain", format!("{maintain:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
         ("bandwidth", format!("{bandwidth:?}")),
         ("transfer_per_month", format!("{transfer_per_month:?}")),
@@ -501,7 +514,7 @@ fn seed_list_stops_only_its_readers() {
             if service == Service::Serve {
                 let doc = super::loaded(&start.config, &keys, None);
                 assert!(doc.collect.is_none());
-                assert_eq!(doc.memory.serve_bytes, keys.split.serve);
+                assert_eq!(doc.memory.bytes("serve"), keys.split.serve);
             }
         }
     }
@@ -816,18 +829,21 @@ fn config_document() {
     assert_eq!(doc.memory.memory_bytes, 12_500_000_000);
     assert_eq!(
         [
-            doc.memory.fixed_bytes,
-            doc.memory.clickhouse_bytes,
-            doc.memory.collect_bytes,
-            doc.memory.serve_bytes,
-            doc.memory.postgres_bytes,
-        ],
+            "clickhouse",
+            "collect",
+            "postgres",
+            "serve",
+            "census",
+            "maintain",
+        ]
+        .map(|service| doc.memory.bytes(service)),
         [
-            split.fixed,
             split.clickhouse,
             split.collect,
-            split.serve,
             split.postgres,
+            split.serve,
+            split.census,
+            split.maintain,
         ]
     );
     assert_eq!(

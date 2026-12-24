@@ -807,7 +807,7 @@ mod tests {
                 (4, disk.month),
                 (5, disk.history),
                 (6, derived.load.live_month()),
-                (7, derived.need.div_ceil(GB).max(6) * GB),
+                (7, derived.need.div_ceil(GB) * GB),
             ] {
                 let ((wanted, half), ours) = (cell(line, n), crate::render::form::float(ours));
                 assert!(
