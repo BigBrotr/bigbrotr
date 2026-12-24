@@ -23,7 +23,8 @@ the copy of `identity_key`, and the account of the backup target. If nobody know
 
 ## With another user of the host
 
-The files belong to the user that installed it, and all services run as that user. To make them yours, stop everything
+The files belong to the user that installed it, and all services run as that user. When you are root on this host, change
+nothing: you can use the folder as it is, and no service may run as root. Else, to make the files yours, stop everything
 first:
 
 1. `docker compose down`

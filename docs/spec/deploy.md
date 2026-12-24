@@ -36,7 +36,7 @@ Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs),
 <a id="compose"></a>
 ## Install with Compose
 
-Requirements: Linux x86_64 with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
+Requirements: Linux on x86_64 or aarch64 ([Platforms](#platforms)) with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
 
 What it needs and what it costs, before the first command (the numbers of [cli.md#init](cli.md#init) and [Sizing](#sizing), estimates):
 

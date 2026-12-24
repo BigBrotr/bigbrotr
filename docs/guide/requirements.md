@@ -34,6 +34,9 @@ on, and **history** is what it has from before.
 
 The best 20 relays have about 65 % of the events of the network.
 
+A disk of 250 GB is the smallest, not a comfortable one: the first size fills it in about one month after its history is
+there, and then history stops ([The disk](disk.md)). The table below has what makes it last longer.
+
 ## How to pay less
 
 | What is short | What to change | What you lose |

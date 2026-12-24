@@ -30,7 +30,9 @@ From the least loss to the most:
   gives a kind a lower level, and `since` makes history shorter.
 - Take the content out of what you have: `./bigbrotr prune --kinds 7 --to lean` for the kinds that you name, after the
   file has the lower level, or `./bigbrotr prune --marked --to lean` for the events that their authors deleted or that are
-  expired. The daily work gives the space back, one month after the other, and only while the disk has room for it.
+  expired. The content is gone then: `./bigbrotr refetch --kinds 7` asks the relays again when you raise the level later,
+  and never for a marked event. The daily work gives the space back, one month after the other, and only while the disk
+  has room for it.
 - Delete whole old months. This frees the space at once. First move `since` in `bigbrotr.toml` to the first month that you
   keep, here `since = "2025-01-01"`, and apply it: else history fetches the months again, so `prune` refuses. Then look at
   the plan; the dry run changes nothing:

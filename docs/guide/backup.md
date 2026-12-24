@@ -42,7 +42,9 @@ yours. Before a risky change, make one with a tag:
 ./bigbrotr backup run --tag before-change
 ```
 
-What you delete with `prune` leaves the backups after 35 days, and a tagged backup only when a newer one takes its place.
+What you delete with `prune` leaves the backups 35 days after it left the disk. Whole months leave the disk at once, the
+rest when the daily work has written its month again. A tagged backup has it until a newer one takes its place, and the
+last proven one while the proof of a newer one is late.
 
 ## Prove one now
 

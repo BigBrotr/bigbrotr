@@ -10,6 +10,15 @@ setup     backup none · notify off · heartbeat off
 None of the four is an error. Each takes a few minutes, and the part goes when all are there. The first three keep your data
 and tell you when something is wrong; the ranking is a thing to look at.
 
+## When you are root on this host { #root }
+
+The services run as the user 65532, and cannot read a file or a folder of root. So, on this page and on the others:
+
+- In a line with `sudo install`, write `65532` in the place of `$(id -u)` and of `$(id -g)`.
+- After you write a file into `secrets/`, type `chown 65532:65532 secrets/*`.
+
+A `docker run` line stays as it is.
+
 ## The backup target { #backup }
 
 A backup holds what no relay gives back: when each event was first seen and where, and the events that relays deleted. It
