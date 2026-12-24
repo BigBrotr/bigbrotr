@@ -5,11 +5,13 @@
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 /// The answer to a greeting that offers "no authentication": version 5, method 0.
@@ -49,10 +51,30 @@ pub(crate) struct Request {
 /// A running proxy; it stops when dropped, and its connections with it.
 pub(crate) struct Proxy {
     pub(crate) addr: SocketAddr,
-    /// The connections accepted, also those that sent no request.
-    accepted: Arc<Mutex<usize>>,
-    requests: Arc<Mutex<Vec<Request>>>,
+    state: Arc<Mutex<State>>,
+    /// One permit for each reply to a request.
+    replies: Arc<Semaphore>,
     task: JoinHandle<()>,
+}
+
+struct State {
+    play: Play,
+    /// What it plays from the request on to these names.
+    named: HashMap<String, Play>,
+    /// The connections accepted, also those that sent no request, those open now, and the most of them at one time.
+    accepted: usize,
+    open: usize,
+    most: usize,
+    requests: Vec<Request>,
+}
+
+/// An open connection of the count.
+struct Counted(Arc<Mutex<State>>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().open -= 1;
+    }
 }
 
 impl Drop for Proxy {
@@ -78,23 +100,65 @@ impl Proxy {
 
     pub(crate) fn on(listener: TcpListener, play: Play) -> Self {
         let addr = listener.local_addr().unwrap();
-        let accepted = Arc::new(Mutex::new(0));
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let (count, log) = (Arc::clone(&accepted), Arc::clone(&requests));
+        let state = Arc::new(Mutex::new(State {
+            play,
+            named: HashMap::new(),
+            accepted: 0,
+            open: 0,
+            most: 0,
+            requests: Vec::new(),
+        }));
+        let replies = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+        let (of, gate) = (Arc::clone(&state), Arc::clone(&replies));
         let task = tokio::spawn(async move {
             // The connections end with this task.
             let mut open = tokio::task::JoinSet::new();
             while let Ok((client, _)) = listener.accept().await {
-                *count.lock().unwrap() += 1;
-                open.spawn(serve(client, play.clone(), Arc::clone(&log)));
+                let mut now = of.lock().unwrap();
+                now.accepted += 1;
+                now.open += 1;
+                now.most = now.most.max(now.open);
+                let counted = Counted(Arc::clone(&of));
+                open.spawn(serve(client, now.play.clone(), counted, Arc::clone(&gate)));
             }
         });
         Proxy {
             addr,
-            accepted,
-            requests,
+            state,
+            replies,
             task,
         }
+    }
+
+    /// Plays `play` to every later connection.
+    #[allow(dead_code, reason = "not every binary has a proxy that changes")]
+    pub(crate) fn switch(&self, play: Play) {
+        self.state.lock().unwrap().play = play;
+    }
+
+    /// Plays `play` from the request on to every later connection to `name`.
+    #[allow(dead_code, reason = "not every binary has a proxy that changes")]
+    pub(crate) fn name(&self, name: &str, play: Play) {
+        let mut state = self.state.lock().unwrap();
+        state.named.insert(name.to_owned(), play);
+    }
+
+    /// No request gets a reply from now on, but as many as `reply` lets go.
+    #[allow(dead_code, reason = "not every binary holds the replies")]
+    pub(crate) fn hold(&self) {
+        self.replies.forget_permits(usize::MAX);
+    }
+
+    #[allow(dead_code, reason = "not every binary holds the replies")]
+    pub(crate) fn reply(&self, requests: usize) {
+        self.replies.add_permits(requests);
+    }
+
+    /// The connections open now, and the most at one time.
+    #[allow(dead_code, reason = "not every binary counts them")]
+    pub(crate) fn open(&self) -> (usize, usize) {
+        let state = self.state.lock().unwrap();
+        (state.open, state.most)
     }
 
     pub(crate) fn url(&self) -> String {
@@ -102,19 +166,20 @@ impl Proxy {
     }
 
     pub(crate) fn accepted(&self) -> usize {
-        *self.accepted.lock().unwrap()
+        self.state.lock().unwrap().accepted
     }
 
     pub(crate) fn requests(&self) -> Vec<Request> {
-        self.requests.lock().unwrap().clone()
+        self.state.lock().unwrap().requests.clone()
     }
 }
 
 /// One connection. An error ends it: the client sees the end of its socket.
 async fn serve(
     mut client: TcpStream,
-    play: Play,
-    log: Arc<Mutex<Vec<Request>>>,
+    mut play: Play,
+    counted: Counted,
+    replies: Arc<Semaphore>,
 ) -> std::io::Result<()> {
     // No Nagle delay: a delayed segment waits on a kernel timer that a paused clock does not see.
     client.set_nodelay(true)?;
@@ -124,7 +189,7 @@ async fn serve(
     client.read_exact(&mut methods).await?;
     greeting.extend(methods);
     client.write_all(&play.greeting).await?;
-    if let Some(reply) = &play.reply {
+    if play.reply.is_some() {
         let mut head = [0; 4];
         client.read_exact(&mut head).await?;
         let len = match head[3] {
@@ -135,13 +200,24 @@ async fn serve(
         let mut name = vec![0; len];
         client.read_exact(&mut name).await?;
         let port = client.read_u16().await?;
-        log.lock().unwrap().push(Request {
-            greeting,
-            head,
-            name: String::from_utf8_lossy(&name).into_owned(),
-            port,
-        });
-        client.write_all(reply).await?;
+        let name = String::from_utf8_lossy(&name).into_owned();
+        {
+            let mut state = counted.0.lock().unwrap();
+            if let Some(named) = state.named.get(&name) {
+                play = named.clone();
+            }
+            state.requests.push(Request {
+                greeting,
+                head,
+                name,
+                port,
+            });
+        }
+        if let Some(reply) = &play.reply {
+            // Never closed.
+            replies.acquire().await.unwrap().forget();
+            client.write_all(reply).await?;
+        }
     }
     match play.then {
         Then::Close => {}

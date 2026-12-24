@@ -2633,6 +2633,39 @@ async fn long_commands_say_stop() {
     );
 }
 
+/// Property: `export` reads the npub of its folder from the key file: one that breaks a file rule ends it with exit 2
+/// before an engine is asked, the text names the file and no byte of it, and with no key file the engine is the next
+/// thing that is missing. Source of truth: docs/spec/data.md#export, "From where the source observed".
+#[test]
+fn export_reads_the_key_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("export_reads_the_key_file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let secrets = Secrets(dir);
+    let secret = "5f".repeat(32);
+    let key = |mode: u32| secrets.file("identity_key", format!("{secret}\n").as_bytes(), mode);
+    let run = || {
+        let env = [("BIGBROTR_SECRETS_DIR", secrets.dir())];
+        let args = ["-c", &example(), "export", "--out", "never", "--json"];
+        let out = command(&args, &env).output().unwrap();
+        let text = String::from_utf8([out.stdout.clone(), out.stderr].concat()).unwrap();
+        assert!(!text.contains(&secret), "{text}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), doc)
+    };
+    let (_, none) = run();
+    assert_ne!(none["type"], "/docs/problems#export-refused", "{none}");
+    key(0o644);
+    let (code, doc) = run();
+    assert_eq!(code, Some(2), "{doc}");
+    assert_eq!(doc["type"], "/docs/problems#export-refused", "{doc}");
+    assert!(
+        doc["detail"].as_str().unwrap().contains("identity_key"),
+        "{doc}"
+    );
+    key(0o600);
+    assert_eq!(run().1, none);
+}
+
 /// Property: `refetch` takes the levels of the kinds from the file of `-c`: a dry run prints the plan of each kind, as
 /// text and with `--json` as its document, and exits 0; a start that collect cannot serve exits 2 with
 /// `refetch-refused`; `--cancel` with no refetch says so and exits 0. Source of truth: docs/spec/cli.md#refetch, on a

@@ -2,7 +2,9 @@
 //! folder that is complete when its manifest is there.
 
 mod cut;
+mod readme;
 mod rows;
+mod stats;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -10,8 +12,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::doc::thousands;
-use bigbrotr_core::{shell_word, url};
+use bigbrotr_core::doc::{Source as Named, thousands};
+use bigbrotr_core::shell_word;
+use bigbrotr_core::url::{self, HIDDEN_PATH, hide_path};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use schemars::JsonSchema;
@@ -21,8 +24,8 @@ use sha2::{Digest, Sha256};
 
 use self::rows::{Rows, SOURCES, Select, Source};
 use super::folder::{
-    Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period, Software, TableFiles,
-    extension,
+    self, Coverage, Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period,
+    Sessions, Software, TableFiles, extension,
 };
 use super::text::{counted, size, stop};
 use super::time;
@@ -55,6 +58,9 @@ pub struct ExportCmd {
     /// Only the rows that entered after the cut of this manifest
     #[arg(long, value_name = "MANIFEST")]
     pub after: Option<PathBuf>,
+    /// Write a folder that may leave this machine: the secret path of a relay URL becomes /…
+    #[arg(long)]
+    pub public: bool,
     /// Print the plan, write nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -67,6 +73,14 @@ pub struct Run<'s> {
     /// The version and the commit of the binary, as `bigbrotr --version` prints them.
     pub version: &'s str,
     pub commit: &'s str,
+    /// The home page of the software, for `README.md`.
+    pub site: &'s str,
+    /// `[identity] name`, and the npub of the identity key file.
+    pub source: &'s Named,
+    /// `[identity] licence`.
+    pub licence: Option<&'s str>,
+    /// The networks that collect reads.
+    pub networks: &'s [String],
     pub now_ms: i64,
 }
 
@@ -124,6 +138,10 @@ pub struct PlanDoc {
     pub filter: Filter,
     /// The form of the files: `parquet` or `jsonl`.
     pub files: &'static str,
+    /// `public`, or `private` for the complete copy.
+    pub access_mode: &'static str,
+    /// The relay URLs with a secret path that the files name: `--public` replaces the paths.
+    pub secret_paths: u64,
     /// The last insert day of the files, `YYYY-MM-DD`.
     pub as_of: String,
     /// The `as_of` of the manifest of `--after`.
@@ -148,12 +166,17 @@ pub struct Plan {
     pub stop: MayStop,
     pub filter: Filter,
     pub form: Form,
+    pub public: bool,
+    /// The relay URLs with a secret path that the files name.
+    pub secret_paths: u64,
     pub as_of: String,
     /// The insert day after the cut.
     pub next: String,
     pub after: Option<String>,
     /// The filter of the manifest of `--after`, when it is not the one of this export.
     pub other_filter: Option<Filter>,
+    /// The `access_mode` of the manifest of `--after`, when it is not the one of this export.
+    pub other_access: Option<String>,
     /// The rows that the filter selects and that entered after the cut.
     pub entered_after: u64,
     /// Per table the most rows that a read meets, and the bytes of the record that hold as many.
@@ -164,6 +187,7 @@ pub struct Plan {
 struct Base {
     day: u16,
     filter: Filter,
+    access: String,
     as_of: String,
     sha256: String,
 }
@@ -196,17 +220,31 @@ impl ExportCmd {
                 ),
             });
         }
+        let epochs = stats::epochs(job).await?;
         let months = months(job).await?;
+        let access = access_mode(self.public);
+        let other_access = base
+            .as_ref()
+            .map(|b| b.access.clone())
+            .filter(|of_base| of_base != access);
+        // One relay has two names over a public folder and a complete one.
+        let of = |filter: &Filter| match &other_access {
+            Some(_) => on_screen(filter),
+            None => filter.clone(),
+        };
         let plan = Plan {
             stop: may_stop(),
             form: self.format,
+            public: self.public,
+            secret_paths: secret_paths(job, &select).await?,
             as_of: time::date(select.as_of.into()),
             next: time::date(u64::from(select.as_of) + 1),
             after: base.as_ref().map(|b| b.as_of.clone()),
             other_filter: base
                 .as_ref()
                 .map(|b| b.filter.clone())
-                .filter(|f| *f != filter),
+                .filter(|f| of(f) != of(&filter)),
+            other_access,
             entered_after: entered_after(job, &select, self.format).await?,
             at_most: at_most(job, &select, self.format, &months).await?,
             filter,
@@ -229,11 +267,28 @@ impl ExportCmd {
             form: self.format,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
-            left_out: Vec::new(),
         };
         let done = async {
+            // First, because a rebuild of a table that begins before its last file stops the export.
+            let (rows, files) = work.stats(&epochs).await?;
+            said(Said::Table {
+                name: STATS,
+                rows,
+                files,
+            });
+            // Before the files, because the last look at the prunes is at the end of the last table: a prune that begins
+            // after it takes nothing from the folder.
+            let left_out = match self.format {
+                Form::Jsonl => {
+                    let [.., events, _] = &SOURCES;
+                    work.left_out(events, &months).await?
+                }
+                Form::Parquet => Vec::new(),
+            };
+            let coverage = coverage(job, &work.select).await?;
             for source in &SOURCES {
-                let (rows, files) = work.table(source, &months).await?;
+                let selects = work.selects(source, &months);
+                let (rows, files) = work.table(source, selects).await?;
                 said(Said::Table {
                     name: source.table.name,
                     rows,
@@ -241,7 +296,7 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                said(Said::LeftOut(&work.left_out));
+                said(Said::LeftOut(&left_out));
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -258,13 +313,18 @@ impl ExportCmd {
             .await?;
             let clickhouse: Vec<String> =
                 run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
+            let source = folder::Source {
+                named: run.source.clone(),
+                vantage: vantage(job, work.select.as_of).await?,
+                networks: run.networks.to_vec(),
+            };
             let Work {
                 folder,
                 tables,
                 imports,
                 ..
             } = work;
-            Ok(folder.finish(self.format, |files| Manifest {
+            let mut manifest = Manifest {
                 format: FORMAT.to_owned(),
                 created_ms: run.now_ms,
                 software: Software {
@@ -272,11 +332,11 @@ impl ExportCmd {
                     commit: run.commit.to_owned(),
                     clickhouse: clickhouse.into_iter().next().unwrap_or_default(),
                 },
-                source: None,
-                coverage: None,
+                source: Some(source),
+                coverage: Some(coverage),
                 schema: schema.first().copied().unwrap_or(0),
-                access_mode: "private".to_owned(),
-                licence: None,
+                access_mode: access.to_owned(),
+                licence: run.licence.map(str::to_owned),
                 cite: None,
                 cut: Cut {
                     as_of: plan.as_of.clone(),
@@ -287,10 +347,15 @@ impl ExportCmd {
                 },
                 filter: plan.filter.clone(),
                 collect,
-                left_out: LeftOut { secret_paths: 0 },
+                left_out: LeftOut {
+                    secret_paths: if plan.public { plan.secret_paths } else { 0 },
+                },
                 tables,
-                files,
-            })?)
+                files: Vec::new(),
+            };
+            manifest.cite = Some(readme::cite(&manifest));
+            let readme = |of: &Manifest| readme::readme(of, self.format, run.site);
+            Ok(folder.finish(self.format, manifest, readme)?)
         };
         let manifest = done.await.map_err(|stop: Stop| Error::Failed {
             reason: format!("export stopped: {stop}"),
@@ -316,12 +381,13 @@ impl ExportCmd {
         let path =
             |flag: &str, path: &Path| format!(" {flag} {}", shell_word(&path.to_string_lossy()));
         format!(
-            "bigbrotr export{}{}{}{}",
+            "bigbrotr export{}{}{}{}{}",
             self.after
                 .as_deref()
                 .map_or_else(String::new, |after| path("--after", after)),
             path("--out", &self.out),
-            flags(filter, self.format),
+            flags(&on_screen(filter), self.format),
+            if self.public { " --public" } else { "" },
             if self.dry_run { " --dry-run" } else { "" }
         )
     }
@@ -361,7 +427,7 @@ impl ExportCmd {
             });
         }
         let relay = match &self.relay {
-            Some(url) => Some(relay(run.job, url).await?),
+            Some(url) => Some(relay(run.job, url, self.public).await?),
             None => None,
         };
         let kinds: Vec<u16> = self
@@ -384,6 +450,8 @@ impl ExportCmd {
             relay: relay.map_or(0, |(id, _)| id),
             first_ins: 0,
             as_of: 0,
+            public: self.public,
+            own: Vec::new(),
         };
         Ok((filter, select))
     }
@@ -404,6 +472,8 @@ impl Plan {
             stop: self.stop.clone(),
             filter: self.filter.clone(),
             files: self.form.as_str(),
+            access_mode: access_mode(self.public),
+            secret_paths: self.secret_paths,
             as_of: self.as_of.clone(),
             after: self.after.clone(),
             entered_after: self.entered_after,
@@ -446,18 +516,51 @@ struct Work<'s> {
     form: Form,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
-    /// The events of the filter up to the cut that are in no JSONL folder, by level.
-    left_out: Vec<(String, u64)>,
 }
 
 impl Work<'_> {
-    /// Writes the files of a table, and gives its rows and files. A table with no row has one file with no row, so its
-    /// columns are in the folder and each view reads. Its last look at the prunes is after its last read, also when a
-    /// month that went gave no file: an action that begins after the one of the last table takes nothing from the folder.
-    async fn table(&mut self, source: &Source, months: &Months) -> Result<(u64, u64), Stop> {
+    /// Writes the statistics files, and gives their rows and files. `epochs`: the rebuilds of their tables at the plan.
+    async fn stats(&mut self, epochs: &[(String, u32)]) -> Result<(u64, u64), Stop> {
+        let as_of = self.select.as_of;
+        let select = stats::select(
+            as_of,
+            self.select.public,
+            &stats::shares(self.job, as_of).await?,
+        );
+        let mut total = (0, 0);
+        for source in &stats::SOURCES {
+            let whole = vec![(source.table.name.to_owned(), select.clone())];
+            let (rows, files) = self.table(source, whole).await?;
+            total = (total.0 + rows, total.1 + files);
+        }
+        let now = stats::epochs(self.job).await?;
+        match now.iter().find(|table| !epochs.contains(table)) {
+            None => Ok(total),
+            Some((table, _)) => Err(Stop::Text(format!(
+                "the statistics table {table} was built again while export ran, so its files could hold a part of two \
+                 versions"
+            ))),
+        }
+    }
+
+    /// Writes the files of a table, the rows of each of `selects` into its folder, and gives its rows and files. A table
+    /// with no row has one file with no row, so its columns are in the folder and each view reads. Its last look at the
+    /// prunes is after its last read, also when a month that went gave no file: an action that begins after the one of
+    /// the last table takes nothing from the folder.
+    async fn table(
+        &mut self,
+        source: &Source,
+        selects: Vec<(String, Select)>,
+    ) -> Result<(u64, u64), Stop> {
         let name = source.table.name;
-        let mut total = TableFiles::default();
-        for (folder, select) in self.selects(source, months) {
+        let columns = source.table.columns(self.form).1;
+        let first = selects.first().map_or(&self.select, |(_, select)| select);
+        let first = first.clone();
+        let mut total = TableFiles {
+            columns: Some(columns.iter().map(Into::into).collect()),
+            ..TableFiles::default()
+        };
+        for (folder, select) in selects {
             let mut n = 0;
             for span in source.spans(self.job, &select).await? {
                 for file in source.files(self.job, &span, self.form).await? {
@@ -471,12 +574,8 @@ impl Work<'_> {
             total.files += n;
         }
         if total.files == 0 {
-            let select = self.select.clone();
-            self.file(source, name, 0, &select, None).await?;
+            self.file(source, name, 0, &first, None).await?;
             total.files = 1;
-        }
-        if name == "events" && self.form == Form::Jsonl {
-            self.left_out = self.left_out(source, months).await?;
         }
         self.no_prune().await?;
         let counts = (total.rows, total.files);
@@ -527,7 +626,7 @@ impl Work<'_> {
         let mut part = self
             .folder
             .file(format!("{folder}/part-{n:04}.{}", extension(form)))?;
-        let kind = format!("export.{}", source.table.name);
+        let kind = format!("export.{}", source.stored());
         let written = match form {
             Form::Parquet => write(self.job, &sql, &params, &kind, "Parquet", &mut part).await?,
             Form::Jsonl => {
@@ -609,21 +708,18 @@ async fn write(
     Ok(answer.summary().and_then(|s| s.result_rows()).unwrap_or(0))
 }
 
-/// `month=` of a partition of `created_at`, with its first and its last second. The partition 0 holds what is before
-/// 2020 and goes to 1970-01, the partition 1 what is from 2040 on and goes to 2040-01 (docs/spec/data.md#conventions).
+/// `month=` of a partition of `created_at`, with its first and its last second.
 fn month(partition: &str) -> Option<(String, u64, u64)> {
-    const FIRST: u64 = 1_577_836_800;
-    const END: u64 = 2_208_988_800;
-    match partition {
-        "0" => Some(("1970-01".to_owned(), 0, FIRST - 1)),
-        "1" => Some(("2040-01".to_owned(), END, u64::MAX)),
+    let name = match partition {
+        "0" => folder::BEFORE_2020.to_owned(),
+        "1" => folder::FROM_2040.to_owned(),
         _ => {
             let (year, month) = partition.split_at_checked(4)?;
-            let name = format!("{year}-{month}");
-            let (first, last) = time::seconds(&name, 0)?;
-            Some((name, first, last))
+            format!("{year}-{month}")
         }
-    }
+    };
+    let (first, last) = folder::seconds_of(&name)?;
+    Some((name, first, last))
 }
 
 /// Refuses a target that holds a file: old part files would be read with the new ones.
@@ -669,28 +765,71 @@ fn base(path: &Path) -> Result<Base, Error> {
     Ok(Base {
         day,
         filter: manifest.filter,
+        access: manifest.access_mode,
         as_of: manifest.cut.as_of,
         sha256: hex::encode(Sha256::digest(&bytes)),
     })
 }
 
-/// The canonical relay of a URL, by its id and its URL.
-async fn relay(job: Job<'_>, text: &str) -> Result<(u32, String), Error> {
+/// The canonical relay of a URL, by its id and its URL as the manifest names it.
+async fn relay(job: Job<'_>, text: &str, public: bool) -> Result<(u32, String), Error> {
+    if text.ends_with(HIDDEN_PATH) {
+        return Err(Error::Refused {
+            reason: format!("--relay: {HIDDEN_PATH} stands for a secret path"),
+            fix: "write the relay URL with its path".to_owned(),
+        });
+    }
     let url = url::canonical(text).map_err(|e| Error::Refused {
         reason: format!("--relay: {e}"),
         fix: "write a relay URL, such as wss://relay.example".to_owned(),
     })?;
-    let found: Vec<(u32, String)> = run::rows(
+    let found: Vec<(u32, String, bool)> = run::rows(
         job,
         include_str!("sql/relay.sql"),
         &[("url", url.as_str().into())],
         "export.relay",
     )
     .await?;
-    found.into_iter().next().ok_or_else(|| Error::NotFound {
+    let found = found.into_iter().next();
+    let found = found.map(|(id, url, secret)| match public && secret {
+        true => (id, hide_path(&url)),
+        false => (id, url),
+    });
+    found.ok_or_else(|| Error::NotFound {
         reason: "--relay: the registry does not hold this URL".to_owned(),
         fix: "bigbrotr relay list shows the relays of the registry".to_owned(),
     })
+}
+
+/// The relay URLs with a secret path that the files of `select` name, the statistics files among them.
+async fn secret_paths(job: Job<'_>, select: &Select) -> Result<u64, Error> {
+    let params = [
+        ("as_of", select.as_of.into()),
+        ("relay", select.relay.into()),
+    ];
+    let sql = include_str!("sql/secret_paths.sql");
+    let found: Vec<u64> = run::rows(job, sql, &params, "export.secret_paths").await?;
+    Ok(found.into_iter().sum())
+}
+
+/// The word of the manifest for a folder that may leave the machine, or for the complete copy.
+const fn access_mode(public: bool) -> &'static str {
+    if public { "public" } else { "private" }
+}
+
+/// A filter as a terminal or an error shows it: a secret path is no part of it.
+fn on_screen(filter: &Filter) -> Filter {
+    let relay = filter
+        .relay
+        .as_ref()
+        .map(|text| match url::canonical(text) {
+            Ok(url) if url.secret_path() => hide_path(text),
+            _ => text.clone(),
+        });
+    Filter {
+        relay,
+        ..filter.clone()
+    }
 }
 
 /// The configurations of `[collect]` that were in force up to the end of the day `as_of`.
@@ -726,6 +865,33 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
     Ok(periods)
 }
 
+/// What the sessions of the folder say: how they ended, and the months that the ok ones cover.
+async fn coverage(job: Job<'_>, select: &Select) -> Result<Coverage, Stop> {
+    let [_, sessions, ..] = &SOURCES;
+    let (ok, other, first, last) = sessions.covered(job, select).await?;
+    Ok(Coverage {
+        sessions: Sessions { ok, other },
+        months: first
+            .zip(last)
+            .map(|(first, last)| [time::month_at(first), time::month_at(last)]),
+    })
+}
+
+/// The geohash of the place that the census measured from, at the cut.
+async fn vantage(job: Job<'_>, as_of: u16) -> Result<Option<String>, Stop> {
+    let cells: Vec<String> = run::rows(
+        job,
+        include_str!("sql/vantage.sql"),
+        &[("as_of", as_of.into())],
+        "export.vantage",
+    )
+    .await?;
+    Ok(cells.into_iter().next().filter(|cell| !cell.is_empty()))
+}
+
+/// The statistics files as one line of the plan and of the end.
+const STATS: &str = "stats";
+
 /// The rows of the filter that entered after the cut.
 async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64, Error> {
     let select = Select {
@@ -741,22 +907,32 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
     Ok(rows)
 }
 
+/// Per table the most rows of its files and the bytes of the record that hold as many; the statistics files as one.
 async fn at_most(
     job: Job<'_>,
     select: &Select,
     form: Form,
     months: &Months,
 ) -> Result<Vec<(&'static str, u64, u64)>, Error> {
-    let mut tables = Vec::new();
-    for source in &SOURCES {
-        let name = source.table.name;
+    let of = async |source: &Source, select: &Select| -> Result<(u64, u64), Error> {
         let rows = source.at_most(job, select, form).await?;
         let (all, bytes) = months
             .iter()
-            .filter(|(table, ..)| table == name)
+            .filter(|(table, ..)| table == source.stored())
             .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
         let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
-        tables.push((name, rows, u64::try_from(bytes).unwrap_or(u64::MAX)));
+        Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
+    };
+    let mut counts = (0, 0);
+    let whole = stats::select(select.as_of, select.public, &[]);
+    for source in &stats::SOURCES {
+        let (rows, bytes) = of(source, &whole).await?;
+        counts = (counts.0 + rows, counts.1 + bytes);
+    }
+    let mut tables = vec![(STATS, counts.0, counts.1)];
+    for source in &SOURCES {
+        let (rows, bytes) = of(source, select).await?;
+        tables.push((source.table.name, rows, bytes));
     }
     Ok(tables)
 }
@@ -807,11 +983,15 @@ impl fmt::Display for Said<'_> {
                         "file"
                     )
                 )?;
+                let mut next = flags(&on_screen(&manifest.filter), *form);
+                if manifest.access_mode == access_mode(true) {
+                    next.push_str(" --public");
+                }
                 writeln!(
                     f,
                     "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
                     shell_word(&out.join(MANIFEST).to_string_lossy()),
-                    flags(&manifest.filter, *form)
+                    next
                 )
             }
         }
@@ -820,25 +1000,53 @@ impl fmt::Display for Said<'_> {
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [filter, window] = words(&self.filter);
+        let [filter, window] = words(&on_screen(&self.filter));
         writeln!(f, "plan      filter {filter}")?;
         writeln!(f, "          {window}")?;
         writeln!(
             f,
             "          levels as stored (an export never adds content)"
         )?;
+        if let Some(kinds) = no_requests(&self.filter) {
+            writeln!(
+                f,
+                "          {kinds} left out: read with a later folder, an event of\n          this one shows no deletion \
+                 or vanish request made after the cut"
+            )?;
+        }
         writeln!(f, "          format {}", self.form.as_str())?;
         if let Some(after) = &self.after {
             writeln!(f, "          only rows inserted after insert day {after}")?;
         }
         if let Some(other) = &self.other_filter {
-            let [filter, window] = words(other);
+            let [filter, window] = words(&on_screen(other));
             writeln!(
                 f,
                 "          the folder of --after has another filter, so the two do not"
             )?;
             writeln!(f, "          add up to one: {filter}")?;
             writeln!(f, "          {window}")?;
+        }
+        let urls = counted(self.secret_paths, "relay URL");
+        match (self.public, self.secret_paths) {
+            (false, 0) => {}
+            (true, 0) => writeln!(f, "          public: no relay URL has a secret path")?,
+            (true, _) => writeln!(
+                f,
+                "          public: the secret path of {urls} is written as {HIDDEN_PATH}"
+            )?,
+            (false, _) => writeln!(
+                f,
+                "          holds {urls} with a secret path · --public replaces their paths"
+            )?,
+        }
+        if let Some(other) = &self.other_access {
+            writeln!(
+                f,
+                "          the folder of --after is {other} and this one {}: over both,\n          a relay with a secret \
+                 path reads as two",
+                access_mode(self.public)
+            )?;
         }
         writeln!(
             f,
@@ -870,6 +1078,18 @@ impl fmt::Display for Plan {
             size(self.bytes())
         )?;
         f.write_str(&stop(&self.stop))
+    }
+}
+
+/// The kinds of a deletion and of a vanish request that a filter leaves out: the marks of an event over several folders
+/// come from them.
+fn no_requests(filter: &Filter) -> Option<&'static str> {
+    let kinds = filter.kinds.as_ref()?;
+    match (kinds.contains(&5), kinds.contains(&62)) {
+        (true, true) => None,
+        (false, true) => Some("kind 5"),
+        (true, false) => Some("kind 62"),
+        (false, false) => Some("kinds 5 and 62"),
     }
 }
 

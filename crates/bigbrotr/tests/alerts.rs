@@ -17,9 +17,13 @@ use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
+#[path = "alerts/clock.rs"]
+mod clock;
 mod common;
 #[path = "alerts/doctor.rs"]
 mod doctor;
+#[path = "../../census/tests/common/clock.rs"]
+mod hosts_clock;
 #[path = "alerts/notify.rs"]
 mod notify;
 
@@ -68,11 +72,15 @@ fn secret(dir: &Path, name: &str, url: &str) -> String {
     path.display().to_string()
 }
 
+fn unix_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(now.as_millis()).unwrap()
+}
+
 /// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
-/// its severity `warn` keeps the heartbeat. Its census was stopped by the operator, so it is not down.
-async fn collect_ticks(db: &TempDb) {
-    let now = SystemTime::now();
-    let ms = i64::try_from(now.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+/// its severity `warn` keeps the heartbeat.
+async fn governor_ticks(db: &TempDb) {
+    let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
         "relays": { "live": 1, "beyond_live_budget": 0, "connecting": 0, "backoff": 0, "paused": 0, "refusing": 0,
@@ -116,11 +124,16 @@ async fn collect_ticks(db: &TempDb) {
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
+}
+
+/// `governor_ticks`, beside a census that its operator stopped, so it is not down.
+async fn collect_ticks(db: &TempDb) {
+    governor_ticks(db).await;
     let census = RoleStatus {
         role: Role::Census,
-        at: now,
+        at: SystemTime::now(),
         state: State::Stopped,
-        since: now,
+        since: SystemTime::now(),
         fields: serde_json::Map::new(),
     };
     role_status::upsert(db.postgres(), &census).await.unwrap();

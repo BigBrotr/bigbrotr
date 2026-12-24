@@ -267,13 +267,14 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  publication text NOT NULL CHECK (publication IN ('nip66', 'nip85')),  -- the publication that signed it: its relays and its rests (nip66.md#own-events)
   pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
   addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
   id         bytea NOT NULL UNIQUE,      -- event id
   kind       integer NOT NULL,
   created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
-  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
@@ -283,9 +284,15 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   sent_at     timestamptz,
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
-  next_try_at timestamptz,               -- retries at 1, 5 and 30 min
+  next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
+  publication text NOT NULL,             -- those of the event: the sends of a publication go newest first
+  created_at  bigint NOT NULL,
   PRIMARY KEY (event, relay_url)
 );
+
+-- The due sends in the order they go: a first push of NIP-85 leaves about 82,000 open for each relay.
+CREATE INDEX own_event_send_open ON own_event_send (relay_url, publication, created_at DESC, event)
+  WHERE sent_at IS NULL;
 
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request

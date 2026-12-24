@@ -25,6 +25,7 @@ use crate::config::seeds::Seeds;
 use crate::config::{Helpers, QuietHour, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
 use crate::deploy::env::Toml;
+use crate::deploy::owner::{self, Owner};
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
@@ -177,6 +178,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         )),
     }
     .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
         today: crate::date::today(),
@@ -189,8 +191,8 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         })?,
         disk: machine::disk(Path::new(&data)),
         data,
-        uid: rustix::process::geteuid().as_raw(),
-        gid: rustix::process::getegid().as_raw(),
+        uid,
+        gid,
         quiet_hour: std::env::var("TZ")
             .ok()
             .and_then(|zone| QuietHour::at_offset(&zone))
@@ -242,7 +244,7 @@ fn run(
             }),
         )
     })?;
-    let installed = files::write(&files, compose, &toml)?;
+    let installed = files::write(&files, compose, &toml, Owner::of(host.uid, host.gid))?;
     Ok(document(args, host, &answers, &draft, backup, installed))
 }
 
@@ -330,6 +332,12 @@ fn document(
         next: deployed
             .make
             .into_iter()
+            // `./bigbrotr` runs as the user of the services, and writes a new `.env` here. The folder was there before.
+            .chain(
+                Owner::of(host.uid, host.gid)
+                    .is_another()
+                    .then(|| format!("chown {}:{} .", host.uid, host.gid)),
+            )
             .chain([
                 "docker compose up -d".to_owned(),
                 "./bigbrotr status".to_owned(),

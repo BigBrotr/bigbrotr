@@ -361,6 +361,10 @@ async fn problem_types() {
         .await
         .unwrap();
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+    // the engine refuses a read of a table that is gone
+    let gone = "DROP TABLE events SYNC";
+    db.clickhouse().query(gone).execute().await.unwrap();
+    answers.push(get(addr, "/v1/probe/events?kinds=1").await);
 
     let mut met = BTreeSet::new();
     for answer in &answers {

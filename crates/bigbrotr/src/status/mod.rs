@@ -223,7 +223,7 @@ fn role_state(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> (RoleSta
     (judged(role, own), unsigned(age_ms / 1000))
 }
 
-fn census(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> CensusStatus {
+pub(crate) fn census(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> CensusStatus {
     let (state, heartbeat_age_s) = role_state(row, role, now_ms);
     CensusStatus {
         state,
@@ -231,6 +231,7 @@ fn census(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> CensusStatus
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         last_check_ms: field(row, "last_check_ms"),
+        clock_offset_s: field(row, "clock_offset_s"),
         relays: field(row, "relays").unwrap_or_default(),
     }
 }

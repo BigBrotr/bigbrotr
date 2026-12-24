@@ -482,6 +482,7 @@ fn handles_reach_the_role() {
         let CensusMetrics {
             relays,
             last_round_timestamp_seconds,
+            clock_offset_seconds,
             canary_ok,
             discover_capped,
             discover_host_capped,
@@ -499,6 +500,7 @@ fn handles_reach_the_role() {
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
             .set(33);
         last_round_timestamp_seconds.set(34);
+        clock_offset_seconds.get_or_create(&[]).set(-44);
         canary_ok.set(1);
         discover_capped.inc_by(41);
         discover_host_capped.inc_by(43);
@@ -543,6 +545,7 @@ fn handles_reach_the_role() {
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
+            ("bb_census_clock_offset_seconds", -44.0),
             ("bb_census_discover_capped_total", 41.0),
             ("bb_census_discover_host_capped_total", 43.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),

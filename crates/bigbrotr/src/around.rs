@@ -23,10 +23,15 @@ use bigbrotr_store::{Store, disk};
 use crate::config::edit::{Change, Lowered, Stored, changes};
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
 use crate::date::now_ms;
-use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
-use crate::key::{identity, npub_text, secret_mode};
+use crate::doc::{KeepPlan, PublishPlan, RankPlan, RankPublishPlan};
+use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb1, thousands};
+
+mod publication;
+
+/// The URLs of the engines, ClickHouse then PostgreSQL; `None`: one has none, `Err`: why one cannot be used.
+type Urls = Result<Option<(String, String)>, String>;
 
 /// What the engines say to a valid file.
 pub(crate) struct Around {
@@ -34,6 +39,8 @@ pub(crate) struct Around {
     pub(crate) relays: Option<u64>,
     /// `None`: `keep` is `"off"`, or the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `None`: the publication is off, or the file has an error.
+    pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
     pub(crate) rank: Option<RankPlan>,
 }
@@ -57,9 +64,15 @@ pub(crate) fn compare(
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
-    let rank = rank(checked, urls, env);
+    let publish = publication::publication(checked, &urls, &env);
+    let rank = rank(checked, &urls, env);
     memory(checked, root);
-    Around { relays, keep, rank }
+    Around {
+        relays,
+        keep,
+        publish,
+        rank,
+    }
 }
 
 /// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
@@ -344,25 +357,16 @@ impl KeepPlan {
 /// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
 fn rank(
     checked: &mut Checked,
-    urls: Result<Option<(String, String)>, String>,
+    urls: &Urls,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<RankPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     let rank = &config.rank;
     let view = rank.view()?;
     let publish = &rank.publish;
-    let of_engines = urls.transpose().map(|urls| {
-        let (clickhouse, postgres) = urls?;
-        read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let of_store = async {
-                let store = store?;
-                let owners = owners(&store, &publish.relays).await?;
-                Ok((store.last_rank_runs().await?, owners))
-            };
-            let title = |e: bigbrotr_store::Error| e.problem().title;
-            of_store.await.map_err(title)
-        })
+    let of_engines = ask(urls, async |store| {
+        let owners = owners(store, &publish.relays).await?;
+        Ok((store.last_rank_runs().await?, owners))
     });
     let (runs, owners, unread) = match of_engines {
         Some(Ok((runs, owners))) => (Some(runs), owners, None),
@@ -412,7 +416,7 @@ fn rank(
             }
             let pushed = floor.filter(|_| !publish.relays.is_empty());
             Some(RankPublishPlan {
-                secret_mode: secret_mode(&env),
+                secret_mode: file_mode(KeyFile::Nip85, None, &env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
                 relays: publish.relays.iter().map(RelayUrl::shown).collect(),
@@ -461,11 +465,45 @@ fn new_key(runs: &LastRuns, view: [u8; 32], service: PubKey) -> Option<(String, 
     Some((format!("{what} from run {}", run.run), Some(old)))
 }
 
+/// What `what` reads from the store of `urls`; `None`: an engine has no URL.
+fn ask<T>(
+    urls: &Urls,
+    what: impl AsyncFnOnce(&Store) -> Result<T, bigbrotr_store::Error>,
+) -> Option<Result<T, String>> {
+    let (clickhouse, postgres) = match urls {
+        Ok(urls) => urls.as_ref()?,
+        Err(why) => return Some(Err(why.clone())),
+    };
+    Some(read(async {
+        let of_store = async { what(&Store::connect_once(clickhouse, postgres).await?).await };
+        let title = |e: bigbrotr_store::Error| e.problem().title;
+        of_store.await.map_err(title)
+    }))
+}
+
 /// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.
 async fn owners(
     store: &Store,
     relays: &[RelayUrl],
 ) -> Result<HashMap<RelayUrl, PubKey>, bigbrotr_store::Error> {
+    let owner = |facts: &str| {
+        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
+        match decode(facts.get("pubkey")?.as_str()?) {
+            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
+            _ => None,
+        }
+    };
+    let facts = nip11_of(store, relays).await?.into_iter();
+    Ok(facts
+        .filter_map(|(url, facts)| Some((url, owner(&facts)?)))
+        .collect())
+}
+
+/// The `facts` of the NIP-11 document of each of `relays` that the census last read; a relay with none is not here.
+async fn nip11_of(
+    store: &Store,
+    relays: &[RelayUrl],
+) -> Result<HashMap<RelayUrl, String>, bigbrotr_store::Error> {
     if relays.is_empty() {
         return Ok(HashMap::new());
     }
@@ -475,17 +513,9 @@ async fn owners(
         .filter_map(|r| Some((r.id, (relays.iter().find(|u| u.as_str() == r.url)?, r.host))))
         .collect();
     let keys: Vec<(RelayId, u32)> = listed.iter().map(|(id, (_, host))| (*id, *host)).collect();
-    let facts = store.nip11_facts(&keys).await?;
-    let owner = |facts: &str| {
-        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
-        match decode(facts.get("pubkey")?.as_str()?) {
-            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
-            _ => None,
-        }
-    };
+    let facts = store.nip11_facts(&keys).await?.into_iter();
     Ok(facts
-        .iter()
-        .filter_map(|(relay, facts)| Some((listed.get(relay)?.0.clone(), owner(facts)?)))
+        .filter_map(|(relay, facts)| Some((listed.get(&relay)?.0.clone(), facts)))
         .collect())
 }
 

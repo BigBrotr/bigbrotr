@@ -667,6 +667,36 @@ async fn add_cap_reached() {
     );
 }
 
+// Property: `relay add` of a `.onion` URL with Tor off queues it with no attempt, due at the hold of `relay add`, and
+// says which key turns Tor on. Source of truth: docs/spec/census.md#networks ("Tor off by default"); the row read here.
+#[tokio::test]
+async fn add_of_an_onion_waits() {
+    let db = record::database().await;
+    let urls = vec![format!("ws://{}d.onion", "a".repeat(55))];
+    let hosts = (Fixed::default(), &[][..]);
+    let added = run(&db, hosts, &urls, census_gap(1), HOUR, true).await;
+    let item = &added.items[0];
+    assert_eq!(item.result, AddResult::Waiting, "{item:?}");
+    let reason = item.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("[collect] networks does not hold \"tor\""),
+        "{reason}"
+    );
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT status, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint, network FROM candidate",
+            &[],
+        )
+        .await
+        .unwrap();
+    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
+    assert_eq!(
+        (row.get(0), row.get(1), row.get(2), row.get(3)),
+        ("waiting", 0_i16, HOUR + hold, "tor")
+    );
+}
+
 // Property: the URLs of `relay add` are the arguments, then one URL per line of `--file`: blank lines, lines that start
 // with `#` and the text after the URL (a comment of a seed list) are left out, a repeated URL stays an item; a file
 // that is no UTF-8 text, and a file with no URL, refuse with exit 2 before any write or dial. Source of truth:

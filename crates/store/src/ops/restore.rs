@@ -691,6 +691,10 @@ BEGIN
   END LOOP;
 END $$";
 
+/// The host that made the backup can have published newer events of these addresses since: a publication that is turned
+/// on again signs them anew, and sends none of the backup.
+const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
+
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
 /// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables
 /// (`rebuild::queue_statistics`): a file that fails leaves no row of any.
@@ -718,6 +722,9 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
+        pg.batch_execute(NO_NIP66)
+            .await
+            .map_err(pg_error("remove the NIP-66 events of the backup"))?;
         let locators = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;

@@ -759,7 +759,10 @@ fn largest_first_screen() -> StatusDoc {
     (r.history, r.history_done) = (u32s, u32s);
     collect.history.days_left = Some(u32s);
     collect.ingest.events_per_s = 1e13;
-    let c = &mut doc.roles.census.as_mut().unwrap().relays;
+    let census = doc.roles.census.as_mut().unwrap();
+    // A clock that starts at 1970.
+    census.clock_offset_s = Some(-1_815_125_760);
+    let c = &mut census.relays;
     let most = Some(u32s);
     (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
     doc.lag.live_p95_s = Some(1e9);
@@ -1120,6 +1123,27 @@ fn the_next_two_jobs_of_maintain() {
     let no_target = [six[0], ("scrub", -1), six[1], six[4]];
     assert_eq!(line(&no_target), "scrub due now · compaction in 2 h 40 min");
     assert!(line(&[]).ends_with("no job is planned"));
+}
+
+// Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
+// one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
+// clock").
+#[test]
+fn clock_stop_named() {
+    let clock = |offset_s: Option<i64>| {
+        let mut doc = first_screen();
+        doc.roles.census.as_mut().unwrap().clock_offset_s = offset_s;
+        let text = status(&doc, &TTY);
+        let line = text.lines().find_map(|l| l.split_once("clock "));
+        line.map(|(_, said)| said.to_owned())
+    };
+    let off = |n: &str| Some(format!("off by {n} s: nothing is signed"));
+    assert_eq!(clock(Some(61)), off("61"));
+    assert_eq!(clock(Some(-61)), off("-61"));
+    assert_eq!(clock(None).as_deref(), Some("offset unknown"));
+    for right in [60, 0, -60] {
+        assert_eq!(clock(Some(right)), None);
+    }
 }
 
 // Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it, and

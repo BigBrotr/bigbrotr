@@ -10,7 +10,7 @@ use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
-use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
     self, Class, LiveFilter, Outcome, RevisitReason, Socket, Tick,
@@ -779,6 +779,7 @@ async fn one_statement_a_tick() {
 /// The event `b` of the test key at address `addr`, signed at `created_at`; its bytes say which one it is.
 fn own(b: u8, addr: &str, created_at: i64) -> OwnEvent {
     OwnEvent {
+        publication: Publication::Nip66,
         pubkey: id(0xaa),
         addr: addr.to_owned(),
         id: id(b),
@@ -812,7 +813,8 @@ async fn own_event_send_cascades() {
     let pg = db.postgres();
     let insert = async |b: u8, key: u8, addr: &str| {
         pg.execute(
-            "INSERT INTO own_events (pubkey, addr, id, kind, created_at, event) VALUES ($1, $2, $3, 30166, 1, 'x')",
+            "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+             VALUES ('nip66', $1, $2, $3, 30166, 1, 'x')",
             &[&&id(key)[..], &addr, &&id(b)[..]],
         )
         .await
@@ -820,7 +822,7 @@ async fn own_event_send_cascades() {
     };
     let send = async |b: u8, relay: &str| {
         pg.execute(
-            "INSERT INTO own_event_send (event, relay_url) VALUES ($1, $2)",
+            "INSERT INTO own_event_send (event, relay_url, publication, created_at) VALUES ($1, $2, 'nip66', 1)",
             &[&&id(b)[..], &relay],
         )
         .await
@@ -903,19 +905,14 @@ async fn own_events_keep_the_newest() {
     let b = own(8, "30166:wss://b/", 100);
     assert!(own_events::put(pg, &b, &[]).await.unwrap());
     assert_eq!(sends(pg).await, ["7: wss://x/", "7: wss://y/"]);
-    let expired = async |key, kind, before| {
-        own_events::expire(pg, &id(key), kind, before)
-            .await
-            .unwrap()
-    };
-    assert_eq!(expired(0xbb, 30_166, 200).await, 0, "another key");
-    assert_eq!(expired(0xaa, 10_166, 200).await, 0, "another kind");
-    assert_eq!(expired(0xaa, 30_166, 101).await, 1);
+    let expired = async |kind, before| own_events::expire(pg, kind, before).await.unwrap();
+    assert_eq!(expired(10_166, 200).await, 0, "another kind");
+    assert_eq!(expired(30_166, 101).await, 1);
     assert_eq!(
         own_events::read(pg, &id(0xaa), &b.addr).await.unwrap(),
         None
     );
-    assert_eq!(expired(0xaa, 30_166, 102).await, 1);
+    assert_eq!(expired(30_166, 102).await, 1);
     assert_eq!(sends(pg).await, Vec::<String>::new());
 }
 
@@ -1077,8 +1074,11 @@ pub(crate) async fn marks_read_back<const N: usize>(marks: [(Table, &str, i32); 
 
 // Property: a send is due from its put until its OK, at each next try, and until the end of its event, each bound as
 // the caller gives it: due at the time of the next try and not one second before, given up at send_until, never for an
-// event with no end; at most per_relay of each relay, the longest due first. The count of tries stops at 32,767. Source
-// of truth: the delivery rules of docs/spec/nip66.md#own-events and the times written here.
+// event with no end; only to the relay and of the publication that the caller names, at most limit, the newest event
+// first, and of two made in one second the one with the lower id. The
+// count of tries stops at 32,767. send_to adds the sends to the relays that have none, due at once, and leaves the
+// others as they are; times gives the created_at of each event of the kind. Source of truth: the delivery rules of
+// docs/spec/nip66.md#own-events and the times written here.
 #[tokio::test]
 async fn own_event_sends_are_due() {
     let db = TempDb::new().await;
@@ -1086,15 +1086,27 @@ async fn own_event_sends_are_due() {
     let relays = ["wss://x/", "wss://y/"].map(str::to_owned);
     let mut endless = own(3, "30166:wss://c/", 100);
     endless.send_until = None;
+    // A key of a view that ended has its events in the table still: no caller names a key.
+    let mut other = own(4, "30382:a", 99);
+    (other.publication, other.pubkey) = (Publication::Nip85, id(0xbb));
     for e in [own(1, "30166:wss://a/", 100), own(2, "30166:wss://b/", 101)] {
         assert!(own_events::put(pg, &e, &relays).await.unwrap());
     }
-    assert!(own_events::put(pg, &endless, &relays[..1]).await.unwrap());
-    let due = async |at: u64, per_relay: i64| {
-        let due = own_events::due(pg, t(at), per_relay).await.unwrap();
-        due.iter()
-            .map(|s| format!("{} {} {}", s.id[0], s.relay_url, s.attempts))
-            .collect::<Vec<_>>()
+    for e in [&endless, &other] {
+        assert!(own_events::put(pg, e, &relays[..1]).await.unwrap());
+    }
+    let due = async |at: u64, limit: i64| {
+        let mut out = Vec::new();
+        for relay in ["x", "y"] {
+            let url = format!("wss://{relay}/");
+            let due = own_events::due(pg, t(at), &url, Publication::Nip66, limit).await;
+            let due = due.unwrap();
+            out.extend(
+                due.iter()
+                    .map(|s| format!("{} {relay} {}", s.id[0], s.attempts)),
+            );
+        }
+        out
     };
     let tried = async |b, relay: &str, outcome| {
         assert!(
@@ -1106,40 +1118,26 @@ async fn own_event_sends_are_due() {
     let now = DAY_START;
     assert_eq!(
         due(now, 9).await,
-        [
-            "1 wss://x/ 0",
-            "3 wss://x/ 0",
-            "2 wss://x/ 0",
-            "1 wss://y/ 0",
-            "2 wss://y/ 0"
-        ]
+        ["2 x 0", "1 x 0", "3 x 0", "2 y 0", "1 y 0"]
     );
-    assert_eq!(due(now, 1).await, ["1 wss://x/ 0", "1 wss://y/ 0"]);
+    assert_eq!(due(now, 1).await, ["2 x 0", "2 y 0"]);
     assert_eq!(due(now, 0).await, Vec::<String>::new());
+    let ranks = own_events::due(pg, t(now), "wss://x/", Publication::Nip85, 9).await;
     assert_eq!(
-        own_events::due(pg, t(now), 1).await.unwrap()[0],
-        Send {
-            id: id(1),
-            relay_url: "wss://x/".to_owned(),
-            event: b"event 1".to_vec(),
+        ranks.unwrap(),
+        [Send {
+            id: id(4),
+            event: b"event 4".to_vec(),
             attempts: 0,
-        }
+        }]
     );
 
     tried(1, "wss://y/", Try::Sent(t(now))).await;
     tried(1, "wss://x/", Try::Again(t(now + 60))).await;
     tried(2, "wss://x/", Try::Again(t(now + 30))).await;
-    assert_eq!(due(now + 29, 9).await, ["3 wss://x/ 0", "2 wss://y/ 0"]);
-    assert_eq!(
-        due(now + 60, 9).await,
-        [
-            "3 wss://x/ 0",
-            "2 wss://x/ 1",
-            "1 wss://x/ 1",
-            "2 wss://y/ 0"
-        ]
-    );
-    assert_eq!(due(now + 28_800, 9).await, ["3 wss://x/ 0"]);
+    assert_eq!(due(now + 29, 9).await, ["3 x 0", "2 y 0"]);
+    assert_eq!(due(now + 60, 9).await, ["2 x 1", "1 x 1", "3 x 0", "2 y 0"]);
+    assert_eq!(due(now + 28_800, 9).await, ["3 x 0"]);
 
     pg.execute(
         "UPDATE own_event_send SET attempts = 32766 WHERE event = $1",
@@ -1150,7 +1148,19 @@ async fn own_event_sends_are_due() {
     for _ in 0..2 {
         tried(3, "wss://x/", Try::Again(t(now))).await;
     }
-    assert_eq!(due(now + 28_800, 9).await, ["3 wss://x/ 32767"]);
+    let late = now + 28_800;
+    assert_eq!(due(late, 9).await, ["3 x 32767"]);
+    for (b, added) in [(3, 1), (3, 0), (9, 0)] {
+        let more = own_events::send_to(pg, &id(b), &relays).await.unwrap();
+        assert_eq!(more, added);
+    }
+    assert_eq!(due(late, 9).await, ["3 x 32767", "3 y 0"]);
+
+    let mut times = own_events::times(pg, &id(0xaa), 30_166).await.unwrap();
+    times.sort();
+    let want = [("a", 100), ("b", 101), ("c", 100)];
+    assert_eq!(times, want.map(|(d, at)| (format!("30166:wss://{d}/"), at)));
+    assert_eq!(own_events::times(pg, &id(0xaa), 0).await.unwrap(), []);
 }
 
 // Property: what collect writes reaches both engines: the four PostgreSQL tables through the row functions, as the

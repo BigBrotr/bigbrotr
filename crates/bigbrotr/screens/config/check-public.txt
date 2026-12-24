@@ -40,6 +40,8 @@ traffic     live about 41 GB a month (estimate)
 estimate    about 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on · heartbeat on

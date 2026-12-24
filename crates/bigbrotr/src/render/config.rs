@@ -7,8 +7,8 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, minute, runway,
-    table, thousands,
+    Columns, DOT, about, about_bytes, count, counted, disk_size, first_items, gb, gb_short, gb1,
+    minute, runway, table, thousands,
 };
 use super::inert::{inert, wide};
 use super::mark::Mark;
@@ -19,8 +19,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, RankPlan,
-    RankPublishPlan, Threshold, TrafficPlan,
+    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, PublishPlan,
+    RankPlan, RankPublishPlan, Threshold, TrafficPlan,
 };
 use crate::site::here;
 
@@ -295,6 +295,7 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if style.tty {
         shares(s, doc, style);
     }
+    publication(s, doc.publish.as_ref(), style);
     if let Some(rank) = &doc.rank {
         ranking(s, rank, style);
     }
@@ -805,8 +806,136 @@ fn traffic_lines<'a>(
     traffic
 }
 
+/// The lines of one subject. On a terminal they stand under the heading `of`, in a pipe each names it.
+fn block(s: &mut String, style: &Style, of: &str, lines: Vec<(&str, Vec<String>)>) {
+    if style.tty {
+        let _ = writeln!(s, "{of}");
+    }
+    for (label, text) in lines {
+        let label = if style.tty {
+            format!("  {label}")
+        } else {
+            format!("{of} {label}")
+        };
+        summary(s, style, &label, &text);
+    }
+}
+
+/// The NIP-66 publication, one line for each question of docs/spec/nip66.md#enable.
+fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
+    let effect = |word: &str| ("effect", vec![format!("census publishes NIP-66: {word}")]);
+    let Some(p) = publish else {
+        return block(s, style, "publication", vec![effect("no")]);
+    };
+    let file = match &p.key_file {
+        Some(path) => format!("{} ([census.publish] key_file)", inert(path)),
+        None => "identity_key (BIGBROTR_IDENTITY_KEY_FILE)".to_owned(),
+    };
+    let mode = p.key_mode.as_deref().unwrap_or("not known");
+    let every = match p.report_every_s {
+        3_600 => "hour".to_owned(),
+        s => format!("{} min", s / 60),
+    };
+    let reports = match (p.reports_per_day, p.relays_up) {
+        (Some(events), Some(relays)) => format!(
+            "about {} events/day at {}",
+            count(style, events),
+            counted(style, relays, "relay", "relays")
+        ),
+        _ => "events/day not known: the registry is not read".to_owned(),
+    };
+    let extended = match p.extended {
+        true => "on (TLS, DNS, network, HTTP and write facts in the format bigbrotr-1)",
+        false => "off (the facts stay in SQL and the API; extended = true publishes them)",
+    };
+    let profile = match &p.name {
+        Some(name) => format!("name \"{}\"", inert(name)),
+        None => "no name ([identity] name is not set): it says what the key is".to_owned(),
+    };
+    let place = match p.geohash_precision {
+        None => "none: there is no [census] geo_database".to_owned(),
+        Some(0) => "none ([census] geohash_precision = 0)".to_owned(),
+        Some(most) => format!(
+            "most precise {most} (from geo_database and its accuracy radius); none for CDN addresses"
+        ),
+    };
+    let vantage = match (&p.vantage, p.vantage_auto) {
+        (Some(cell), true) => format!("{cell} in the 10166 (auto: egress address in geo_database)"),
+        (Some(cell), false) => format!("{cell} in the 10166"),
+        (None, true) => "not known here (auto: egress address in geo_database)".to_owned(),
+        (None, false) => "none in the 10166 (vantage = \"\")".to_owned(),
+    };
+    let lines = vec![
+        effect("yes"),
+        (
+            "key",
+            vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
+        ),
+        ("relays", publish_relays(p)),
+        (
+            "30166",
+            vec![format!("every {every} per relay{DOT}{reports}")],
+        ),
+        (
+            "10166",
+            vec![format!("on change{DOT}checks {}", p.checks.join(" "))],
+        ),
+        ("extended", vec![extended.to_owned()]),
+        ("kind 0", vec![profile]),
+        ("g tag", vec![place]),
+        ("vantage", vec![vantage]),
+    ];
+    block(s, style, "publication", lines);
+}
+
+/// The relays of the publication, the limits of the strictest one that gets the 30166, and each one that does not.
+fn publish_relays(p: &PublishPlan) -> Vec<String> {
+    let urls: Vec<&str> = p.relays.iter().map(|r| r.url.as_str()).collect();
+    let mut lines = vec![first_items("relay", &urls)];
+    let to = || p.relays.iter().filter(|r| r.gets_30166);
+    let limits = [
+        (
+            "max_event_tags",
+            to().filter_map(|r| r.max_event_tags).min(),
+        ),
+        (
+            "max_message_length",
+            to().filter_map(|r| r.max_message_length).min(),
+        ),
+    ];
+    let limits: Vec<String> = limits
+        .iter()
+        .filter_map(|(name, least)| Some(format!("{name} {}", (*least)?)))
+        .collect();
+    lines.push(match limits.is_empty() {
+        true => "no limit known".to_owned(),
+        false => format!("strictest {}", limits.join(DOT)),
+    });
+    for relay in p.relays.iter().filter(|r| !r.gets_30166) {
+        let below = |limit: Option<u64>, size: usize| {
+            limit.filter(|limit| u64::try_from(size).is_ok_and(|size| *limit < size))
+        };
+        let why = match below(relay.max_event_tags, p.smallest_tags) {
+            Some(max) => format!(
+                "max_event_tags {max}, the smallest event has {} tags",
+                p.smallest_tags
+            ),
+            None => format!(
+                "max_message_length {}, the smallest event has {} bytes",
+                relay.max_message_length.unwrap_or_default(),
+                p.smallest_bytes
+            ),
+        };
+        lines.push(format!(
+            "left out of the 30166 delivery: {} ({why})",
+            relay.url
+        ));
+    }
+    lines
+}
+
 /// The view of the seeds and what `[rank.publish]` does with it, one line for each question of
-/// docs/spec/nip85.md#enable. On a terminal the lines stand under one heading, in a pipe each names it.
+/// docs/spec/nip85.md#enable.
 fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
     let hash = &rank.seeds_sha256;
     let seeds = format!(
@@ -850,17 +979,7 @@ fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
         lines.extend(published(publish));
     }
     lines.push(("floor", vec![floor]));
-    if style.tty {
-        let _ = writeln!(s, "ranking");
-    }
-    for (label, text) in lines {
-        let label = if style.tty {
-            format!("  {label}")
-        } else {
-            format!("ranking {label}")
-        };
-        summary(s, style, &label, &text);
-    }
+    block(s, style, "ranking", lines);
 }
 
 /// The key that signs, and where its events go.

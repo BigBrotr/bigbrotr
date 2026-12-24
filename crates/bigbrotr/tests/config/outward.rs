@@ -201,7 +201,9 @@ fn errors_v05() {
         ("publish-key", "", "[census.publish]\nenable = true\n".into(), "unknown-key", 6, "enable"),
         ("publish-table", "", "[census]\npublish = true\n".into(), "type", 6, "census.publish"),
         ("quoted-table", "", "[\"census.publish\"]\nenabled = true\n".into(), "unknown-key", 5, "census.publish"),
-        ("onion", "networks = [\"clearnet\"]\n", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 7, "census.canary"),
+        ("canary", "", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 6, "census.canary"),
+        ("canary-tor", "networks = [\"clearnet\", \"tor\"]\n", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 7, "census.canary"),
+        ("onion", "networks = [\"clearnet\"]\n", format!("[census.publish]\nrelays = [\"{ONION}\"]\n"), "network", 7, "census.publish.relays"),
         ("clearnet", "networks = [\"tor\"]\n", String::new(), "network", 2, "collect.relays"),
         ("key-in-file", "", format!("[census.publish]\nkey_file = \"{HEX}\"\n"), "secret-key", 6, "census.publish.key_file"),
         ("nsec-in-file", "", format!("[census.publish]\nkey_file = \"{NSEC}\"\n"), "secret-key", 6, "census.publish.key_file"),
@@ -405,27 +407,27 @@ fn probe_key_files() {
     }
 }
 
-/// Property: the row of a boolean shows its value, the one of the file as the default, on a terminal and in a pipe; a
-/// `false` that the file writes is what this build does, so it has no "not applied in this build". Source of truth: the
-/// values written here and docs/spec/config.md#config-check.
+/// Property: the row of a boolean shows its value, the one of the file as the default, on a terminal and in a pipe; this
+/// build does what each says, so none has a "not applied in this build". Source of truth: the values written here and
+/// docs/spec/config.md#config-check.
 #[test]
 fn boolean_rows() {
     let tables =
         "[census]\nwrite_probe = false\n[census.publish]\nenabled = false\nextended = true\n";
     let path = whole("booleans", "", tables);
     let rows = [
-        ("census.write_probe", "false", "bigbrotr.toml:6", true),
-        ("census.publish.enabled", "false", "bigbrotr.toml:8", true),
-        ("census.publish.extended", "true", "bigbrotr.toml:9", false),
-        ("rank.publish.enabled", "false", "default", true),
+        ("census.write_probe", "false", "bigbrotr.toml:6"),
+        ("census.publish.enabled", "false", "bigbrotr.toml:8"),
+        ("census.publish.extended", "true", "bigbrotr.toml:9"),
+        ("rank.publish.enabled", "false", "default"),
     ];
     let (_, text) = run(&path, &[], false, &PLAIN);
     let (doc, terminal) = on_terminal(&path, &[]);
-    for (key, shown, origin, applied) in rows {
+    for (key, shown, origin) in rows {
         let of = |v: &&Setting| v.key == key;
         let row = doc.values.iter().find(of).unwrap();
         assert_eq!(row.value.to_string(), shown, "{key}");
-        assert_eq!(row.not_applied.is_none(), applied, "{key}");
+        assert_eq!(row.not_applied, None, "{key}");
         let line = format!("{key}\t{shown}\t{origin}");
         assert!(text.lines().any(|l| l.starts_with(&line)), "{line}: {text}");
         let (_, name) = key.rsplit_once('.').unwrap();
@@ -566,7 +568,8 @@ fn vantage_unknown() {
 /// the table. Source of truth: step 1 of docs/spec/config.md#shares, by hand: 62/28/7/3% of 11 GB - 2 GiB - 256 MiB.
 #[test]
 fn tor_fixed_part() {
-    let onion = format!("networks = [\"clearnet\", \"tor\"]\n[census]\ncanary = [\"{ONION}\"]\n");
+    let onion =
+        format!("networks = [\"clearnet\", \"tor\"]\n[census.publish]\nrelays = [\"{ONION}\"]\n");
     let path = whole("tor", &onion, "");
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");

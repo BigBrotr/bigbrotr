@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bigbrotr_core::Kind;
+use bigbrotr_core::doc::Source;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
@@ -30,6 +31,8 @@ pub(crate) const OCT: u64 = 1_791_000_000;
 
 /// The secret of a relay URL: a path that gives access.
 pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
+/// The npub of the example key of NIP-19.
+pub(crate) const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
 /// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
 pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
     (1, "wss://a.example", "clearnet"),
@@ -406,9 +409,15 @@ pub(crate) async fn put_sightings(db: &TempDb, rows: &[(&Stored, Seen)]) {
 /// with its copy in ClickHouse. The rows of a locator and of `relay_health_day` say a day that no cut may take.
 pub(crate) async fn close_day(db: &TempDb, day: u16) {
     for (tbl, done) in [
+        ("delay_first", day),
         ("kind_day", day),
         ("replication", day + 1),
         ("relay_day", day),
+        ("relay_kind_month", day),
+        ("relay_lag", day),
+        ("relay_removal_month", day),
+        ("coverage_month", day),
+        ("relay_span", day),
         ("tags", 0),
         ("relay_health_day", 1),
     ] {
@@ -526,6 +535,17 @@ pub(crate) async fn record() -> TempDb {
             at(CUT, 7),
             at(TODAY, 7)
         ),
+        // two census rounds up to the cut, the second from a place that it knows, and one after it from another place
+        format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects, families, vantage, \
+               vantage_asn, clock_offset_s) VALUES \
+             (2, 1, {o}, {o}, 'ok', 'ok', 3, 'v4', '', NULL, NULL), \
+             (3, 1, {a}, {a}, 'ok', 'ok', 3, 'v4v6', 'u0', 24940, 61), \
+             (9, 1, {t}, {t}, 'ok', 'ok', 3, 'v4', 'gc', NULL, NULL)",
+            o = at(OLD, 7),
+            a = at(CUT, 1),
+            t = at(TODAY, 3)
+        ),
         // an event gone from the alias address and back on the relay, one with no kind that the filter names, and one
         // after the cut; the first row is written twice
         format!(
@@ -590,8 +610,58 @@ pub(crate) async fn record() -> TempDb {
     ] {
         exec(&db, &sql).await;
     }
+    count_days(&db).await;
     close_day(&db, CUT).await;
     db
+}
+
+/// Fills the statistics tables of a folder with every insert day of the record: the events, the pairs of an event and a
+/// canonical relay, and the relays of each event, by the day they are new. The delays, the lags and the removals are rows
+/// of their own, the last of each after the cut: two insert days of one bucket, an arrival before `created_at`, a late
+/// one with its class, and two audits of one window.
+async fn count_days(db: &TempDb) {
+    let pairs = "(SELECT created_at, id, any(kind) AS kind, if(relay = 2, 1, relay) AS on, min(ins) AS new \
+                  FROM sightings FINAL WHERE relay != 4 GROUP BY created_at, id, on)";
+    let (day, month) = (
+        "toDate(toDateTime(created_at, 'UTC'))",
+        "toYYYYMM(toDateTime(created_at, 'UTC'))",
+    );
+    for sql in [
+        format!(
+            "INSERT INTO kind_day SELECT {day} AS d, kind, ins, count(), sum(content_len), 0 FROM events FINAL \
+             GROUP BY d, kind, ins"
+        ),
+        format!(
+            "INSERT INTO relay_day SELECT on, {day} AS d, new, count(), 0 FROM {pairs} GROUP BY on, d, new"
+        ),
+        format!(
+            "INSERT INTO relay_kind_month SELECT on, {month} AS m, kind, new, count() FROM {pairs} GROUP BY on, m, kind, new"
+        ),
+        // the n-th relay of an event takes it from n - 1 relays to n
+        format!(
+            "INSERT INTO replication SELECT {month} AS m, kind, change.1 AS k, new, sum(change.2) \
+             FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY new, on) AS n FROM {pairs}) \
+             ARRAY JOIN [(toInt64(n), 1), (toInt64(n) - 1, -1)] AS change WHERE k > 0 GROUP BY m, kind, k, new"
+        ),
+        format!(
+            "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES \
+             (202611, 1, 3, 'no', {OLD}, 2), (202611, 1, 3, 'no', {CUT}, 1), (202611, 1, -1, 'no', {CUT}, 1), \
+             (202611, 1, 13, 'backdated', {CUT}, 1), (202610, 0, 0, 'no', {CUT}, 1), (202611, 1, 3, 'no', {TODAY}, 9)"
+        ),
+        format!(
+            "INSERT INTO relay_lag (relay, month, b, ins, n) VALUES \
+             (1, 202611, 0, {OLD}, 2), (1, 202611, 0, {CUT}, 1), (3, 202611, 6, {CUT}, 1), (3, 202611, 6, {TODAY}, 9)"
+        ),
+        format!(
+            "INSERT INTO relay_removal_month (relay, month, w_month, ins, retention, superseded, deleted, expired, \
+             unexplained, back, audited) VALUES \
+             (1, 202612, 202611, {OLD}, 0, 1, 0, 0, 1, 0, 6), (1, 202612, 202611, {CUT}, 0, 0, 0, 0, 0, 1, 8), \
+             (1, 202612, 202610, {CUT}, 2, 0, 0, 0, 0, 0, 2), (3, 202612, 202610, {CUT}, 0, 0, 1, 1, 1, 0, 3), \
+             (3, 202611, 202610, {CUT}, 1, 0, 0, 0, 0, 0, 0), (1, 202612, 202611, {TODAY}, 0, 0, 0, 0, 9, 0, 99)"
+        ),
+    ] {
+        exec(db, &sql).await;
+    }
 }
 
 /// A new folder of this test on the big disk, removed when the test passes; a failed test keeps it.
@@ -628,8 +698,61 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
         relay: None,
         format: Form::Parquet,
         after: None,
+        public: false,
         dry_run: false,
     }
+}
+
+/// Who runs the installation, as `[identity]` and the key file say it.
+pub(crate) struct Installation {
+    pub(crate) source: Source,
+    pub(crate) licence: Option<&'static str>,
+    networks: Vec<String>,
+}
+
+impl Installation {
+    pub(crate) fn of(
+        name: Option<&str>,
+        npub: Option<&str>,
+        licence: Option<&'static str>,
+    ) -> Installation {
+        Installation {
+            source: Source {
+                name: name.map(str::to_owned),
+                npub: npub.map(str::to_owned),
+            },
+            licence,
+            networks: vec!["clearnet".to_owned()],
+        }
+    }
+
+    pub(crate) fn run<'s>(&'s self, job: Job<'s>, now_ms: i64) -> Run<'s> {
+        Run {
+            job,
+            version: "0.4.0",
+            commit: "3f9c2ab",
+            site: "https://bigbrotr.com",
+            source: &self.source,
+            licence: self.licence,
+            networks: &self.networks,
+            now_ms,
+        }
+    }
+}
+
+/// The installation of the fixture.
+pub(crate) fn observatory() -> Installation {
+    Installation::of(Some("observatory"), Some(NPUB), Some("CC0-1.0"))
+}
+
+/// `export` of the installation `of`.
+pub(crate) async fn export_of(
+    db: &TempDb,
+    cmd: ExportCmd,
+    of: &Installation,
+) -> Result<(Option<Manifest>, String), Error> {
+    let (done, said) = Box::pin(run_beside(db, cmd, of, NOON, "", async {})).await?;
+    Ok((manifest(done), said))
 }
 
 /// Runs an export at `NOON`: its manifest, `None` after a plan, and the text that it said.
@@ -649,7 +772,7 @@ pub(crate) async fn export_at(
     export_run(db, cmd, now_ms, "", async {}).await
 }
 
-/// `export`, which stands still while `then` runs, once it has written the table `at`.
+/// `export`, which stands still while `then` runs, once it has written the table `at`, or said its `plan`.
 pub(crate) async fn export_beside(
     db: &TempDb,
     cmd: ExportCmd,
@@ -666,40 +789,44 @@ async fn export_run(
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Option<Manifest>, String), Error> {
-    let (done, said) = Box::pin(run_beside(db, cmd, now_ms, at, then)).await?;
+    let of = observatory();
+    let (done, said) = Box::pin(run_beside(db, cmd, &of, now_ms, at, then)).await?;
     Ok((manifest(done), said))
 }
 
 /// Runs an export at `NOON`: its result and the text that it said.
 pub(crate) async fn run(db: &TempDb, cmd: ExportCmd) -> Result<(Done, String), Error> {
-    run_beside(db, cmd, NOON, "", async {}).await
+    run_beside(db, cmd, &observatory(), NOON, "", async {}).await
 }
 
 async fn run_beside(
     db: &TempDb,
     cmd: ExportCmd,
+    of: &Installation,
     now_ms: i64,
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Done, String), Error> {
     let mut then = Some(Box::pin(then));
     let mut said = String::new();
-    let run = Run {
-        // No disk is that full: with no collect, the go-ahead is there at once.
-        job: Job {
-            store: db.store(),
-            postgres_url: &db.postgres_url(),
-            disk_free_min: DiskFreeMin::Bytes(1),
-            turns: None,
-        },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms,
+    let postgres_url = db.postgres_url();
+    // No disk is that full: with no collect, the go-ahead is there at once.
+    let job = Job {
+        store: db.store(),
+        postgres_url: &postgres_url,
+        disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
+    let run = of.run(job, now_ms);
     let done = cmd
         .run(run, &mut |line| {
             said.push_str(&line.to_string());
-            if matches!(line, Said::Table { name, .. } if name == at)
+            let now = match line {
+                Said::Plan(_) => "plan",
+                Said::Table { name, .. } => name,
+                _ => return,
+            };
+            if now == at
                 && let Some(then) = then.take()
             {
                 tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(then));

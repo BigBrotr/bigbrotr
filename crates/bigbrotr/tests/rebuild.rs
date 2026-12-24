@@ -1741,10 +1741,7 @@ async fn relay_map_undo() {
     let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
     let (apart, alias) = (folder("apart"), folder("alias"));
     // An insert day can be exported when its statistics have ended.
-    let ended = format!(
-        "INSERT INTO derived_state VALUES ('relay_span', {INS}, 1, 1, NULL, [], 'ok', now64(3))"
-    );
-    record::ch(&source, &ended).await;
+    maintained(&source, now).await;
     exits_0(&source, &["export", "--out", &apart]).await;
     let confirm = format!("--confirm={B}");
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";

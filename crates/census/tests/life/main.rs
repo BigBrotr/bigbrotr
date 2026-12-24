@@ -14,6 +14,11 @@ mod judge;
 #[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../../net/tests/common/log.rs"]
 mod log;
+mod own_events;
 mod refusal;
+#[allow(dead_code, reason = "the tests of `net` use the rest of it")]
+#[path = "../../../net/tests/common/socks.rs"]
+mod socks;
 mod status;
+mod tor;
 mod world;

@@ -4,6 +4,7 @@ use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Checks;
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
+use bigbrotr_census::nip66::Publish;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -282,6 +283,7 @@ async fn epoch_tokens() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     for k in 0..3 {
         w.clock.set(T0 + k * SLICE_MS);
@@ -1173,6 +1175,7 @@ async fn outage_drill() {
         w.socket(r, "connected").await;
     }
     let all: Vec<&Relay> = relays.iter().collect();
+    w.publish = Some((7, Publish::default()));
     w.start().await;
     w.deliveries(&all, T0).await;
     w.judge(T0 + SLICE_MS).await;
@@ -1184,6 +1187,8 @@ async fn outage_drill() {
     assert_eq!(w.metrics.canary_ok.get(), 1);
 
     // The checks of the slice that begins with the outage are made already: they answered.
+    let signed = own_events(&w).await;
+    assert!(signed.iter().any(|e| e.starts_with("30166:")), "{signed:?}");
     net.cut_all().await;
     w.canaries.net.cut_all().await;
     for k in 2..10 {
@@ -1201,6 +1206,7 @@ async fn outage_drill() {
         w.judge(from + SLICE_MS).await;
         assert_eq!(w.metrics.canary_ok.get(), 0, "round {}", k + 1);
     }
+    assert_eq!(own_events(&w).await, signed, "a round of the outage signs");
     // The network comes back after the checks of the next round: they failed for the same reason.
     net.restore_all().await.unwrap();
     w.canaries.net.restore_all().await.unwrap();
@@ -1282,6 +1288,13 @@ async fn outage_drill() {
             .all(|l| !l.contains("ws://") && !l.contains(".test")),
         "{said:?}"
     );
+}
+
+/// `addr id` of each own event.
+async fn own_events(w: &World) -> Vec<String> {
+    let sql = "SELECT addr || ' ' || encode(id, 'hex') FROM own_events ORDER BY 1";
+    let rows = w.db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
 }
 
 // Property: a relay that is `up` and whose check failed in an outage of this host is not checked again while the probes
