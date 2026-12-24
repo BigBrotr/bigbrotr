@@ -1782,6 +1782,7 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     read_in_order_use_buffering = 0 CONST,     -- a page of the newest rows stops near its last row
     max_block_size = 1024 CONST,
+    max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';

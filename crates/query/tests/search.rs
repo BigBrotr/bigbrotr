@@ -511,14 +511,35 @@ async fn count_over_the_budget() {
     }
 }
 
-// Property: a page of a word that every event of a large month holds keeps a small part of its rows in memory: the
-// anonymous reader has 1 GB for a statement. An event that is stored twice is there once, also where the reads of the
-// bodies cut the rows of the index between its two rows. Source of truth: `system.query_log`, and the ids written here.
+// Property: a page of a word that every event of a large month holds keeps a small part of its rows in memory, for the
+// operator and for a reader without a token, who has 1 GB for a statement or less. An event that is stored twice is there
+// once, also where the reads of the bodies cut the rows of the index between its two rows. Source of truth:
+// `system.query_log`, and the ids written here.
 #[tokio::test]
 async fn common_word_in_little_memory() {
     let (db, q) = searching("['nothing']").await;
     run(&db, "SYSTEM STOP MERGES events").await;
-    let n = 400_000;
+    let visitor = common::anonymous(&db).await;
+    // The profile is one for the whole server, and a test of another tree can write it: its blocks are those of the file.
+    let file = include_str!("../../../migrations/clickhouse/0001_record.sql");
+    let (_, profile) = file
+        .split_once("ALTER SETTINGS PROFILE bb_public SETTINGS")
+        .unwrap();
+    let lines = profile
+        .lines()
+        .map(|l| l.split("--").next().unwrap().trim());
+    let blocks: Vec<&str> = lines
+        .take_while(|l| !l.ends_with(';'))
+        .filter(|l| l.starts_with("max_block_size") || l.starts_with("max_bytes_before"))
+        .collect();
+    let blocks = blocks.join(" ");
+    assert!(blocks.contains("max_block_size"), "{blocks}");
+    let user = db.reader_public().await;
+    let own = format!(
+        "ALTER USER {user} SETTINGS PROFILE 'bb_public', {blocks} max_execution_time = 3600"
+    );
+    run(&db, &own).await;
+    let n = 600_000;
     for (from, rows) in [(0, n), (n - 40, 40)] {
         run(
             &db,
@@ -533,18 +554,23 @@ async fn common_word_in_little_memory() {
         .await;
     }
     let f = filter(r#"{"search": "gm", "limit": 4}"#);
-    let pages = pages(&q, &f, ANSWER, 3).await;
-    let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
     let newest = format!(
         "content = 'gm' AND created_at >= {T0} - 1000000 + {}",
         n - 12
     );
-    assert_eq!(got, common::direct(&db, &newest).await);
-    let sql = "SELECT memory_usage FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-               AND log_comment = 'query search read' AND position(query, 'hasAllTokens') > 0 \
-               AND position(query, 'ORDER BY') > 0 ORDER BY event_time_microseconds";
-    for bytes in db.query_log::<u64>(sql, 3).await {
-        assert!(bytes < 50 * n, "{bytes} bytes for {n} rows");
+    let newest = common::direct(&db, &newest).await;
+    for q in [&q, &visitor] {
+        let pages = pages(q, &f, ANSWER, 3).await;
+        let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+        assert_eq!(got, newest);
+    }
+    let sql = "SELECT user, memory_usage FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+               AND position(query, 'hasAllTokens') > 0 AND position(query, 'LIMIT 8192') > 0 \
+               AND query_kind = 'Select' ORDER BY event_time_microseconds";
+    let read = db.query_log::<(String, u64)>(sql, 6).await;
+    assert_eq!(read.iter().filter(|(by, _)| *by == user).count(), 3);
+    for (by, bytes) in read {
+        assert!(bytes < 50 * n, "{by}: {bytes} bytes for {n} rows");
     }
 }
 
