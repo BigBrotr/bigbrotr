@@ -88,7 +88,7 @@ pub(crate) enum Cores {
 
 /// What ClickHouse and collect may use of the processor, in hundredths of a core: together the cores of the
 /// installation. PostgreSQL and the other roles have no limit: they use a few hundredths, and maintain a quarter of the
-/// machine while it computes the ranking (docs/spec/statistics.md#rank).
+/// cores while it computes the ranking (docs/spec/statistics.md#rank).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cpus {
     pub(crate) clickhouse: u64,

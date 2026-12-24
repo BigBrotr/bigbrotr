@@ -424,11 +424,11 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
         ),
-        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
-            of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")
-        }
+        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => of_default(
+            "start of the heavy daily jobs; UTC, or \"03:00+09:00\"; the statistics at 00:15 UTC",
+        ),
         "resources.quiet_hour" => of_default(
-            "the daily backup and checks start here; + the offset of this machine from UTC",
+            "start of the heavy daily jobs; + the offset of this machine from UTC; the statistics at 00:15 UTC",
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",

@@ -69,7 +69,7 @@ async fn run(rig: &Rig, view: &View, cut: i32) -> u32 {
 async fn due(rig: &Rig, view: &View) -> Option<i32> {
     let session = session(rig).await;
     let due = graph::due(rig.job(), &session, view).await.unwrap();
-    due.map(i32::from)
+    due.map(|due| due.cut.into())
 }
 
 /// The rows of a run by key: `node`, the bits of the score, `rank`, `position` and `followers`.

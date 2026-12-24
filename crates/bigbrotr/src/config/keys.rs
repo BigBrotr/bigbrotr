@@ -300,7 +300,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: r#"`"auto"` or a whole number from 1"#,
         unit: Some("cores"),
-        readers: &[Collect, Migrate],
+        readers: &[Collect, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(cores) = file.cores(item) {
                 config.cores = cores;

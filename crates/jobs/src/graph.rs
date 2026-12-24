@@ -73,12 +73,16 @@ impl View {
         self.service_key().map_or([0; 32], |key| key.0)
     }
 
-    /// Whether `run` is a run of this view at `cut`.
-    fn is(&self, run: &Newest, cut: u16) -> bool {
-        run.as_of == cut
-            && run.seeds_hash == self.hash()
+    /// Whether `run` is a run of this view, at any cut.
+    fn made(&self, run: &Newest) -> bool {
+        run.seeds_hash == self.hash()
             && run.algorithm == RANK_ALGORITHM
             && run.service_key == self.service()
+    }
+
+    /// Whether the graph `over` the bound was one of this view with the bound of now, at any cut.
+    fn was(&self, over: &Over) -> bool {
+        over.need.bound == self.bound && over.seeds_hash == hex::encode(self.hash())
     }
 }
 
@@ -196,20 +200,30 @@ async fn held(session: &Session) -> Result<Option<Vec<(Day, i32)>>, Error> {
     Ok(Some(held))
 }
 
-/// The cut at which `view` has no run yet; `None`: it has the one of now. A run that did not converge is the run of its
-/// cut, as is a graph over the bound while the bound is the same: the next one starts from a later cut.
-pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<u16>, Error> {
+/// A run that a view lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub cut: u16,
+    /// What the job did last was for another view or another bound: a person who changed the file waits for this run.
+    pub new_view: bool,
+}
+
+/// The run that `view` lacks; `None`: it has the one of now. A run that did not converge is the run of its cut, as is a
+/// graph over the bound while the bound is the same: the next one starts from a later cut.
+pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<Due>, Error> {
     let Some(cut) = cut(session).await? else {
         return Ok(None);
     };
-    let standing = standing(job, session).await?;
-    let over = standing.over.is_some_and(|over| {
-        over.cut == cut
-            && over.need.bound == view.bound
-            && over.seeds_hash == hex::encode(view.hash())
-    });
-    let ran = standing.last.is_some_and(|last| view.is(&last, cut));
-    Ok((!over && !ran).then_some(cut))
+    let Standing { last, over, .. } = standing(job, session).await?;
+    let ran = last.as_ref().is_some_and(|run| view.made(run));
+    let was_over = over.as_ref().is_some_and(|over| view.was(over));
+    if (ran && last.is_some_and(|run| run.as_of == cut))
+        || (was_over && over.as_ref().is_some_and(|over| over.cut == cut))
+    {
+        return Ok(None);
+    }
+    let new_view = if over.is_some() { !was_over } else { !ran };
+    Ok(Some(Due { cut, new_view }))
 }
 
 /// Computes the ranking of `view` at `cut`, with slices for a memory of `k` rows (docs/spec/statistics.md#slices).

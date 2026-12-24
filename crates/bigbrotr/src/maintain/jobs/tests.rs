@@ -1893,8 +1893,9 @@ async fn backup_between_steps_of_the_ranking() {
     s3.clean().await;
 }
 
-// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, right after the
-// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status
+// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, after the step of
+// the day in `list_span`, at the quiet hour; that of a view with no run, or with another bound, starts at the next check.
+// No run starts while the governor says stop, and it starts when that ends. The status
 // row says which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has
 // the nodes, the edges, the need and the bound. Without seeds it is no job. Source of truth:
 // docs/spec/statistics.md#rank ("The job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4
@@ -1923,7 +1924,7 @@ async fn rank_daily_after_follow_span() {
     with.rank = Some(seed(0));
     let watch = async |m: &mut Maintain<'_>, from: i64| {
         let mut starts = Vec::new();
-        for minute in [14, 15, 25, 1430] {
+        for minute in [14, 15, 25, 179, 180, 1430] {
             let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
             starts.extend(names.into_iter().map(|name| (minute, name)));
         }
@@ -1934,17 +1935,18 @@ async fn rank_daily_after_follow_span() {
         let rows: Vec<(i64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
         rows
     };
-    let once = [(15, "statistics"), (15, "rank")];
-    assert_eq!(watch(&mut m, day(0)).await, once);
+    let first = [(15, "statistics"), (15, "rank")];
+    assert_eq!(watch(&mut m, day(0)).await, first);
     let one = (day(-1) / DAY_MS, 3, 2);
     assert_eq!(runs().await, [one]);
 
     bring(list(1, second(0), &[0]), 0).await;
-    assert_eq!(watch(&mut m, day(1)).await, once);
+    let quiet = [(15, "statistics"), (180, "rank")];
+    assert_eq!(watch(&mut m, day(1)).await, quiet);
     let two = (day(0) / DAY_MS, 3, 3);
     assert_eq!(runs().await, [one, two]);
 
-    // The third day: the governor stops the bulk work when the day job has ended.
+    // The third day: the governor stops the bulk work at the quiet hour.
     bring(list(2, second(1), &[0]), 1).await;
     let _lock = db.store().collect_lock().await.unwrap();
     let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
@@ -1956,6 +1958,7 @@ async fn rank_daily_after_follow_span() {
     let from = day(2) + 15 * MINUTE_MS;
     let started = with_go_ahead(&db, step(&mut m, from)).await;
     assert_eq!(started, Some("statistics"));
+    let from = day(2) + 180 * MINUTE_MS;
     collect(&db, 0, Bulk::Stop, NOW).await;
     assert_eq!(step(&mut m, from + TICK_MS).await, None);
     assert_eq!(runs().await, [one, two]);
@@ -2129,7 +2132,7 @@ async fn statistics_after_a_restore() {
     }
 
     bring(&b, relay(&b, "a").await, 1, Vec::new()).await;
-    let (started, _) = until_idle(&mut m, day(2) + 15 * MINUTE_MS).await;
+    let (started, _) = until_idle(&mut m, day(2) + 3 * HOUR_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
     assert_eq!(logged_days().await, [first + 2]);
 }
@@ -2347,7 +2350,7 @@ async fn nip85_after_converged_run_only() {
         passes: 1,
     };
     Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(never));
-    let now = day(1) + 15 * MINUTE_MS;
+    let now = day(1) + 3 * HOUR_MS;
     clock(now, 0).await;
     let (ran, now) = until_idle(&mut m, now).await;
     assert_eq!(ran, ["statistics", "rank"]);

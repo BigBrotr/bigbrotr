@@ -147,7 +147,7 @@ async fn run(
         clickhouse_share: keys.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;
-    let rank = ranking(config, &keys, secret);
+    let rank = ranking(config, &keys, secret, machine::cores());
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
@@ -212,13 +212,14 @@ async fn run(
     Ok(how)
 }
 
-/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it
-/// (docs/spec/config.md#shares), and a quarter of the cores of the machine: `cores` does not bind maintain
-/// (docs/spec/config.md#cores). `secret` is there with `[rank.publish]` on. `None`: no seeds.
+/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it (docs/spec/config.md#shares),
+/// and a quarter of `cores` on this machine of `machine` cores (docs/spec/config.md#cores). `secret` is there with
+/// `[rank.publish]` on. `None`: no seeds.
 fn ranking(
     config: &config::Config,
     keys: &config::FromKeys,
     secret: Option<Nip85Secret>,
+    machine: u64,
 ) -> Option<View> {
     let seeds = config.rank.seeds.clone();
     (!seeds.is_empty()).then(|| View {
@@ -230,7 +231,7 @@ fn ranking(
             name: config.identity.name.clone(),
         }),
         bound: keys.split.rank,
-        threads: usize::try_from(machine::cores() / 4)
+        threads: usize::try_from(config.cores.of(machine) / 4)
             .ok()
             .and_then(NonZeroUsize::new)
             .unwrap_or(NonZeroUsize::MIN),
@@ -248,5 +249,39 @@ pub(crate) async fn start(store: &Store) -> Result<(), Error> {
             Ok(())
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::seeds::Seeds;
+    use crate::date::Date;
+
+    // Property (docs/spec/config.md#cores): the ranking runs on a quarter of the key `cores`, at least one thread, on a
+    // machine with many more cores too; with "auto" that is a quarter of the cores but one. Source of truth: the numbers
+    // written here.
+    #[test]
+    fn the_ranking_keeps_to_the_cores() {
+        let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        for (cores, machine, threads) in [
+            ("16", 64, 4),
+            ("4", 64, 1),
+            ("1", 64, 1),
+            ("\"auto\"", 29, 7),
+            ("\"auto\"", 4, 1),
+        ] {
+            let text = format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"16GB\"\ncores = {cores}\n\
+                 [rank]\nseeds = [\"{seed}\"]\n"
+            );
+            let today = Date::parse_day("2027-05-12").unwrap();
+            let checked = config::check_text(text, today, &Seeds::none());
+            let (config, derived) = checked
+                .valid
+                .unwrap_or_else(|| panic!("{:?}", checked.errors));
+            let view = ranking(&config, &derived, None, machine).unwrap();
+            assert_eq!(view.threads.get(), threads, "{cores} of {machine}");
+        }
     }
 }
