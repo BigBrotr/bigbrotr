@@ -563,7 +563,7 @@ fn restore_takes_only_rules() {
         .iter()
         .map(|name| stored(name, Some(NOW - MIN), None, None))
         .collect();
-    rows.push(stored("RepeatedBodies", Some(NOW - MIN), None, None));
+    rows.push(stored("ClockOffset", Some(NOW - MIN), None, None));
     rows.push(stored("SeenOnNoOtherHigh", Some(NOW - MIN), None, None));
     let with = |reading: Option<i64>, on: &str| {
         let mut rows = rows.clone();
@@ -575,7 +575,7 @@ fn restore_takes_only_rules() {
     };
     let i = Inputs {
         rejected_total: Some(7),
-        repeated_bodies: Some(0.02),
+        clock_offset_s: Some(120),
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -588,14 +588,14 @@ fn restore_takes_only_rules() {
         (Some(5), "DiskLow", None),
     ] {
         let prev = with(reading, on);
-        assert_eq!(firing(&prev), ["RepeatedBodies", "SeenOnNoOtherHigh"]);
+        assert_eq!(firing(&prev), ["ClockOffset", "SeenOnNoOtherHigh"]);
         let e = evaluate(&i, &prev, NOW);
-        let mut want = vec!["RepeatedBodies"];
+        let mut want = vec!["ClockOffset"];
         if rejected.is_some() {
             want.insert(0, "InsertRejected");
         }
         assert_eq!(firing(&e.next), want, "{reading:?} on {on}");
-        let kept = row(&e.next, "RepeatedBodies");
+        let kept = row(&e.next, "ClockOffset");
         assert_eq!(kept.since, Some(at(NOW - MIN)));
         assert_eq!(
             row(&e.next, "SeenOnNoOtherHigh").resolved_at,
@@ -639,7 +639,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -664,12 +664,6 @@ const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
         |i| i.rejected_total = Some(2),
         |i| i.rejected_total = None,
         |i| i.rejected_total = Some(2),
-    ),
-    (
-        "RepeatedBodies",
-        |i| i.repeated_bodies = Some(0.02),
-        |i| i.repeated_bodies = None,
-        |i| i.repeated_bodies = Some(0.0),
     ),
     (
         "CollectionPaused",

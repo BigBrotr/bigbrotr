@@ -51,17 +51,12 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     (report, doc)
 }
 
-/// The faults, one per invariant, and the key each one must raise. The cursor invariant has two: a live cursor
-/// after W, and a history cursor below every session of its relay.
-const FAULTS: [(&str, &str); 7] = [
+/// The faults, one per invariant, and the key each one must raise.
+const FAULTS: [(&str, &str); 6] = [
     ("sighting with no event", "sightings_without_event"),
     ("event with no sighting", "events_without_sighting"),
     ("session past W", "sessions_beyond_data"),
-    ("live cursor past W", "cursors_beyond_acknowledged"),
-    (
-        "history cursor past its sessions",
-        "cursors_beyond_acknowledged",
-    ),
+    ("cursor past W", "cursors_beyond_acknowledged"),
     ("relay only in PostgreSQL", "relays_missing_in_clickhouse"),
     (
         "sequence below the maximum id",
@@ -109,18 +104,10 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS);
             db.writer().await.commit(&epoch).await.unwrap();
         }
-        "live cursor past W" => {
+        "cursor past W" => {
             pg.execute(
-                "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'live', $2)",
+                "UPDATE cursor SET pos = $2 WHERE relay = $1",
                 &[&i32::try_from(relay).unwrap(), &(W_MS + 1_000)],
-            )
-            .await
-            .unwrap();
-        }
-        "history cursor past its sessions" => {
-            pg.execute(
-                "UPDATE cursor SET pos = pos - 1 WHERE relay = $1 AND stream = 'history'",
-                &[&i32::try_from(relay).unwrap()],
             )
             .await
             .unwrap();
@@ -240,7 +227,7 @@ async fn waiting_n(db: &TempDb, n: i64) {
 }
 
 // Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id and a block
-// of session ids, writes their rows, moves W and then a live and a history cursor, all after doctor has read
+// of session ids, writes their rows, moves W and then two cursors, all after doctor has read
 // ClickHouse and before it reads the cursors. Source of truth: the same record read by doctor with no writer, which
 // has every invariant at 0, and the write order of docs/spec/data.md#write-chain.
 #[tokio::test]
@@ -299,10 +286,10 @@ async fn epoch_during_the_run_is_no_fault() {
     writer.commit(&epoch).await.unwrap();
     db.postgres()
         .execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'history', $2), ($3, 'live', $4)",
+            "INSERT INTO cursor (relay, pos) VALUES ($1, $3), ($2, $3) \
+             ON CONFLICT (relay) DO UPDATE SET pos = EXCLUDED.pos",
             &[
                 &i32::try_from(relay.0).unwrap(),
-                &i64::try_from(t_from).unwrap(),
                 &i32::try_from(relays[0].0).unwrap(),
                 &(W_MS + 1_000),
             ],
@@ -896,7 +883,12 @@ async fn clean_end_on(store: &Store, ins: Day) {
     let (acks, _) = tokio::sync::watch::channel(None);
     within(
         "the chain ends",
-        bigbrotr_store::chain::run(rx, writer, acks),
+        Box::pin(bigbrotr_store::chain::run(
+            rx,
+            writer,
+            acks,
+            tokio::sync::mpsc::unbounded_channel().0,
+        )),
     )
     .await
     .unwrap();

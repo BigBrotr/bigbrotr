@@ -929,6 +929,7 @@ async fn rows_written_during_the_backup() {
     let report = OpsReport::Doctor(Box::new(after.clone()));
     t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
     t.eq(after.invariants.unwrap().events_without_sighting, 0);
+    b.known_by_the_rule().await;
 
     t.case("a relay, a session and an import above the sequences");
     let relay: i64 = pg

@@ -628,7 +628,7 @@ fn repaired(s: &mut Screen<'_>, doc: &ReconcileDoc, style: &Style) {
     s.row(
         "cursors",
         &[vec![format!(
-            "{} of {} moved back to what the sessions prove",
+            "{} of {} moved back to the last live moment that is stored",
             count(style, c.moved_back),
             count(style, c.checked)
         )]],

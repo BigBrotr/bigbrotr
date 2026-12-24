@@ -84,7 +84,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
 
 /// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
 pub(super) const ADVANCED: &[(&str, &[&str])] = &[
-    ("census", &["canary", "directories", "geohash_precision"]),
+    ("census", &["canary", "directories"]),
     (
         "resources",
         &[
@@ -360,9 +360,8 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("test writes with the probe key; first: bigbrotr key new probe")
         }
         "census.directories" => of_default("external relay lists as a discovery source"),
-        "census.geo_database" => of_default("your own MaxMind country file; empty: no geo check"),
+        "census.geo_database" => of_default("your own MaxMind city file; empty: no geo check"),
         "census.asn_database" => of_default("your own MaxMind ASN file; empty: no net check"),
-        "census.geohash_precision" => of_default("a cell of about 39 × 20 km"),
         "census.publish.enabled" => {
             of_default("publish NIP-66 with the identity key; pushed to relays below")
         }

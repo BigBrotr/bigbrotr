@@ -1,10 +1,10 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
-//! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor holds
+//! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its cursor holds
 //! `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
-//! `pos`, waits for the cold rows of its relay received before it ended, and a cursor move that deletes `wanted` rows
-//! for the cold rows of its relay sent before it (docs/spec/flow.md#cold-wait). A held row goes out only after every
-//! row of its relay held before it that moves one of its cursors (docs/spec/flow.md#move-order).
+//! `pos`, waits for the cold rows of its relay received before it ended, and the deletes of `wanted` rows for the cold
+//! rows of their relay sent before them (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only
+//! after every row of its relay held before it that changes it (docs/spec/flow.md#move-order).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -12,13 +12,12 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId, SessionId};
+use bigbrotr_core::{Access, EventId, RelayId, SessionId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
 use super::{
-    Change, CursorMove, Epoch, Retention, SIGHTING_BYTES, SampleRow, SessionRow, Stream,
-    Transition, Writer,
+    Change, CursorMove, Epoch, Retention, SIGHTING_BYTES, SampleRow, SessionRow, Transition, Writer,
 };
 use crate::calendar::{Month, partition};
 use crate::dedupe::{KnownId, Seen};
@@ -83,7 +82,7 @@ pub struct ColdBytes {
     /// The total reached its quota, or a row did not fit in it, and it is not yet below 3/4 of it: no new history
     /// permit, the cold buffers go out without their wait, and a new cold row keeps its permit.
     pub hold: bool,
-    /// Per relay with one, the `pinned` time of its live cursor in Unix ms: the receive time of its oldest cold row
+    /// Per relay with one, the `pinned` time of its cursor in Unix ms: the receive time of its oldest cold row
     /// not yet acknowledged (docs/spec/data.md#postgresql). It changes only when the epoch that writes it is
     /// acknowledged, so it is the value of the cursor row, never one that a crash before the commit would lose; at the
     /// open of the writer, the times that a run which stopped without writing its cold rows left
@@ -100,8 +99,8 @@ pub struct Cold {
     total: u64,
     quota: u64,
     hold: bool,
-    /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows and the rows sent after one of
-    /// them that move the same cursor, in the order they came.
+    /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows, and the final rows after one of
+    /// them that change the `pos` as it does, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
     /// What came for each session whose final row has not come yet: it goes out with that row
     /// (docs/spec/flow.md#cold-wait).
@@ -151,19 +150,14 @@ struct Beside {
 enum Held {
     /// A final row, the change of its relay's live `pos` that rides with it, and the rows beside it.
     Final(SessionRow, Change, Box<Beside>),
-    /// A cursor move, and the number of cold rows sent before it that it waits for: 0 for a move without `wanted`
-    /// deletes, which waits only for the held rows before it.
-    Move(CursorMove, u64),
+    /// The `wanted` rows of these ids go, and the number of cold rows sent before.
+    Arrived(Vec<EventId>, u64),
 }
 
 impl Held {
-    /// The cursors of its relay whose moves keep their order through it: a held row holds each later row of its relay
-    /// that moves one of them.
-    fn streams(&self) -> Vec<Stream> {
-        match self {
-            Held::Final(s, pos, _) => s.streams(*pos).collect(),
-            Held::Move(c, _) => vec![c.stream],
-        }
+    /// It changes the `pos` of its relay: each later row of the relay that does so waits behind it.
+    fn moves(&self) -> bool {
+        matches!(self, Held::Final(_, pos, _) if *pos != Change::Keep)
     }
 }
 
@@ -174,7 +168,11 @@ impl Held {
 /// found missing is no proof (docs/spec/data.md#transitions).
 fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
     if pos != Change::Keep {
-        open.push_cursor(live(s.relay, pos, Change::Keep));
+        open.push_cursor(CursorMove {
+            relay: s.relay,
+            pos,
+            pinned: Change::Keep,
+        });
     }
     let ok = s.status == Status::Ok;
     open.push_session(s);
@@ -193,14 +191,12 @@ fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
     }
 }
 
-/// A move of the live cursor of `relay`.
-fn live(relay: RelayId, pos: Change, pinned: Change) -> CursorMove {
+/// A change of the `pinned` time of `relay`.
+fn pin(relay: RelayId, pinned: Change) -> CursorMove {
     CursorMove {
         relay,
-        stream: Stream::Live,
-        pos,
+        pos: Change::Keep,
         pinned,
-        wanted: Vec::new(),
     }
 }
 
@@ -286,16 +282,16 @@ impl Cold {
 
     /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
     /// its relay has a cold row received at or before its `ended`: a final row is coverage evidence, so it never goes
-    /// out before the rows it covers. It also waits, whatever its `ended`, while an earlier held row of its relay moves
-    /// one of its cursors: a clear of the live `pos` that passed a later set would lose the start of a gap
-    /// (docs/spec/flow.md#move-order). A held row of the relay's other cursor does not hold it.
+    /// out before the rows it covers. One that changes the `pos` also waits, whatever its `ended`, while an earlier held
+    /// row of its relay changes it: a clear of the `pos` that passed a later set would lose the start of a gap
+    /// (docs/spec/flow.md#move-order). A held row that does not change it holds no other.
     pub fn session(&mut self, open: &mut Epoch, s: SessionRow, pos: Change) {
         let beside = match s.status {
             Status::Open => Beside::default(),
             _ => self.beside.remove(&s.id).unwrap_or_default(),
         };
         let wait = s.status != Status::Open
-            && (s.streams(pos).any(|m| self.holds(s.relay, m))
+            && ((pos != Change::Keep && self.moves(s.relay))
                 || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
         if wait {
             self.held
@@ -328,21 +324,18 @@ impl Cold {
         self.beside.entry(r.session).or_default().retention = Some(r);
     }
 
-    /// A cursor move: it waits behind the held rows of its relay that move its cursor, so it never lands before the
-    /// final row that it follows (docs/spec/flow.md#move-order). A move that deletes `wanted` rows also waits for every cold row of its
-    /// relay sent before it: the `neg` sighting that replaces a `wanted` row may be one, so a crash in between would
-    /// lose the announcement (docs/spec/collect.md#nip77).
-    pub fn cursor(&mut self, open: &mut Epoch, c: CursorMove) {
-        // Every cold row in a buffer now was sent before the move.
-        let deletes = !c.wanted.is_empty();
-        let before = if deletes { self.sent } else { 0 };
-        if self.holds(c.relay, c.stream) || (deletes && self.relays.contains_key(&c.relay)) {
+    /// The bodies of `wanted` rows of `relay` arrived: the deletes wait for every cold row of the relay sent before them.
+    /// The `neg` sighting that replaces a `wanted` row may be one, so a crash in between would lose the announcement
+    /// (docs/spec/collect.md#nip77).
+    pub fn arrived(&mut self, open: &mut Epoch, relay: RelayId, ids: Vec<EventId>) {
+        if self.relays.contains_key(&relay) {
+            // Every cold row in a buffer now was sent before the deletes.
             self.held
-                .entry(c.relay)
+                .entry(relay)
                 .or_default()
-                .push_back(Held::Move(c, before));
+                .push_back(Held::Arrived(ids, self.sent));
         } else {
-            open.push_cursor(c);
+            open.push_arrived(relay, ids);
         }
     }
 
@@ -384,35 +377,34 @@ impl Cold {
         let pinned = self.least(|s| s.oldest_ms);
         let first = self.least(|s| s.first);
         self.held.retain(|relay, queue| {
-            // The cursors of the rows that stay: a later row that moves one of them stays too.
-            let mut waiting: Vec<Stream> = Vec::new();
+            // A row that changes the `pos` stays: each later one that does so stays too.
+            let mut moves = false;
             for next in std::mem::take(queue) {
-                let streams = next.streams();
-                let wait = streams.iter().any(|m| waiting.contains(m))
+                let wait = (moves && next.moves())
                     || match &next {
                         Held::Final(s, ..) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
-                        Held::Move(_, before) => first.get(relay).is_some_and(|n| n < before),
+                        Held::Arrived(_, before) => first.get(relay).is_some_and(|n| n < before),
                     };
                 if wait {
-                    waiting.extend(streams);
+                    moves |= next.moves();
                     queue.push_back(next);
                     continue;
                 }
                 match next {
                     Held::Final(s, pos, beside) => push_final(open, s, pos, *beside),
-                    Held::Move(c, _) => open.push_cursor(c),
+                    Held::Arrived(ids, _) => open.push_arrived(*relay, ids),
                 }
             }
             !queue.is_empty()
         });
         for (&relay, &p) in &pinned {
             if self.pinned.get(&relay) != Some(&p) {
-                open.push_cursor(live(relay, Change::Keep, Change::Set(p)));
+                open.push_cursor(pin(relay, Change::Set(p)));
             }
         }
         for &relay in self.pinned.keys() {
             if !pinned.contains_key(&relay) {
-                open.push_cursor(live(relay, Change::Keep, Change::Clear));
+                open.push_cursor(pin(relay, Change::Clear));
             }
         }
         self.pinned = pinned;
@@ -430,11 +422,11 @@ impl Cold {
         });
     }
 
-    /// Whether a held row of `relay` moves its cursor `stream`.
-    fn holds(&self, relay: RelayId, stream: Stream) -> bool {
+    /// Whether a held row of `relay` changes its `pos`.
+    fn moves(&self, relay: RelayId) -> bool {
         self.held
             .get(&relay)
-            .is_some_and(|q| q.iter().any(|h| h.streams().contains(&stream)))
+            .is_some_and(|q| q.iter().any(Held::moves))
     }
 
     /// No cold row and no held row.

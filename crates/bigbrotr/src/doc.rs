@@ -329,8 +329,8 @@ pub(crate) struct PublishPlan {
     pub(crate) extended: bool,
     /// `[identity] name`, the name of the kind 0; `null`: it has none.
     pub(crate) name: Option<String>,
-    /// The most characters of a `g` tag; `null`: there is no `geo_database`, so no event has one.
-    pub(crate) geohash_precision: Option<u8>,
+    /// The events have the place of a relay as `g` tags: there is a `[census] geo_database`.
+    pub(crate) places: bool,
     /// `vantage = "auto"`: the census finds the place of the egress address in `geo_database`.
     pub(crate) vantage_auto: bool,
     /// The geohash that the 10166 says; `null`: none, or with `vantage_auto` not known here.

@@ -103,7 +103,8 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
             Report::Refused { .. }
             | Report::Dial(_)
             | Report::Answered { .. }
-            | Report::Delivered(_) => None,
+            | Report::Delivered(_)
+            | Report::Mark { .. } => None,
         };
         if of == Some(id) {
             return r;

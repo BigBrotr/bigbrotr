@@ -94,7 +94,7 @@ mod live {
     /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
     /// ephemeral ones included. The row writes the kinds as sorted closed runs. A relay that sends a kind outside the
     /// listed filter gets it dropped at admission as `skipped`, and reported to collect, which holds its id 48 h
-    /// (`Report::Skipped`, docs/spec/collect.md#dedupe-map, fill rule 4); the recovery `REQ` of the next socket lists
+    /// (`Report::Skipped`, docs/spec/collect.md#skipped-id); the recovery `REQ` of the next socket lists
     /// the same kinds. Source of truth: the rules of each case, resolved by hand (`KindPolicy` resolves them in core); the
     /// frames the scripted relay reads.
     #[tokio::test(start_paused = true)]
@@ -218,7 +218,7 @@ mod live {
             panic!("want the recovery session");
         };
         let since = unix_s(end.ended_ms) - 120;
-        let until = unix_s(gap.started_ms);
+        let until = unix_s(gap.started_ms) + 900;
         assert_eq!(
             read(&mut relay).await,
             format!(
@@ -710,7 +710,7 @@ mod live {
         );
         let gap = run.open().await;
         let since = unix_s(end.ended_ms) - 120;
-        let until = unix_s(gap.started_ms);
+        let until = unix_s(gap.started_ms) + 900;
         assert_eq!(
             read(&mut relay).await,
             format!(
@@ -812,7 +812,9 @@ mod live {
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
         assert_eq!(subs, ["live", "live", "gap"]);
         let since = unix_s(end.ended_ms) - 120;
+        // 900 s past the time of the request.
         let until = c.reqs[2].filters[0].until.unwrap();
+        let asked = until - 900;
         let want = Filter {
             since: Some(since),
             until: Some(until),
@@ -820,11 +822,11 @@ mod live {
             ..Filter::default()
         };
         assert_eq!(c.reqs[2].filters, [want]);
-        // `until` is the time of the request: the session row says so, and it lies between the end of the session
-        // and the time the relay read the request.
-        assert_eq!(until, unix_s(gap.started_ms));
-        assert!(unix_s(end.ended_ms) <= until);
-        assert!(until <= unix_s(run.clock.unix_ms_at(c.requests[2])));
+        // The session row names the time of the request, which lies between the end of the session and the time the
+        // relay read the request.
+        assert_eq!(asked, unix_s(gap.started_ms));
+        assert!(unix_s(end.ended_ms) <= asked);
+        assert!(asked <= unix_s(run.clock.unix_ms_at(c.requests[2])));
         // The policy keeps every kind, so the recovery asks every kind; as a `req` row it notes the ephemeral kinds
         // skipped (docs/spec/collect.md#levels).
         assert_eq!(
@@ -839,8 +841,8 @@ mod live {
         assert_eq!(
             gap_end.window,
             Window {
-                t_from: until + 1,
-                t_to: until + 1
+                t_from: asked + 1,
+                t_to: asked + 1
             }
         );
         assert_eq!(gap_end.gap_from_ms, Some(None));
@@ -857,7 +859,7 @@ mod live {
         let c = net.counters(0);
         assert_eq!(c.reqs[1].sub, "gap");
         assert_eq!(c.reqs[1].filters[0].since, Some(unix_s(w) - 120));
-        assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS)));
+        assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS) + 900));
     }
 
     /// Property: the recovery `REQ` carries `limit` = the relay's page (docs/spec/collect.md#live, "The session of a
@@ -935,14 +937,15 @@ mod live {
         tcp.set_nodelay(true).unwrap();
         let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
 
-        // The live `REQ`, and the recovery from W − 120 s to the request time.
+        // The live `REQ`, and the recovery from W − 120 s to 900 s past the request time.
         assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
         let asked = read(&mut relay).await;
         let Report::SessionOpen(first) = run.held().await else {
             panic!("want the recovery session");
         };
         assert_eq!(first.method, Method::Req);
-        let until = unix_s(first.started_ms);
+        let asked_s = unix_s(first.started_ms);
+        let until = asked_s + 900;
         let since = unix_s(w) - 120;
         assert_eq!(
             asked,
@@ -968,7 +971,7 @@ mod live {
         };
         let t3 = unix_s(refused.ended_ms);
         assert!(
-            t3 > until,
+            t3 > asked_s,
             "the live session ended after the recovery request"
         );
         write(&mut relay, r#"["EOSE","gap"]"#).await;
@@ -987,8 +990,9 @@ mod live {
             panic!("want the second recovery session");
         };
         assert_eq!(second.method, Method::Req);
-        let until = unix_s(second.started_ms);
-        assert!(t3 <= until);
+        let asked_s = unix_s(second.started_ms);
+        assert!(t3 <= asked_s);
+        let until = asked_s + 900;
         assert_eq!(
             asked,
             format!(

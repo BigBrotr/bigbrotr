@@ -14,7 +14,7 @@ use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
-use bigbrotr_store::dedupe::{Map, Seen};
+use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::verify::{self, Scope};
@@ -306,6 +306,7 @@ async fn before_drops_months() {
     assert_eq!((again.months.len(), again.id), (0, None));
     assert_eq!(log(&db).await.len(), 1);
     assert_eq!(jobs(&db).await.len(), 4);
+    db.known_by_the_rule().await;
 }
 
 // Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until
@@ -505,6 +506,7 @@ async fn restart_after_crash() {
         assert_eq!(jobs(&db).await.len(), 4);
         // Nothing is left to finish.
         assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+        db.known_by_the_rule().await;
     }
 }
 
@@ -1227,6 +1229,7 @@ async fn collect_writes_between_steps() {
         (inv.sightings_without_event, inv.events_without_sighting),
         (0, 0)
     );
+    db.known_by_the_rule().await;
 }
 
 // Property: a restart drops again only the partitions of a step whose log the kill came before. Killed between the drop
@@ -1276,6 +1279,7 @@ async fn killed_between_drop_and_log() {
             (0, 0),
             "step {stop}"
         );
+        db.known_by_the_rule().await;
     }
 }
 
@@ -1823,6 +1827,7 @@ async fn waits_for_a_killed_insert() {
         ended.len() == 1 && dropped.first() > ended.first(),
         "insert ended {ended:?}, drops started {dropped:?}"
     );
+    db.known_by_the_rule().await;
 }
 
 // Property (hostile): a writer of collect that lost its lock session while a prune held the pause writes nothing
@@ -2634,6 +2639,7 @@ async fn import_counts_the_events_that_stay() {
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, stored);
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 6));
+    db.known_by_the_rule().await;
 }
 
 // Property (restricted): an event of collect that has no sighting of its own stays when import 2 is the only one that
@@ -2673,6 +2679,7 @@ async fn import_keeps_local_bodies() {
     assert_eq!(checksums(&db).await, before);
     assert_eq!((doc.events, doc.rows), (Some(2), 10));
     assert_eq!(doc.import.unwrap().events_kept, 6);
+    db.known_by_the_rule().await;
 }
 
 // Property (restricted): provenance goes `off` the day after import 2 brought three events, and collect then receives a
@@ -2706,7 +2713,7 @@ async fn import_keeps_what_collect_can_have_seen() {
     let mut writer = db.writer().await.with_provenance(Provenance::Off);
     let mut epoch = testkit::epoch(3);
     testkit::provenance_off(&mut epoch);
-    let mut map = Map::new();
+    let mut map = Recent::default();
     for e in &two {
         let (copy, seen) = judge(db.store(), &mut map, e, relays[1]).await;
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
@@ -3032,13 +3039,11 @@ async fn end_pause_holder(db: &TempDb) {
 /// A copy of `e` from `relay` as collect judges it with `map`: an id that the map knows is `Known`; else the fallback
 /// read on the `events` key decides: a stored body makes the copy a stray, `Known`, and no body lets it enter, `New`
 /// (docs/spec/collect.md#dedupe).
-async fn judge(store: &Store, map: &mut Map, e: &Event, relay: RelayId) -> (Admitted, Seen) {
+async fn judge(store: &Store, map: &mut Recent, e: &Event, relay: RelayId) -> (Admitted, Seen) {
     let a = copy(e, relay, W_MS + 3_000);
-    let seen = match map.lookup(&e.id, e.created_at) {
-        Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => {
-            map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival)
-        }
-        Seen::Unsure => map.stray(&a, W_MS + 3_000),
+    let seen = match map.lookup(&e.id) {
+        Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => map.enter(&a, 1),
+        Seen::Unsure => map.stored(&a),
         known => known,
     };
     (a, seen)
@@ -3091,7 +3096,7 @@ async fn pause_session_lost() {
         unreachable!()
     };
     let collect = another_store(&db).await;
-    let mut map = Map::new();
+    let mut map = Recent::default();
     let mut writer = None;
     let err = prune::before_with(
         db.store(),
@@ -3135,7 +3140,7 @@ async fn pause_session_lost() {
         .collect_writer(collect.collect_lock().await.unwrap())
         .await
         .unwrap();
-    let (a, seen) = judge(&collect, &mut Map::new(), e, second).await;
+    let (a, seen) = judge(&collect, &mut Recent::default(), e, second).await;
     assert_eq!(seen, Seen::New);
     commit_judged(&mut writer, 4, a, seen).await;
     assert_eq!(rows_of(&db, e).await, (1, 1));
@@ -3399,6 +3404,7 @@ async fn doctor_clean(db: &TempDb) {
         (inv.sightings_without_event, inv.events_without_sighting),
         (0, 0)
     );
+    db.known_by_the_rule().await;
 }
 
 // Property: `--author` (hex, then npub) and `--id` (hex, then nevent with a relay hint and the author) remove exactly
@@ -4428,6 +4434,8 @@ async fn provenance_drops_sightings_only() {
     let doc = confirmed(db.store(), provenance(M)).await;
     assert_eq!((doc.id, doc.months, doc.rows), (Some(2), vec![202_411], 1));
     assert_eq!(record_rows(&db).await, kept);
+
+    db.known_by_the_rule().await;
 
     // An event of 2025-01 that loses its sightings by hand is still a fault.
     let e = of(&events, |e| e.created_at >= m_start())[0];

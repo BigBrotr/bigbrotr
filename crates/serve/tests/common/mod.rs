@@ -242,7 +242,6 @@ fn loaded() -> Loaded {
             history_floor: 20,
             socket_bytes: 589_824,
             message_pool_bytes: 67_108_864,
-            events_per_day: 1_000_000,
             live_month_bytes: 1_000_000_000,
             dedupe_map_bytes: 380_000_000,
             working_memory_bytes: 500_000_000,

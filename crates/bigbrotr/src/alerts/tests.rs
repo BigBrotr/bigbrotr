@@ -163,13 +163,12 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
 /// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
 /// the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 11] = [
+const PROBES: [(&str, usize, Set); 10] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
         i.rejected_inserts = Some(v as u64)
     }),
-    ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| {
         i.clock_offset_s = Some(v.ceil() as i64)
@@ -524,15 +523,15 @@ fn anchor_is_kebab() {
 }
 
 // Property: for each rule one input past its start value makes that rule, and no other, hold, with its value; the
-// same input at the start value makes none hold. `InsertRejected` holds for one rejected insert, `RepeatedBodies`
-// above 1%, `ClockOffset` on the absolute offset, `CommitSlow` from 5001 ms; no rule holds on a value that the rows
+// same input at the start value makes none hold. `InsertRejected` holds for one rejected insert,
+// `ClockOffset` on the absolute offset, `CommitSlow` from 5001 ms; no rule holds on a value that the rows
 // do not hold (no part of collect, an engine that the governor could not read, no relay with a share, no epoch
 // transaction yet). Source of truth: the start values of docs/spec/flow.md#alerts and of docs/spec/flow.md#disk,
 // written here by hand.
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 13] = [
+    let cases: [(&str, Edit, Edit, &str); 12] = [
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -550,12 +549,6 @@ fn conditions_at_start_values() {
             |i| i.rejected_inserts = Some(1),
             |i| i.rejected_inserts = Some(0),
             "rejected inserts since the last tick: 1",
-        ),
-        (
-            "RepeatedBodies",
-            |i| i.repeated_bodies = Some(0.0101),
-            |i| i.repeated_bodies = Some(0.01),
-            "repeated bodies 1.01%",
         ),
         (
             "CollectionPaused",
@@ -629,7 +622,6 @@ fn conditions_at_start_values() {
         credit: None,
         disk_free: None,
         rejected_inserts: None,
-        repeated_bodies: None,
         clock_offset_s: None,
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
@@ -934,7 +926,6 @@ fn rules_of_collect_end_with_it() {
     let fired = [
         ("LiveLagHigh", "live lag 9.00 s"),
         ("HistoryCreditZero", "history speed 0 %"),
-        ("RepeatedBodies", "repeated bodies 2.00%"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
     ];
     let stored = fired.map(|(name, value)| alert_state::Alert {
@@ -963,8 +954,8 @@ fn rules_of_collect_end_with_it() {
         };
         (fired.map(|(name, _)| goes_on(name)), e.verdict.state)
     };
-    assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
-    assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
+    assert_eq!(after(&monitor_only()), ([false; 3], VerdictState::Ok));
+    assert_eq!(after(&derived()), ([true; 3], VerdictState::Fail));
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live

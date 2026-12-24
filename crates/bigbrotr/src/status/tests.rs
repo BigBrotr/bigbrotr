@@ -103,7 +103,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
-            "dedupe": { "fallback": 1204, "oldest_ms": 41 },
+            "dedupe": { "waiting": 1204, "oldest_ms": 41 },
             "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }

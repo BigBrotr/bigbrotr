@@ -77,7 +77,7 @@ async fn upgrades(key: usize) -> Vec<i64> {
                 actor::Stored::default(),
                 shared.clone(),
                 pool.clone(),
-                sink.clone(),
+                one_sink(sink.clone()),
             )
         })
         .collect();

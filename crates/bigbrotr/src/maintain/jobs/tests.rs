@@ -3192,7 +3192,7 @@ async fn text_index_follows_the_key() {
 
     with_key(&mut m, None).await;
     let (_, now) = until_idle(&mut m, now).await;
-    // An import beside collect waits for a tick of it.
+    // An import beside collect waits for the go-ahead of its last tick.
     with_go_ahead(&db, async {
         events(&db, JANUARY, 20).await;
         events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
