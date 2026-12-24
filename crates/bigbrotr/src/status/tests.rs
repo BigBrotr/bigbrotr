@@ -1705,7 +1705,8 @@ fn ranking_off_setup_line() {
     assert_eq!(line(&on), None);
     assert_eq!(off.verdict, on.verdict);
     let steps = [
-        "set [rank] seeds in bigbrotr.toml, for example your own key",
+        "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
+        "bigbrotr config check",
         "bigbrotr config env",
         "docker compose up -d",
     ];

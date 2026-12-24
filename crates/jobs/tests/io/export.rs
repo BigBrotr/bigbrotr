@@ -3528,8 +3528,9 @@ async fn edge_tables() {
     }
 }
 
-// Property: a folder whose cut is not the day of the follow lists has no follows, says why, and has the rest; an export
-// whose follow lists move on while it reads them stops and leaves no manifest. Source of truth: the state of the table.
+// Property: a folder whose cut is not the day of the follow lists has no follows, says why, and has the rest; so has one
+// whose follow lists are built again, and it names no other day; an export whose follow lists move on while
+// it reads them stops and leaves no manifest. Source of truth: the state of the table.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn follow_lists_of_another_day() {
     let db = fixture::record().await;
@@ -3548,6 +3549,21 @@ async fn follow_lists_of_another_day() {
         "{said}"
     );
 
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], 'rebuilding', now64(3))"
+        ),
+    )
+    .await;
+    let (manifest, said) = export(&db, command(&dir.join("rebuilt"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()).len(), 2);
+    assert!(
+        said.contains("no follows: their table is not whole now")
+            && !said.contains("not of the cut"),
+        "{said}"
+    );
+
     fixture::lists_at(&db, CUT, 2).await;
     let moves = fixture::lists_at(&db, TODAY, 2);
     let done = export_beside(&db, command(&dir.join("moved")), "follows", moves).await;
@@ -3558,6 +3574,22 @@ async fn follow_lists_of_another_day() {
         "{text}"
     );
     assert!(!dir.join("moved/MANIFEST.json").exists());
+}
+
+// Property: a folder never has a ranking with no key: `rank` holds the keys of two runs, and when both are of later cuts,
+// as while a statistics table holds the cut back, the folder has no ranking. Source of truth: the tables here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_keys_are_gone() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for (run, day) in [(40, OLD), (41, CUT), (42, TODAY), (43, TODAY)] {
+        fixture::ranking(run, day).write(&db).await;
+    }
+    for run in [40, 41] {
+        exec(&db, &format!("ALTER TABLE rank DROP PARTITION {run}")).await;
+    }
+    let (manifest, _) = export(&db, command(&dir.join("a"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), []);
 }
 
 // Property (`export::follow_span_split`): 2,500,000 spans fill files of 128 MiB before compression, 5 of them, in the
