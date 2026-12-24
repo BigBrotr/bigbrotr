@@ -1929,9 +1929,10 @@ fn collecting(name: &str, collect: &str) -> PathBuf {
 }
 
 /// Property: the `estimate` line gives the bytes of an event, of history and of a month and the time to the history
-/// guard by the header of the seed list; the data folder counts only where it is known; a header line that does not
-/// parse, a relay that is not on the list and a disk without room each say so. Source of truth: the arithmetic of
-/// docs/spec/config.md#init-files, done here on the numbers of the header.
+/// guard by the header of the seed list, and what a backup target needs, on a line of its own; the data folder counts only
+/// where it is known; a header line that does not parse, a relay that is not on the list and a disk without room each
+/// say so. Source of truth: the arithmetic of docs/spec/config.md#init-files and docs/spec/deploy.md#target-room, done
+/// here on the numbers of the header.
 #[test]
 fn estimate_line() {
     let list = seed_list::text(3_000_000);
@@ -1964,8 +1965,18 @@ fn estimate_line() {
         gb(history),
         gb(month)
     );
+    // The record, and the versions that one month had in the 35 days of a backup: 1.3 times the month.
+    let target = |history: u64| {
+        let need = history + month * 13 / 10;
+        format!(
+            "a backup target needs about {} GB, then about {} GB a month",
+            gb(need),
+            gb(month)
+        )
+    };
     let date = "(estimate; seeds.txt 2027-01-20)";
-    assert_eq!(estimate(&doc), format!("{sizes} {date}"));
+    let with_target = format!("{} {date}", target(history));
+    assert_eq!(estimate(&doc), format!("{sizes} {with_target}"));
 
     let folder = |doc: &mut ConfigCheckDoc, free: u64| {
         let (config, derived) =
@@ -1987,12 +1998,12 @@ fn estimate_line() {
     let years = (free - once - guard) / (month + index_month) / 12;
     assert_eq!(
         estimate(&doc),
-        format!("{sizes} · history guard in about {years} years {date}")
+        format!("{sizes} · history guard in about {years} years {with_target}")
     );
     folder(&mut doc, history);
     assert_eq!(
         estimate(&doc),
-        format!("{sizes} · less free space than history needs {date}")
+        format!("{sizes} · less free space than history needs {with_target}")
     );
 
     let of = |collect: &str| on_terminal(&collecting("estimate-of", collect), &[]).0;
@@ -2000,8 +2011,9 @@ fn estimate_line() {
     assert_eq!(
         none,
         format!(
-            "estimate about {total} B per event about {} GB a month {date}",
-            gb(month)
+            "estimate about {total} B per event about {} GB a month {} {date}",
+            gb(month),
+            target(0)
         )
     );
     let unknown = estimate(&of("relays = [\"wss://relay.example.org\"]"));

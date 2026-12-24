@@ -225,7 +225,7 @@
       ]
     },
     "TargetRoom": {
-      "description": "What the target holds and has room for, as a backup run left it (docs/spec/cli.md#status, \"Parts\").",
+      "description": "What the target holds and has room for, as a backup run left it.",
       "type": "object",
       "properties": {
         "free_bytes": {

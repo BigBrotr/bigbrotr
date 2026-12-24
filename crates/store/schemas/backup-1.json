@@ -55,7 +55,7 @@
     },
     "installation": {
       "title": "Installation",
-      "description": "The id of the installation that wrote it (docs/spec/deploy.md#target-owner).",
+      "description": "The random id of the installation that wrote it.",
       "type": "string"
     },
     "postgres": {

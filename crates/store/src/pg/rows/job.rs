@@ -508,7 +508,8 @@ impl Cycle {
     }
 }
 
-/// What the target holds and has room for, as a backup run left it (docs/spec/cli.md#status, "Parts").
+// docs/spec/cli.md#status, "Parts".
+/// What the target holds and has room for, as a backup run left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct TargetRoom {

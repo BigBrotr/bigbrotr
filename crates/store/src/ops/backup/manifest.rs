@@ -28,7 +28,8 @@ pub struct Manifest {
     pub id: String,
     /// The tag of the backup; null with none.
     pub tag: Option<String>,
-    /// The id of the installation that wrote it (docs/spec/deploy.md#target-owner).
+    // docs/spec/deploy.md#target-owner.
+    /// The random id of the installation that wrote it.
     pub installation: String,
     /// The version of the binary that wrote it.
     pub bigbrotr: String,
