@@ -625,6 +625,9 @@ fn november(out: &Path) -> ExportCmd {
     }
 }
 
+/// The two files of a folder that list the others.
+const LISTS: [&str; 2] = ["MANIFEST.json", "SHA256SUMS"];
+
 /// Where a Parquet file names the ClickHouse `version` that wrote it, the last text of its footer.
 fn writer(file: &[u8], version: &str) -> Range<usize> {
     let (release, _) = version.rsplit_once('.').unwrap();
@@ -650,31 +653,48 @@ fn without_writer(file: &[u8], version: &str) -> Vec<u8> {
     out
 }
 
-/// The files of a folder without what names the engine that wrote them: `software.clickhouse`, the writer in each
-/// Parquet file, and that file's size and checksum, which become those of the file without its writer.
+/// The README of a folder with `to` for the ClickHouse `version`, which its line on the software names.
+fn with_version(readme: &[u8], version: &str, to: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(readme).unwrap();
+    let line = |version: &str| format!(", ClickHouse {version}\n");
+    assert_eq!(text.matches(&line(version)).count(), 1, "{text}");
+    text.replace(&line(version), &line(to)).into_bytes()
+}
+
+/// The manifest and the sums of a folder, `lists`, with the size and the checksum of `new` for those of the file `old`.
+fn listed(lists: [String; 2], path: &str, old: &[u8], new: &[u8]) -> [String; 2] {
+    let sum = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+    let size = |n: usize| format!("\"path\": \"{path}\",\n      \"bytes\": {n},");
+    lists.map(|list| {
+        list.replace(&size(old.len()), &size(new.len()))
+            .replace(&sum(old), &sum(new))
+    })
+}
+
+/// The files of a folder without what names the engine that wrote them: `software.clickhouse`, the line of the README
+/// on the software, the writer in each Parquet file, and the sizes and checksums of these files, which become those of
+/// the files without it.
 fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
-    let text = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
     let engine = manifest(folder)["software"]["clickhouse"].clone();
     let version = engine.as_str().unwrap();
-    let (mut manifest, mut sums) = (text("MANIFEST.json"), text("SHA256SUMS"));
-    manifest = manifest.replacen(&format!("\"clickhouse\": {engine}"), "\"clickhouse\"", 1);
+    let mut lists = LISTS.map(|name| std::fs::read_to_string(folder.join(name)).unwrap());
+    lists[0] = lists[0].replacen(&format!("\"clickhouse\": {engine}"), "\"clickhouse\"", 1);
     let mut out = BTreeMap::new();
     for path in files(folder) {
-        let mut file = std::fs::read(folder.join(&path)).unwrap();
-        if path.ends_with(".parquet") {
-            let bare = without_writer(&file, version);
-            let sum = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
-            let size = |n: usize| format!("\"path\": \"{path}\",\n      \"bytes\": {n},");
-            manifest = manifest
-                .replace(&size(file.len()), &size(bare.len()))
-                .replace(&sum(&file), &sum(&bare));
-            sums = sums.replace(&sum(&file), &sum(&bare));
-            file = bare;
-        }
-        out.insert(path, file);
+        let file = std::fs::read(folder.join(&path)).unwrap();
+        let bare = if path.ends_with(".parquet") {
+            without_writer(&file, version)
+        } else if path == "README.md" {
+            with_version(&file, version, "")
+        } else {
+            file.clone()
+        };
+        lists = listed(lists, &path, &file, &bare);
+        out.insert(path, bare);
     }
-    out.insert("MANIFEST.json".to_owned(), manifest.into_bytes());
-    out.insert("SHA256SUMS".to_owned(), sums.into_bytes());
+    for (name, list) in LISTS.iter().zip(lists) {
+        out.insert((*name).to_owned(), list.into_bytes());
+    }
     out
 }
 
@@ -731,6 +751,54 @@ fn only_the_writer_is_left_out() {
         changed[at] ^= 1;
         assert_ne!(without_writer(&changed, version), bare, "byte {at}");
     }
+}
+
+// Property: `without_engine` makes the folders of two patch releases of ClickHouse equal. Source of truth: a golden folder
+// with another release in each place that names the one that wrote it: the manifest, the README and the Parquet files.
+#[test]
+fn another_release_writes_the_same_folder() {
+    let old = golden("parquet");
+    let new =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("release-{}", std::process::id()));
+    copy(&old, &new);
+    let version = manifest(&old)["software"]["clickhouse"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // the release has as many characters as the one of the golden folder, and the whole version has not
+    let (release, _) = version.rsplit_once('.').unwrap();
+    let other = release.replace(|c: char| c.is_ascii_digit(), "9");
+    let later = format!("{other}.100");
+    let mut lists = LISTS.map(|name| std::fs::read_to_string(old.join(name)).unwrap());
+    lists[0] = lists[0].replacen(&format!("\"{version}\""), &format!("\"{later}\""), 1);
+    for path in files(&old) {
+        let file = std::fs::read(old.join(&path)).unwrap();
+        let written = if path.ends_with(".parquet") {
+            let at = writer(&file, &version);
+            let name = std::str::from_utf8(&file[at.clone()])
+                .unwrap()
+                .replace(release, &other);
+            [&file[..at.start], name.as_bytes(), &file[at.end..]].concat()
+        } else if path == "README.md" {
+            with_version(&file, &version, &later)
+        } else {
+            continue;
+        };
+        assert_ne!(written, file, "{path}");
+        lists = listed(lists, &path, &file, &written);
+        std::fs::write(new.join(&path), written).unwrap();
+    }
+    for (name, list) in LISTS.iter().zip(lists) {
+        std::fs::write(new.join(name), list).unwrap();
+    }
+    sums_hold(&new);
+    let [new_files, old_files] = [&new, &old].map(|folder| without_engine(folder));
+    let names: BTreeSet<&String> = new_files.keys().chain(old_files.keys()).collect();
+    let differs: Vec<_> = (names.into_iter())
+        .filter(|name| new_files.get(*name) != old_files.get(*name))
+        .collect();
+    assert!(differs.is_empty(), "{differs:?}");
+    std::fs::remove_dir_all(&new).unwrap();
 }
 
 // Property: `bb.relay` of a golden folder gives each URL the software and the version of the document of its latest
