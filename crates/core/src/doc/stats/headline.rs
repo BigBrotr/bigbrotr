@@ -33,6 +33,7 @@ pub enum Headline {
     Relays90,
     OneRelayShare,
     RelaysP50,
+    RelaysAnswered,
 }
 
 /// The period of a headline.
@@ -61,7 +62,7 @@ pub enum Unit {
 }
 
 impl Headline {
-    pub const ALL: [Headline; 19] = [
+    pub const ALL: [Headline; 20] = [
         Headline::EventsTotal,
         Headline::ContentBytesTotal,
         Headline::EventsOnRelaysTotal,
@@ -81,6 +82,7 @@ impl Headline {
         Headline::Relays90,
         Headline::OneRelayShare,
         Headline::RelaysP50,
+        Headline::RelaysAnswered,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -120,6 +122,7 @@ impl Headline {
             Headline::Relays90 => ("relays_90", Grain::Month, Unit::Relays),
             Headline::OneRelayShare => ("one_relay_share", Grain::Month, Unit::Share),
             Headline::RelaysP50 => ("relays_p50", Grain::Month, Unit::Relays),
+            Headline::RelaysAnswered => ("relays_answered", Grain::Day, Unit::Relays),
         }
     }
 }

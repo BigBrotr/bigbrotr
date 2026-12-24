@@ -413,6 +413,8 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
         ("kind_day", day),
         ("replication", day + 1),
         ("relay_day", day),
+        ("relay_first", day),
+        ("restricted_served", day),
         ("relay_kind_month", day),
         ("relay_lag", day),
         ("relay_removal_month", day),
@@ -618,7 +620,7 @@ pub(crate) async fn record() -> TempDb {
 /// Fills the statistics tables of a folder with every insert day of the record: the events, the pairs of an event and a
 /// canonical relay, and the relays of each event, by the day they are new. The delays, the lags and the removals are rows
 /// of their own, the last of each after the cut: two insert days of one bucket, an arrival before `created_at`, a late
-/// one with its class, and two audits of one window.
+/// one with its class, and two audits of one window; so are the first arrivals and the restricted events.
 async fn count_days(db: &TempDb) {
     let pairs = "(SELECT created_at, id, any(kind) AS kind, if(relay = 2, 1, relay) AS on, min(ins) AS new \
                   FROM sightings FINAL WHERE relay != 4 GROUP BY created_at, id, on)";
@@ -658,6 +660,17 @@ async fn count_days(db: &TempDb) {
              (1, 202612, 202611, {OLD}, 0, 1, 0, 0, 1, 0, 6), (1, 202612, 202611, {CUT}, 0, 0, 0, 0, 0, 1, 8), \
              (1, 202612, 202610, {CUT}, 2, 0, 0, 0, 0, 0, 2), (3, 202612, 202610, {CUT}, 0, 0, 1, 1, 1, 0, 3), \
              (3, 202611, 202610, {CUT}, 1, 0, 0, 0, 0, 0, 0), (1, 202612, 202611, {TODAY}, 0, 0, 0, 0, 9, 0, 99)"
+        ),
+        format!(
+            "INSERT INTO relay_first (relay, month, declared, ins, arrived_first, arrived_live) VALUES \
+             (1, '2026-11-01', 'yes', {OLD}, 2, 2), (1, '2026-11-01', 'yes', {CUT}, 1, 2), \
+             (1, '2040-01-01', 'unknown', {CUT}, 1, 1), (3, '2026-11-01', 'no', {CUT}, 0, 1), \
+             (3, '2026-11-01', 'no', {TODAY}, 9, 9)"
+        ),
+        format!(
+            "INSERT INTO restricted_served (relay, month, kind, ins, events) VALUES \
+             (1, '2026-11-01', 4, {OLD}, 1), (1, '2026-11-01', 4, {CUT}, 2), (3, '1970-01-01', 1059, {CUT}, 1), \
+             (3, '1970-01-01', 1059, {TODAY}, 9)"
         ),
     ] {
         exec(db, &sql).await;

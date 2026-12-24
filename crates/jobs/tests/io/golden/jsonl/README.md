@@ -22,10 +22,12 @@ This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and 
 - `stats/delay_first/`: 4 rows in 1 file. The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.
 - `stats/kind_day/`: 11 rows in 1 file. Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.
 - `stats/relay_day/`: 7 rows in 1 file. Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both.
+- `stats/relay_first/`: 3 rows in 1 file. Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation.
 - `stats/relay_kind_month/`: 15 rows in 1 file. Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter.
 - `stats/relay_lag/`: 2 rows in 1 file. The first live arrival on each canonical relay less the first live arrival anywhere, in log2 buckets of milliseconds per month of `created_at`, whatever the filter. It holds the network distance from the installation.
 - `stats/relay_removal_month/`: 3 rows in 1 file. Copies that each canonical relay stopped returning per month of the audits, by removal cause, whatever the filter. Only `unexplained` has no reason in the protocol: read it with `audited`.
 - `stats/replication/`: 14 rows in 1 file. The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter.
+- `stats/restricted_served/`: 2 rows in 1 file. Events of the restricted kinds that each canonical relay gave the installation, never a party of them, with no AUTH, per month of `created_at` and kind, whatever the filter. It says nothing of a relay that the installation does not read live or with REQ.
 
 The files of the events and the sightings are `.jsonl.zst` files, one folder per month of `created_at`. `SCHEMA.md` says what each column is, `MANIFEST.json` holds every fact of this page and more, and `sha256sum -c SHA256SUMS` checks the files.
 
