@@ -439,10 +439,10 @@ def dc_meta_page():
                     "Deletion compliance needs the tags of the requests, which name the targets. At level "
                     "<code>meta</code> a request is kept without its tags, so no target is known and no relay can be "
                     "judged. It is not a count of 0.",
-                    f"To measure it: raise kinds {d(5)} and {d(62)} to <code>lean</code> in <code>[collect.kinds]</code> "
-                    "and apply the change; requests stored from then on keep their tags. <code>refetch</code> then brings "
+                    f"To measure it: raise kinds {d(5)} and {d(62)} to <code>full</code> in <code>[collect.kinds]</code> "
+                    "and apply the change; requests stored from then on are whole. <code>refetch</code> then brings "
                     "the tags of the requests already stored, and the next monthly run counts them.",
-                    ways=['[collect.kinds] "5" = "lean"', '[collect.kinds] "62" = "lean"', "bigbrotr config check",
+                    ways=['[collect.kinds] "5" = "full"', '[collect.kinds] "62" = "full"', "bigbrotr config check",
                           APPLY, "bigbrotr refetch --kind 5", "bigbrotr refetch --kind 62"])
     form = ST.change_block("/stats/deletion-compliance", dc_form(), span=12)
     return ST.qpage("stats-deletion-compliance-meta.html", "/stats/deletion-compliance", DC_Q, "removal", json=DC_JSON,

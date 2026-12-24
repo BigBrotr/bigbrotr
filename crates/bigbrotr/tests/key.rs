@@ -341,9 +341,9 @@ fn new_keeps_old() {
 }
 
 // Property: `key show --json` prints one line `bigbrotr.keys/1`, `"format"` then `"ok"`, with the npub of the key
-// of the file, its path and mode, and `used_by` `[]`; `schema json` knows the three key documents; neither it nor the
+// of the file, its path and mode, and `used_by` `["export"]`; `schema json` knows the three key documents; neither it nor the
 // text, with every log level on, holds the key in hex (either case) or in its nsec form. Source of truth:
-// docs/spec/cli.md#key ("npubs and users only, never a secret; `used_by` is `[]` before v0.5"),
+// docs/spec/cli.md#key ("npubs and uses only, never a secret"; `export` signs with the identity key),
 // docs/spec/cli.md#json-contract, BIP-340 test vector 0, the NIP-19 test vector.
 #[test]
 fn show_holds_no_secret() {
@@ -368,7 +368,7 @@ fn show_holds_no_secret() {
     assert_eq!(key["name"], "identity");
     assert_eq!(key["file"], "secrets/identity_key");
     assert_eq!(key["mode"], "0600");
-    assert_eq!(key["used_by"], serde_json::json!([]));
+    assert_eq!(key["used_by"], serde_json::json!(["export"]));
     assert_eq!(shown_key(&dir), THREE_PUB);
     assert_eq!(doc["keys"][1]["name"], "probe");
     assert_eq!(doc["keys"][1]["npub"], Value::Null);
@@ -504,7 +504,10 @@ fn probe_key_made_shown_replaced() {
     let keys = shown();
     assert_eq!(keys["keys"][1]["npub"], doc["npub"]);
     assert_eq!(keys["keys"][1]["used_by"], serde_json::json!(["census"]));
-    assert_eq!(keys["keys"][0]["used_by"], serde_json::json!(["collect"]));
+    assert_eq!(
+        keys["keys"][0]["used_by"],
+        serde_json::json!(["export", "collect"])
+    );
 
     for confirm in [None, Some("--confirm=identity")] {
         let args: Vec<&str> = ["key", "new", "probe"].into_iter().chain(confirm).collect();

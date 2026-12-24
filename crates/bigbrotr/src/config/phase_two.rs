@@ -2,7 +2,7 @@
 //! values in force that `config check` prints.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::{EPHEMERAL, KindClass};
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
@@ -22,8 +22,18 @@ impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
         let collects = config.collects();
         if !collects {
+            let why = if config.names_relays() {
+                "every kind is skip; census measures the relays of [collect] relays"
+            } else {
+                "relays = [] names no relay; the record holds what you import"
+            };
+            self.notes.push(format!("collect does not run: {why}"));
+        }
+        if derived.seeds_date.is_none() && config.census.canary.is_empty() {
             self.notes.push(
-                "collect does not run: every kind is skip; census measures the relays of [collect] relays".into(),
+                "this build has no seed list: the census proves its own network with your relays; [census] canary names \
+                 others"
+                    .into(),
             );
         }
         if derived.seeds_date.is_none() && config.census.canary.is_empty() {
@@ -335,36 +345,29 @@ impl File {
                 self.warn(&key, "skip-refetch", message);
             }
         }
-        // Kinds 5 and 62 carry the deletion and vanish requests of the replaceable and addressable kinds kept.
-        let current: Vec<u16> = kinds
-            .kept()
-            .filter(|&k| {
-                matches!(
-                    bigbrotr_core::Kind(k).class(),
-                    Some(KindClass::Replaceable | KindClass::Addressable)
-                )
-            })
-            .take(9)
-            .collect();
-        let low: Vec<u16> = [5, 62]
+        // Kinds 5 and 62 carry the deletion and vanish requests of the events that the file stores.
+        let mut low: Vec<u16> = [5, 62]
             .into_iter()
-            .filter(|&k| kinds::rank(kinds.level(k)) < kinds::rank(Level::Lean))
+            .filter(|&k| kinds.level(k) != Level::Full)
             .collect();
-        if !current.is_empty() && !low.is_empty() {
-            let decides = kinds.decide(low[0]);
-            let kept = if current.len() <= 8 {
-                let list: Vec<String> = current.iter().map(u16::to_string).collect();
-                format!("replaceable or addressable kinds {}", list.join(", "))
+        low.sort_by_key(|&k| kinds::rank(kinds.level(k)));
+        if let Some(&lowest) = low.first().filter(|_| kinds.kept().next().is_some()) {
+            let decides = kinds.decide(lowest);
+            let why = if kinds.level(lowest) == Level::Lean {
+                "a request without its content proves nothing in another installation"
             } else {
-                "replaceable or addressable kinds".to_owned()
+                "deleted and vanished events show as live"
             };
-            let low_text: Vec<String> = low.iter().map(u16::to_string).collect();
-            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"lean\"")).collect();
+            low.sort_unstable();
+            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"full\"")).collect();
+            let what = match low[..] {
+                [5] => "deletion requests (kind 5)",
+                [62] => "vanish requests (kind 62)",
+                _ => "deletion and vanish requests (kinds 5 and 62)",
+            };
             let message = format!(
-                "{} keeps {kept} but not kind {} at lean or richer: deleted and vanished events show as live in \
-                 bb.current_*; add {}",
+                "{} does not keep the {what} whole: {why}; add {}",
                 decides.rule,
-                low_text.join(" and "),
                 add.join(" and "),
             );
             let f = Finding {

@@ -10,6 +10,7 @@ on your own machine.
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 {b}Configure:{/}
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -22,7 +23,13 @@ on your own machine.
                 discover
 {b}Read{/} (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | cited | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 {b}Data in and out:{/}
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -34,7 +41,7 @@ on your own machine.
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 {b}Reference:{/}
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 {b}Roles{/} (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66

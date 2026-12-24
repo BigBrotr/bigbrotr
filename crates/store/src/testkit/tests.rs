@@ -232,7 +232,7 @@ async fn left_pairs_go() {
     let _ = connection.await;
     a.until_gone(&all, &at_work).await;
     for name in [&near, &new] {
-        remove(name, &db.ch_admin, Some(&db.pg_admin))
+        remove(name, Some(&db.ch_admin), Some(&db.pg_admin))
             .await
             .unwrap();
     }
@@ -342,7 +342,7 @@ async fn each_test_removes_leftovers() {
 async fn own_postgres_goes_first() {
     let probe = TempDb::unmigrated().await;
     let admin = Admin::of(&probe).await;
-    let mut db = TempDb::unmigrated_on(probe.pg_url.clone()).await;
+    let mut db = TempDb::unmigrated_on(probe.ch_admin.clone(), probe.pg_url.clone()).await;
     let name = db.name().to_owned();
     admin
         .ch(&format!("GRANT SELECT ON {name}.* TO reader"))
