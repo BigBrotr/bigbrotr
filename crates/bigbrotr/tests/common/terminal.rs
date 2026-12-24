@@ -28,19 +28,47 @@ pub(crate) async fn answer(
     input: &str,
     set: impl FnOnce(&mut Command),
 ) -> (Option<i32>, String) {
-    let mut child = spawn(args, set);
-    let mut shown = Vec::new();
-    let mut byte = [0];
-    while !shown.ends_with(question.as_bytes()) {
-        let read = child.stdout.as_mut().unwrap().read(&mut byte).unwrap();
-        assert_eq!(read, 1, "{}", String::from_utf8_lossy(&shown));
-        shown.push(byte[0]);
-    }
+    let mut open = Open::new(args, set);
+    open.until(question);
     act().await;
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(input.as_bytes()).unwrap();
-    drop(stdin);
-    ended(child, shown)
+    open.typed(input)
+}
+
+/// A command that runs on a pseudo-terminal, and what the terminal has shown.
+#[allow(dead_code)]
+pub(crate) struct Open {
+    child: Child,
+    shown: Vec<u8>,
+}
+
+#[allow(dead_code)]
+impl Open {
+    pub(crate) fn new(args: &[&str], set: impl FnOnce(&mut Command)) -> Open {
+        Open {
+            child: spawn(args, set),
+            shown: Vec::new(),
+        }
+    }
+
+    /// Reads on until the terminal shows `text`, and gives what it showed since the last read.
+    pub(crate) fn until(&mut self, text: &str) -> String {
+        let from = self.shown.len();
+        let mut byte = [0];
+        while !self.shown[from..].ends_with(text.as_bytes()) {
+            let read = self.child.stdout.as_mut().unwrap().read(&mut byte).unwrap();
+            assert_eq!(read, 1, "{}", String::from_utf8_lossy(&self.shown));
+            self.shown.push(byte[0]);
+        }
+        String::from_utf8_lossy(&self.shown[from..]).into_owned()
+    }
+
+    /// Types `input` and waits for the end: `run`.
+    pub(crate) fn typed(mut self, input: &str) -> (Option<i32>, String) {
+        let mut stdin = self.child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        ended(self.child, self.shown)
+    }
 }
 
 fn spawn(args: &[&str], set: impl FnOnce(&mut Command)) -> Child {

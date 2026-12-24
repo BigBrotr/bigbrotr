@@ -25,7 +25,7 @@ use crate::ops::bulk::{self, Ids};
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
 use crate::ops::stop::Stop;
-use crate::ops::{Hooks, Marks, gigabytes, thousands};
+use crate::ops::{Hooks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, interrupt, pg_error};
 
@@ -903,62 +903,6 @@ async fn referenced_first(
         order.push(left.remove(ready));
     }
     Ok(order)
-}
-
-impl VerifyDoc {
-    /// The text of docs/spec/cli.md#backup.
-    pub fn render(&self, marks: Marks) -> String {
-        let mut s = format!("verify       backup {}\n", self.backup);
-        for p in &self.partitions {
-            s.push_str(&format!(
-                "{:<12} {} · {} + {} pieces under it · rows {} of manifest {} {}{}\n",
-                p.table,
-                p.partition,
-                p.piece,
-                p.chain,
-                p.restored.map_or_else(|| "none".to_owned(), thousands),
-                thousands(p.rows),
-                marks.of(p.ok),
-                p.detail
-                    .as_deref()
-                    .map_or_else(String::new, |d| format!(" {d}"))
-            ));
-        }
-        let bad: Vec<&PostgresProof> = self.postgres.iter().filter(|p| !p.ok).collect();
-        s.push_str(&format!(
-            "postgres     {} tables · rows = manifest {}\n",
-            self.postgres.len(),
-            marks.of(bad.is_empty())
-        ));
-        for p in bad {
-            s.push_str(&format!(
-                "             {}: {}\n",
-                p.table,
-                p.detail.as_deref().unwrap_or_default()
-            ));
-        }
-        for rel in &self.config_missing {
-            s.push_str(&format!(
-                "config       {rel} is missing at the target {}\n",
-                marks.of(false)
-            ));
-        }
-        let record = self.partitions.iter().all(|p| p.ok) && self.postgres.iter().all(|p| p.ok);
-        s.push_str(&format!(
-            "{} {} · scratch dropped · cycle {} of {} partitions\n",
-            marks.of(self.ok),
-            if self.ok {
-                "restorable"
-            } else if record {
-                "the record is restorable, its config files are not: the next backup run copies them again"
-            } else {
-                "not restorable: the next backup run starts a new base"
-            },
-            self.cycle_done,
-            self.cycle_total
-        ));
-        s
-    }
 }
 
 #[cfg(test)]

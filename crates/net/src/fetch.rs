@@ -12,12 +12,12 @@ use std::pin::pin;
 use std::time::Duration;
 
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{HostError, MAX_CHARS, RelayUrl, UrlError, canonical};
+use bigbrotr_core::url::{HostError, MAX_CHARS, Network, RelayUrl, UrlError, canonical};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Body;
 use hyper::client::conn::http1;
-use hyper::header::{ACCEPT, HOST, HeaderMap, HeaderValue, LOCATION, USER_AGENT};
+use hyper::header::{ACCEPT, AGE, DATE, HOST, HeaderMap, HeaderValue, LOCATION, USER_AGENT};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -27,6 +27,7 @@ use url::{ParseError, Url};
 
 use crate::addr::{Kind, Table};
 use crate::dial::{self, DialError, Guard, Reached, Resolve, Wire};
+use crate::refused::http_date_ms;
 
 /// The `Accept` header of a NIP-11 GET.
 pub const NIP11: &str = "application/nostr+json";
@@ -35,6 +36,8 @@ pub const DOCUMENT_MAX: usize = 1 << 20;
 /// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room
 /// in the budget and the time between two steps are not part of it (docs/spec/census.md#checks, row `nip11`).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// The same of a fetch that begins on Tor: the proxy takes most of it to reach the relay.
+pub const TOR_TIMEOUT: Duration = dial::TOR_OPEN_TIMEOUT;
 /// The most redirects one fetch follows (docs/spec/census.md#dial-guard, step 5).
 pub const MAX_REDIRECTS: u8 = 3;
 
@@ -251,8 +254,32 @@ pub struct Fetched {
     /// The headers of the answer: the `cors` rule of NIP-11 reads `Access-Control-Allow-Origin`
     /// (docs/spec/census.md#nip11-rules).
     pub headers: HeaderMap,
+    /// `None`: the answer has no `Date` that reads, or it is an older one that a cache kept (`Age`).
+    pub date: Option<Dated>,
     /// The time of the fetch, the redirects included and the waits for room in the budget not: the `ms` of its row.
     pub ms: u32,
+}
+
+/// The time that a host says in an answer.
+#[derive(Clone, Copy, Debug)]
+pub struct Dated {
+    /// The middle of the second that its `Date` names, in Unix milliseconds.
+    pub unix_ms: i64,
+    /// When it said so: the middle between the request and the head of the answer.
+    pub at: Instant,
+}
+
+impl Dated {
+    fn of(headers: &HeaderMap, at: Instant) -> Option<Dated> {
+        if headers.contains_key(AGE) {
+            return None;
+        }
+        let second = http_date_ms(headers.get(DATE)?.to_str().ok()?)?;
+        Some(Dated {
+            unix_ms: second + 500,
+            at,
+        })
+    }
 }
 
 /// A GET and the redirects that it follows, one connection a step.
@@ -261,7 +288,9 @@ pub struct Fetch {
     url: HttpUrl,
     accept: &'static str,
     limit: usize,
-    /// What the steps before left of `TIMEOUT`.
+    /// The time of all steps together: `TIMEOUT` or `TOR_TIMEOUT`.
+    whole: Duration,
+    /// What the steps before left of it.
     left: Duration,
     followed: u8,
 }
@@ -282,11 +311,16 @@ impl Fetch {
     /// The GET of `url` with `accept`, which keeps at most `limit` bytes of the body.
     // Not a parser: `accept` is a constant of the caller, sent as is.
     pub fn new(url: HttpUrl, accept: &'static str, limit: usize) -> Self {
+        let whole = match url.relay().network() {
+            Network::Tor => TOR_TIMEOUT,
+            _ => TIMEOUT,
+        };
         Self {
             url,
             accept,
             limit,
-            left: TIMEOUT,
+            whole,
+            left: whole,
             followed: 0,
         }
     }
@@ -334,11 +368,16 @@ impl Fetch {
         drop(places);
         let left = deadline.saturating_duration_since(Instant::now());
         match answer? {
-            Answer::Ok { headers, body } => {
-                let spent = TIMEOUT.saturating_sub(left).as_millis();
+            Answer::Ok {
+                headers,
+                date,
+                body,
+            } => {
+                let spent = self.whole.saturating_sub(left).as_millis();
                 Ok(Step::Done(Fetched {
                     body,
                     headers,
+                    date,
                     ms: u32::try_from(spent).unwrap_or(u32::MAX),
                 }))
             }
@@ -363,6 +402,7 @@ impl Fetch {
 enum Answer {
     Ok {
         headers: HeaderMap,
+        date: Option<Dated>,
         body: Vec<u8>,
     },
     /// Any status but 200: its body is never read.
@@ -391,7 +431,9 @@ async fn get(
         .await
         .map_err(|e| broken(&e))?;
     let exchange = async {
+        let asked = Instant::now();
         let answer = sender.send_request(request).await.map_err(|e| broken(&e))?;
+        let said = asked + asked.elapsed() / 2;
         if answer.status() != StatusCode::OK {
             return Ok(Answer::Other {
                 status: answer.status().as_u16(),
@@ -414,6 +456,7 @@ async fn get(
             body.extend_from_slice(&data);
         }
         Ok(Answer::Ok {
+            date: Dated::of(&parts.headers, said),
             headers: parts.headers,
             body,
         })

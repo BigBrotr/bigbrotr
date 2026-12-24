@@ -1,11 +1,12 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
 //! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
-//! number of its last round (docs/spec/census.md#check-result) and the rows of `status census`
-//! (docs/spec/census.md#reading; `day`: its counts of 24 h).
+//! number of its last round (docs/spec/census.md#check-result), the rows of `status census`
+//! (docs/spec/census.md#reading; `day`: its counts of 24 h) and what publication reads and writes (`publication`).
 
 mod copies;
 pub mod day;
+pub mod publication;
 
 use std::time::SystemTime;
 
@@ -26,6 +27,7 @@ use crate::pg::rows::registry as rows;
 use crate::pg::rows::relay_state::{self, Judged, Judgement};
 use crate::pg::rows::relay_status;
 use crate::pg::{Again, Ended, relay_key};
+use crate::reading::Reading;
 use crate::registry::{self, Validation};
 use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
@@ -349,15 +351,21 @@ impl Store {
         })
     }
 
+    /// The place that the newest round was measured from (`rounds.vantage`), empty when it was not known; `None` before
+    /// the first round.
+    pub async fn newest_vantage(&self) -> Result<Option<String>, Error> {
+        let newest = Store::newest_round(&self.reading()).await?;
+        Ok(newest.map(|round| round.row.vantage))
+    }
+
     /// The `rounds` row with the highest number; `None` before the first.
-    pub(crate) async fn newest_round(
-        ch: &clickhouse::Client,
-    ) -> Result<Option<StoredRound>, Error> {
+    pub(crate) async fn newest_round(ch: &Reading) -> Result<Option<StoredRound>, Error> {
         let newest: Option<RoundRecord> = ch
             .query(
                 "SELECT round AS number, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, canary = 'ok' AS canary_ok, \
-                   status = 'unknown' AS unknown, subjects, toInt8(families) AS families_value, vantage, vantage_asn \
+                   status = 'unknown' AS unknown, subjects, toInt8(families) AS families_value, vantage, vantage_asn, \
+                   clock_offset_s \
                  FROM rounds ORDER BY round DESC LIMIT 1",
             )
             .fetch_optional()
@@ -369,7 +377,7 @@ impl Store {
     /// The ClickHouse part of `census_status`.
     async fn census_record(&self) -> Result<(Option<StoredRound>, Record), Error> {
         let at = "read the census record";
-        let newest = Store::newest_round(&self.ch).await?;
+        let newest = Store::newest_round(&self.reading()).await?;
         let record: Record = self
             .ch
             .query(
@@ -531,6 +539,7 @@ struct RoundRecord {
     families_value: i8,
     vantage: String,
     vantage_asn: Option<u32>,
+    clock_offset_s: Option<i64>,
 }
 
 impl From<RoundRecord> for StoredRound {
@@ -553,6 +562,7 @@ impl From<RoundRecord> for StoredRound {
                 },
                 vantage: r.vantage,
                 vantage_asn: r.vantage_asn,
+                clock_offset_s: r.clock_offset_s,
             },
         }
     }

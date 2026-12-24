@@ -817,7 +817,7 @@ mod chain {
 
     /// A PostgreSQL of the test's own (docs/spec/code.md#own-engine, case 3): a container `t_<unix>_<random>` of the
     /// image of the `postgres` service of compose.yaml, on a port of 127.0.0.1 that Docker chooses, with the
-    /// `shared_buffers` of the release Compose file. It starts under the `mem_limit` of compose.yaml and runs under the
+    /// settings of an installation. It starts under the `mem_limit` of compose.yaml and runs under the
     /// PostgreSQL share of the staging of v0.2 from `limit` on. `Drop` removes the container and its volume.
     struct Share {
         name: String,
@@ -846,9 +846,9 @@ mod chain {
             };
             let image = value(dev, "image:");
             let start_memory = value(dev, "mem_limit:");
-            let buffers = read("crates/bigbrotr/src/deploy/release.yaml");
-            let buffers = buffers.split("shared_buffers=").nth(1).unwrap();
-            let buffers = buffers.split(']').next().unwrap().to_owned();
+            let memory = 205_575_490;
+            let settings = bigbrotr_store::pg::server_settings(memory);
+            let [buffers, work] = settings.map(|(name, value)| format!("{name}={value}"));
             let name = testkit::fresh_name();
             let docker = |args: &[&str]| {
                 let out = std::process::Command::new("docker")
@@ -876,12 +876,14 @@ mod chain {
                 &image,
                 "postgres",
                 "-c",
-                &format!("shared_buffers={buffers}"),
+                &buffers,
+                "-c",
+                &work,
             ]);
             let mut share = Share {
                 url: String::new(),
                 name,
-                memory: 205_575_490,
+                memory,
             };
             assert!(ran, "docker run {}", share.name);
             let (_, port) = docker(&["port", &share.name, "5432/tcp"]);

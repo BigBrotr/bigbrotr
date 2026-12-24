@@ -191,14 +191,14 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
         "SELECT name, value FROM system.server_settings WHERE name IN ('background_pool_size', 'mark_cache_size', \
          'max_concurrent_queries', 'uncompressed_cache_size') ORDER BY name",
     );
-    let want = "background_pool_size\t4\nmark_cache_size\t268435456\nmax_concurrent_queries\t20\n\
+    let want = "background_pool_size\t2\nmark_cache_size\t268435456\nmax_concurrent_queries\t20\n\
                 uncompressed_cache_size\t0\n";
     assert_eq!(settings, want);
     let threads = stack.admin(
         "SELECT value FROM system.merge_tree_settings WHERE name LIKE 'number_of_free_entries_in_pool_to_%' AND name \
          NOT LIKE '%cleanup%' ORDER BY name",
     );
-    assert_eq!(threads, "5\n6\n2\n");
+    assert_eq!(threads, "2\n3\n1\n");
     for sql in [
         "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",
@@ -611,15 +611,21 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
         let compose = fs::read_to_string(dir.join("deploy/compose.yaml")).unwrap();
         let source = format!("source: \"{folder}\", target: \"/backups\"");
         assert_eq!(compose.matches(&source).count(), 4, "{compose}");
-        assert_eq!(compose.matches("source: ").count(), 4, "{compose}");
+        // The other mounts are those of the installation's own files, below `deploy/`.
+        let own = compose.matches("source: ./deploy/").count();
+        assert_eq!(compose.matches("source: ").count(), 4 + own, "{compose}");
 
         assert_eq!(fs::metadata(&of_root).unwrap().uid(), 0);
         let fix = format!("sudo chown -R {uid}:");
         let (code, doc) = cli(&of_root, &["config", "env"]);
         let title = format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID {uid}");
         assert_eq!((code, doc["title"].as_str().unwrap()), (2, title.as_str()));
-        let step = doc["fix"][0].as_str().unwrap();
-        assert!(step.starts_with(&fix) && step.ends_with(&folder), "{step}");
+        let step = |n: usize| doc["fix"][n].as_str().unwrap();
+        assert!(step(0).starts_with("is its disk mounted?"), "{doc}");
+        assert!(
+            step(1).starts_with(&fix) && step(1).ends_with(&folder),
+            "{doc}"
+        );
         let (code, doc) = cli(&of_root, &["config", "check"]);
         assert_eq!(
             (code, &doc["errors"][0]["rule"]),

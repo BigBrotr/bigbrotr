@@ -1,0 +1,5 @@
+$ bigbrotr relay show wss://relay.primal.net --sessions --limit 2
+STARTED (UTC)     SESSION     METHOD  ACCESS  WINDOW (UTC)                 FOUND          MISSING  STATUS  TOOK
+2026-12-03 12:59  9999999999  neg     anon    2026-11-28 00:00:01 → 2026…  9,999,999,999        0  ok      28 s
+2026-11-28 17:05  81266077    req     anon    2026-11-01 → 2026-11-28             41,022        0  ok      3 min 32 s
+next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0

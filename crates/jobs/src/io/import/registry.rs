@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
-use bigbrotr_core::url::{self, RelayUrl};
+use bigbrotr_core::url::{self, HIDDEN_PATH, RelayUrl};
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
 use bigbrotr_store::{Store, canon};
 use tokio_postgres::Client;
@@ -44,7 +44,9 @@ pub(super) struct Found {
 }
 
 fn is_alias(address: &Address) -> bool {
-    address.state == "alias" && !address.alias_of.is_empty()
+    address.state == "alias"
+        && !address.alias_of.is_empty()
+        && !address.alias_of.ends_with(HIDDEN_PATH)
 }
 
 /// Reads the registry for `addresses`. `run` is the run that goes on: an address that it wrote counts as new.
@@ -56,6 +58,11 @@ pub(super) async fn find(
     let mut found = Found::default();
     let mut urls: BTreeMap<String, (RelayUrl, Address)> = BTreeMap::new();
     for address in addresses {
+        // Its folder left the path out, so no relay answers here, and two of one host would be one.
+        if address.url.ends_with(HIDDEN_PATH) {
+            found.counts.replaced += 1;
+            continue;
+        }
         if address.network == PLACEHOLDER {
             match placeholder(&address.url) {
                 Some(url) => _ = found.placeholders.insert(url),

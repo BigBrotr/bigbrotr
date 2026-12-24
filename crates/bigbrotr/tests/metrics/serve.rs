@@ -5,7 +5,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::Store;
 use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
@@ -321,17 +320,8 @@ async fn readyz_follows_the_engine() {
         .await
         .unwrap_err();
     assert_eq!(body, format!("{health}\n"));
-    // The cause under the error of the client, which its own text does not say.
-    let e = Store::connect(&urls.0, &urls.1).await.err().unwrap();
-    let mut causes = Vec::new();
-    let mut next = std::error::Error::source(&e);
-    while let Some(c) = next {
-        causes.push(c.to_string());
-        next = c.source();
-    }
-    let deepest = causes.last().unwrap();
-    assert!(!e.to_string().contains(deepest.as_str()), "{e}: {causes:?}");
-    assert!(body.contains(deepest.as_str()), "{body}");
+    // The address and the cause, in the words of the system: ECONNREFUSED.
+    assert!(body.contains("127.0.0.1:0: connection refused"), "{body}");
 }
 
 /// A listener on a port of its own on 127.0.0.1, for `beside`.
@@ -492,6 +482,7 @@ fn handles_reach_the_role() {
         let CensusMetrics {
             relays,
             last_round_timestamp_seconds,
+            clock_offset_seconds,
             canary_ok,
             discover_capped,
             discover_host_capped,
@@ -509,6 +500,7 @@ fn handles_reach_the_role() {
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
             .set(33);
         last_round_timestamp_seconds.set(34);
+        clock_offset_seconds.get_or_create(&[]).set(-44);
         canary_ok.set(1);
         discover_capped.inc_by(41);
         discover_host_capped.inc_by(43);
@@ -553,6 +545,7 @@ fn handles_reach_the_role() {
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
+            ("bb_census_clock_offset_seconds", -44.0),
             ("bb_census_discover_capped_total", 41.0),
             ("bb_census_discover_host_capped_total", 43.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),

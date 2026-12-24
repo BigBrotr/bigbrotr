@@ -3,34 +3,51 @@
 //! byte and does nothing; `write` does it; `installed` compares it with what is there, for `config check`, `status` and
 //! `doctor`. The install folder is the working folder, as in the `cli` service.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_store::migrations::secret::read_secret;
+use bigbrotr_core::url::Network;
+use bigbrotr_store::Error;
+use bigbrotr_store::applied;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
+use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
+use bigbrotr_store::pg::server_settings;
 use rustix::fs::{AtFlags, CWD, StatxFlags};
 use sha2::{Digest, Sha256};
 
 use super::dotenv::{Broken, DotEnv};
+use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
-use crate::config::{CENSUS, Config, Derived, GB, Split};
+use crate::config::{
+    BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
+    role_file, role_hash,
+};
+use crate::key::{KeyFile, MOUNTED};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
 const COMPOSE: &str = "deploy/compose.yaml";
+/// The files of the services that read the configuration, `<service>.<hash>.toml` (docs/spec/config.md#reload).
+const ROLES: &str = "deploy/roles";
+/// Where a service has its own file.
+const ROLE_FILE: &str = "/etc/bigbrotr/bigbrotr.toml";
+/// Where the container of a role has files of its own.
+const PLACES: [&str; 4] = ["/etc/bigbrotr", "/run/secrets", "/tmp", "/usr/local/bin"];
 /// The operator's own Compose file (docs/spec/deploy.md#compose-override).
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
-/// The public part of the identity key, the name that the read commands give to this installation.
-pub(crate) const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
+/// The user of every service.
+const UID: &str = "BIGBROTR_UID";
+const GID: &str = "BIGBROTR_GID";
 const LIMIT: &str = "BIGBROTR_MEM_";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";
@@ -39,6 +56,23 @@ const PROXY: &str = "proxy";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
 pub(crate) const IDENTITY: &str = "secrets/identity_key";
+/// The files of `secrets/` that have a use of their own (docs/spec/deploy.md#secrets).
+const OWN_SECRETS: [&str; 14] = [
+    "ch_admin",
+    "ch_collect",
+    "ch_census",
+    "ch_reader",
+    "ch_reader_public",
+    "pg_bigbrotr",
+    "identity_key",
+    "probe_key",
+    "nip85_key",
+    "serve_tokens",
+    "serve_cookie_key",
+    "backup_credentials",
+    "notify_url",
+    "heartbeat_url",
+];
 
 /// The place of the install folder in the `cli` service.
 const WORK: &str = "/work";
@@ -53,7 +87,8 @@ const WITHOUT_COMPOSE: &str = concat!(
 const SMALL: u64 = 16 * GB;
 /// The mode of a data folder (docs/spec/deploy.md#data-folder).
 const DATA_MODE: u32 = 0o700;
-/// A file that holds the hash of a password is for its owner alone, as which ClickHouse runs.
+/// The hash of a password, a relay URL with a secret path, your lines of `.env`: for the owner alone, as which every
+/// service runs.
 const PRIVATE: u32 = 0o600;
 const PUBLIC: u32 = 0o644;
 
@@ -84,30 +119,46 @@ impl From<Refusal> for Failure {
 /// The setting of the profile of `admin` with `[search] enabled = false` (docs/spec/config.md#search).
 const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>search_text</exclude_materialize_skip_indexes_on_insert>";
 
-/// What the files take from a valid `bigbrotr.toml`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Values {
-    pub(crate) memory: u64,
-    pub(crate) split: Split,
-    pub(crate) search: bool,
+/// A `bigbrotr.toml` that passed every check: its bytes and what they say.
+#[derive(Clone)]
+pub(crate) struct Toml {
+    text: String,
+    pub(crate) config: Config,
+    memory: u64,
+    split: Split,
+    /// The key files that its values need, each with the role that signs with it.
+    keys: Vec<(&'static str, KeyFile)>,
 }
 
-impl Values {
-    pub(crate) fn of(config: &Config, derived: &Derived) -> Values {
-        Values {
+impl Toml {
+    /// `None`: `checked` has an error.
+    pub(crate) fn of(checked: &Checked) -> Option<Toml> {
+        let (config, derived) = checked.valid.as_ref()?;
+        Some(Toml {
+            text: checked.text.clone(),
+            config: config.clone(),
             memory: derived.memory,
             split: derived.split,
-            search: config.search.enabled,
-        }
+            keys: checked.needs.all.iter().map(|n| (n.role, n.file)).collect(),
+        })
+    }
+
+    /// Its hash, as `config check` prints it.
+    pub(crate) fn hash(&self) -> String {
+        hash(&self.text)
+    }
+
+    /// Whether it is the `bigbrotr.toml` of the working folder, from which the files of the services come. A file that
+    /// cannot be read here (a link of the host, seen from the container) does not say no.
+    fn is_of_this_folder(&self) -> bool {
+        is_own_file(&self.text)
     }
 }
 
 /// What a run reads, each file once.
 struct Input {
     env: DotEnv,
-    /// The hash of `bigbrotr.toml`, as `config check` prints it.
-    toml: String,
-    values: Values,
+    toml: Toml,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
     /// The npub of `secrets/identity_key`; `None`: no key file.
@@ -116,6 +167,8 @@ struct Input {
     heartbeat: bool,
     backup_credentials: bool,
     own_compose: bool,
+    /// The cores of this machine: a container with no limit of its own, as the `cli`, sees them all.
+    cores: u64,
 }
 
 /// The facts of the machine in the operator's lines of `.env`.
@@ -124,7 +177,13 @@ struct Machine {
     data: String,
     uid: u32,
     gid: u32,
+    /// The line `BIGBROTR_BACKUP_URL` and what it names.
+    backup_url: String,
     backup: Option<Address>,
+    /// The line `BIGBROTR_INSTANCE`.
+    instance: String,
+    /// The Compose project: the line `COMPOSE_PROJECT_NAME`, else the name in the release `compose.yaml`.
+    project: String,
     /// The profile `observe` is on.
     observe: bool,
 }
@@ -137,10 +196,12 @@ struct Plan {
     folders: Vec<Folder>,
     /// The whole `.env`, written last.
     env: String,
+    /// The hash of each service.
+    roles: [(Service, String); 4],
 }
 
 struct Planned {
-    path: &'static str,
+    path: String,
     text: String,
     mode: u32,
 }
@@ -161,6 +222,7 @@ pub(crate) struct Written {
     pub(crate) unseen: Vec<String>,
     /// The command for the host that makes `unseen`.
     pub(crate) make: Option<String>,
+    pub(crate) project: String,
 }
 
 /// The generated files of the working folder against what a run would write now.
@@ -177,6 +239,8 @@ pub(crate) struct Installed {
     gid: u32,
     /// The bytes that this uid can still write in the data folder; `None`: they cannot be read from here.
     pub(crate) free: Option<u64>,
+    /// The hash of each service.
+    roles: [(Service, String); 4],
 }
 
 impl Installed {
@@ -184,42 +248,75 @@ impl Installed {
     pub(crate) fn owned_by(&self, (folder, owner): &(String, u32)) -> Refusal {
         foreign(folder, *owner, self.uid, self.gid)
     }
+
+    /// What the running roles are compared with.
+    pub(crate) fn now(&self) -> applied::Installed {
+        let of = |service: Service| {
+            let hash = self.roles.iter().find(|(s, _)| *s == service);
+            hash.map(|(_, hash)| hash.clone()).unwrap_or_default()
+        };
+        applied::Installed {
+            collect: of(Service::Collect),
+            census: of(Service::Census),
+            maintain: of(Service::Maintain),
+            current: self.stale.is_empty(),
+        }
+    }
 }
 
+/// Docker makes a bind folder that is missing, as root: a folder of root is first of all the place of a disk that is
+/// away. A running container keeps the folder that it started with.
 fn foreign(folder: &str, owner: u32, uid: u32, gid: u32) -> Refusal {
-    Refusal::new(
-        format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
-        chown(uid, gid, folder),
-    )
+    let mounted =
+        "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain";
+    let away = (owner == 0).then(|| mounted.to_owned());
+    Refusal {
+        what: format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
+        fix: away.into_iter().chain([chown(uid, gid, folder)]).collect(),
+    }
 }
 
 fn chown(uid: u32, gid: u32, path: &str) -> String {
     format!("sudo chown -R {uid}:{gid} {}", shell_word(path))
 }
 
-/// Whether the file whose hash is `toml` is the `bigbrotr.toml` of the working folder, which the services mount. A file
-/// that cannot be read here (a link of the host, seen from the container) does not say no.
-fn of_this_folder(toml: &str) -> bool {
-    fs::read("bigbrotr.toml").map_or(true, |bytes| crate::config::hash(&bytes) == toml)
+/// The state of the install folder that the working folder is, for its `bigbrotr.toml`. `None`: it is none, or `toml` is
+/// another file than its own.
+pub(crate) fn installed(toml: Toml) -> Option<Result<Installed, Refusal>> {
+    (is_install_folder() && toml.is_of_this_folder()).then(|| compare(&plan(read(toml)?)?))
 }
 
-/// The state of the install folder that the working folder is, for the file with the hash `toml` and its `values`.
-/// `None`: it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
-pub(crate) fn installed(toml: &str, values: Values) -> Option<Result<Installed, Refusal>> {
-    (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, values)?)?))
+/// Whether `text` is that of the `bigbrotr.toml` of the working folder (`Toml::is_of_this_folder`).
+pub(crate) fn is_own_file(text: &str) -> bool {
+    fs::read("bigbrotr.toml").map_or(true, |bytes| bytes == text.as_bytes())
 }
 
 /// The working folder has a `.env` that sets `BIGBROTR_DATA`.
 pub(crate) fn is_install_folder() -> bool {
-    let Ok(env) = fs::read(ENV) else {
-        return false;
-    };
-    let env = String::from_utf8_lossy(&env).into_owned();
-    // A `.env` that cannot be read as one still says that this is an install folder.
-    DotEnv::parse(env.clone()).map_or_else(
-        |_| env.contains("BIGBROTR_DATA"),
-        |env| env.get("BIGBROTR_DATA") != Ok(""),
-    )
+    lines_here().is_some()
+}
+
+/// The `.env` of the install folder that the working folder is; `Err` when it cannot be read as one, which still says
+/// that this is an install folder.
+fn lines_here() -> Option<Result<DotEnv, Broken>> {
+    let env = String::from_utf8_lossy(&fs::read(ENV).ok()?).into_owned();
+    let names = env.contains("BIGBROTR_DATA");
+    let env = DotEnv::parse(env);
+    let sets = env
+        .as_ref()
+        .map_or(names, |env| env.get("BIGBROTR_DATA") != Ok(""));
+    sets.then_some(env)
+}
+
+/// The variable `name` as the installation has it now. The two lines of `.env` that `config env` writes into
+/// `deploy/compose.yaml` are read from the file: the environment of the `cli` holds the values last applied
+/// (docs/spec/config.md#reload). Every other variable, and all of them outside an install folder, are those of this
+/// process.
+pub(crate) fn variable(name: &str) -> Option<String> {
+    match lines_here().filter(|_| [BACKUP_URL, INSTANCE].contains(&name)) {
+        Some(env) => env.ok()?.get(name).ok().map(str::to_owned),
+        None => std::env::var(name).ok(),
+    }
 }
 
 /// The keys that the operator set in the `.env` of the working folder, with their values; empty when it cannot be read.
@@ -235,11 +332,9 @@ pub(crate) fn set_here() -> Vec<(String, String)> {
 /// environment, as a service has it. `None` for an empty one, and for one that only the shell of Compose knows, which
 /// `config check` refuses.
 fn line(key: &str) -> Option<String> {
-    let value = if is_install_folder() {
-        let env = DotEnv::parse(fs::read_to_string(ENV).ok()?).ok()?;
-        env.get(key).ok()?.to_owned()
-    } else {
-        std::env::var(key).ok()?
+    let value = match lines_here() {
+        Some(env) => env.ok()?.get(key).ok()?.to_owned(),
+        None => std::env::var(key).ok()?,
     };
     Some(value.trim().to_owned()).filter(|v| !v.is_empty())
 }
@@ -269,7 +364,14 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         match folder.state(machine.uid)? {
             State::Ready => {}
             State::Missing if stale.is_empty() => {
-                stale.push(format!("the folder {} is missing", folder.path));
+                // `config env` makes it on the disk of the host, which is no backup of itself.
+                let backup = machine.backups() == Some(folder.path.as_str());
+                let ask = if backup {
+                    " (is its disk mounted?)"
+                } else {
+                    ""
+                };
+                stale.push(format!("the folder {} is missing{ask}", folder.path));
             }
             State::Missing => {}
             State::Foreign(owner) => foreign.push((folder.path.clone(), owner)),
@@ -285,6 +387,7 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         data: machine.data.clone(),
         uid: machine.uid,
         gid: machine.gid,
+        roles: plan.roles.clone(),
     })
 }
 
@@ -349,15 +452,16 @@ fn followed(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// One read of each input of the working folder.
-fn read(toml: &str, values: Values) -> Result<Input, Refusal> {
-    let env = match fs::metadata(ENV).and_then(|m| {
+/// The `.env` of the working folder.
+fn dot_env() -> Result<DotEnv, Refusal> {
+    let text = fs::metadata(ENV).and_then(|m| {
         if m.is_file() {
             fs::read_to_string(ENV)
         } else {
             Err(io::Error::other("it is no regular file"))
         }
-    }) {
+    });
+    match text {
         Ok(text) => DotEnv::parse(text).map_err(|broken| {
             let (why, fix) = match broken {
                 Broken::Line(why) => (
@@ -377,45 +481,47 @@ fn read(toml: &str, values: Values) -> Result<Input, Refusal> {
                 what: format!(".env cannot be read: {why}"),
                 fix,
             }
-        })?,
+        }),
         Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(ENV).is_ok() => {
-            return Err(Refusal::new(
+            Err(Refusal::new(
                 ".env is a link to a file that is not there; the cli service sees only the install folder",
                 "put the file itself at .env",
-            ));
+            ))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(no_line(&DotEnv::default(), "BIGBROTR_DATA"));
+            Err(no_line(&DotEnv::default(), "BIGBROTR_DATA"))
         }
-        Err(e) => {
-            return Err(Refusal::new(
-                format!(".env cannot be read: {e}"),
-                "make .env a text file that the user of bigbrotr can read",
-            ));
-        }
-    };
+        Err(e) => Err(Refusal::new(
+            format!(".env cannot be read: {e}"),
+            "make .env a text file that the user of bigbrotr can read",
+        )),
+    }
+}
+
+/// One read of each input of the working folder.
+fn read(toml: Toml) -> Result<Input, Refusal> {
+    let env = dot_env()?;
     let admin = Path::new("secrets/ch_admin");
     let password = |why: String| {
         Refusal::new(
             format!("the secret file {} cannot be used: {why}", admin.display()),
-            "bigbrotr init --secrets writes a missing one; its file rules: docs/spec/security.md#secrets",
+            "bigbrotr init --secrets writes a missing one",
         )
     };
-    let secret = read_secret(admin).map_err(|why| password(why.to_string()))?;
+    let owner = owner_in(&env)?;
+    let secret = owner.read(admin).map_err(|why| password(why.to_string()))?;
     let line = secret.line().map_err(|why| password(why.to_owned()))?;
     let key = Path::new(IDENTITY);
-    let npub = crate::key::npub_of(key).map_err(|why| {
+    let npub = crate::key::npub_of(key, owner).map_err(|why| {
         Refusal::new(
             format!("the secret file {IDENTITY} cannot be used: {why}"),
-            "bigbrotr key import identity <file>, with your copy of the key; its file rules: \
-             docs/spec/security.md#secrets",
+            "bigbrotr key import identity <file>, with your copy of the key",
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
     Ok(Input {
         env,
-        toml: toml.to_owned(),
-        values,
+        toml,
         admin: sha256(line.as_bytes()),
         npub,
         notify: there("notify_url"),
@@ -423,6 +529,7 @@ fn read(toml: &str, values: Values) -> Result<Input, Refusal> {
         backup_credentials: there("backup_credentials"),
         // Not `exists`: Compose reads a link that this container cannot follow.
         own_compose: fs::symlink_metadata(OVERRIDE).is_ok(),
+        cores: crate::machine::cores(),
     })
 }
 
@@ -442,10 +549,16 @@ fn no_line(env: &DotEnv, key: &str) -> Refusal {
     if env.is_open() {
         lines.push_str("\\n");
     }
+    let (uid, gid) = if owner::is_root() {
+        let (uid, gid) = owner::of_a_new_installation();
+        (format!(" {uid}"), format!(" {gid}"))
+    } else {
+        (" \"$(id -u)\"".to_owned(), " \"$(id -g)\"".to_owned())
+    };
     for (key, value, command) in [
         ("BIGBROTR_DATA", "./data", ""),
-        ("BIGBROTR_UID", "%s", " \"$(id -u)\""),
-        ("BIGBROTR_GID", "%s", " \"$(id -g)\""),
+        (UID, "%s", uid.as_str()),
+        (GID, "%s", gid.as_str()),
     ] {
         if env.get(key) == Ok("") {
             let _ = write!(lines, "{key}={value}\\n");
@@ -461,29 +574,47 @@ fn no_line(env: &DotEnv, key: &str) -> Refusal {
     }
 }
 
+/// The value of `key` in `.env`; empty without a line.
+fn value<'a>(env: &'a DotEnv, key: &str) -> Result<&'a str, Refusal> {
+    env.get(key).map_err(|line| {
+        Refusal::new(
+            format!("line {line} of .env gives {key} a value that only the shell of Docker Compose knows"),
+            format!("write the value itself on that line; in single quotes when it holds a $: {key}='…'"),
+        )
+    })
+}
+
+fn id(env: &DotEnv, key: &str) -> Result<u32, Refusal> {
+    match value(env, key)? {
+        "" => Err(no_line(env, key)),
+        text => text.parse().map_err(|_| {
+            Refusal::new(
+                format!("{key} of .env is not a number"),
+                format!("write the number that `id` prints: {key}=1000"),
+            )
+        }),
+    }
+}
+
+/// Whom this process gives what it makes in the installation of `env`: only root has to know it.
+fn owner_in(env: &DotEnv) -> Result<Owner, Refusal> {
+    if !owner::is_root() {
+        return Ok(Owner::default());
+    }
+    Ok(Owner::of(id(env, UID)?, id(env, GID)?))
+}
+
+/// `owner_in` of the `.env` of the working folder.
+pub(crate) fn owner_here() -> Result<Owner, Refusal> {
+    if !owner::is_root() {
+        return Ok(Owner::default());
+    }
+    owner_in(&dot_env()?)
+}
+
 impl Machine {
     fn of(env: &DotEnv) -> Result<Machine, Refusal> {
-        let value = |key: &str| {
-            env.get(key).map_err(|line| {
-                Refusal::new(
-                    format!(
-                        "line {line} of .env gives {key} a value that only the shell of Docker Compose knows"
-                    ),
-                    format!(
-                        "write the value itself on that line; in single quotes when it holds a $: {key}='…'"
-                    ),
-                )
-            })
-        };
-        let id = |key: &str| match value(key)? {
-            "" => Err(no_line(env, key)),
-            text => text.parse::<u32>().map_err(|_| {
-                Refusal::new(
-                    format!("{key} of .env is not a number"),
-                    format!("write the number that `id` prints: {key}=1000"),
-                )
-            }),
-        };
+        let value = |key: &str| value(env, key);
         let data = match value("BIGBROTR_DATA")? {
             "" => return Err(no_line(env, "BIGBROTR_DATA")),
             text => text.trim_end_matches('/'),
@@ -501,15 +632,31 @@ impl Machine {
                 "write it as ./<folder> inside the install folder, or as an absolute path, with no .. and no :",
             ));
         }
-        let backup = match value("BIGBROTR_BACKUP_URL")? {
-            "" => None,
-            url => Some(Address::parse(url).map_err(|e| {
-                Refusal::new(
-                    e.to_string(),
-                    "correct BIGBROTR_BACKUP_URL in .env (docs/spec/deploy.md#backup)",
-                )
-            })?),
+        let project = match value("COMPOSE_PROJECT_NAME")? {
+            "" => "bigbrotr",
+            text => text,
         };
+        let holds = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b);
+        if !project.bytes().all(holds) || project.starts_with(['-', '_']) {
+            return Err(Refusal::new(
+                "COMPOSE_PROJECT_NAME of .env is no name of a project that Docker Compose takes",
+                "write lower-case letters, digits, - and _, the first one a letter or a digit",
+            ));
+        }
+        let backup_url = value(BACKUP_URL)?.to_owned();
+        let target = |url| {
+            Address::parse(url).map_err(|e| {
+                Refusal::new(
+                    match e {
+                        Error::BackupRefused { reason, .. } => reason,
+                        other => other.to_string(),
+                    },
+                    "correct BIGBROTR_BACKUP_URL in .env: file:///<folder> or s3://<bucket>/<prefix>",
+                )
+            })
+        };
+        let backup = Some(backup_url.as_str()).filter(|url| !url.is_empty());
+        let backup = backup.map(target).transpose()?;
         let profiles = value(PROFILES)?;
         if profile_on(profiles, PROXY) && value(DOMAIN)?.trim().is_empty() {
             return Err(Refusal::new(
@@ -522,11 +669,18 @@ impl Machine {
         let observe = profile_on(profiles, "observe");
         Ok(Machine {
             data: data.to_owned(),
-            uid: id("BIGBROTR_UID")?,
-            gid: id("BIGBROTR_GID")?,
+            uid: id(env, UID)?,
+            gid: id(env, GID)?,
+            backup_url,
             backup,
+            instance: value(INSTANCE)?.to_owned(),
+            project: project.to_owned(),
             observe,
         })
+    }
+
+    fn owner(&self) -> Owner {
+        Owner::of(self.uid, self.gid)
     }
 
     /// The folder of a `file://` target.
@@ -565,7 +719,7 @@ impl Machine {
 /// What a run writes for `input`.
 fn plan(input: Input) -> Result<Plan, Refusal> {
     let of_the_block =
-        |key: &str| [FILES, GENERATED, NPUB].contains(&key) || key.starts_with(LIMIT);
+        |key: &str| [FILES, GENERATED, IDENTITY_NPUB].contains(&key) || key.starts_with(LIMIT);
     if let Some((line, key)) = input.env.sets(of_the_block) {
         return Err(Refusal::new(
             format!(
@@ -583,14 +737,46 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
             "write secrets/backup_credentials, mode 0600, one line: <key id> <secret>",
         ));
     }
-    let env_hash = hash(&input.env.own_lines());
-    let file = |path, text: &str| Planned {
+    let own_lines = input.env.own_lines();
+    let env_hash = hash(&own_lines);
+    let private = |path: String, text: String| Planned {
         path,
+        text,
+        mode: PRIVATE,
+    };
+    let file = |path: &str, text: &str| Planned {
+        path: path.to_owned(),
         text: text.to_owned(),
         mode: PUBLIC,
     };
-    let small = input.values.memory < SMALL;
-    let files = vec![
+    let of_machine = input.cores;
+    let cores = input.toml.config.cores.of(of_machine);
+    if cores > of_machine {
+        return Err(Refusal::new(
+            format!(
+                "[resources] cores = {cores} is more than the {of_machine} of this machine: Docker starts no \
+                 service with it"
+            ),
+            format!("write cores = \"auto\", or a number up to {of_machine}"),
+        ));
+    }
+    let databases = databases(&input.toml.config, &machine)?;
+    let publish = &input.toml.config.publish;
+    let publish_key = publish.key_file.as_deref().filter(|_| publish.enabled);
+    let publish_key = publish_key.map(publish_key_name).transpose()?;
+    let added = Added::of(&input, &machine, cores, &databases, publish_key.as_deref());
+    let mut files: Vec<Planned> = added
+        .roles
+        .iter()
+        .map(|(service, hash)| {
+            let text = role_file(&input.toml.config, *service);
+            private(path(*service, hash), text)
+        })
+        .collect();
+    let copies = COPIED.map(|name| format!("{COPIES}/{name}"));
+    let copies = copies.into_iter().zip([input.toml.text.clone(), own_lines]);
+    files.extend(copies.map(|(path, text)| private(path, text)));
+    files.extend([
         file(
             "deploy/clickhouse/config.d/database.xml",
             include_str!("clickhouse/database.xml"),
@@ -604,27 +790,26 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
             include_str!("clickhouse/logs.xml"),
         ),
         file(
-            "deploy/clickhouse/config.d/memory.xml",
-            if small {
-                include_str!("clickhouse/memory.xml")
-            } else {
-                "<clickhouse></clickhouse>\n"
-            },
+            "deploy/clickhouse/config.d/machine.xml",
+            &machine_xml(input.toml.memory, cores),
         ),
         file(
             "deploy/clickhouse/config.d/storage.xml",
             &storage_xml(machine.backups().is_some()),
         ),
-        Planned {
-            path: "deploy/clickhouse/users.d/users.xml",
-            text: include_str!("clickhouse/users.xml")
+        private(
+            "deploy/clickhouse/users.d/users.xml".into(),
+            include_str!("clickhouse/users.xml")
                 .replace("{admin}", &input.admin)
                 .replace(
                     "{search_off}",
-                    if input.values.search { "" } else { SEARCH_OFF },
+                    if input.toml.config.search.enabled {
+                        ""
+                    } else {
+                        SEARCH_OFF
+                    },
                 ),
-            mode: PRIVATE,
-        },
+        ),
         file(
             "deploy/observe/prometheus.yml",
             include_str!("prometheus.yml"),
@@ -632,14 +817,22 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         file("deploy/observe/rules/bigbrotr.yml", &rules_file()),
         // The mount point of local/observe: the mount around it is read-only, so Docker cannot make it there.
         file("deploy/observe/local/.keep", ""),
-        file(COMPOSE, &compose_yaml(&input, &machine, &env_hash)),
-    ];
+        file(COMPOSE, &added.compose_yaml(&input, &env_hash)),
+    ]);
     let env = input.env.with_block(&block(&input, &env_hash));
+    let mut folders = machine.folders();
+    let own = databases.iter().filter(|(_, own)| *own);
+    folders.extend(own.map(|(folder, _)| Folder {
+        path: folder.clone(),
+        mode: 0o755,
+        owned: false,
+    }));
     Ok(Plan {
-        folders: machine.folders(),
+        folders,
         machine,
         files,
         env,
+        roles: added.roles,
     })
 }
 
@@ -648,13 +841,19 @@ fn hash(text: &str) -> String {
     crate::config::hash(text.as_bytes())
 }
 
+/// The file of `service` in `deploy/roles/`.
+fn path(service: Service, hash: &str) -> String {
+    let name = hash.get(..16).unwrap_or(hash);
+    format!("{ROLES}/{}.{name}.toml", service.name())
+}
+
 /// The lines of the block of `.env`.
 fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let mut files = format!("compose.yaml:{COMPOSE}");
     if input.own_compose {
         let _ = write!(files, ":{OVERRIDE}");
     }
-    let split = input.values.split;
+    let split = input.toml.split;
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
@@ -667,7 +866,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let mut lines = vec![
         format!("{FILES}={files}"),
         format!(
-            "{:<44}# the memory limits in bytes, from memory (config.md#shares)",
+            "{:<44}# the memory limits in bytes, from memory: bigbrotr config check",
             limit("CLICKHOUSE", split.clickhouse)
         ),
         limit("POSTGRES", split.postgres),
@@ -676,11 +875,16 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("MAINTAIN", split.maintain),
         limit("SERVE", split.serve),
     ];
-    lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));
+    lines.extend(
+        input
+            .npub
+            .as_ref()
+            .map(|npub| format!("{IDENTITY_NPUB}={npub}")),
+    );
     lines.push(format!(
         "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
         env!("CARGO_PKG_VERSION"),
-        input.toml
+        input.toml.hash()
     ));
     lines
 }
@@ -710,17 +914,77 @@ fn storage_xml(backups: bool) -> String {
     )
 }
 
+/// The settings of ClickHouse that follow the machine (docs/spec/deploy.md#sizing): no more merge threads than cores,
+/// and below 16 GB four at most, small caches and fewer queries. The merge tree counts free slots of the pool, two for
+/// each thread: its defaults, 20, 8 and 25, are those of 32 slots, and ClickHouse does not start with one that is over
+/// the slots, so each keeps its part.
+fn machine_xml(memory: u64, cores: u64) -> String {
+    let small = memory < SMALL;
+    let threads = cores.clamp(2, if small { 4 } else { 16 });
+    let slots = |of_32: u64| threads * 2 * of_32 / 32;
+    let mut text = "<clickhouse>\n".to_owned();
+    if small {
+        text.push_str(
+            "  <mark_cache_size>268435456</mark_cache_size>\n  \
+             <uncompressed_cache_size>0</uncompressed_cache_size>\n  \
+             <max_concurrent_queries>20</max_concurrent_queries>\n",
+        );
+    }
+    let _ = write!(
+        text,
+        "  <background_pool_size>{threads}</background_pool_size>
+  <merge_tree>
+    <number_of_free_entries_in_pool_to_execute_mutation>{}</number_of_free_entries_in_pool_to_execute_mutation>
+    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>{}</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+    <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>{}</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+  </merge_tree>
+</clickhouse>
+",
+        slots(20),
+        slots(8),
+        slots(25),
+    );
+    text
+}
+
+/// The start command of PostgreSQL with its settings for the share `memory` (`pg::server_settings`).
+fn postgres_command(memory: u64) -> String {
+    let settings = server_settings(memory).map(|(name, value)| format!(", -c, {name}={value}"));
+    format!("[postgres{}]", settings.concat())
+}
+
 /// `text` as a YAML string that Compose passes on as it is.
 fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string().replace('$', "$$")
 }
 
-/// What `deploy/compose.yaml` adds to a service.
+/// What `deploy/compose.yaml` adds to one service.
 #[derive(Default)]
-struct Service {
+struct Keys {
+    command: Option<String>,
+    /// How many containers run, where the installation decides it.
+    scale: Option<u8>,
+    /// The limit of the processor, in hundredths of a core.
+    cpus: Option<u64>,
     environment: Vec<String>,
-    secrets: Vec<&'static str>,
+    secrets: Vec<String>,
     volumes: Vec<String>,
+}
+
+impl Keys {
+    /// The variable `name` with the value of its line of `.env`; none for a blank one.
+    fn line(&mut self, name: &str, value: &str) {
+        if !value.trim().is_empty() {
+            self.environment.push(format!("{name}: {}", quoted(value)));
+        }
+    }
+
+    /// The file `secrets/<name>`, and the variable that names it to the service.
+    fn secret(&mut self, name: &str, variable: &str) {
+        self.secrets.push(name.to_owned());
+        self.environment
+            .push(format!("{variable}: {MOUNTED}/{name}"));
+    }
 }
 
 /// The mount of a folder of the host. Docker makes a source that is missing, as root: with the backup disk away the
@@ -733,85 +997,248 @@ fn mount(source: &str, target: &str) -> String {
     )
 }
 
-/// `deploy/compose.yaml`: what depends on the installation and is no memory limit (docs/spec/deploy.md#compose-yaml).
-fn compose_yaml(input: &Input, machine: &Machine, env_hash: &str) -> String {
-    let [mut clickhouse, mut migrate, mut maintain, mut cli] = [(); 4].map(|()| Service::default());
-    if let Some(folder) = machine.backups() {
-        for service in [&mut clickhouse, &mut migrate, &mut maintain, &mut cli] {
-            service.volumes.push(mount(folder, FILE_MOUNT));
-        }
-    }
-    if matches!(machine.backup, Some(Address::S3 { .. })) {
-        for service in [&mut migrate, &mut maintain] {
-            service.secrets.push("backup_credentials");
-        }
-    }
-    for (on, secret, variable) in [
-        (input.notify, "notify_url", NOTIFY_FILE),
-        (input.heartbeat, "heartbeat_url", HEARTBEAT_FILE),
+/// The folders of `[census] geo_database` and `asn_database`, each with whether it is one of the install folder. The
+/// census gets the folder and not the file: it reads a database again when the user replaced it, and the mount of one
+/// file keeps the bytes of the file that a rename put out of its place.
+fn databases(config: &Config, machine: &Machine) -> Result<Vec<(String, bool)>, Refusal> {
+    // A path that does not start with `/` is one of the install folder, and the census reads it from the root of its
+    // container.
+    let from_root = |path: &str| -> PathBuf {
+        let below = Path::new(path).components();
+        let below = below.filter(|c| *c != Component::CurDir);
+        Path::new("/").components().chain(below).collect()
+    };
+    let private = [
+        "secrets".to_owned(),
+        DEPLOY.to_owned(),
+        format!("{}/clickhouse", machine.data),
+        format!("{}/postgres", machine.data),
+    ];
+    let mut folders = Vec::new();
+    for (key, file) in [
+        ("geo_database", &config.census.geo_database),
+        ("asn_database", &config.census.asn_database),
     ] {
-        if on {
-            maintain.secrets.push(secret);
-            maintain
-                .environment
-                .push(format!("{variable}: /run/secrets/{secret}"));
+        let Some(file) = file else { continue };
+        let own = !file.starts_with('/');
+        let file = from_root(file);
+        let folder = file.parent().unwrap_or(Path::new("/"));
+        let hides = PLACES.iter().any(|p| Path::new(p).starts_with(folder));
+        let shows = private
+            .iter()
+            .filter(|p| p.starts_with('/') != own)
+            .map(|p| from_root(p))
+            .any(|p| p.starts_with(folder) || folder.starts_with(p));
+        if hides || shows || file.components().any(|c| c == Component::ParentDir) {
+            return Err(Refusal::new(
+                format!(
+                    "the census cannot be given the folder of [census] {key}: it holds other files of a service"
+                ),
+                "put the file into a folder of its own, for example geo/ of the install folder, with no .. in its path",
+            ));
+        }
+        let folder = format!("{}{}", if own { "." } else { "" }, folder.display());
+        if !folders.contains(&(folder.clone(), own)) {
+            folders.push((folder, own));
         }
     }
-    // A data folder outside the install folder is mounted into the cli at its own path, where config env and config
-    // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
-    let data = Path::new(&machine.data);
-    if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
-        cli.volumes.push(mount(&machine.data, &machine.data));
+    Ok(folders)
+}
+
+/// The file of `secrets/` that `[census.publish] key_file` names, as the census reads it. A path of another place, and
+/// the file of another secret, are refused: the census would not see the first, and must not have the second.
+fn publish_key_name(path: &str) -> Result<String, Refusal> {
+    let name = Path::new(path)
+        .strip_prefix(MOUNTED)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|name| {
+            name.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .filter(|name| !OWN_SECRETS.contains(name));
+    name.map(str::to_owned).ok_or_else(|| {
+        Refusal::new(
+            format!(
+                "[census.publish] key_file = {} names no key file of its own in secrets/, the one folder of keys \
+                 that the census can read",
+                serde_json::Value::from(path)
+            ),
+            format!(
+                "put the key into secrets/ under a name of its own, for example nip66_key, and write key_file = \
+                 \"{MOUNTED}/nip66_key\""
+            ),
+        )
+    })
+}
+
+/// What `deploy/compose.yaml` adds to the release `compose.yaml`: all that depends on the installation and is no memory
+/// limit (docs/spec/deploy.md#compose-yaml).
+struct Added {
+    /// The hash of each service, which the name of its file holds.
+    roles: [(Service, String); 4],
+    /// In the order of the file.
+    services: [(&'static str, Keys); 8],
+}
+
+impl Added {
+    fn of(
+        input: &Input,
+        machine: &Machine,
+        cores: u64,
+        databases: &[(String, bool)],
+        publish_key: Option<&str>,
+    ) -> Added {
+        let config = &input.toml.config;
+        let [
+            mut clickhouse,
+            mut postgres,
+            mut migrate,
+            mut collect,
+            mut census,
+            mut maintain,
+            mut tor,
+            mut cli,
+        ] = [(); 8].map(|()| Keys::default());
+        let cpus = Cpus::of(cores);
+        clickhouse.cpus = Some(cpus.clickhouse);
+        collect.cpus = Some(cpus.collect);
+        postgres.command = Some(postgres_command(input.toml.split.postgres));
+        if !config.collects() {
+            collect.scale = Some(0);
+        }
+        if config.networks.contains(&Network::Tor) {
+            tor.scale = Some(1);
+        }
+        for service in [&mut migrate, &mut maintain, &mut cli] {
+            service.line(BACKUP_URL, &machine.backup_url);
+        }
+        for service in [&mut maintain, &mut cli] {
+            service.line(INSTANCE, &machine.instance);
+        }
+        if matches!(machine.backup, Some(Address::S3 { .. })) {
+            for service in [&mut migrate, &mut maintain] {
+                service.secrets.push("backup_credentials".to_owned());
+            }
+        }
+        let mut targets = Vec::new();
+        for (on, secret, variable) in [
+            (input.notify, "notify_url", NOTIFY_FILE),
+            (input.heartbeat, "heartbeat_url", HEARTBEAT_FILE),
+        ] {
+            if on {
+                maintain.secret(secret, variable);
+                targets.push(secret);
+            }
+        }
+
+        let given = Given {
+            backup_url: Some(&machine.backup_url),
+            instance: Some(&machine.instance),
+            secrets: &targets,
+        };
+        let roles = Service::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
+        let of_roles = [&mut migrate, &mut collect, &mut census, &mut maintain];
+        for ((service, hash), added) in roles.iter().zip(of_roles) {
+            added
+                .volumes
+                .push(format!("{{<<: *file, source: ./{}}}", path(*service, hash)));
+            let keys = input.toml.keys.iter();
+            for (_, key) in keys.filter(|(role, _)| *role == service.name()) {
+                match key.made() {
+                    Some((variable, name)) => added.secret(name, variable),
+                    // The role reads its path from its own file, so it needs no variable.
+                    None => added.secrets.extend(publish_key.map(str::to_owned)),
+                }
+            }
+        }
+        maintain.volumes.push(format!(
+            "{{<<: *file, source: ./{COPIES}, target: {COPIES_MOUNTED}}}"
+        ));
+        for (folder, _) in databases {
+            census.volumes.push(format!(
+                "{{type: bind, source: {}, target: {}, read_only: true, bind: {{create_host_path: true}}}}",
+                quoted(folder),
+                quoted(folder.trim_start_matches('.'))
+            ));
+        }
+        if let Some(folder) = machine.backups() {
+            for service in [&mut clickhouse, &mut migrate, &mut maintain, &mut cli] {
+                service.volumes.push(mount(folder, FILE_MOUNT));
+            }
+        }
+        // A data folder outside the install folder is mounted into the cli at its own path, where config env and config
+        // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
+        let data = Path::new(&machine.data);
+        if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
+            cli.volumes.push(mount(&machine.data, &machine.data));
+        }
+        Added {
+            roles,
+            services: [
+                ("clickhouse", clickhouse),
+                ("postgres", postgres),
+                ("migrate", migrate),
+                ("collect", collect),
+                ("census", census),
+                ("maintain", maintain),
+                ("tor", tor),
+                ("cli", cli),
+            ],
+        }
     }
 
-    let mut text = format!(
-        "# {COMPOSE} · generated by bigbrotr config env {} · bigbrotr.toml {} · .env {env_hash} · do not edit\n",
-        env!("CARGO_PKG_VERSION"),
-        input.toml
-    );
-    let mut services = String::new();
-    for (name, service) in [
-        ("clickhouse", &clickhouse),
-        ("migrate", &migrate),
-        ("maintain", &maintain),
-        ("cli", &cli),
-    ] {
-        let mut keys = String::new();
-        let mut list = |key: &str, mark: &str, lines: &[String]| {
-            if !lines.is_empty() {
-                let _ = writeln!(keys, "    {key}:");
+    fn compose_yaml(&self, input: &Input, env_hash: &str) -> String {
+        let mut text = format!(
+            "# {COMPOSE} · generated by bigbrotr config env {} · bigbrotr.toml {} · .env {env_hash} · do not edit\n\
+             x-file: &file {{type: bind, target: {ROLE_FILE}, read_only: true, bind: {{create_host_path: false}}}}\n\
+             services:\n",
+            env!("CARGO_PKG_VERSION"),
+            input.toml.hash()
+        );
+        for (name, service) in &self.services {
+            let mut keys = String::new();
+            if let Some(command) = &service.command {
+                let _ = writeln!(keys, "    command: {command}");
             }
-            for line in lines {
-                let _ = writeln!(keys, "      {mark}{line}");
+            if let Some(cpus) = service.cpus {
+                let _ = writeln!(keys, "    cpus: {}.{:02}", cpus / 100, cpus % 100);
             }
-        };
-        list("environment", "", &service.environment);
-        let secrets: Vec<String> = service.secrets.iter().map(|s| (*s).to_owned()).collect();
-        list("secrets", "- ", &secrets);
-        list("volumes", "- ", &service.volumes);
-        if !keys.is_empty() {
-            let _ = write!(services, "  {name}:\n{keys}");
+            if let Some(scale) = service.scale {
+                let _ = writeln!(keys, "    scale: {scale}");
+            }
+            let mut list = |key: &str, mark: &str, lines: &[String]| {
+                if !lines.is_empty() {
+                    let _ = writeln!(keys, "    {key}:");
+                }
+                for line in lines {
+                    let _ = writeln!(keys, "      {mark}{line}");
+                }
+            };
+            list("environment", "", &service.environment);
+            list("secrets", "- ", &service.secrets);
+            list("volumes", "- ", &service.volumes);
+            if !keys.is_empty() {
+                let _ = write!(text, "  {name}:\n{keys}");
+            }
         }
-    }
-    text.push_str(if services.is_empty() {
-        "services: {}\n"
-    } else {
-        "services:\n"
-    });
-    text.push_str(&services);
-    if !maintain.secrets.is_empty() {
-        text.push_str("secrets:\n");
-        for secret in &maintain.secrets {
+        // Each secret that the release `compose.yaml` does not name.
+        let secrets = self.services.iter().flat_map(|(_, s)| &s.secrets);
+        let secrets: BTreeSet<&String> = secrets.collect();
+        if !secrets.is_empty() {
+            text.push_str("secrets:\n");
+        }
+        for secret in secrets {
             let _ = writeln!(text, "  {secret}: {{file: ./secrets/{secret}}}");
         }
+        text
     }
-    text
 }
 
 impl Planned {
     /// Whether the file is there with these bytes and no right beyond its mode.
     fn is_there(&self) -> bool {
-        let path = Path::new(self.path);
+        let path = Path::new(&self.path);
         fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o777 & !self.mode == 0)
             && fs::read(path).is_ok_and(|bytes| bytes == self.text.as_bytes())
     }
@@ -938,21 +1365,22 @@ pub(crate) enum Run {
 }
 
 /// `config env`: every check first, then the folders, the files of `deploy/`, and the block of `.env` last. `file` reads
-/// and checks `bigbrotr.toml` and gives its hash and its values: under the lock, as every other read.
+/// and checks `bigbrotr.toml`: under the lock, as every other read.
 pub(crate) fn write(
     run: Run,
-    file: impl Fn() -> Result<(String, Values), Failure>,
+    file: impl Fn() -> Result<Toml, Failure>,
 ) -> Result<Written, Failure> {
     let ready = || -> Result<(Plan, PathBuf, Written), Failure> {
-        let (toml, values) = file()?;
-        if !of_this_folder(&toml) {
+        let toml = file()?;
+        if !toml.is_of_this_folder() {
             return Err(Refusal::new(
-                "the file of -c is not the bigbrotr.toml of this folder, which the services read",
+                "the file of -c is not the bigbrotr.toml of this folder, from which the files of the services come, or it \
+                 was written again during this run",
                 "bigbrotr -c ./bigbrotr.toml config env",
             )
             .into());
         }
-        let mut input = read(&toml, values)?;
+        let mut input = read(toml)?;
         input.backup_credentials |= run == Run::First;
         let plan = plan(input)?;
         let (env, folders) = plan.check()?;
@@ -960,36 +1388,39 @@ pub(crate) fn write(
     };
     // The lock is on deploy/, so a refused run has to be refused before it makes that folder.
     if !Path::new(DEPLOY).is_dir() {
-        ready()?;
+        let (plan, ..) = ready()?;
+        let machine = &plan.machine;
+        let made = machine.owner().make(Path::new(DEPLOY), 0o755);
+        made.map_err(|e| not_written(DEPLOY, &e, chown(machine.uid, machine.gid, DEPLOY)))?;
     }
-    let me = rustix::process::geteuid().as_raw();
     let deploy = |e: &io::Error| {
+        let me = rustix::process::geteuid().as_raw();
         let gid = rustix::process::getegid().as_raw();
         not_written(DEPLOY, e, chown(me, gid, DEPLOY))
     };
-    make(Path::new(DEPLOY), 0o755).map_err(|e| deploy(&e))?;
     let lock = File::open(DEPLOY).map_err(|e| deploy(&e))?;
     lock.lock().map_err(|e| deploy(&e))?;
 
     let (plan, env_path, mut written) = ready()?;
     let give = |path: &str| chown(plan.machine.uid, plan.machine.gid, path);
+    let owner = plan.machine.owner();
     for path in std::mem::take(&mut written.folders) {
         let folder = plan.folders.iter().find(|f| f.path == path);
         let mode = folder.map_or(DATA_MODE, |f| f.mode);
-        make(Path::new(&path), mode).map_err(|e| {
+        owner.make(Path::new(&path), mode).map_err(|e| {
             let own = install(&plan.machine, std::slice::from_ref(&path));
             not_written(&format!("the folder {path}"), &e, own)
         })?;
         written.folders.push(path);
     }
     for file in plan.files.iter().filter(|f| !f.is_there()) {
-        let path = Path::new(file.path);
+        let path = Path::new(&file.path);
         let done = path
             .parent()
-            .map_or(Ok(()), |folder| make(folder, 0o755))
-            .and_then(|()| replace(path, file.text.as_bytes(), file.mode));
-        done.map_err(|e| not_written(file.path, &e, give(DEPLOY)))?;
-        written.files.push(file.path.to_owned());
+            .map_or(Ok(()), |folder| owner.make(folder, 0o755))
+            .and_then(|()| replace(path, file.text.as_bytes(), file.mode, owner));
+        done.map_err(|e| not_written(&file.path, &e, give(DEPLOY)))?;
+        written.files.push(file.path.clone());
     }
     let current = fs::read_to_string(&env_path).map_err(|e| not_written(ENV, &e, give(ENV)))?;
     if current != plan.env {
@@ -1003,7 +1434,7 @@ pub(crate) fn write(
             ));
         }
         let mode = fs::metadata(&env_path).map_or(PUBLIC, |m| m.mode() & 0o777);
-        replace(&env_path, plan.env.as_bytes(), mode)
+        replace(&env_path, plan.env.as_bytes(), mode, owner)
             .map_err(|e| not_written(ENV, &e, give(ENV)))?;
         written.files.push(ENV.to_owned());
     }
@@ -1027,7 +1458,8 @@ impl Plan {
     fn check(&self) -> Result<(PathBuf, Written), Failure> {
         let machine = &self.machine;
         let me = rustix::process::geteuid().as_raw();
-        if me != machine.uid {
+        let owner = machine.owner();
+        if me != machine.uid && !owner.is_another() {
             return Err(Refusal::new(
                 format!(
                     "config env runs as uid {me}, and BIGBROTR_UID of .env is {}, which has to own what it writes",
@@ -1037,9 +1469,32 @@ impl Plan {
             )
             .into());
         }
-        let mut written = Written::default();
+        let no_link = |path: &str, fix: String| match owner.link(Path::new(path)) {
+            None => Ok(()),
+            Some(link) => {
+                let link = link.display();
+                Err(Refusal::new(
+                    format!("{link} is a symbolic link, which config env does not follow as root"),
+                    fix,
+                ))
+            }
+        };
+        for path in self.files.iter().map(|f| f.path.as_str()).chain([ENV]) {
+            let fix = format!("sudo -u '#{}' bigbrotr config env", machine.uid);
+            no_link(path, fix)?;
+        }
+        let mut written = Written {
+            project: machine.project.clone(),
+            ..Written::default()
+        };
         for folder in &self.folders {
-            match folder.state(machine.uid)? {
+            let state = folder.state(machine.uid)?;
+            // Nothing is made in a folder that is ready; for each other one, root would, or runs the printed command.
+            if !matches!(state, State::Ready) {
+                let fix = "put a folder in place of the link, or name in .env the folder itself";
+                no_link(&folder.path, fix.into())?;
+            }
+            match state {
                 State::Ready => {}
                 State::Missing => written.folders.push(folder.path.clone()),
                 State::Unseen => written.unseen.push(folder.path.clone()),
@@ -1054,18 +1509,25 @@ impl Plan {
         let env = fs::canonicalize(ENV)
             .and_then(|path| OpenOptions::new().write(true).open(&path).map(|_| path))
             .map_err(|e| not_written(ENV, &e, "let the user of bigbrotr write .env".into()))?;
+        // The new `.env` is made beside the old one.
+        let folder = env.parent().unwrap_or(Path::new("/"));
+        rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).map_err(|e| {
+            let folder = match crate::key::shown(folder) {
+                here if here.is_empty() => ".".to_owned(),
+                other => shell_word(&other).into_owned(),
+            };
+            let fix = format!("sudo chown {}:{} {folder}", machine.uid, machine.gid);
+            not_written(ENV, &e.into(), fix)
+        })?;
         Ok((env, written))
     }
 }
 
-/// Makes the folder `path` and the missing ones above it.
-fn make(path: &Path, mode: u32) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(mode).create(path)
-}
-
 /// Puts `bytes` at `path`: a new file beside it, on disk, then a rename, so a reader has the old file or the new one,
 /// whole. The name begins with a dot, which ClickHouse and Prometheus do not read; under the lock no other run uses it.
-pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32, owner: Owner) -> io::Result<()> {
+    let place = owner.place(path)?;
+    let path = place.path();
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1084,6 +1546,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let done = file
         .write_all(bytes)
         .and_then(|()| file.set_permissions(Permissions::from_mode(mode)))
+        .and_then(|()| owner.give(&file))
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&new, path))
         .and_then(|()| File::open(folder)?.sync_all());
@@ -1092,3 +1555,6 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     }
     done
 }
+
+#[cfg(test)]
+mod tests;

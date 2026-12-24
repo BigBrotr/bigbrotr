@@ -1,6 +1,7 @@
-//! One signed event to one relay (docs/spec/code.md#workspace, `publish`), for the write probe of the census and the
-//! own events (docs/spec/census.md#write-probe, docs/spec/nip66.md#own-events): a fresh connection through
-//! `dial::dial`, `["EVENT", <event>]`, the relay's `OK`, then the socket closes. With a key, an `OK false` with
+//! Signed events to one relay (docs/spec/code.md#workspace, `publish`). The write probe of the census sends one
+//! (docs/spec/census.md#write-probe): a fresh connection through `dial::dial`, `["EVENT", <event>]`, the relay's `OK`,
+//! then the socket closes. The own events (docs/spec/nip66.md#own-events) share one connection (`Opened::send_all`),
+//! which stays open between two batches (`Opened::ended`), with no `AUTH`. With a key, an `OK false` with
 //! `auth-required:` gets one NIP-42 `AUTH` on the same socket, when the relay sent a challenge on it by then, and
 //! after its `OK true` one retry of the event; both answers are kept (docs/spec/census.md#write-probe, "AUTH, payment,
 //! PoW"). No other `AUTH`, no other retry.
@@ -8,6 +9,7 @@
 //! Every text of the relay is read for its type, its id and its prefix; the message of an `OK` is kept for the caller
 //! and never logged.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
@@ -85,7 +87,7 @@ pub async fn publish(
     table: &Table,
 ) -> Ack {
     let opened = match Outgoing::of(bytes) {
-        Ok(event) => open(url, guard, resolver, table)
+        Ok(event) => open(url, Kind::Other, guard, resolver, table)
             .await
             .map(|opened| (event, opened)),
         Err(invalid) => Err(invalid),
@@ -119,16 +121,18 @@ impl Outgoing {
     }
 }
 
-/// A connection of its own to one relay, for one event (`Opened::send`) or one read of it (`crate::read_back`), with
-/// the NIP-42 state of its socket.
+/// A connection of its own to one relay, for one event (`Opened::send`), one read of it (`crate::read_back`) or the own
+/// events (`Opened::send_all`), with the NIP-42 state of its socket.
 pub struct Opened {
     pub(crate) socket: Socket,
     pub(crate) nip42: Nip42,
 }
 
-/// Opens the connection through `guard` and the per-address `table`; `Err` with why there is none.
+/// Opens the connection through `guard` and the per-address `table`, on a place of `kind`: `Kind::Live` for one that
+/// stays open. `Err` with why there is none.
 pub async fn open(
     url: &RelayUrl,
+    kind: Kind,
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
@@ -138,7 +142,7 @@ pub async fn open(
     }
     let paused = || table.paused(url).map_or(Ok(()), |p| Err(Answer::Paused(p)));
     paused()?;
-    let dialled = dial::dial(url, guard, resolver, table, Kind::Other, MESSAGE_MAX).await;
+    let dialled = dial::dial(url, guard, resolver, table, kind, MESSAGE_MAX).await;
     let socket = dialled
         .map_err(|failed| match validate::dial_failed(url, table, &failed) {
             Validation::Fail(failure) => Answer::Failed(failure),
@@ -182,8 +186,125 @@ impl Opened {
         (Ack { first, after_auth }, ms)
     }
 
+    /// Sends `events` in their order, the first one `gap` from now and each other one `gap` after the one before:
+    /// `Batch::next` gives the answers.
+    pub fn send_all<'a>(
+        &'a mut self,
+        events: &'a [Outgoing],
+        gap: Duration,
+        url: &'a RelayUrl,
+        table: &'a Table,
+    ) -> Batch<'a> {
+        Batch {
+            opened: self,
+            events,
+            gap,
+            url,
+            table,
+            next: 0,
+            last: events.len(),
+            at: Instant::now() + gap,
+            sent: VecDeque::new(),
+            end: None,
+        }
+    }
+
+    /// Reads past what the relay sends, so its pings get their answer, and ends when the connection has.
+    pub async fn ended(&mut self) {
+        while let Some(Ok(_)) = self.socket.ws.next().await {}
+    }
+
     pub(crate) async fn close(mut self) {
         let _ = tokio::time::timeout(CLOSE_WAIT, self.socket.ws.close(None)).await;
+    }
+}
+
+/// Some events on their way over one connection (`Opened::send_all`). No `AUTH`, no retry.
+pub struct Batch<'a> {
+    opened: &'a mut Opened,
+    events: &'a [Outgoing],
+    gap: Duration,
+    url: &'a RelayUrl,
+    table: &'a Table,
+    /// The events that did not go out: from `next` to `last`, the first one at `at`.
+    next: usize,
+    last: usize,
+    at: Instant,
+    /// The events with no answer yet and the time of each, the oldest first.
+    sent: VecDeque<(usize, Instant)>,
+    /// What ended the connection: the answer to every event of `sent`.
+    end: Option<Answer>,
+}
+
+impl Batch<'_> {
+    /// Sends on, and gives the next answer with the place of its event: its `OK`, which can come after the events after
+    /// it went out, a `timeout` when none came within `ACK_WAIT`, or the end of the connection. `None`: every event
+    /// that went out has its answer.
+    ///
+    /// An `OK false` with `rate-limited:` and a `NOTICE` of the refused class, which also pauses the host, end the
+    /// sending: the events after it did not go out and have no answer.
+    pub async fn next(&mut self) -> Option<(usize, Answer)> {
+        loop {
+            if let Some(end) = &self.end {
+                let (i, _) = self.sent.pop_front()?;
+                return Some((i, end.clone()));
+            }
+            let more = self.next < self.last;
+            let until = match self.sent.front() {
+                None if !more => return None,
+                None => self.at,
+                Some((_, first)) => *first + ACK_WAIT,
+            };
+            let socket = &mut self.opened.socket;
+            tokio::select! {
+                () = tokio::time::sleep_until(self.at), if more => {
+                    let frame = self.events[self.next].frame.clone();
+                    self.sent.push_back((self.next, Instant::now()));
+                    self.next += 1;
+                    self.at = Instant::now() + self.gap;
+                    if write(socket, Message::text(frame)).await.is_err() {
+                        self.end = Some(Answer::failed(CheckReason::Protocol));
+                    }
+                }
+                text = next_text(socket, until), if !self.sent.is_empty() => match text {
+                    Err(CheckReason::Timeout) => {
+                        let (i, _) = self.sent.pop_front()?;
+                        return Some((i, Answer::failed(CheckReason::Timeout)));
+                    }
+                    Err(reason) => self.end = Some(Answer::failed(reason)),
+                    Ok(text) => {
+                        if let Some(answer) = self.ok(&text) {
+                            return Some(answer);
+                        }
+                        self.end = refused_notice(&text, self.url, self.table);
+                    }
+                },
+            }
+        }
+    }
+
+    /// The `OK` that `text` is of an event with no answer yet.
+    fn ok(&mut self, text: &str) -> Option<(usize, Answer)> {
+        let Some(Reply::Ok {
+            id,
+            accepted,
+            message,
+        }) = RelayMsg::reply(text.as_bytes())
+        else {
+            return None;
+        };
+        let of = |(i, _): &(usize, Instant)| self.events[*i].id == id;
+        let place = self.sent.iter().position(of)?;
+        let (i, _) = self.sent.remove(place)?;
+        if !accepted && Closed::parse(&message) == Closed::RateLimited {
+            self.last = self.next;
+        }
+        Some((i, Answer::Ok { accepted, message }))
+    }
+
+    /// Whether the connection takes more, once `next` gave `None`.
+    pub fn stays(&self) -> bool {
+        self.end.is_none()
     }
 }
 
@@ -224,17 +345,23 @@ async fn send(
             return Answer::Ok { accepted, message };
         }
         nip42.read(text.as_bytes());
-        if let Ok(RelayMsg::Notice { message }) = RelayMsg::parse(text.as_bytes()) {
-            let answer = refused::Answer::Notice {
-                text: &message,
-                answered: false,
-            };
-            if let Some(refusal) = refused::classify(&answer) {
-                table.refused(url, refusal, None, spread());
-                return Answer::Refused(refusal, None);
-            }
+        if let Some(refused) = refused_notice(&text, url, table) {
+            return refused;
         }
     }
+}
+
+/// The answer that `text` is when it is a `NOTICE` of the refused class; the pause of the host is set in the table.
+fn refused_notice(text: &str, url: &RelayUrl, table: &Table) -> Option<Answer> {
+    let Ok(RelayMsg::Notice { message }) = RelayMsg::parse(text.as_bytes()) else {
+        return None;
+    };
+    let refusal = refused::classify(&refused::Answer::Notice {
+        text: &message,
+        answered: false,
+    })?;
+    table.refused(url, refusal, None, spread());
+    Some(Answer::Refused(refusal, None))
 }
 
 /// The one `AUTH` of the socket, when the relay sent a challenge on it. Whether the relay accepted it within

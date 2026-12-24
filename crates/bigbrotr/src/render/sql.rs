@@ -6,6 +6,7 @@
 use std::fmt::Write;
 use std::io;
 
+use bigbrotr_core::doc::{ProblemDoc, ProblemType};
 use bigbrotr_store::Error;
 use bigbrotr_store::sql::{
     Body, Column, Connection, Estimate, Rows, SqlAnswer, SqlDoc, Summary, Written,
@@ -128,10 +129,29 @@ fn table_text(
     s
 }
 
+/// A statement that ClickHouse did not run, in one line: its own words with the position, without its code and the list
+/// of what its grammar takes there, which `-v` prints. `None` for any other problem.
+pub(super) fn failed(p: &ProblemDoc) -> Option<String> {
+    if !p
+        .kind
+        .ends_with(&format!("#{}", ProblemType::SqlFailed.name()))
+    {
+        return None;
+    }
+    let (_, text) = p.detail.split_once("DB::Exception: ")?;
+    let end = [" Expected one of: ", " (version "]
+        .iter()
+        .filter_map(|mark| text.find(mark))
+        .min();
+    let text = &text[..end.unwrap_or(text.len())];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    Some(inert_line(words.join(" ").trim_end_matches(['.', ' '])))
+}
+
 /// The line of the connection.
 fn connected(connection: &Connection) -> String {
     let as_of = connection.data_as_of_ms.map_or_else(
-        || "no epoch of collect yet".to_owned(),
+        || "no data of collect yet".to_owned(),
         |ms| format!("data as of {}Z", second(ms)),
     );
     format!(
@@ -241,12 +261,14 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        detail: false,
         width: 80,
     };
     const PIPE: Style = Style {
         tty: false,
         color: false,
         quiet: false,
+        detail: false,
         width: 80,
     };
 
@@ -438,6 +460,57 @@ mod tests {
         );
     }
 
+    // Property: the text of a failed statement is one line with the position and with no grammar of ClickHouse, which
+    // `-v` prints; an answer of another form is printed whole. Source of truth: the errors that ClickHouse 26.8 gave to
+    // these statements, and docs/spec/cli.md#sql.
+    #[test]
+    fn failed_statement_is_one_line() {
+        let of = |detail: &str| {
+            let fix = vec!["change the statement".to_owned()];
+            ProblemDoc::new(
+                ProblemType::SqlFailed,
+                "the statement failed".into(),
+                detail.into(),
+                fix,
+            )
+        };
+        let end = "(version 26.8.73.10 (official build))";
+        for (detail, line) in [
+            (
+                format!(
+                    "Code: 62. DB::Exception: Syntax error: failed at position 16 (x) (line 3, col 2): x\n y. Expected \
+                     one of: token, Comma, FROM, end of query. (SYNTAX_ERROR) {end}"
+                ),
+                "Syntax error: failed at position 16 (x) (line 3, col 2): x y",
+            ),
+            (
+                format!(
+                    "Code: 47. DB::Exception: Unknown expression identifier `nope` in scope SELECT nope. \
+                     (UNKNOWN_IDENTIFIER) {end}"
+                ),
+                "Unknown expression identifier `nope` in scope SELECT nope. (UNKNOWN_IDENTIFIER)",
+            ),
+        ] {
+            let p = of(&detail);
+            let fix = if line.starts_with("Syntax") {
+                ""
+            } else {
+                "ways forward:\n    change the statement\n"
+            };
+            assert_eq!(problem(&p, &TERMINAL), format!("error: {line}\n{fix}"));
+            let whole = Style {
+                detail: true,
+                ..TERMINAL
+            };
+            assert!(problem(&p, &whole).contains(&detail), "{detail}");
+        }
+        let other = problem(&of("the answer is no row"), &TERMINAL);
+        assert_eq!(
+            other,
+            "error: the statement failed\nthe answer is no row\nways forward:\n    change the statement\n"
+        );
+    }
+
     // Property: the text of a failed statement shows the bytes that ClickHouse copied into its error inert: no
     // escape, bell or bidirectional control reaches the terminal, and the lines of the detail stay lines. Hostile: an
     // OSC title, a CSI clear and an OSC 52 clipboard write in a content, as `toUInt64(content)` quotes it. Source of
@@ -452,13 +525,23 @@ mod tests {
             detail.into(),
             vec!["fix \u{1b}[31m".into()],
         );
-        let text = problem(&p, &TERMINAL);
+        let short = problem(&p, &TERMINAL);
+        assert_eq!(
+            short,
+            "error: Cannot parse string 'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' \
+             as UInt64 second line\nways forward:\n    fix \\u{001b}[31m\n"
+        );
+        let detail = Style {
+            detail: true,
+            ..TERMINAL
+        };
+        let text = problem(&p, &detail);
         assert!(!text.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{text:?}");
         assert_eq!(
             text,
             "error: the statement failed\nCode: 6. DB::Exception: Cannot parse string \
-             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n  \
-             fix \\u{001b}[31m\n"
+             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n\
+             ways forward:\n    fix \\u{001b}[31m\n"
         );
     }
 }

@@ -1,0 +1,5 @@
+$ bigbrotr relay show wss://relay.primal.net --sessions --limit 2
+STARTED (UTC)     SESSION   METHOD  WINDOW (UTC)             FOUND   STATUS
+2026-12-03 12:59  81402215  neg     2026-11-28 → 2026-11-29   1,204  ok
+2026-11-28 17:05  81266077  req     2026-11-01 → 2026-11-28  41,022  ok
+next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0

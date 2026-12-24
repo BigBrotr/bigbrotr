@@ -119,10 +119,10 @@ as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom
 await_holding_lock = "deny"
 large_futures = "warn"
 
-# Line tables, no other debug data: a panic still names its file and line, nobody runs a debugger here, and a first
-# build writes 7 GB, not 17 (2026-12-22).
+# No debug data: nobody runs a debugger here, a panic names its file and line without it, and the line tables alone were
+# 77 MB of the 100 MB of a test binary (2026-12-24). For a backtrace with lines: CARGO_PROFILE_DEV_DEBUG=line-tables-only.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 
 # Tests and debug builds: the dependencies optimized, the workspace crates not; debug assertions and overflow
 # checks stay on. The slowest tests spend their time in dependencies (the negentropy reconciliation, the proptest
@@ -139,3 +139,13 @@ panic = "abort"             # a stuck process is worse than a restart
 # uses the same CPU in the load test. The other crates, with the hot paths, stay whole. All crates in 4 units: no faster.
 [profile.release.package.bigbrotr]
 codegen-units = 4
+
+# The image of a merge train alone, which nobody installs: the same checks on the same code, with no link-time work.
+# 405 s, not 702 s, on hosted runners (2026-12-24). The push run of dev builds the real one.
+[profile.train]
+inherits = "release"
+codegen-units = 16
+lto = "off"
+
+[profile.train.package.bigbrotr]
+codegen-units = 16

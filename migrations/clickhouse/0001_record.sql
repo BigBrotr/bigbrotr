@@ -353,7 +353,8 @@ CREATE TABLE IF NOT EXISTS rounds (
   subjects UInt32 CODEC(LZ4),
   families Enum8('' = 0, 'v4' = 4, 'v6' = 6, 'v4v6' = 10) CODEC(LZ4), -- address families whose canary passed
   vantage  LowCardinality(String) CODEC(LZ4),   -- 2-character geohash of the vantage; '' = unknown or turned off
-  vantage_asn Nullable(UInt32) CODEC(LZ4)       -- AS number of the egress address (asn_database); never the address
+  vantage_asn Nullable(UInt32) CODEC(LZ4),      -- AS number of the egress address (asn_database); never the address
+  clock_offset_s Nullable(Int64) CODEC(LZ4)     -- how far the clock of this host was ahead at the end; NULL = unknown
 ) ENGINE = MergeTree ORDER BY round
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
@@ -1467,6 +1468,8 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_query_condition_cache = 0 CONST,       -- else the rows of a search are not counted from the index alone
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
+    read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
+    max_block_size = 1024 CONST,
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
@@ -2735,7 +2738,7 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, t.kind AS kind, t.kb 
 FROM bigbrotr.arrival_spread AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.kind, t.kb, t.b
-COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
+COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
 
 -- An answer is of one address, so the answers of two addresses add: the relay is that of the loaded map.
 CREATE OR REPLACE VIEW bb.id_checks (

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
@@ -12,18 +12,26 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::ops::text_index;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
-use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, size};
-use crate::doc::{KeepPlan, RankPlan, RankPublishPlan, SearchPlan, SearchSource};
-use crate::init::answers::shown;
-use crate::key::{identity, npub_text, secret_mode};
+use crate::config::edit::{Change, Lowered, Stored, changes};
+use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
+use crate::date::now_ms;
+use crate::doc::{KeepPlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, SearchSource};
+use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb, gb1, thousands};
+
+mod publication;
+
+/// The URLs of the engines, ClickHouse then PostgreSQL; `None`: one has none, `Err`: why one cannot be used.
+type Urls = Result<Option<(String, String)>, String>;
 
 /// What the engines say to a valid file.
 pub(crate) struct Around {
@@ -31,6 +39,8 @@ pub(crate) struct Around {
     pub(crate) relays: Option<u64>,
     /// `None`: `keep` is `"off"`, or the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `None`: the publication is off, or the file has an error.
+    pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
     pub(crate) rank: Option<RankPlan>,
     /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
@@ -57,11 +67,13 @@ pub(crate) fn compare(
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
     let search = search(checked, urls.clone());
-    let rank = rank(checked, urls, env);
+    let publish = publication::publication(checked, &urls, &env);
+    let rank = rank(checked, &urls, env);
     memory(checked, root);
     Around {
         relays,
         keep,
+        publish,
         rank,
         search,
     }
@@ -69,10 +81,7 @@ pub(crate) fn compare(
 
 /// The cost of the text index by the text of the archive in the engines at `urls`, ClickHouse then PostgreSQL, and a
 /// warning when `memory` is below the one that holds the index, by the archive or, before it has text, by the seed list.
-fn search(
-    checked: &mut Checked,
-    urls: Result<Option<(String, String)>, String>,
-) -> Option<SearchPlan> {
+fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     let estimate = derived.text.as_ref()?.as_ref().ok().copied();
     let kinds = config.search.kinds.runs();
@@ -83,7 +92,7 @@ fn search(
         read(async {
             let store = Store::connect(&clickhouse, &postgres).await;
             let stored = async { text_index::content(&store?, &kinds, is_stored).await };
-            stored.await.map_err(|e| crate::store_problem(&e).title)
+            stored.await.map_err(|e| e.problem().title)
         })
     });
     let content = match stored {
@@ -121,15 +130,114 @@ fn search(
     plan
 }
 
+/// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
+/// and the check of a file answers at once.
+const COUNT: Duration = Duration::from_secs(15);
+
+/// What the file changes against `old`, the file of the last `config env`, with the stored rows that a `prune` of each
+/// kind that goes down would take: the plan of its `--dry-run`, from the engines that `env` names.
+pub(crate) fn changed(
+    checked: &mut Checked,
+    old: Result<Checked, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<Change> {
+    let old = match old {
+        Ok(old) => old,
+        Err(why) => {
+            checked.notes.push(format!(
+                "{why}; the keys that change against it are not named here"
+            ));
+            return Vec::new();
+        }
+    };
+    let clickhouse = login::clickhouse(User::Admin, &env).ok().flatten();
+    let urls = clickhouse.zip(login::postgres(&env).ok().flatten());
+    let mut left = COUNT;
+    let mut unread = None;
+    let count = |lowered: &Lowered<'_>| {
+        let (clickhouse, postgres) = urls.as_ref()?;
+        if unread.is_some() {
+            return None;
+        }
+        let start = std::time::Instant::now();
+        let stored = read(async {
+            let stored = stored(clickhouse, postgres, lowered);
+            let late = |_| format!("no answer in {} s", COUNT.as_secs());
+            tokio::time::timeout(left, stored).await.map_err(late)?
+        });
+        left = left.saturating_sub(start.elapsed());
+        stored.map_err(|why| unread = Some(why)).ok()
+    };
+    let changes = changes(checked, &old, count);
+    if let Some(why) = unread {
+        checked.notes.push(format!(
+            "the stored rows of the kinds that go down are not counted: {why}; bigbrotr prune --dry-run counts them"
+        ));
+    }
+    changes
+}
+
+/// The dry run of the `prune` that lowers or removes the stored rows of `lowered`.
+async fn stored(clickhouse: &str, postgres: &str, lowered: &Lowered<'_>) -> Result<Stored, String> {
+    let list = KindList::parse(lowered.kinds)?;
+    let action = Action::Kinds {
+        to: match lowered.to {
+            Level::Lean => Some(Poorer::Lean),
+            Level::Meta => Some(Poorer::Meta),
+            Level::Full | Level::Skip => None,
+        },
+        before: None,
+        stores: vec![lowered.to; list.kinds().len()],
+        list,
+    };
+    let problem = |e: bigbrotr_store::Error| e.problem().title;
+    let store = Store::connect_once(clickhouse, postgres)
+        .await
+        .map_err(problem)?
+        .ending_dropped_reads();
+    let plan = prune::apply(&store, action, None, true)
+        .await
+        .map_err(problem)?;
+    let kinds = plan.kinds.iter().filter(|k| k.events > 0).map(|k| k.kind);
+    Ok(Stored {
+        kinds: kinds::runs(kinds).replace(", ", ","),
+        events: plan.kinds.iter().map(|k| k.events).sum(),
+        bytes: plan.bytes,
+    })
+}
+
+/// Whether each role runs what the install folder gives it `now`, from the status rows of the PostgreSQL that `env`
+/// names, and since when collect has run. No role is compared when it does not answer, which is a note.
+pub(crate) fn applied(
+    now: &Installed,
+    env: impl Fn(&str) -> Option<String>,
+    notes: &mut Vec<String>,
+) -> Applied {
+    let Ok(Some(url)) = login::postgres(&env) else {
+        return Applied::default();
+    };
+    let rows = read(async {
+        let rows = async { Coordination::connect_once(&url).await?.snapshot(1).await };
+        rows.await.map_err(|e| e.to_string())
+    });
+    match rows {
+        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+        Err(_) => {
+            notes.push("the status rows are not read, so no role is compared".to_owned());
+            Applied::default()
+        }
+    }
+}
+
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a
 /// list those that are active or new. Each listed relay in another state is a warning. `None`: the file has an error,
 /// or the registry was not read, which is a note.
 fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     let (config, _) = checked.valid.as_ref()?;
     let read = read(async {
-        let coordination = Coordination::connect(postgres_url).await;
+        let coordination = Coordination::connect_once(postgres_url).await;
         let relays = async { coordination?.relays().await };
-        relays.await.map_err(|e| crate::store_problem(&e).title)
+        relays.await.map_err(|e| e.problem().title)
     });
     let registry = match read {
         Ok(registry) => registry,
@@ -167,7 +275,7 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
                     };
                     warnings.push(format!(
                         "{} is {what} in the registry, so collect does not read it",
-                        shown(url)
+                        url.shown()
                     ));
                     false
                 })
@@ -206,8 +314,8 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
     let of_record = urls.transpose().map(|urls| {
         let (clickhouse, postgres) = urls?;
         read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let store = store.map_err(|e| crate::store_problem(&e).title)?;
+            let store = Store::connect_once(&clickhouse, &postgres).await;
+            let store = store.map_err(|e| e.problem().title)?;
             let disk_free_min = config.disk_free_min.of_store();
             let job = Job {
                 store: &store,
@@ -216,14 +324,14 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
             };
             let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
             let plan = plan.map_err(|e| match e {
-                bigbrotr_jobs::Error::Store(e) => crate::store_problem(&e).title,
+                bigbrotr_jobs::Error::Store(e) => e.problem().title,
                 other => other.to_string(),
             })?;
             let of_disk =
                 async { Ok((disk::volume(&store).await?, disk::partitions(&store).await?)) };
             let (volume, partitions) = of_disk
                 .await
-                .map_err(|e: bigbrotr_store::Error| crate::store_problem(&e).title)?;
+                .map_err(|e: bigbrotr_store::Error| e.problem().title)?;
             Ok((plan, volume, partitions))
         })
     });
@@ -303,25 +411,16 @@ impl KeepPlan {
 /// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
 fn rank(
     checked: &mut Checked,
-    urls: Result<Option<(String, String)>, String>,
+    urls: &Urls,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<RankPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     let rank = &config.rank;
     let view = rank.view()?;
     let publish = &rank.publish;
-    let of_engines = urls.transpose().map(|urls| {
-        let (clickhouse, postgres) = urls?;
-        read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let of_store = async {
-                let store = store?;
-                let owners = owners(&store, &publish.relays).await?;
-                Ok((store.last_rank_runs().await?, owners))
-            };
-            let title = |e: bigbrotr_store::Error| crate::store_problem(&e).title;
-            of_store.await.map_err(title)
-        })
+    let of_engines = ask(urls, async |store| {
+        let owners = owners(store, &publish.relays).await?;
+        Ok((store.last_rank_runs().await?, owners))
     });
     let (runs, owners, unread) = match of_engines {
         Some(Ok((runs, owners))) => (Some(runs), owners, None),
@@ -365,16 +464,16 @@ fn rank(
                 };
                 let message = format!(
                     "[rank.publish] relays[{i}] = \"{}\" {why}: {first}; ask its operator first",
-                    shown(relay)
+                    relay.shown()
                 );
                 warnings.push(("rank.publish.relays", "not-own-relay", message));
             }
             let pushed = floor.filter(|_| !publish.relays.is_empty());
             Some(RankPublishPlan {
-                secret_mode: secret_mode(&env),
+                secret_mode: file_mode(KeyFile::Nip85, None, &env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
-                relays: publish.relays.iter().map(shown).collect(),
+                relays: publish.relays.iter().map(RelayUrl::shown).collect(),
                 first_push_events: pushed,
                 first_push_bytes: pushed.map(|events| events * ASSERTION),
             })
@@ -420,11 +519,45 @@ fn new_key(runs: &LastRuns, view: [u8; 32], service: PubKey) -> Option<(String, 
     Some((format!("{what} from run {}", run.run), Some(old)))
 }
 
+/// What `what` reads from the store of `urls`; `None`: an engine has no URL.
+fn ask<T>(
+    urls: &Urls,
+    what: impl AsyncFnOnce(&Store) -> Result<T, bigbrotr_store::Error>,
+) -> Option<Result<T, String>> {
+    let (clickhouse, postgres) = match urls {
+        Ok(urls) => urls.as_ref()?,
+        Err(why) => return Some(Err(why.clone())),
+    };
+    Some(read(async {
+        let of_store = async { what(&Store::connect_once(clickhouse, postgres).await?).await };
+        let title = |e: bigbrotr_store::Error| e.problem().title;
+        of_store.await.map_err(title)
+    }))
+}
+
 /// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.
 async fn owners(
     store: &Store,
     relays: &[RelayUrl],
 ) -> Result<HashMap<RelayUrl, PubKey>, bigbrotr_store::Error> {
+    let owner = |facts: &str| {
+        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
+        match decode(facts.get("pubkey")?.as_str()?) {
+            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
+            _ => None,
+        }
+    };
+    let facts = nip11_of(store, relays).await?.into_iter();
+    Ok(facts
+        .filter_map(|(url, facts)| Some((url, owner(&facts)?)))
+        .collect())
+}
+
+/// The `facts` of the NIP-11 document of each of `relays` that the census last read; a relay with none is not here.
+async fn nip11_of(
+    store: &Store,
+    relays: &[RelayUrl],
+) -> Result<HashMap<RelayUrl, String>, bigbrotr_store::Error> {
     if relays.is_empty() {
         return Ok(HashMap::new());
     }
@@ -434,17 +567,9 @@ async fn owners(
         .filter_map(|r| Some((r.id, (relays.iter().find(|u| u.as_str() == r.url)?, r.host))))
         .collect();
     let keys: Vec<(RelayId, u32)> = listed.iter().map(|(id, (_, host))| (*id, *host)).collect();
-    let facts = store.nip11_facts(&keys).await?;
-    let owner = |facts: &str| {
-        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
-        match decode(facts.get("pubkey")?.as_str()?) {
-            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
-            _ => None,
-        }
-    };
+    let facts = store.nip11_facts(&keys).await?.into_iter();
     Ok(facts
-        .iter()
-        .filter_map(|(relay, facts)| Some((listed.get(relay)?.0.clone(), owner(facts)?)))
+        .filter_map(|(relay, facts)| Some((listed.get(&relay)?.0.clone(), facts)))
         .collect())
 }
 
@@ -456,7 +581,8 @@ fn contact_key(config: &Config) -> Option<PubKey> {
     }
 }
 
-/// Warns when `memory` is above what the machine whose `/proc` and `/sys` are under `root` has available.
+/// Warns when `memory` is above the RAM of the machine whose `/proc` is under `root`: all of it, because an installation
+/// that runs here has its part already.
 fn memory(checked: &mut Checked, root: &Path) {
     let Some((_, derived)) = &checked.valid else {
         return;
@@ -466,14 +592,13 @@ fn memory(checked: &mut Checked, root: &Path) {
         None => checked.notes.push(
             "the memory of this machine is not known: /proc/meminfo cannot be read".to_owned(),
         ),
-        Some(host) if memory > host.available => {
+        Some(host) if memory > host.total => {
             let message = format!(
-                "memory = \"{}\" is above the {} GB of RAM available here (the smaller of MemAvailable and the \
-                 container limit; an installation that runs here uses a part of it)",
+                "memory = \"{}\" is above the {} GB of RAM of this machine",
                 crate::config::size::text(memory),
-                gb1(host.available)
+                gb1(host.total)
             );
-            warn(checked, "resources.memory", "available-memory", message);
+            warn(checked, "resources.memory", "machine-memory", message);
         }
         Some(_) => {}
     }

@@ -38,6 +38,7 @@ use futures_util::StreamExt;
 use crate::Error;
 use crate::canary::{Family, Tally};
 use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time};
+use crate::cycle::SLICE_MS;
 
 /// A check of the open round as the rule reads it: what `Store::census_rows` gives of its stored row.
 fn stored(c: &CheckRow) -> Option<CensusRow> {
@@ -212,6 +213,11 @@ impl Judge {
             .filter_map(|id| registry.get(id))
             .collect();
         self.load(store, &load, span.from_ms).await?;
+        // A state that begins later than this read was written while the clock was ahead: it is older than the round.
+        let ahead = span.to_ms.saturating_add(SLICE_MS);
+        for k in self.known.values_mut().filter(|k| k.since_ms > ahead) {
+            k.since_ms = span.from_ms;
+        }
         Ok(found)
     }
 
@@ -407,6 +413,11 @@ impl Judge {
         self.known
             .get(&relay)
             .map_or(Health::Unknown, |k| k.relay.health)
+    }
+
+    /// Forgets the last round of each relay, so no 30166 rests on it.
+    pub(crate) fn forget(&mut self) {
+        self.known.values_mut().for_each(|k| k.last = None);
     }
 
     /// The last round of `relay` that was judged: what its 30166 rests on (docs/spec/nip66.md#rules, G1). `None`: this

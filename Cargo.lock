@@ -408,6 +408,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "zstd",
 ]
 
 [[package]]

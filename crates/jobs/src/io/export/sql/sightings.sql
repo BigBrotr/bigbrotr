@@ -1,7 +1,8 @@
 -- The rows of `sightings` that a filter selects up to a cut, one per registry URL (docs/spec/data.md#export).
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls
 SELECT
   s.created_at AS k1, s.id AS k2, s.relay AS k3, toInt8(s.method) AS k4, s.src AS k5,
   200 AS weight,

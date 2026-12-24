@@ -42,7 +42,7 @@ const CHAIN_CALM: f64 = 0.25;
 /// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
-const ROW_FRESH: Duration = Duration::from_secs(30);
+pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
 const CHAIN_WINDOW: usize = 30;
 /// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
@@ -541,14 +541,18 @@ pub async fn tick_alone(
 /// `pause` for an absent row and for a row more than 30 s older or ahead of `now`. The clock is a parameter so that a
 /// test decides the 30 s edge on a time it holds, not on how long its host takes.
 pub fn go_ahead_at(row: Option<&row::Governor>, now: SystemTime) -> Bulk {
-    let age = |at: SystemTime| {
-        now.duration_since(at)
-            .unwrap_or_else(|ahead| ahead.duration())
-    };
     match row {
-        Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
+        Some(r) if fresh(r, now) => r.bulk,
         _ => Bulk::Pause,
     }
+}
+
+/// `row` is at most 30 s older or ahead of `now`: it is of a governor that ticks.
+pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
+    let age = now
+        .duration_since(row.at)
+        .unwrap_or_else(|ahead| ahead.duration());
+    age <= ROW_FRESH
 }
 
 /// What the configuration sets for the governor (docs/spec/config.md#resources).

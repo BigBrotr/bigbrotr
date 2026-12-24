@@ -261,7 +261,8 @@ jobs:
         run: ${{ matrix.build }}
 
   # One release build: the image, and in the same builder the target binary, the artefact (the release test
-  # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds. The
+  # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds, but
+  # in a train, whose image nobody installs: the profile "train" of Cargo.toml. The
   # cargo cache of the tests jobs serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
   # The job is the image build, and nothing waits for it that needs no image (docs/spec/code.md#release-build-time).
   # The build runs in the background from the first step. Its last part compiles one crate (the binary,
@@ -276,13 +277,14 @@ jobs:
     timeout-minutes: 83
     env:
       IMAGE: ${{ github.event_name == 'push' && 'ghcr.io' || '127.0.0.1:5000' }}/bigbrotr/bigbrotr:dev-${{ github.sha }}
+      PROFILE: ${{ startsWith(github.ref, 'refs/heads/train/') && 'train' || 'release' }}  # Cargo.toml
     steps:
       - uses: actions/checkout@v7
       # A process that a step leaves in the background runs on while the next steps run; the runner stops it at the
       # end of the job. The exit status goes to a file: the step "The release image and its binary" reads it.
       - name: Start the build of the release image in the background, with no cache
         run: |
-          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE-runtime" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
+          nohup sh -c 'docker build --progress=plain --build-arg PROFILE --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE-runtime" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/image.pid"
       # The crates before the last one compile on every core, so the steps below would only slow them. The line
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
@@ -314,7 +316,7 @@ jobs:
         run: |
           tail -n +1 -f --pid="$(cat "$RUNNER_TEMP/image.pid")" "$RUNNER_TEMP/image.log"
           [ "$(cat "$RUNNER_TEMP/image.rc")" = 0 ] || { echo "the build of the release image failed"; exit 1; }
-          docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
+          docker build --build-arg PROFILE --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
           release/bigbrotr --version
       - uses: actions/upload-artifact@v7
         if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again

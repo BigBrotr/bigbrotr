@@ -117,7 +117,7 @@ fn change(
 // import pseudo relay and a tor relay, `census_relays` gives each `active` and `dormant` relay with a host, with its
 // host and `refused_since`, in id order; `state_log_heads` gives per relay its newest row, its newest answered round,
 // its newest change of state and whether it was ever `active` or `alias`, and an empty head for a relay with no row;
-// `due_candidates` gives the due `waiting` rows, the oldest first; `Coordination::host` sums the counts of the two
+// `due_candidates` gives the due `waiting` rows of the networks asked for, the oldest first; `Coordination::host` sums the counts of the two
 // relays of one host in the hour and the day of its time only. Source of truth: the seeded values by hand, and the
 // test's own SQL for the candidates and the host sums.
 #[tokio::test]
@@ -477,8 +477,10 @@ async fn registry_equals_sql() {
     want.sort_by_key(|h| h.relay);
     assert_eq!(heads, want);
 
-    // Candidates: due, due later, due but expired, with no planned attempt, due at the same time (url order).
+    // Candidates: due on Tor, due, due later, due but expired, with no planned attempt, due at the same time (url order).
+    let tor = format!("ws://{}.onion", "a".repeat(56));
     for (url, next, status) in [
+        (tor.as_str(), Some(t0 - 9), "waiting"),
         ("wss://c1.example.com", Some(t0 - 2), "waiting"),
         ("wss://c2.example.com", Some(t0 + 1), "waiting"),
         ("wss://c3.example.com", Some(t0 - 3), "expired"),
@@ -489,8 +491,14 @@ async fn registry_equals_sql() {
         db.postgres()
             .execute(
                 "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, \
-                   next_attempt_at, status) VALUES ($1, 'clearnet', $2, 'event', $2, $3, $4)",
-                &[&url, &t(t0 - DAY), &next.map(t), &status],
+                   next_attempt_at, status) VALUES ($1, $5, $2, 'event', $2, $3, $4)",
+                &[
+                    &url,
+                    &t(t0 - DAY),
+                    &next.map(t),
+                    &status,
+                    &canonical(url).unwrap().network().as_str(),
+                ],
             )
             .await
             .unwrap();
@@ -498,7 +506,7 @@ async fn registry_equals_sql() {
     let sql: Vec<String> = db
         .postgres()
         .query(
-            "SELECT url FROM candidate WHERE status = 'waiting' AND next_attempt_at <= $1 \
+            "SELECT url FROM candidate WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = 'clearnet' \
              ORDER BY next_attempt_at, url LIMIT 2",
             &[&t(t0)],
         )
@@ -508,7 +516,7 @@ async fn registry_equals_sql() {
         .map(|r| r.get(0))
         .collect();
     let due: Vec<String> = census
-        .due_candidates(t(t0), 2)
+        .due_candidates(t(t0), &[Network::Clearnet], 2)
         .await
         .unwrap()
         .iter()
@@ -516,7 +524,16 @@ async fn registry_equals_sql() {
         .collect();
     assert_eq!(due, sql);
     assert_eq!(due, ["wss://c0.example.com", "wss://c1.example.com"]);
-    assert_eq!(census.due_candidates(t(t0), 10).await.unwrap().len(), 3);
+    for (networks, due) in [
+        (&[Network::Clearnet, Network::Tor][..], 4),
+        (&[Network::Clearnet], 3),
+        (&[Network::Tor], 1),
+        (&[], 0),
+    ] {
+        let read = census.due_candidates(t(t0), networks, 10).await.unwrap();
+        assert_eq!(read.len(), due, "{networks:?}");
+        assert!(read.iter().all(|c| networks.contains(&c.url.network())));
+    }
 
     // The host of `up` and `flaky`: counts in two hours and two days.
     let up_id = RelayId(u32::try_from(up).unwrap());

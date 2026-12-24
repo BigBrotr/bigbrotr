@@ -32,11 +32,9 @@ pub(crate) fn command(args: Box<Args>, global: &Global, out: &Out) -> u8 {
 /// The restore of `args` once its plan is confirmed. A refusal of the plan comes before the question.
 async fn asked(mut args: Box<Args>, store: &Store, out: &Out) -> Result<OpsReport, Failure> {
     let failed = |e| Failure::store(&e);
-    let target = args
-        .facts
-        .target_from(args.from.as_deref())
-        .map_err(failed)?;
-    let plan = restore::plan(store, &target, &args.id)
+    let from = args.from.as_deref();
+    let target = restore::target(&args.facts, from).map_err(failed)?;
+    let plan = restore::plan(store, &target, &args.id, from)
         .await
         .map_err(failed)?;
     let from = args

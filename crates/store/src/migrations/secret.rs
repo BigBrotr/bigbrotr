@@ -4,13 +4,13 @@
 //! file breaks, never a byte of the file.
 
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// The most bytes of a secret file.
-const MOST_BYTES: u64 = 4096;
+pub const MOST_BYTES: u64 = 4096;
 
 /// `O_NONBLOCK` of Linux on x86_64 and aarch64, the platforms of docs/spec/deploy.md (`asm-generic/fcntl.h`). std names
 /// no open flag, and the workspace takes no `libc` for one constant. On a FIFO put in place of the checked file after
@@ -111,6 +111,13 @@ pub fn read_secret(path: &Path) -> Result<Secret, Refused> {
     read_checked(path, &checked, uid)
 }
 
+/// `read_secret` for a command that root runs on the host for the user `owner` of an installation (docs/spec/deploy.md#root):
+/// the file has to belong to that user. No role uses it: each runs as the owner of its files.
+pub fn read_secret_of(path: &Path, owner: u32) -> Result<Secret, Refused> {
+    let checked = std::fs::metadata(path).map_err(io)?;
+    read_checked(path, &checked, owner)
+}
+
 /// `read_secret` once `checked`, the facts of the path, is read.
 fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Refused> {
     rules(checked, uid)?;
@@ -130,7 +137,7 @@ fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Ref
     })
 }
 
-/// The type, the owner and the mode of one file, for the process of `uid`.
+/// The type, the owner and the mode of one file that `uid` has to own.
 fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
     let kind = meta.file_type();
     if !kind.is_file() {
@@ -161,9 +168,10 @@ fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
 
 /// The bytes of `file`, at most `MOST_BYTES`: one byte past the limit tells a larger file, also one that grows while
 /// it is read or that states no size (a file of /proc).
-fn most(file: File) -> Result<Vec<u8>, Refused> {
+/// The bytes of a secret that `from` gives, at most `MOST_BYTES`.
+pub fn most(from: impl Read) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();
-    file.take(MOST_BYTES + 1)
+    from.take(MOST_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(io)?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MOST_BYTES) {

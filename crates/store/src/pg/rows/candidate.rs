@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
@@ -63,6 +63,19 @@ pub struct Attempt {
     pub status: Status,
 }
 
+/// Whether `url` waits for its validation: a relay that the census has not tried or that has not passed yet.
+pub async fn waits(c: &impl GenericClient, url: &str) -> Result<bool, Error> {
+    let at = "read whether a relay waits for its validation";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM candidate WHERE url = $1 AND status = 'waiting')",
+            &[&url],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
 /// A mention of `cand.url`: a new URL gets the whole row of `cand`; a URL that has a row only moves its
 /// `last_mentioned_at` to the later of the two (docs/spec/census.md#sources), so a mention never changes the attempt
 /// schedule or the status. Returns whether the row is new. Two writers of one new URL at once give one row: the second
@@ -115,20 +128,23 @@ pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Res
     Ok(changed == 1)
 }
 
-/// The `waiting` rows whose next attempt is due at `now`, the oldest first, at most `limit`. A row with no
-/// `next_attempt_at` has no attempt planned and is never due.
+/// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`. A row with
+/// no `next_attempt_at` has no attempt planned and is never due.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
+    networks: &[Network],
     limit: i64,
 ) -> Result<Vec<Candidate>, Error> {
     let at = "read the due candidates";
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
     let rows = c
         .query(
             "SELECT url, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
                next_attempt_at, last_reason, status FROM candidate \
-             WHERE status = 'waiting' AND next_attempt_at <= $1 ORDER BY next_attempt_at, url LIMIT $2",
-            &[&now, &limit],
+             WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = ANY($2) \
+             ORDER BY next_attempt_at, url LIMIT $3",
+            &[&now, &networks, &limit],
         )
         .await
         .map_err(pg_error(at))?;

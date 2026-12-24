@@ -508,10 +508,10 @@ async fn rounds_tile_time() {
     );
 }
 
-// Property: a run ends with `LockLost` as soon as the session of its lock ends: (1) while the loop waits in an open
-// round, which is then never stored; (2) during the clean stop while the chain sends a closed round again and again
-// because the engine refuses it: the run does not wait for the chain, and the round is never stored, also after the
-// engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
+// Property: a run ends with `LockLost`, the problem `census-lock-lost` with exit 1, as soon as the session of its lock
+// ends: (1) while the loop waits in an open round, which is then never stored; (2) during the clean stop while the
+// chain sends a closed round again and again because the engine refuses it: the run does not wait for the chain, and
+// the round is never stored, also after the engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
 // docs/spec/census.md#life-cycle ("Census not running": one census per database, the lock on a session it keeps);
 // the backend pid in `pg_locks`, `pg_terminate_backend` of it, a REVOKE of INSERT on `rounds` from the user `census`,
 // and `rounds` counted with SQL.
@@ -522,7 +522,10 @@ async fn lost_lock_ends_the_run() {
 
     let run = Run::start(&db, &clock).await;
     end_lock_session(&db).await;
-    assert!(matches!(run.ended().await, Err(Error::LockLost)));
+    let e = run.ended().await.unwrap_err();
+    assert!(matches!(e, Error::LockLost), "{e}");
+    assert_eq!(e.problem().kind, "/docs/problems#census-lock-lost");
+    assert_eq!((e.problem().status, e.exit_code()), (503, 1));
     clock.set(T0 + SLICE_MS);
     assert!(rounds(&db).await.is_empty());
 
@@ -619,7 +622,8 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 // `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
 // with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder relay of an
 // import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each count and no
-// check, which is a value that was read; before the first read the fields are empty. With the keys that the row has as
+// check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10 hosts the
+// offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as
 // columns they are `roles.census` of the document. Source of truth:
 // the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
 // docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts` and `role_relays`,
@@ -630,7 +634,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
         next_fields(&mut run.fields).await,
-        json!({"last_check_ms": null, "relays": role_relays(&db, 0, 0).await})
+        json!({"last_check_ms": null, "clock_offset_s": null, "relays": role_relays(&db, 0, 0).await})
     );
     run.stop().await.unwrap();
     key_free(&db).await;
@@ -727,7 +731,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     );
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 - 5 * MIN, "relays": relays})
+        json!({"last_check_ms": T0 - 5 * MIN, "clock_offset_s": null, "relays": relays})
     );
     let series = |counts: &[(&str, &str, u64)]| -> Vec<(String, String, u64)> {
         let owned = |c: &(&str, &str, u64)| (c.0.to_owned(), c.1.to_owned(), c.2);
@@ -776,7 +780,10 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         relays,
         json!({"up": 2, "flaky": 1, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
     );
-    assert_eq!(read, json!({"last_check_ms": T0 + MIN, "relays": relays}));
+    assert_eq!(
+        read,
+        json!({"last_check_ms": T0 + MIN, "clock_offset_s": null, "relays": relays})
+    );
     let counted = relay_series(&registry);
     assert_eq!(counted, registry_counts(&db).await);
     assert_eq!(
@@ -1995,6 +2002,7 @@ async fn round_subjects_unknown() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     round.send(row, |_| Health::Unknown).await.unwrap();
     db.census_writer()

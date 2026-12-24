@@ -15,6 +15,10 @@ use crate::{ReadError, TooBroad};
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
 
+/// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
+/// (`Query::settings`).
+const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
+
 /// What a way costs for a range of `created_at`.
 #[derive(Clone, Copy)]
 pub(super) struct Cost {
@@ -96,10 +100,11 @@ impl Reads<'_> {
         let phrases = question.conditions(true);
         let phrases = phrases.iter().map(|c| format!(" AND {c}"));
         let sql = format!(
-            "SELECT count() {}{}{} SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0",
+            "SELECT count() {}{}{} {}",
             of.from,
             window(f, "created_at"),
             phrases.collect::<String>(),
+            self.q.settings(FROM_INDEX),
         );
         let count = async {
             match self.estimated(&sql, f).await? {

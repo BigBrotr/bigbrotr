@@ -257,11 +257,12 @@ impl Reads<'_> {
             "SELECT {} AS g, count() FROM bigbrotr.events AS e FINAL \
              WHERE (e.kind, e.pubkey, e.created_at, e.id) IN \
              (SELECT kind, pubkey, created_at, id {}{phrases}) AND e.level = 'full'{} \
-             GROUP BY g ORDER BY g LIMIT {} {FINAL}",
+             GROUP BY g ORDER BY g LIMIT {} {}",
             groups.sql(),
             source.rows(slice, &Start::at(slice.to)),
             between(slice.from, slice.to),
-            groups.keys()
+            groups.keys(),
+            self.q.settings(FINAL)
         )
     }
 

@@ -24,6 +24,9 @@ pub(super) struct Admission {
     pool: Pool,
 }
 
+/// A row through the admission; a rejected one with its text for the file of rejects, when it has one.
+pub(super) type Read = Result<Row, (Reject, Option<Vec<u8>>)>;
+
 /// A row that is in no reject file.
 pub(super) enum Row {
     /// Verified, at the level of its kind here.

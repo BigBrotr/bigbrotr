@@ -5,14 +5,14 @@
 use std::path::Path;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::keys::{KEYS, Key};
 use super::{File, Finding, NO_FILE};
 use crate::date::Date;
 
 /// The keys of one file against the keys of this binary.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Changes {
     /// Why the file could not be read; both lists are then empty. `null` when it was read.
     pub(crate) not_read: Option<String>,
@@ -25,7 +25,7 @@ pub(crate) struct Changes {
 }
 
 /// A key or a table of the file that this binary does not read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RemovedKey {
     /// `[collect] old_key`, or `[old_table]`.
     pub(crate) key: String,

@@ -23,7 +23,7 @@ use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 use prometheus_client::registry::Registry;
@@ -36,6 +36,8 @@ use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
+/// The default quiet hour, 03:00 UTC.
+const QUIET_MS: i64 = 3 * HOUR_MS;
 /// 2027-05-12, the UTC day of `NOW`.
 const TODAY: i64 = NOW / DAY_MS;
 /// The longest wait of a test for an engine: only a broken product reaches it.
@@ -67,7 +69,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        keep,
+        (keep, QuietHour::default()),
         None,
     );
     m
@@ -253,13 +255,19 @@ async fn s3(db: &TempDb) -> S3 {
     }
     assert!(ready, "the test S3 takes no object write");
     target.delete("backups/ready").await.unwrap();
-    let credentials = std::env::temp_dir().join(format!("{}-backup_credentials", db.name()));
+    let copies = std::env::temp_dir().join(format!("{}-install", db.name()));
+    std::fs::create_dir(&copies).unwrap();
+    for name in bigbrotr_store::ops::backup::COPIED {
+        std::fs::write(copies.join(name), "").unwrap();
+    }
+    let credentials = copies.join("backup_credentials");
     std::fs::write(&credentials, KEYS).unwrap();
     std::fs::set_permissions(&credentials, Permissions::from_mode(0o600)).unwrap();
     S3 {
         facts: Facts {
             backup_url: Some(url),
             credentials,
+            copies,
             ..Facts::default()
         },
         target,
@@ -272,7 +280,7 @@ impl S3 {
         for folder in ["backups", "pieces"] {
             self.target.remove(folder).await.unwrap();
         }
-        std::fs::remove_file(&self.facts.credentials).unwrap();
+        std::fs::remove_dir_all(&self.facts.copies).unwrap();
     }
 }
 
@@ -385,6 +393,7 @@ async fn answer(db: &TempDb, id: EventId) -> &'static str {
 async fn status(db: &TempDb) -> RoleStatus {
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     let mut roles = reader.snapshot(0).await.unwrap().roles;
+    roles.retain(|r| r.role == Role::Maintain);
     assert_eq!(roles.len(), 1);
     roles.remove(0)
 }
@@ -587,6 +596,51 @@ async fn tick_never_waits_for_a_job() {
     s3.clean().await;
 }
 
+// Property: the daily backup of a running maintain holds the two files of the installation as they are at its time: the
+// one of the next day, those that were renamed into their places after the first. Sources of truth: the bytes that the
+// test wrote, the objects of the target, docs/spec/deploy.md#install-files.
+#[tokio::test]
+async fn nightly_copies_the_install_files() {
+    const TABLE: &[Job] = &[daily("backup", Work::Backup)];
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let mut m = working(&db, s3.facts.clone()).await;
+    m.jobs = Jobs::new(
+        TABLE,
+        db.store_as(&name(&db)).await,
+        db.postgres_url(),
+        checked(),
+        s3.facts.clone(),
+        (Keep::default(), QuietHour::default()),
+        None,
+    );
+    for (day, since) in [(0, "3d"), (1, "4d")] {
+        let files = [
+            ("bigbrotr.toml", format!("since = \"{since}\" # mine")),
+            ("env", format!("BIGBROTR_INSTANCE='day {day}'")),
+        ];
+        for (name, text) in &files {
+            let new = s3.facts.copies.join("new");
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(&new, s3.facts.copies.join(name)).unwrap();
+        }
+        let ran = with_go_ahead(&db, step(&mut m, NOW + day * DAY_MS)).await;
+        assert_eq!(ran, Some("backup"));
+        let ids = s3.target.children("backups").await.unwrap();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        for (name, text) in files {
+            let path = format!("backups/{}/config/{name}", ids[0]);
+            let copied = s3.target.get(&path).await.unwrap();
+            assert_eq!(copied, Some(text.into_bytes()), "day {day}: {name}");
+        }
+        // The id of a backup is the minute of the real clock, so the next one can have this name.
+        s3.target.remove("backups").await.unwrap();
+    }
+    m.stop(at(NOW + 2 * DAY_MS)).await;
+    s3.clean().await;
+}
+
 // maintain::announce_cancels_bulk. Property: at the first tick after a `migrate` announced itself during a backup, the
 // statement of the backup ends in the engine and the schema lock is free for the `migrate`; no job starts while the row
 // is there, also with a go-ahead; after the row goes, maintain takes the lock and the backup runs again. Source of
@@ -651,7 +705,7 @@ async fn a_lost_lock_holds_back_no_alert() {
         url,
         checked(),
         no_target(),
-        Keep::default(),
+        (Keep::default(), QuietHour::default()),
         None,
     );
     collect(&db, 0, Bulk::MayStart, NOW).await;
@@ -752,7 +806,7 @@ async fn locators_after_a_restore() {
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
-    let tomorrow = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let tomorrow = (TODAY + 1) * DAY_MS + QUIET_MS;
     let (started, _) = with_go_ahead(&b, until_idle(&mut m, tomorrow)).await;
     assert_eq!(
         started,
@@ -983,7 +1037,7 @@ async fn marked_days_close() {
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
 
-    let mut now = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let mut now = (TODAY + 1) * DAY_MS + QUIET_MS;
     let started = with_go_ahead(&db, async {
         let mut names = Vec::new();
         while names.last() != Some(&"scrub") {
@@ -1313,7 +1367,35 @@ fn due_times() {
         ),
         (Every::Day, ran(minute(260) + 1), minute(200), minute(180)),
     ] {
-        assert_eq!(due(every, last, now), expected, "{every:?} {last:?} {now}");
+        assert_eq!(
+            due(every, last, now, QUIET_MS),
+            expected,
+            "{every:?} {last:?} {now}"
+        );
+    }
+    // Another quiet hour, 03:00 at 9 h east of UTC: a day job waits for it, and the checks do not know it.
+    let night = QuietHour::parse("03:00+09:00").unwrap().utc_ms();
+    for (every, last, now, expected) in [
+        (
+            Every::Day,
+            ran(minute(1080)),
+            minute(1081),
+            minute(1080 + 1440),
+        ),
+        (Every::Day, ran(minute(1079)), minute(1080), minute(1080)),
+        (
+            Every::Day,
+            ran(minute(1080 - 1440)),
+            minute(180),
+            minute(1080),
+        ),
+        (Every::Checks, None, minute(14), minute(15)),
+    ] {
+        assert_eq!(
+            due(every, last, now, night),
+            expected,
+            "{every:?} {last:?} {now}"
+        );
     }
     for every in [Every::Day, Every::Checks, Every::Needed] {
         let last = Some(Last {
@@ -1321,13 +1403,13 @@ fn due_times() {
             again_at_ms: Some(minute(7)),
             bad: None,
         });
-        assert_eq!(due(every, last, minute(500)), minute(7));
+        assert_eq!(due(every, last, minute(500), QUIET_MS), minute(7));
         // A run that began at the right time and failed while the clock was ahead.
         let last = last.map(|l| Last {
             again_at_ms: Some(minute(365 * 1440)),
             ..l
         });
-        assert!(due(every, last, minute(500)) <= minute(500));
+        assert!(due(every, last, minute(500), QUIET_MS) <= minute(500));
     }
 }
 
@@ -1600,7 +1682,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            Keep::default(),
+            (Keep::default(), QuietHour::default()),
             None,
         );
         let k = jobs.with.k();
@@ -1650,7 +1732,7 @@ async fn keep_removes_a_month_a_day() {
     };
     let all = ["202601", "202602", "202603", "202604", "202605"];
     let mut m = keeping(&db, no_target(), keep_months(3)).await;
-    let hour = JUNE_2026 + DAY_MS + HEAVY_FROM_MS;
+    let hour = JUNE_2026 + DAY_MS + QUIET_MS;
     for (now, left) in [
         (hour + 7_000, &all[..]),
         (hour + DAY_MS, &all[1..]),
@@ -1674,7 +1756,7 @@ async fn a_changed_keep_runs_at_start() {
     admin(&db, 0).await;
     five_months(&db).await;
     for (day, last) in [(1, Keep::default()), (2, keep_months(6))] {
-        let hour = JUNE_2026 + day * DAY_MS + HEAVY_FROM_MS;
+        let hour = JUNE_2026 + day * DAY_MS + QUIET_MS;
         let announced =
             |keep: &str| json!({"month": "2026-01", "at_ms": hour + DAY_MS, "keep": keep});
         let mut m = keeping(&db, no_target(), keep_months(3)).await;
@@ -2145,7 +2227,7 @@ async fn text_index_follows_the_key() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = Keep::default();
+        let keep = (Keep::default(), QuietHour::default());
         let url = db.postgres_url();
         m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
     };
@@ -2212,7 +2294,7 @@ async fn search_memory_stop() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = Keep::default();
+        let keep = (Keep::default(), QuietHour::default());
         let url = db.postgres_url();
         m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
     };

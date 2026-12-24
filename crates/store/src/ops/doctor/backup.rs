@@ -40,8 +40,9 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
             severity: Severity::Problem,
             detail,
             fix: vec![
-                "bigbrotr backup run: the next backup starts a new base for that partition now".to_owned(),
-                "then bigbrotr backup verify proves it again".to_owned(),
+                "bigbrotr backup run: the next backup starts a new base for that partition now"
+                    .to_owned(),
+                "bigbrotr backup verify: proves it again".to_owned(),
             ],
         }),
         Err(e) => Some(Finding {
@@ -49,8 +50,7 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
             severity: Severity::Problem,
             detail: format!("the backup target cannot be read: {e}"),
             fix: vec![
-                "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials (docs/spec/deploy.md#backup)"
-                    .to_owned(),
+                "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials".to_owned(),
             ],
         }),
     };

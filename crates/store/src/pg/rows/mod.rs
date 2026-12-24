@@ -66,7 +66,7 @@ macro_rules! text_enum {
             fn from_sql(
                 ty: &tokio_postgres::types::Type,
                 raw: &'a [u8],
-            ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+            ) -> Result<Self, Box<dyn std::error::Error + Sync + std::marker::Send>> {
                 match <&str as tokio_postgres::types::FromSql>::from_sql(ty, raw)? {
                     $($word => Ok($name::$variant),)+
                     other => Err(format!("{} is no {}", other, stringify!($name)).into()),

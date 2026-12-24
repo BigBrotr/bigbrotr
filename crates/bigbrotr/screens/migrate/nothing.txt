@@ -1,0 +1,2 @@
+$ bigbrotr migrate
+✓ nothing to apply · schema clickhouse 0014 · postgres 0009

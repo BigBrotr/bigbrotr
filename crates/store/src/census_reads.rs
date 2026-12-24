@@ -24,6 +24,7 @@ use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
+use crate::reading::Reading;
 use crate::writer::{CheckKind, CheckRow, ProbeSlot};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -115,6 +116,7 @@ pub struct Round {
     pub v6: bool,
     pub vantage: String,
     pub vantage_asn: Option<u32>,
+    pub clock_offset_s: Option<i64>,
 }
 
 /// The census `read` rows of one relay with one result, in a range: the counts that choose the canary pool.
@@ -274,16 +276,17 @@ impl Store {
             .collect()
     }
 
-    /// The `waiting` candidates whose next attempt is due at `now`, the oldest first, at most `limit`
+    /// The `waiting` candidates of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`
     /// (`pg::rows::candidate::due`).
     pub async fn due_candidates(
         &self,
         now: SystemTime,
+        networks: &[Network],
         limit: u32,
     ) -> Result<Vec<Candidate>, Error> {
         let limit = i64::from(limit);
         self.postgres_run(Again::Always, |pg| async move {
-            candidate::due(pg, now, limit).await
+            candidate::due(pg, now, networks, limit).await
         })
         .await
     }
@@ -405,12 +408,12 @@ impl Store {
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
-        Store::rounds_by(self.clickhouse(), from, to).await
+        Store::rounds_by(&self.reading(), from, to).await
     }
 
     /// `rounds` by the client of a lookup, which carries the limits of its request.
     pub(crate) async fn rounds_by(
-        ch: &clickhouse::Client,
+        ch: &Reading,
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<Round>, Error> {
@@ -426,6 +429,7 @@ impl Store {
             families_word: String,
             vantage: String,
             vantage_asn: Option<u32>,
+            clock_offset_s: Option<i64>,
         }
         let at = "read the rounds of a range";
         let rows: Vec<R> = ch
@@ -433,7 +437,7 @@ impl Store {
                 "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
                    toString(status) AS status_word, subjects, toString(families) AS families_word, vantage, \
-                   vantage_asn \
+                   vantage_asn, clock_offset_s \
                  FROM rounds \
                  WHERE started < fromUnixTimestamp64Milli(?) AND finished > fromUnixTimestamp64Milli(?) \
                  ORDER BY round",
@@ -457,6 +461,7 @@ impl Store {
                 v6: r.families_word.contains("v6"),
                 vantage: r.vantage,
                 vantage_asn: r.vantage_asn,
+                clock_offset_s: r.clock_offset_s,
             })
             .collect())
     }

@@ -7,7 +7,9 @@ pub(crate) mod build;
 mod census;
 mod changes;
 mod derived;
+pub(crate) mod edit;
 pub(crate) mod estimate;
+pub(crate) mod exposed;
 pub(crate) mod filters;
 mod identity;
 mod keys;
@@ -22,14 +24,19 @@ pub(crate) mod size;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::policy::EPHEMERAL;
+use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
+use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_net::dial::Guard;
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -38,10 +45,9 @@ use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
-use crate::init::answers::shown;
 use crate::key::{KeyFile, Needs};
-#[cfg(test)]
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
@@ -50,18 +56,20 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN, MESSAGE_POOL,
-    POOL_FLOOR, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN,
+    MESSAGE_POOL, POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity, needs};
+pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
-pub(crate) use role::{Start, for_role, start};
+pub(crate) use role::{
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
@@ -79,7 +87,7 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 const BANDWIDTH: u64 = 5_000_000;
 
 /// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Relays {
     /// At v0.3 and v0.4 the relays of the seed list plus the relays the user adds.
     Discovered,
@@ -88,7 +96,7 @@ pub(crate) enum Relays {
 }
 
 /// The keys of the file, each with its value or its default. Every field is the value of a row of `keys::KEYS`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) relays: Relays,
     pub(crate) networks: Vec<Network>,
@@ -109,6 +117,7 @@ pub(crate) struct Config {
     pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
+    pub(crate) cores: Cores,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
     pub(crate) bandwidth: Option<u64>,
@@ -118,6 +127,8 @@ pub(crate) struct Config {
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
     pub(crate) search: Search,
+    /// When the daily jobs of maintain start.
+    pub(crate) quiet_hour: QuietHour,
 }
 
 impl Default for Config {
@@ -137,17 +148,28 @@ impl Default for Config {
             rank: Rank::default(),
             serve: Settings::default(),
             memory: None,
+            cores: Cores::Auto,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
             search: Search::default(),
+            quiet_hour: QuietHour::default(),
         }
     }
 }
 
 impl Config {
+    /// The dial guard of the installation (`Identity::guard`), which reaches Tor relays through `tor`.
+    pub(crate) fn guard(&self, engines: Vec<IpAddr>, tor: Option<Proxy>) -> Guard {
+        let guard = self.identity.guard(engines);
+        match tor {
+            Some(proxy) => guard.with_tor(proxy),
+            None => guard,
+        }
+    }
+
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
@@ -345,11 +367,11 @@ pub(crate) struct Finding {
     pub(crate) line: Option<u32>,
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
-    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
-    /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
+    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `since-future`,
+    /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
+    /// `bind-folder`, `generated-files`, `relay-state`, `machine-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
     /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
     /// `origin`, `proxy-address`, `surface`.
@@ -382,12 +404,16 @@ pub(crate) struct Checked {
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
     /// The keys that the values need.
-    needs: Needs,
+    pub(crate) needs: Needs,
     /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
     pub(crate) service_key: Option<PubKey>,
+    /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
+    pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
+    /// The file as it was read; empty when it was not.
+    pub(crate) text: String,
 }
 
 impl Checked {
@@ -398,6 +424,14 @@ impl Checked {
             Ok(mut keys) => {
                 let service = keys.take(KeyFile::Nip85);
                 self.service_key = service.map(|signer| signer.public_key());
+                let publish = self.valid.as_ref().map(|(config, _)| &config.publish);
+                self.publish_key = publish.filter(|p| p.enabled).and_then(|p| {
+                    let signer = keys.take(match p.key_file {
+                        Some(_) => KeyFile::Publish,
+                        None => KeyFile::Identity,
+                    });
+                    Some(signer?.public_key())
+                });
             }
             Err(errors) => {
                 self.errors.extend(errors);
@@ -467,15 +501,14 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>
                     column: None,
                     rule: "secret-file".into(),
                     message: format!(
-                        "the secret file {path} of {variable}: {why}; the role that reads it stops with exit 2 \
-                         (docs/spec/security.md#secrets)"
+                        "the secret file {path} of {variable}: {why}; the role that reads it stops with exit 2"
                     ),
                 });
             false
         }
     };
     let gaps = crate::status::setup_gaps(
-        set("BIGBROTR_BACKUP_URL").is_some(),
+        set(BACKUP_URL).is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
     );
@@ -538,6 +571,8 @@ const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
+/// The most of `cores`: above every machine.
+const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
 
@@ -597,9 +632,11 @@ impl File {
             }
             Err(e) => {
                 let (rule, message) = if e.kind() == std::io::ErrorKind::NotFound {
+                    let message = format!("no configuration file at {}", path.display());
+                    let why = out_of_sight(in_cli_service(), path, COPY_FILE);
                     (
                         NO_FILE,
-                        format!("no configuration file at {}", path.display()),
+                        why.map_or(message.clone(), |why| format!("{message}; {why}")),
                     )
                 } else {
                     ("file", format!("cannot read {}: {e}", path.display()))
@@ -679,12 +716,14 @@ impl File {
             .unwrap_or_default();
         Checked {
             hash: self.hash,
+            text: self.text,
             values,
             errors: File::sorted(self.errors),
             warnings: File::sorted(self.warnings),
             notes: self.notes,
             needs: self.needs,
             service_key: None,
+            publish_key: None,
             valid,
         }
     }
@@ -729,7 +768,7 @@ impl File {
             self.at("collect.relays"),
             "seeds",
             format!(
-                "{why}; the memory need and the estimates read its header (docs/spec/census.md#seeds): set {} to a \
+                "{why}; the memory need and the estimates read its header: set {} to a \
                  seed list file",
                 seeds::ENV
             ),
@@ -771,8 +810,8 @@ impl File {
             DeValue::Table(_) => return "{…}".to_owned(),
             _ => return self.written(item),
         };
-        let hidden: &[char] = match url::canonical(text) {
-            Ok(url) if url.secret_path() => return format!("\"{}\"", shown(&url)),
+        let hidden: &[char] = match url::typed(text) {
+            Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
         };
@@ -923,11 +962,12 @@ impl File {
             .map(|c| (distance(key, c), *c))
             .filter(|(d, _)| *d <= 2)
             .min();
-        let message = match near {
-            Some((_, c)) => format!("unknown key `{key}` in {place}; did you mean `{c}`?"),
-            None => format!(
-                "unknown key `{key}` in {place}; remove it (every key: docs/spec/config.md)"
-            ),
+        let message = match (near, table_of(key)) {
+            (Some((_, c)), _) => format!("unknown key `{key}` in {place}; did you mean `{c}`?"),
+            (None, Some(table)) => {
+                format!("unknown key `{key}` in {place}; write it in [{table}]")
+            }
+            (None, None) => format!("unknown key `{key}` in {place}; remove it"),
         };
         let name = if place == TOP_LEVEL {
             key.to_owned()
@@ -950,13 +990,13 @@ impl File {
                     at,
                     "alert-target",
                     "[alerts] holds alert targets, which are credentials and never go in this file; remove the \
-                     table and write each URL into its secret file, notify_url or heartbeat_url (docs/spec/deploy.md#monitoring)"
+                     table and write each URL into its secret file, notify_url or heartbeat_url"
                         .into(),
                 );
             } else if ALERT_KEYS.contains(&name) {
                 let message = format!(
                     "{name} is an alert target, a credential that never goes in this file; remove the line and \
-                     write the URL into the secret file {name} (docs/spec/deploy.md#monitoring)"
+                     write the URL into the secret file {name}"
                 );
                 let key = format!("{path}{name}");
                 let shown = path
@@ -1032,7 +1072,7 @@ impl File {
                 failed = true;
                 continue;
             };
-            match url::canonical(text) {
+            match url::typed(text) {
                 Ok(u) if !matches!(u.network(), Network::Clearnet | Network::Tor) => {
                     let message = format!(
                         "{short}[{i}] = {written}: network {} comes with a later release; the networks are \
@@ -1047,7 +1087,7 @@ impl File {
                         let message = format!(
                             "{short}[{i}] = {written} is {short}[{j}] after normalization ({}); the second is \
                              ignored",
-                            shown(&u)
+                            u.shown()
                         );
                         let f = self.finding(&entry_key, Some(at), "duplicate-relay", message);
                         self.warnings.push(f);
@@ -1067,7 +1107,7 @@ impl File {
                 }
                 Err(e) => {
                     let message = format!(
-                        "{short}[{i}] = {written}: the URL rules refuse it: {e} (docs/spec/census.md#url-rules); remove it \
+                        "{short}[{i}] = {written}: the URL rules refuse it: {e}; remove it \
                          or write the public URL of the relay"
                     );
                     self.error_at(&entry_key, at, "url-rules", message);
@@ -1443,6 +1483,30 @@ impl File {
         None
     }
 
+    /// `cores`: `"auto"` or a whole number from 1 to `CORES_MAX`. Whether the machine has them is known where Compose
+    /// starts the services: `config env` compares.
+    fn cores(&mut self, item: &Item<'_>) -> Option<Cores> {
+        match item.get_ref() {
+            DeValue::String(s) if s == "auto" => return Some(Cores::Auto),
+            DeValue::Integer(i) => {
+                if let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
+                    .ok()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| (1..=CORES_MAX).contains(n))
+                {
+                    return Some(Cores::Fixed(n));
+                }
+            }
+            _ => {}
+        }
+        let message = format!(
+            "cores = {}: write \"auto\", which leaves one core of the machine free, or a whole number of cores from 1",
+            self.written(item)
+        );
+        self.error_at("resources.cores", item.span().start, "type", message);
+        None
+    }
+
     fn connections(&mut self, item: &Item<'_>) -> Option<Connections> {
         let at = item.span().start;
         match item.get_ref() {
@@ -1490,7 +1554,21 @@ impl File {
         None
     }
 
-    /// `since`: `"all"`, `"none"`, a past day `"YYYY-MM-DD"`, or a duration in its long form.
+    fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {
+        if let DeValue::String(text) = item.get_ref()
+            && let Some(hour) = QuietHour::parse(text)
+        {
+            return Some(hour);
+        }
+        let message = format!(
+            "quiet_hour = {}: write a time of the day in UTC, \"03:00\", or with your offset from UTC, \"03:00+09:00\"",
+            self.written(item)
+        );
+        self.error_at("resources.quiet_hour", item.span().start, "type", message);
+        None
+    }
+
+    /// `since`: `"all"`, `"none"`, a past day `"YYYY-MM-DD"`, or a duration.
     fn since(&mut self, item: &Item<'_>) -> Option<Since> {
         let key = "collect.since";
         let at = item.span().start;
@@ -1527,23 +1605,13 @@ impl File {
             let why = format!("a month is written as its first day; write \"{month}\"");
             return refuse(self, "time-window", why);
         }
-        match duration(text) {
-            Ok(since) => Some(since),
-            Err(Some(long)) => {
-                let rule = if text.contains(' ') {
-                    "time-window"
-                } else {
-                    "short-duration"
-                };
-                refuse(self, rule, format!("write the long form, \"{long}\""))
-            }
-            Err(None) => {
-                let why = "write \"all\", a date such as \"2025-01-01\", a duration such as \"180 days\", \
-                           \"12 months\" or \"2 years\", or \"none\" for live only"
+        duration(text).or_else(|| {
+            let why =
+                "write \"all\", a date such as \"2025-01-01\", a duration such as \"180 days\", \
+                       \"12 months\" or \"2 years\", or \"none\" for live only"
                     .to_owned();
-                refuse(self, "time-window", why)
-            }
-        }
+            refuse(self, "time-window", why)
+        })
     }
 
     /// `keep`: `"off"`, a duration in months or years from 3 months on, or a size.
@@ -1559,20 +1627,16 @@ impl File {
         if text == "off" {
             return Some(Keep::default());
         }
-        let long = match duration(text) {
-            Ok(since) => since.to_string(),
-            Err(Some(long)) => long,
-            Err(None) => {
-                let bytes = self.unit_size(key, item, (text, text), &fixes)?;
-                return Some(Keep {
-                    written: size::text(bytes),
-                    limit: Limit::Size(bytes),
-                });
-            }
+        let Some(back) = duration(text) else {
+            let bytes = self.unit_size(key, item, (text, text), &fixes)?;
+            return Some(Keep {
+                written: size::text(bytes),
+                limit: Limit::Size(bytes),
+            });
         };
-        let months = match duration(&long) {
-            Ok(Since::Back(n, Unit::Months)) => Ok(n),
-            Ok(Since::Back(n, Unit::Years)) => Ok(n.saturating_mul(12)),
+        let months = match back {
+            Since::Back(n, Unit::Months) => Ok(n),
+            Since::Back(n, Unit::Years) => Ok(n.saturating_mul(12)),
             _ => Err((
                 "time-window",
                 "keep removes whole months; write months or years, such as \"18 months\""
@@ -1586,19 +1650,11 @@ impl File {
                     "the {NEWEST} newest months are never removed; write \"{NEWEST} months\" or longer, or \"off\""
                 ),
             )),
-            Ok(_) if duration(text).is_err() => {
-                let rule = if text.contains(' ') {
-                    "time-window"
-                } else {
-                    "short-duration"
-                };
-                Err((rule, format!("write the long form, \"{long}\"")))
-            }
             other => other,
         };
         match checked {
             Ok(n) => Some(Keep {
-                written: long,
+                written: back.to_string(),
                 limit: Limit::Months(n),
             }),
             Err((rule, why)) => {
@@ -1742,27 +1798,22 @@ enum Quantity {
     Rate,
 }
 
-/// A duration in the long form of the file: `"180 days"`, `"1 month"`, `"2 years"`. On a short or a misspelt form,
-/// `Err` with the long form to propose, when one is clear.
-pub(crate) fn duration(text: &str) -> Result<Since, Option<String>> {
-    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-    let n: u32 = digits.parse().map_err(|_| None)?;
-    let word = text[digits.len()..].trim_start();
-    let unit = match word {
+/// A duration, as the file and `init --since` take it: `180 days`, `180d`, `1 month`, `2 years`.
+pub(crate) fn duration(text: &str) -> Option<Since> {
+    let (n, unit) = quantity(text)?;
+    let unit = match unit {
         "d" | "day" | "days" => Unit::Days,
         "m" | "mo" | "month" | "months" => Unit::Months,
         "y" | "year" | "years" => Unit::Years,
-        "w" | "week" | "weeks" => return Err(Some(format!("{} days", n.saturating_mul(7)))),
-        _ => return Err(None),
+        _ => return None,
     };
-    let since = Since::Back(n, unit);
-    let long = since.to_string();
-    // The singular is accepted for 1 only; one space, no other form.
-    if text == long || (n == 1 && text == format!("{long}s")) {
-        Ok(since)
-    } else {
-        Err(Some(long))
-    }
+    Some(Since::Back(n, unit))
+}
+
+/// The table that has the key `name`, when it is one.
+fn table_of(name: &str) -> Option<&'static str> {
+    let key = keys::KEYS.iter().find(|key| key.name == name)?;
+    Some(key.table)
 }
 
 /// The edit distance of two short keys, for "did you mean".
@@ -1795,6 +1846,10 @@ mod role_tests;
 #[cfg(test)]
 #[path = "../../tests/config/changes.rs"]
 mod changes_tests;
+
+#[cfg(test)]
+#[path = "../../tests/config/edit.rs"]
+pub(crate) mod edit_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1857,13 +1912,14 @@ pub(crate) mod tests {
     /// Source of truth: docs/spec/config.md#time-window (`"all"`, `"none"`, a date, `"180 days"`), by hand.
     #[test]
     fn since_as_the_file_writes_it() {
-        for (text, since) in [
-            ("180 days", Since::Back(180, Unit::Days)),
-            ("1 month", Since::Back(1, Unit::Months)),
-            ("2 years", Since::Back(2, Unit::Years)),
+        for (text, short, since) in [
+            ("180 days", "180d", Since::Back(180, Unit::Days)),
+            ("1 month", "1m", Since::Back(1, Unit::Months)),
+            ("2 years", "2y", Since::Back(2, Unit::Years)),
         ] {
             assert_eq!(since.to_string(), text);
-            assert_eq!(duration(text), Ok(since));
+            assert_eq!(duration(text), Some(since));
+            assert_eq!(duration(short), Some(since));
         }
         assert_eq!(Since::All.to_string(), "all");
         assert_eq!(Since::None.to_string(), "none");

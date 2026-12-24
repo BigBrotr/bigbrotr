@@ -1,7 +1,7 @@
 //! A file of signed NIP-01 events, one per line, plain or `.zst`, as the source of an import (docs/spec/cli.md#import).
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::RelayId;
@@ -9,7 +9,7 @@ use bigbrotr_core::verify::Reject;
 use bigbrotr_store::writer::Block;
 use serde::de::IgnoredAny;
 
-use super::admit::{self, Admission, placeholder_sighting};
+use super::admit::{self, Admission, Read, placeholder_sighting};
 use super::rejects::Rejects;
 use super::report::Tally;
 use crate::io::Stop;
@@ -51,7 +51,7 @@ impl Dump {
     pub(super) fn open(path: &Path) -> io::Result<Dump> {
         let mut file = File::open(path)?;
         let mut head = Vec::new();
-        Read::by_ref(&mut file).take(4).read_to_end(&mut head)?;
+        file.by_ref().take(4).read_to_end(&mut head)?;
         Ok(Dump {
             path: path.to_owned(),
             bytes: file.metadata()?.len(),
@@ -64,10 +64,10 @@ impl Dump {
         sha256(&self.path).await.map(|(sum, _)| sum)
     }
 
-    /// The lines after the first `at` bytes of the text.
-    pub(super) async fn lines(&self, at: u64, max_event_size: u32) -> io::Result<Lines> {
+    /// The text of the file, unpacked, after its first `at` bytes.
+    pub(super) async fn text(&self, at: u64) -> io::Result<Box<dyn BufRead + Send>> {
         let mut file = File::open(&self.path)?;
-        let text: Box<dyn BufRead + Send> = if self.packed {
+        Ok(if self.packed {
             let mut text = BufReader::with_capacity(1 << 20, zstd::Decoder::new(file)?);
             let mut left = at;
             while left > 0 {
@@ -84,7 +84,12 @@ impl Dump {
         } else {
             file.seek(SeekFrom::Start(at))?;
             Box::new(BufReader::with_capacity(1 << 20, file))
-        };
+        })
+    }
+
+    /// The lines after the first `at` bytes of the text.
+    pub(super) async fn lines(&self, at: u64, max_event_size: u32) -> io::Result<Lines> {
+        let text = self.text(at).await?;
         let limit = usize::try_from(max_event_size).unwrap_or(usize::MAX);
         Ok(Lines {
             text,
@@ -134,16 +139,8 @@ impl Lines {
         }
     }
 
-    /// The next block: each admitted line with its sighting on `relay` at `first_seen_ms`. `before` lines were read
-    /// before it. `None` at the end of the text.
-    pub(super) async fn block(
-        &mut self,
-        admission: &Admission,
-        relay: RelayId,
-        first_seen_ms: i64,
-        before: u64,
-        rejects: &mut Rejects,
-    ) -> Result<Option<(Block, Tally)>, Stop> {
+    /// The next lines through the admission, as many as a block takes. `None` at the end of the text.
+    pub(super) async fn read(&mut self, admission: &Admission) -> Result<Option<Vec<Read>>, Stop> {
         let mut lines = Vec::new();
         let mut bytes = 0;
         while lines.len() < BLOCK_LINES
@@ -157,7 +154,7 @@ impl Lines {
             return Ok(None);
         }
         let admission = admission.clone();
-        let rows = admit::each(lines, move |line: Line| {
+        admit::each(lines, move |line: Line| {
             if line.over {
                 return Err((Reject::TooLarge(bigbrotr_core::Kind(0)), None));
             }
@@ -165,7 +162,23 @@ impl Lines {
                 .signed(&line.bytes)
                 .map_err(|why| (why, Some(line.bytes)))
         })
-        .await?;
+        .await
+        .map(Some)
+    }
+
+    /// The next block: each admitted line with its sighting on `relay` at `first_seen_ms`. `before` lines were read
+    /// before it. `None` at the end of the text.
+    pub(super) async fn block(
+        &mut self,
+        admission: &Admission,
+        relay: RelayId,
+        first_seen_ms: i64,
+        before: u64,
+        rejects: &mut Rejects,
+    ) -> Result<Option<(Block, Tally)>, Stop> {
+        let Some(rows) = self.read(admission).await? else {
+            return Ok(None);
+        };
         let (mut block, mut tally) = (Block::default(), Tally::default());
         for (row, n) in rows.into_iter().zip(before + 1..) {
             match row {

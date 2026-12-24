@@ -295,11 +295,6 @@ pub(crate) fn second(ms: i64) -> String {
     format!("{} {}", day(ms), clock(ms))
 }
 
-/// `2027-05-14 08:58:22 UTC`: an instant of this installation.
-pub(crate) fn instant_s(ms: i64) -> String {
-    format!("{} UTC", second(ms))
-}
-
 /// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
 pub(crate) fn milli(ms: i64) -> String {
     format!("{}.{:03}", second(ms), ms.rem_euclid(1000))
@@ -605,6 +600,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         for (n, want) in [
@@ -671,6 +667,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         let long = "x".repeat(201);

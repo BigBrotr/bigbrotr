@@ -389,8 +389,9 @@ async fn pages(q: &Query, f: &Filter, budget: Budget, most: usize) -> Vec<Events
 }
 
 // search::newest_first. Property: a search gives the events that hold the words, newest first and at one second by id,
-// also with kinds, an author, dates and a phrase, over several pages, the last of them included. Source of truth: a scan
-// of the contents with no analyzer and no index.
+// also with kinds, an author, dates and a phrase, over several pages, the last of them included. A reader without a
+// token gets the same as the operator, with the upper bound of the matches: `reader_public` may send no setting. Source
+// of truth: a scan of the contents with no analyzer and no index.
 #[tokio::test]
 async fn newest_first() {
     let (db, q) = archive().await;
@@ -400,6 +401,7 @@ async fn newest_first() {
         .fetch_one()
         .await
         .unwrap();
+    let visitor = common::anonymous(&db).await;
     let (common, cat) = ("content LIKE '% common%'", "content LIKE '% Big cat%'");
     let (from, to) = (T0 - 100 * 86_400, T0 - 40 * 86_400);
     let cases = [
@@ -425,12 +427,19 @@ async fn newest_first() {
     for (fields, cond) in cases {
         let scan = common::direct(&db, &cond).await;
         let f = filter(&format!("{{{fields}, \"limit\": 60}}"));
-        let pages = pages(&q, &f, ANSWER, 4).await;
-        let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
-        assert_eq!(got, scan[..scan.len().min(240)], "{fields}");
-        assert!(pages.iter().all(|p| p.page.plan == "search"), "{fields}");
-        let ended = pages.last().unwrap().page.next.is_none();
-        assert_eq!(ended, scan.len() <= 240, "{fields}");
+        for q in [&q, &visitor] {
+            let pages = pages(q, &f, ANSWER, 4).await;
+            let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+            assert_eq!(got, scan[..scan.len().min(240)], "{fields}");
+            assert!(pages.iter().all(|p| p.page.plan == "search"), "{fields}");
+            assert!(
+                pages[0].matching_at_most >= Some(count(&scan)),
+                "{fields}: {:?}",
+                pages[0].matching_at_most
+            );
+            let ended = pages.last().unwrap().page.next.is_none();
+            assert_eq!(ended, scan.len() <= 240, "{fields}");
+        }
     }
 }
 
@@ -732,7 +741,8 @@ async fn kind_outside_is_refused() {
 }
 
 // Property: every other field of the filter narrows a search, a relay and a coordinate too, and the ids that no event has
-// are `not_found`; the count of a search has its groups. Source of truth: the rows written here.
+// are `not_found`; the count of a search has its groups. So it is for a reader without a token too. Source of truth: the
+// rows written here.
 #[tokio::test]
 async fn search_with_fields() {
     let (db, q) = searching("['nothing']").await;
@@ -766,6 +776,7 @@ async fn search_with_fields() {
     common::rebuild(&db, &common::ALL).await;
     let a1 = common::A1;
     let (id1, id9) = ("01".repeat(32), "09".repeat(32));
+    let visitor = common::anonymous(&db).await;
     let cases = [
         (r#""limit": 10"#.to_owned(), vec![4, 3, 2, 1]),
         (r#""kinds": [1]"#.to_owned(), vec![4, 2, 1]),
@@ -783,16 +794,18 @@ async fn search_with_fields() {
     ];
     for (fields, found) in cases {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
-        assert_eq!(numbers(&page), found, "{fields}");
-        // no row of `events` says these fields
-        let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
-        let matching = if f.limit == 0 { 4 } else { count(&found) };
-        let matching = (!is_of_others).then_some(matching);
-        assert_eq!(page.matching_at_most, matching, "{fields}");
-        let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
-        let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));
-        assert_eq!(page.not_found, absent, "{fields}");
+        for q in [&q, &visitor] {
+            let page = q.events(&f, None, ANSWER).await.unwrap();
+            assert_eq!(numbers(&page), found, "{fields}");
+            // no row of `events` says these fields
+            let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
+            let matching = if f.limit == 0 { 4 } else { count(&found) };
+            let matching = (!is_of_others).then_some(matching);
+            assert_eq!(page.matching_at_most, matching, "{fields}");
+            let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
+            let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));
+            assert_eq!(page.not_found, absent, "{fields}");
+        }
     }
     for (fields, by, items) in [
         (
@@ -818,14 +831,16 @@ async fn search_with_fields() {
         (r#", "kinds": [7]"#, GroupBy::Kind, json!([])),
     ] {
         let f = filter(&format!(r#"{{"search": "nostr"{fields}}}"#));
-        let counted = q.count(&f, Some(by), ANSWER).await.unwrap();
-        let sum = items.as_array().unwrap().iter();
-        let sum = sum.map(|i| i["count"].as_u64().unwrap()).sum();
-        assert_eq!(counted.count, Some(sum), "{fields} {by:?}");
-        assert_eq!(counted.basis, CountBasis::DistinctIds);
-        assert_eq!(counted.plan, "search");
-        let got = serde_json::to_value(counted.items).unwrap();
-        assert_eq!(got, items, "{fields} {by:?}");
+        for q in [&q, &visitor] {
+            let counted = q.count(&f, Some(by), ANSWER).await.unwrap();
+            let sum = items.as_array().unwrap().iter();
+            let sum = sum.map(|i| i["count"].as_u64().unwrap()).sum();
+            assert_eq!(counted.count, Some(sum), "{fields} {by:?}");
+            assert_eq!(counted.basis, CountBasis::DistinctIds);
+            assert_eq!(counted.plan, "search");
+            let got = serde_json::to_value(counted.items).unwrap();
+            assert_eq!(got, items, "{fields} {by:?}");
+        }
     }
     let refused = refusal(
         q.events(
