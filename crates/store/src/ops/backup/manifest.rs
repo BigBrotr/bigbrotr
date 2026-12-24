@@ -439,7 +439,8 @@ pub(super) mod tests {
         });
         good.config.push("config/env".into());
         assert!(good.checked());
-        let changes: [(&str, fn(&mut Manifest)); 13] = [
+        type Change = (&'static str, fn(&mut Manifest));
+        let changes: [Change; 13] = [
             ("piece out", |m| {
                 m.tables[0].piece = "pieces/events/202705/../../x".into()
             }),

@@ -543,16 +543,26 @@ async fn chains_on_manifest() {
     assert!(!bad);
 
     // A chain of 29 under the piece: 30 pieces, so the next change starts a base. The manifest is the truth of the base
-    // choice, so the test writes that chain into the newest manifest.
+    // choice, so the test writes that chain into the newest manifest, with the files of the piece at the place of each.
     let mut m3 = m3;
     let at = m3
         .tables
         .iter()
         .position(|t| t.table == "events" && t.partition == "202412")
         .unwrap();
-    m3.tables[at].chain = (0..29)
-        .map(|i| format!("pieces/events/202412/old{i}"))
-        .collect();
+    let piece = m3.tables[at].piece.clone();
+    let listed = target.files(&piece).await.unwrap();
+    m3.tables[at].chain = Vec::new();
+    for day in 1..=29 {
+        let old = format!("pieces/events/202412/2026-01-{day:02}T0000Z");
+        for path in listed.keys() {
+            let bytes = target.get(path).await.unwrap().unwrap();
+            let to = path.replacen(&piece, &old, 1);
+            target.put(&to, bytes).await.unwrap();
+        }
+        m3.files.insert(old.clone(), m3.files[&piece].clone());
+        m3.tables[at].chain.push(old);
+    }
     target
         .put(
             &format!("backups/{}/BACKUP.json", m3.id),
@@ -1249,7 +1259,12 @@ async fn collection_follows_the_secret_file() {
 
     // g. `backup run` writes `bb_backup`, with the test values: its ALTER is in the query log of the test database.
     let shared = target(&db).await;
-    run(db.store(), &shared, plan(start())).await.unwrap();
+    // The probes of this test are at the target, with no word of whose they are.
+    let over = Run {
+        take_over: true,
+        ..plan(start())
+    };
+    run(db.store(), &shared, over).await.unwrap();
     let writes = logged(ch, 1, || {
         ch.query(
             "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \

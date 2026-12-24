@@ -248,9 +248,10 @@ mod tests {
         }
     }
 
-    // Property (docs/spec/deploy.md#proofs): a write that the target does not take leaves the file before it whole, and the
-    // next one that it takes replaces it. A file that a hand changed proves nothing and stops nothing: no JSON, the
-    // proofs of another backup. Source of truth: the bytes of the file. A folder stands where the write puts its new file.
+    // Property (docs/spec/deploy.md#proofs): a write that the target does not take, a full one or one that refuses the file,
+    // leaves the file before it whole, and the next one that it takes replaces it. A file that a hand changed proves
+    // nothing and stops nothing: no JSON, the proofs of another backup. Source of truth: the bytes of the file; the
+    // device `/dev/full` stands where the write puts its new file, then a folder.
     #[tokio::test]
     async fn a_write_that_fails_leaves_the_file_before_it() {
         let id = "2027-05-16T0911Z";
@@ -280,6 +281,11 @@ mod tests {
 
         all.add(proof(&m.tables[1].piece, NOW, false), NOW);
         let tmp = root.join(format!("{file}.tmp"));
+        std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+        let full = all.write(&target, &m).await.unwrap_err();
+        assert!(full.to_string().contains("No space left"), "{full}");
+        assert_eq!(target.get(&file).await.unwrap().as_ref(), Some(&first));
+        std::fs::remove_file(&tmp).unwrap();
         std::fs::create_dir(&tmp).unwrap();
         all.write(&target, &m).await.unwrap_err();
         assert_eq!(target.get(&file).await.unwrap(), Some(first));

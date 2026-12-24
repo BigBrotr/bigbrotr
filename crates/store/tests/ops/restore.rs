@@ -165,6 +165,14 @@ pub(crate) async fn seeded() -> TempDb {
     a
 }
 
+/// The rows of `table` on `db`; 0 while it is not there yet.
+async fn rows_of(db: &TempDb, table: &str) -> u64 {
+    let sql = "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
+               WHERE database = currentDatabase() AND name = ?";
+    let rows = db.clickhouse().query(sql).bind(table).fetch_one();
+    rows.await.unwrap()
+}
+
 /// `count()` of each partition of each table that `m` names, on `db`.
 async fn counts(db: &TempDb, m: &Manifest) -> Vec<(String, String, u64)> {
     let mut out = Vec::new();
@@ -1759,27 +1767,12 @@ async fn dry_run_writes_nothing() {
     clean(&target).await;
 }
 
-/// The pieces of `table` at `target` moved away, and the way back.
-async fn hide(target: &Target, m: &Manifest, table: &str) -> Vec<(String, Vec<u8>)> {
-    let mut hidden = Vec::new();
-    for e in m.tables.iter().filter(|e| e.table == table) {
-        for (path, bytes) in super::backup::files(target).await {
-            if path.starts_with(&e.piece) {
-                target.delete(&path).await.unwrap();
-                hidden.push((path, bytes));
-            }
-        }
-    }
-    assert!(!hidden.is_empty());
-    hidden
-}
-
-// Property: a restore that fails after its first table (the pieces of `events`, the last one, are gone) leaves a part
-// of the backup, and no command takes it for a record: the same restore, once the pieces are back, and its `--dry-run`
-// exit 2 with `a restore of <id> stopped here` and the steps to start again; `doctor` exits 3 with that problem, and
-// `backup run` and `whole`, the check of `migrate`, exit 2, and nothing is written at the target. While the job lock
-// `backup` is held, as by a restore that runs, the dry run says that it runs, and `doctor` gives a warning. A new pair
-// of engines restores the backup whole and leaves no mark: `doctor` there finds no problem. The state of each locator
+// Property: a restore that a person stops once `sightings` came back leaves a part of the backup, and no command takes it
+// for a record: the same restore and its `--dry-run` exit 2 with `a restore of <id> stopped here` and the steps to
+// start again; `doctor` exits 3 with that problem, and `backup run` and `whole`, the check of `migrate`, exit 2, and
+// nothing is written at the target. While the job lock `backup` is held, as by a restore that runs, the dry run says
+// that it runs, and `doctor` gives a warning. A new pair of engines restores the backup whole and leaves no mark:
+// `doctor` there finds no problem. The state of each locator
 // is `rebuilding` on both pairs: it is written with the first rows. Source of truth: docs/spec/cli.md#backup, the rows
 // of B by SQL, the files at the target, the lock taken here with the SQL of docs/spec/data.md#postgresql.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1788,7 +1781,6 @@ async fn stopped_restore_is_named() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
-    let hidden = hide(&target, &m, "events").await;
     let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -1798,22 +1790,15 @@ async fn stopped_restore_is_named() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert!(!e.to_string().contains("stopped here"), "{e}");
-    let sightings: u64 = b
-        .clickhouse()
-        .query("SELECT toUInt64(coalesce(total_rows, 0)) FROM system.tables WHERE database = currentDatabase() AND name = 'sightings'")
-        .fetch_one()
+    let stop = async { while rows_of(&b, "sightings").await == 0 {} };
+    let e = restore::run_until(b.store(), &target, &r, &mut |_| {}, stop)
         .await
-        .unwrap();
-    assert!(sightings > 0, "no table was restored");
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 130, "{e}");
     for tbl in REBUILT {
         assert_eq!(states(&b, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
 
-    for (path, bytes) in hidden {
-        target.put(&path, bytes).await.unwrap();
-    }
     let stopped = format!("a restore of {} stopped here", backup.id);
     for e in [
         restore::run(b.store(), &target, &r).await.unwrap_err(),
@@ -2249,10 +2234,7 @@ async fn interrupted_restore_says_what_it_left() {
     assert_eq!(counts(&b, &m).await, want(&m));
 
     // The stop comes once a table with no month is back: `relays` is restored before the PostgreSQL files.
-    let stop = async {
-        let rows = "SELECT sum(total_rows) FROM system.tables WHERE database = currentDatabase() AND name = 'relays'";
-        while c.clickhouse().query(rows).fetch_one::<u64>().await.unwrap() == 0 {}
-    };
+    let stop = async { while rows_of(&c, "relays").await == 0 {} };
     let e = restore::run_until(c.store(), &target, &r, &mut |_| {}, stop)
         .await
         .unwrap_err();

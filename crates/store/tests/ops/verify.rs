@@ -339,43 +339,31 @@ async fn a_passed_proof_is_not_made_again() {
     clean(&target).await;
 }
 
-// Property (docs/spec/deploy.md#proofs): a target that takes no `PROOF.json` ends no proof: each one passes, its row is in
-// PostgreSQL, the document says that nothing is written, exit 3, and `backup list` knows nothing of them. The next run at
-// a target that takes files writes them all, those of the run before too. Source of truth: the file at the target and
-// the rows of `backup_proof`; a folder stands where the file goes.
+// Property (docs/spec/deploy.md#proofs): a `PROOF.json` that the target did not take, or lost, costs one run and no proof:
+// `backup list` knows nothing of the backup, and the next run writes beside its own proof every one that PostgreSQL has.
+// Source of truth: the file at the target, which the test deletes, and the parts of the manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_target_that_takes_no_proof() {
+async fn proofs_come_back_to_the_target() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let id = run(db.store(), &target, plan(start())).await.unwrap().id;
-    let n = manifest(&target, &id).await.tables.len();
-    let file = format!("backups/{id}/PROOF.json");
+    let m = manifest(&target, &id).await;
+    let parts = u64::try_from(m.tables.len() + m.postgres.len()).unwrap();
     let known = async || {
         let list = list::page(&target, 10, None).await.unwrap();
         (list.items[0].trust, list.items[0].proven)
     };
-
-    let in_the_way = format!("{file}/x");
-    target.put(&in_the_way, b"x".to_vec()).await.unwrap();
     let doc = done(&db, &collect, &target, Some(&id), Scope::All).await;
-    assert_eq!(doc.partitions.len(), n);
-    assert!(doc.partitions.iter().all(|p| p.ok), "{doc:?}");
-    let why = doc.unwritten.clone().unwrap();
-    assert!(why.contains("PROOF.json"), "{why}");
-    assert!(!doc.ok);
-    assert_eq!(OpsReport::Backup(Report::Verify(doc)).exit_code(), 3);
-    assert!(usize::try_from(proofs(&db).await).unwrap() >= n);
+    assert!(doc.ok && doc.unwritten.is_none(), "{doc:?}");
+    assert_eq!(known().await, (Trust::Proven, parts));
 
-    target.remove(&file).await.unwrap();
+    let file = format!("backups/{id}/PROOF.json");
+    target.delete(&file).await.unwrap();
     assert_eq!(known().await, (Trust::NotProven, 0));
     let doc = done(&db, &collect, &target, None, Scope::Next).await;
-    assert_eq!(
-        (doc.partitions.len(), doc.unwritten, doc.ok),
-        (1, None, true)
-    );
-    let parts = list::page(&target, 10, None).await.unwrap().items[0].parts;
+    assert_eq!((doc.partitions.len(), doc.ok), (1, true), "{doc:?}");
     assert_eq!(known().await, (Trust::Proven, parts));
     clean(&target).await;
 }
