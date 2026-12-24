@@ -1,7 +1,16 @@
 //! `author_dist` (docs/spec/statistics.md#author-dist).
 
-use crate::author_cohort::{rig, run_k};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use std::pin::pin;
+
+use bigbrotr_jobs::stats::monthly::whole::{self, TABLES};
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::{Error, NoRoom};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::Turns;
+
+use crate::author_cohort::{rig, run_k, session};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const ALL: &str =
     "SELECT toString(metric) AS m, b, sum(authors) FROM author_dist GROUP BY m, b ORDER BY m, b";
@@ -186,8 +195,7 @@ fn graph() -> Vec<Ev> {
 // has no list is in the row 0 of `follows`, the one-time key too; one that nobody follows is in the row 0 of `followers`.
 // A list with no key and one at `meta` have an age and no follow; a list is one year old at the second in which 365 days
 // are over; a list dated after the day has the age 0. A muter whom nobody mutes is in the row 0 of `muted_by`, and a report
-// by the key itself counts not. The chunks of a run with little memory add up to the same rows. Source of truth: the lists
-// of `graph`, counted by hand.
+// by the key itself counts not. Source of truth: the lists of `graph`, counted by hand.
 #[tokio::test]
 async fn graph_metrics_equal_direct() {
     let rig = rig().await;
@@ -216,11 +224,6 @@ async fn graph_metrics_equal_direct() {
             "reports_recd 2 1", // 7
         ]
     );
-    let run = Box::pin(run_k(&rig, 1, 1));
-    assert_eq!(rig.beside_collect(run).await, Some(D));
-    let chunks = "SELECT count() > 1 FROM author_dist WHERE metric = 'mutual' AND b = 0";
-    assert_eq!(rig.read(chunks).await, ["1"]);
-    assert_eq!(rig.read(GRAPH).await, rows);
 }
 
 // Property: the rows of `mutual` add up to the follows, and those of `followers`, as those of `follows`, to the keys of a
@@ -404,4 +407,254 @@ async fn a_later_day_replaces_the_lists() {
             "reports_recd 2 1", // 1
         ]
     );
+}
+
+/// The tables of the job of `author_dist`.
+const NAMES: &str = "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(name, 'author_dist') \
+                     ORDER BY name";
+
+// Property: a run reads each row of the lists once, with one followed key as with many, and whatever the memory of a job
+// holds. Source of truth: `system.query_log`, the statements that fill a table and name `list_span`, and the rows written
+// here.
+#[tokio::test]
+async fn the_lists_are_read_once() {
+    let rig = rig().await;
+    let mut read: Vec<u64> = Vec::new();
+    for (followed, k) in [(1, ONE), (9_001, 1)] {
+        rig.ch(&format!(
+            "INSERT INTO list_span SELECT 3, toFixedString(concat('t', toString(number % {followed})), 32), \
+               toFixedString(concat('{followed}:', toString(number)), 32), {T}, unhex('{}'), 18446744073709551615, {D}, 1, {D}, 0 \
+             FROM numbers(100000)",
+            key(99)
+        ))
+        .await;
+        // A read of two parts takes the granule at their border twice.
+        rig.ch("OPTIMIZE TABLE list_span FINAL").await;
+        let run = Box::pin(run_k(&rig, 1, k));
+        assert_eq!(rig.beside_collect(run).await, Some(D - 1));
+        let sql = "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                   AND startsWith(query_id, 'bulk:') AND query_kind = 'Insert' \
+                   AND has(tables, concat(current_database, '.list_span'))";
+        let all: Vec<u64> = rig.db.query_log(sql, 1).await;
+        read.push(all[0] - read.iter().sum::<u64>());
+    }
+    assert_eq!(read, [100_000, 200_000]);
+}
+
+// Property: a run that is killed between the two steps of the lists, or in the first one, whose statement the engine still
+// works on, leaves nothing that the next run counts: that one gives the right numbers, and no working table is left. The
+// killed one changed nothing that a reader sees. Source of truth: the rows of the run before, which `graph_metrics_equal_direct`
+// counts by hand, and `system.tables`.
+#[tokio::test]
+async fn a_killed_run_leaves_nothing() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    let groups = async || {
+        let sql = "SELECT ifNull(sum(total_rows), 0) FROM system.tables WHERE database = currentDatabase() AND name = 'author_dist_part'";
+        rig.read(sql).await[0].parse::<u64>().unwrap()
+    };
+
+    let turns = Turns::default();
+    let job = Job {
+        turns: Some(&turns),
+        ..rig.job()
+    };
+    {
+        let killed = session(&rig).await;
+        let mut run = pin!(whole::run(job, &killed, TABLES[1], &[], ONE));
+        // The turn comes after each statement of the run, and the next one waits for it.
+        let after_the_first = async {
+            loop {
+                let turn = turns.take().await;
+                if groups().await > 0 {
+                    return turn;
+                }
+            }
+        };
+        let halt = async {
+            tokio::select! {
+                ran = &mut run => panic!("it ended: {ran:?}"),
+                turn = after_the_first => drop(turn),
+            }
+        };
+        Box::pin(rig.beside_collect(halt)).await;
+    }
+    assert_eq!(rig.read(ALL).await, rows);
+    let left = groups().await;
+
+    // 40 groups of other keys, over 4 s.
+    let late = "INSERT INTO author_dist_part SELECT 3, toFixedString(toString(number), 16), 1, 0 FROM numbers(40) \
+                WHERE sleepEachRow(0.1) = 0 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, \
+                min_insert_block_size_bytes = 0";
+    let late = rig.db.clickhouse().query(late).execute();
+    let next = async {
+        while groups().await <= left {
+            tokio::task::yield_now().await;
+        }
+        loop {
+            // The locks of the killed run go with its session, some moments later.
+            if let Some(day) = Box::pin(run_k(&rig, 1, ONE)).await {
+                return day;
+            }
+        }
+    };
+    let (_late, day) = Box::pin(rig.beside_collect(async { tokio::join!(late, next) })).await;
+    assert_eq!(day, D);
+    assert_eq!(rig.read(ALL).await, rows);
+    assert_eq!(rig.read(NAMES).await, ["author_dist"]);
+}
+
+// Property (race): a run that lost its session, and with it the locks, does not drop the working table of the run that has
+// them now: the first run stands between its two steps when its session ends, the second one fills its own table, and the
+// first goes on and fails. The second one ends with the right numbers. Source of truth: the rows of the run before,
+// `system.tables`, docs/spec/statistics.md#lists-once.
+#[tokio::test]
+async fn a_run_with_no_lock_drops_no_table() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    // The working table that has its groups.
+    let filled = async || {
+        let sql = "SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() \
+                   AND name = 'author_dist_part' AND total_rows > 0";
+        rig.read(sql).await.pop()
+    };
+    let holder = "FROM pg_locks WHERE locktype = 'advisory' AND granted \
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                  AND objid = (hashtext('rebuild:author_dist')::bigint & 4294967295)::oid";
+    let count = format!("SELECT count(*) {holder}");
+    let holders = async || {
+        let row = rig.db.postgres().query_one(&count, &[]).await.unwrap();
+        row.get::<_, i64>(0)
+    };
+
+    let turns = [Turns::default(), Turns::default()];
+    let [first, second] = [0, 1].map(|i| Job {
+        turns: Some(&turns[i]),
+        ..rig.job()
+    });
+    let (one, two) = (session(&rig).await, session(&rig).await);
+    let race = async {
+        // The turn after the first step of the lists: the run waits for it before the second.
+        let after_the_fill = async |run: usize, not: Option<String>| loop {
+            let turn = turns[run].take().await;
+            let table = filled().await;
+            if table.is_some() && table != not {
+                return (turn, table);
+            }
+        };
+        let mut lost = pin!(whole::run(first, &one, TABLES[1], &[], ONE));
+        let (turn, table) = tokio::select! {
+            ran = &mut lost => panic!("it ended: {ran:?}"),
+            held = after_the_fill(0, None) => held,
+        };
+        let kill = format!("SELECT pg_terminate_backend(pid) {holder}");
+        rig.db.postgres().batch_execute(&kill).await.unwrap();
+        while holders().await > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let mut next = pin!(whole::run(second, &two, TABLES[1], &[], ONE));
+        let (other, table) = tokio::select! {
+            ran = &mut next => panic!("it ended: {ran:?}"),
+            held = after_the_fill(1, table) => held,
+        };
+        drop(turn);
+        assert!(lost.await.is_err());
+        assert_eq!(filled().await, table);
+        drop(other);
+        next.await
+    };
+    let ended = Box::pin(rig.beside_collect(race)).await;
+    assert_eq!(ended.unwrap(), Some(D));
+    assert_eq!(rig.read(ALL).await, rows);
+    assert_eq!(rig.read(NAMES).await, ["author_dist"]);
+}
+
+// Property: a run whose last statement fails leaves no working table and the rows of the run before, and the next one ends
+// with the right numbers. Source of truth: `system.tables`, the rows of the run before.
+#[tokio::test]
+async fn a_failed_run_drops_its_table() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    // `author_dist_next` takes the constraint, and only the metrics of the lists have such a row.
+    rig.ch("ALTER TABLE author_dist ADD CONSTRAINT held CHECK metric != 'mutual'")
+        .await;
+    let mine = session(&rig).await;
+    let run = Box::pin(whole::run(rig.job(), &mine, TABLES[1], &[], ONE));
+    let failed = rig.beside_collect(run).await.unwrap_err();
+    assert!(failed.to_string().contains("held"), "{failed}");
+    let part = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'author_dist_part'";
+    assert_eq!(rig.read(part).await, ["0"]);
+    assert_eq!(rig.read(ALL).await, rows);
+    rig.ch("ALTER TABLE author_dist DROP CONSTRAINT held").await;
+    let run = Box::pin(run_k(&rig, 1, ONE));
+    assert_eq!(rig.beside_collect(run).await, Some(D));
+    assert_eq!(rig.read(ALL).await, rows);
+}
+
+// Property: with too little free space no run starts, neither at a month end nor in a rebuild: the error names the table, the
+// space that it needs, 110 B for each row of the lists, and what is missing up to the history guard, 5/3 of
+// `disk_free_min`; the rows and the state stay, and what a killed run left goes, for it holds the space. With room the
+// run works. Source of truth: docs/spec/statistics.md#author-dist and docs/spec/flow.md#disk.
+#[tokio::test]
+async fn no_run_without_room() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    let state = "SELECT state FROM derived WHERE tbl = 'author_dist'";
+    let state = async || {
+        let row = rig.db.postgres().query_one(state, &[]).await.unwrap();
+        row.get::<_, String>(0)
+    };
+    rig.ch("CREATE TABLE author_dist_part (x UInt8) ENGINE = MergeTree ORDER BY x")
+        .await;
+    // 3 EB: more than any disk of a test.
+    let min = 3_000_000_000_000_000_000;
+    let job = Job {
+        disk_free_min: DiskFreeMin::Bytes(min),
+        ..rig.job()
+    };
+    let total: u64 = (rig.db.clickhouse())
+        .query("SELECT max(total_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let lists: u64 = rig.read("SELECT count() FROM list_span").await[0]
+        .parse()
+        .unwrap();
+    let refused = |e: &Error| {
+        let Error::NoRoom(NoRoom {
+            table,
+            need,
+            missing,
+        }) = *e
+        else {
+            panic!("{e}")
+        };
+        assert_eq!((table, need), ("author_dist", lists * 110));
+        let guard = min / 3 * 5 + need;
+        assert!((guard - total..=guard).contains(&missing), "{missing}");
+    };
+
+    let mine = session(&rig).await;
+    let run = Box::pin(whole::run(job, &mine, TABLES[1], &[], ONE));
+    refused(&rig.beside_collect(run).await.unwrap_err());
+    assert_eq!(state().await, "ok");
+    assert_eq!(rig.read(NAMES).await, ["author_dist"]);
+    let tables = ["author_dist"];
+    let run = rebuild::run(job, &tables, Removed::Keep, after(D), ONE);
+    let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+    assert_eq!(report.failed.len(), 1);
+    refused(&report.failed[0].error);
+    assert_eq!(state().await, "rebuilding");
+    assert_eq!(rig.read(ALL).await, rows);
+
+    let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(D), ONE);
+    let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(state().await, "ok");
+    assert_eq!(rig.read(ALL).await, rows);
 }

@@ -218,11 +218,7 @@ pub(super) fn needs(history_guard: u64, bytes: u64) -> u64 {
 
 /// The free space that the rewrite of `p` misses now; `None` when there is room.
 async fn missing(store: &Store, min: DiskFreeMin, p: &Partition) -> Result<Option<u64>, Error> {
-    let volume = disk::volume(store).await?;
-    let guard = disk::thresholds(min.value(volume, &disk::partitions(store).await?)).history;
-    Ok(needs(guard, p.bytes)
-        .checked_sub(volume.free)
-        .filter(|bytes| *bytes > 0))
+    disk::missing(store, min, compact::room(p.bytes)).await
 }
 
 /// The heavy migrations of `files` whose rewrite has not ended, from the ledger, the `job` rows and the sizes now.
