@@ -22,6 +22,24 @@ use crate::markup::{Tag, tags};
 
 const TOP: f64 = 24.0;
 
+/// What a drawing says in its attributes.
+impl Tag {
+    /// The padding of a drawing on one side, `pl-` or `pr-`: a class of the stylesheet for each.
+    pub(crate) fn padding(&self, side: &str) -> u32 {
+        let mut classes = self.get("class").unwrap_or_default().split(' ');
+        classes
+            .find_map(|c| c.strip_prefix(side))
+            .map_or(0, |v| v.parse().unwrap())
+    }
+
+    /// A length in pixels.
+    pub(crate) fn px(&self, name: &str) -> f64 {
+        self.get(name).map_or(0.0, |v| {
+            v.parse().unwrap_or_else(|e| panic!("{name}={v}: {e}"))
+        })
+    }
+}
+
 fn frame(id: &str) -> Frame<'_> {
     Frame {
         id,

@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::tests::{TTY, documents};
 use crate::render::status::{lines, status as text};
 
-#[allow(dead_code)]
 #[path = "../../../../serve/tests/web/markup.rs"]
 mod markup;
 
