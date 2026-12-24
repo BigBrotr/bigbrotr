@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
-use super::target::{S3_TRIES, Target, failed, safe_segment};
+use super::target::{Target, VERIFY_TRIES, failed, s3_tries, safe_segment};
 use super::{Lock, manifest_of, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
@@ -753,12 +753,13 @@ impl Scratch {
         let source = format!("`{}`.`{}`", m.database, e.table);
         let into = format!("`{}`.`{}`", self.database, e.table);
         let from = target.clickhouse(&e.piece);
+        let tries = s3_tries(VERIFY_TRIES);
         let ch = store.clickhouse();
         let restore = async {
             self.ids
                 .tag(
                     ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {S3_TRIES}"
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {tries}"
                     )),
                     "verify",
                 )
@@ -770,7 +771,7 @@ impl Scratch {
             self.ids
                 .tag(
                     ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {S3_TRIES}"
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {tries}"
                     )),
                     "verify",
                 )

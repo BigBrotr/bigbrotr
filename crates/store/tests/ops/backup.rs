@@ -337,6 +337,8 @@ pub(crate) fn plan(at: i64) -> Run {
         }],
         lock_wait: Duration::from_secs(5),
         daily: false,
+        // Half a minute at a target that is away, not the ten minutes of a command.
+        s3_tries: 12,
     }
 }
 

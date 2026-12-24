@@ -36,9 +36,18 @@ const SIGNED_FOR: Duration = Duration::from_secs(3_600);
 /// One request to the target, its body included, ends within this time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The setting of a `BACKUP` and of a `RESTORE` of `backup verify`: how often ClickHouse asks an S3 target that does not
-/// answer, in place of its 1,000 times: half a minute at a refused connection, not 83 min (measured on 26.8.73.10).
-pub(super) const S3_TRIES: &str = "backup_restore_s3_retry_attempts = 12";
+/// How often a `BACKUP` asks an S3 target that does not answer (start value), in place of the 1,000 times of ClickHouse:
+/// ten minutes at a refused connection, not 83. A run that ends starts again from zero, and the first copy of a large
+/// record takes days, so a short break of the network does not end it.
+pub const BACKUP_TRIES: u32 = 120;
+/// The same of a `RESTORE` of `backup verify` (start value): half a minute (measured on 26.8.73.10). A verify that ends
+/// loses no proof, and the next one goes on.
+pub(super) const VERIFY_TRIES: u32 = 12;
+
+/// The setting of a `BACKUP` or a `RESTORE` that asks its target `tries` times.
+pub(super) fn s3_tries(tries: u32) -> String {
+    format!("backup_restore_s3_retry_attempts = {tries}")
+}
 
 const FIX_TARGET: &str = "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials";
 
