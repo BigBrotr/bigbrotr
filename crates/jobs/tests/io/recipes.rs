@@ -9,7 +9,7 @@ use std::path::Path;
 use bigbrotr_store::coverage;
 
 use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, sorted};
-use crate::rig::{A, B, D, DAY, Ev, T};
+use crate::rig::{A, B, D, DAY, Ev, Rig, T, hex32};
 use crate::views::{
     AS_OF, DEC, LAST, NEXT, NOV, author, direct, events, id, marked, read_in_order, record_of,
 };
@@ -79,7 +79,7 @@ fn all_events() -> Vec<Ev> {
 // newest profile that is not dated over a day ahead of now, the smaller id of two in one second; the events of a month
 // by the relays that had them, with the relays that covered it, from `bb.replication`; the covered share of a month, by
 // method, with the refused sync that covered nothing; the events that a request marks; the authors, and the events of
-// two relays, as they were at the end of an earlier insert day, with no gift wrap and no copy of an import. Source of
+// two relays, as they were at the end of an earlier insert day, with no one-time key and no copy of an import. Source of
 // truth: the events and sessions of the fixture, and queries over the raw tables.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v04_run() {
@@ -160,7 +160,7 @@ async fn v04_run() {
 
     let authors = |cut: i32| {
         format!(
-            "SELECT uniqExact(pubkey) FROM events FINAL WHERE kind != 1059 AND created_at >= 1793491200 \
+            "SELECT uniqExact(pubkey) FROM events FINAL WHERE kind NOT IN (445, 1059) AND created_at >= 1793491200 \
              AND created_at < 1796083200 AND ins <= {cut}"
         )
     };
@@ -180,6 +180,34 @@ async fn v04_run() {
     let relays = [("wss://relay.damus.io", A), ("wss://nos.lol", B)];
     let values = [&of_the_day[..], &relays].concat();
     assert_eq!(run("13", &values).await, want);
+}
+
+// Property: recipe 15 gives each kind that fresh keys sign, a kind that no registry marks too, and no other: not one whose
+// keys sign again, nor one with too few keys. Source of truth: the keys written here, 40 of each kind and one of kind 8.
+#[tokio::test]
+async fn one_time_kinds_are_seen() {
+    let rig = Rig::new().await;
+    let mut events = Vec::new();
+    let mut n = 0;
+    let mut add = |kind: u16, key: u64| {
+        n += 1;
+        events.push(Ev::new(kind, &hex32(1, key), T + n, &hex32(2, n), D));
+    };
+    for key in 0..40 {
+        add(445, 1_000 + key);
+        add(1059, 2_000 + key);
+        add(40_404, 3_000 + key);
+        add(1, 4_000 + key);
+        add(7, 4_000 + key);
+    }
+    add(8, 5_000);
+    rig.write(&events).await;
+    rig.run(D).await;
+    let page = page("sql-recipes.md");
+    let got = read_in_order(&rig, &query(&page["15"], &[])).await;
+    // 161 keys
+    let row = |kind: u16| format!("{kind} 40 1 0.2484");
+    assert_eq!(got, [row(445), row(1059), row(40_404)]);
 }
 
 /// The answers of A01 to A08, computed from the events: each row as its cells joined by a space.

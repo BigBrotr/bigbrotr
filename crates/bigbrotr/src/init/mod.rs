@@ -144,6 +144,8 @@ struct AnswersDoc {
     kinds: Option<String>,
     /// The level of the encrypted kinds.
     encrypted: String,
+    /// The largest content that is stored of a kind that people do not read, in bytes; null: every content.
+    content_max_bytes: Option<u32>,
     /// The installation records which relay gave each event.
     provenance: bool,
     /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
@@ -364,6 +366,7 @@ fn document(
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
+            content_max_bytes: answers.content_max,
             provenance: answers.provenance,
             search: answers.search_name(),
             since: answers.since.to_string(),
@@ -420,7 +423,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         let of = |config| crate::config::written_value(&path, config);
         of(&draft.config) != of(crate::config::defaults())
     };
-    let set = ["since", "provenance", "default"].into_iter();
+    let set = ["since", "provenance", "default", "content_max"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
     if draft.config.kinds.encrypted.line.is_some() {
         keys.push("encrypted".into());
@@ -439,8 +442,8 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
 struct Misfit {
     /// What it needs and what is there, without the full stop.
     what: String,
-    /// What happens with it.
-    then: &'static str,
+    /// What happens with it, or what helps.
+    then: String,
     /// The narrower answers that fit.
     narrower: Vec<Narrower>,
 }
@@ -538,9 +541,10 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
             gb1(available)
         ),
         then: if of_index {
-            "With less memory the text index can stop by itself; collection goes on."
+            "With less memory the text index can stop by itself; collection goes on.".to_owned()
         } else {
             "With less memory live comes first: the relays beyond the live sockets get one revisit a day."
+                .to_owned()
         },
         narrower,
     })
@@ -599,10 +603,15 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
             size(free),
             size(disk.guard)
         ),
-        then: if narrower.is_empty() {
-            "No shorter history fits: this disk is too small for these relays."
-        } else {
-            ""
+        then: match (narrower.is_empty(), disk.large_history) {
+            (true, _) => {
+                "No shorter history fits: this disk is too small for these relays.".to_owned()
+            }
+            (false, 0) => String::new(),
+            (false, large) => format!(
+                "--content-max 16KiB leaves out about {} of it, large contents that people do not read.",
+                size(large)
+            ),
         },
         narrower,
     })

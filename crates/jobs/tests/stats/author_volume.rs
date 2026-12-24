@@ -19,7 +19,7 @@ const ROWS: &str = "SELECT month, toString(scope) AS s, kind, label, b, authors,
 const DIRECT: &str = "\
 WITH ev AS (
   SELECT toStartOfMonth(toDate(toDateTime(created_at))) AS month, pubkey, kind FROM events FINAL
-  WHERE kind != 1059 AND created_at BETWEEN 1577836800 AND 2208988799),
+  WHERE kind NOT IN (445, 1059) AND created_at BETWEEN 1577836800 AND 2208988799),
 groups AS (
   SELECT ev.month AS month, ev.pubkey AS pubkey, g.1 AS scope, g.2 AS kind, g.3 AS label, count() AS n
   FROM ev LEFT JOIN kinds AS k ON k.kind = ev.kind
@@ -120,6 +120,8 @@ async fn author_volume_month_equals_direct() {
         note(1, 8, 20_788 * DAY - 1, 3),
         note(1059, 7, NOVEMBER, 1),
         note(1059, 8, NOVEMBER, 4),
+        note(445, 7, NOVEMBER + 1, 2),
+        note(445, 8, NOVEMBER + 1, 5),
         note(40_404, 6, NOVEMBER + 5, 1),
     ];
     // Authors 1 to 5 with 1, 3, 9, 27 and 81 events of 2026-11, over five kinds.
@@ -179,6 +181,7 @@ async fn one_author_per_group() {
         note(1_111, 1, NOVEMBER + 2, 3),
         note(7, 2, NOVEMBER, 1),
         note(1059, 3, NOVEMBER, 1),
+        note(445, 4, NOVEMBER, 1),
     ])
     .await;
     count_all(&rig).await;
@@ -190,8 +193,7 @@ async fn one_author_per_group() {
     assert_eq!(of("kind", 1_111, "").await, ["0 1 1 0", "1 1 1 0"]);
     assert_eq!(of("nip", 0, "10").await, ["0 1 2 0", "2 1 2 0"]);
     assert_eq!(of("family", 0, "reaction").await, ["0 1 1 1", "1 1 1 1"]);
-    let wraps =
-        "SELECT count() FROM author_volume_month WHERE kind = 1059 OR label IN ('message', '59')";
+    let wraps = "SELECT count() FROM author_volume_month WHERE kind IN (445, 1059) OR label IN ('message', '59', 'EE')";
     assert_eq!(rig.read(wraps).await, ["0"]);
 }
 

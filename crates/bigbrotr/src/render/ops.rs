@@ -451,6 +451,11 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         )]);
     }
     s.row("indexes", &index);
+    let later = [
+        "what a prune removed or lowered after this backup is back,",
+        "that of bigbrotr prune --marked too: run each of them again",
+    ];
+    s.row("pruned", &later.map(|line| vec![line.to_owned()]));
     s.end()
 }
 

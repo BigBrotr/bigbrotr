@@ -68,8 +68,6 @@ pub(crate) struct RelayNow {
     pub(crate) read_pause_ms: Option<i64>,
     /// The bytes that the relay may still send for history; null when none was given.
     pub(crate) credit_bytes: Option<i64>,
-    /// The bytes that the relay sent for history on this UTC day; null when none was counted.
-    pub(crate) served_today_bytes: Option<i64>,
     /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
     /// The most such bytes of one relay.
@@ -164,7 +162,6 @@ impl RelayNow {
             bucket: t.bucket,
             read_pause_ms: t.read_pause_ms,
             credit_bytes: t.credit_bytes,
-            served_today_bytes: t.served_today,
             cold_bytes: t.cold_bytes,
             cold_per_relay_bytes: cold_per_relay,
             pinned_ms: t.pinned,

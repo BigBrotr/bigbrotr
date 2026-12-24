@@ -46,7 +46,7 @@ const PLACES: [&str; 4] = ["/etc/bigbrotr", "/run/secrets", "/tmp", "/usr/local/
 const WRAPPER: &str = "bigbrotr";
 /// The SHA-256 of each file that a run reads and writes, as `sha256sum -c` takes them: the wrapper sees with it that no
 /// file changed after the run.
-const MADE: &str = "deploy/made";
+const SUMS: &str = "deploy/made";
 /// The operator's own Compose file (docs/spec/deploy.md#compose-override).
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
@@ -169,7 +169,7 @@ struct Input {
     toml: Toml,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
-    /// The line of `MADE` for each file that this run reads and does not write.
+    /// The line of `SUMS` for each file that this run reads and does not write.
     read: Vec<String>,
     /// The npub of `secrets/identity_key`; `None`: no key file.
     npub: Option<String>,
@@ -847,7 +847,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     ];
     made.extend(files.iter().map(|f| sum(&f.path, f.text.as_bytes())));
     made.extend(input.read.iter().cloned());
-    files.push(private(MADE.into(), made.concat()));
+    files.push(private(SUMS.into(), made.concat()));
     files.push(Planned {
         path: WRAPPER.into(),
         text: wrapper(&input, &machine.project, &block),
@@ -1405,7 +1405,7 @@ impl Plan {
             let edited: Vec<&str> = edited.map(|f| f.path.as_str()).collect();
             changed = match edited[..] {
                 // It names the bytes of the files that a run reads, and of those the block names all but this one.
-                [MADE] if Path::new(MADE).is_file() => vec!["compose.yaml changed".to_owned()],
+                [SUMS] if Path::new(SUMS).is_file() => vec!["compose.yaml changed".to_owned()],
                 _ => edited
                     .iter()
                     .map(|path| format!("{path} is not the generated file"))

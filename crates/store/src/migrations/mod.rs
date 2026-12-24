@@ -525,9 +525,9 @@ pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Resul
     Ok(())
 }
 
-/// The CPU slots of the anonymous reads, the workload `reads_public`: half of the `reads` it is in
-/// (docs/spec/api.md#sql-limits).
-fn public_threads(reads: u64) -> u64 {
+/// A quarter of the cores, at least 1, from the CPU slots of `reads`, which are half of them: the slots of the
+/// anonymous reads (docs/spec/api.md#sql-limits) and those of the jobs (docs/spec/flow.md#jobs-limits).
+fn quarter_threads(reads: u64) -> u64 {
     (reads / 2).max(1)
 }
 
@@ -562,7 +562,7 @@ impl Target {
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
     /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
-    /// grants. `{reads_threads:UInt64}` and `{public_threads:UInt64}` become the numbers: the engine takes no query
+    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers: the engine takes no query
     /// parameter in `SETTINGS`.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
@@ -570,8 +570,8 @@ impl Target {
             .replace("bigbrotr.", &format!("{database}."))
             .replace("{reads_threads:UInt64}", &self.reads_threads.to_string())
             .replace(
-                "{public_threads:UInt64}",
-                &public_threads(self.reads_threads).to_string(),
+                "{quarter_threads:UInt64}",
+                &quarter_threads(self.reads_threads).to_string(),
             );
         if database == "bigbrotr" {
             return text;
@@ -823,7 +823,7 @@ mod tests {
 
     // Property: a statement names the objects of its engine: `bigbrotr.` the database of the URL, `bb` the views,
     // which a test database keeps in itself with the prefix `bb_`, `{reads_threads:UInt64}` the number and
-    // `{public_threads:UInt64}` half of it. A name that only holds the letters bb is left alone. Source of truth: the
+    // `{quarter_threads:UInt64}` half of it. A name that only holds the letters bb is left alone. Source of truth: the
     // layout of docs/spec/data.md#conventions (databases `bigbrotr` and `bb`), read by hand.
     #[test]
     fn statement_names_the_views_of_its_database() {
@@ -831,7 +831,7 @@ mod tests {
                    CREATE VIEW bb.event AS SELECT dictGet('bigbrotr.canon', 'c', 1) FROM bigbrotr.events \
                    JOIN bb.relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'; \
                    CREATE WORKLOAD reads SETTINGS max_concurrent_threads = {reads_threads:UInt64}; \
-                   CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = {public_threads:UInt64}";
+                   CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = {quarter_threads:UInt64}";
         let at = |database: &str| {
             super::Target {
                 database: database.to_owned(),
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(
             at("bigbrotr"),
             sql.replace("{reads_threads:UInt64}", "14")
-                .replace("{public_threads:UInt64}", "7")
+                .replace("{quarter_threads:UInt64}", "7")
         );
         assert_eq!(
             at("t_1_ab"),

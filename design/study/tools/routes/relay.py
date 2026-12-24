@@ -90,7 +90,7 @@ CHARTS = {
 def health_api(url, json):
     """The field health_days of the relay document, and its SQL: the nine columns of bb.relay_health_day."""
     return (json, "SELECT day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms\n"
-                  f"FROM bb.relay_health_day\nWHERE relay_url = '{url}' AND day >= today() - 30 AND day < today()\nORDER BY day;")
+                  f"FROM bb.relay_health_day(relay = '{url}')\nWHERE day >= today() - 30 AND day < today()\nORDER BY day;")
 
 
 API = {"relay-health-damus": health_api(S.RELAY, JSON)}   # the JSON and SQL of the charts of this module (chart_data reads it)
@@ -134,7 +134,7 @@ CHARTS["relay-days-damus"] = {"form": "columns", "src": ["bb.relay_day"], "api":
                                        "above": "events (M)", "below": "`created_at` day (UTC), 2026",
                                        "tip": "events", "col_day": "Day", "col_value": "Events", "height": 96}}
 API["relay-days-damus"] = (JSON,
-                            "SELECT day, events\nFROM bb.relay_day\nWHERE relay_url = 'wss://relay.damus.io' AND day >= today() - 30\nORDER BY day;")
+                            "SELECT day, events\nFROM bb.relay_day(relay = 'wss://relay.damus.io')\nWHERE day >= today() - 30\nORDER BY day;")
 
 
 # ---------------------------------------------------------------- parts
@@ -293,8 +293,8 @@ LIMITED = ("<b>limited</b> 2 rounds in 24 h: new connections fail while the sock
 def nip11_src(url, json):
     """The source line of a NIP-11 block: the document in bigbrotr.docs, through the day row that names it."""
     return W.src(["bigbrotr.docs", "bb.relay_health_day"], json=json,
-                 sql=f"SELECT d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\n"
-                     f"WHERE h.relay_url = '{url}'\nORDER BY h.day DESC\nLIMIT 1;")
+                 sql=f"SELECT d.first_at, d.body\nFROM bb.relay_health_day(relay = '{url}') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\n"
+                     f"ORDER BY h.day DESC\nLIMIT 1;")
 
 
 def health_block(name="relay-health-damus", url=S.RELAY, success=None, span=12):
@@ -673,14 +673,14 @@ def docs_view():
                               "<code>Accept: application/nostr+json</code>, shown as escaped text. Declared, not measured.")
                         + f'<pre class="code"><code>{W.esc(DOC)}</code></pre>',
                         aside=f"fetched {W.at(NIP11_AT)}", span=7,
-                        source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11/4f1c9a2e77d0", sql="SELECT d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nWHERE h.relay_url = 'wss://relay.damus.io'\nORDER BY h.day DESC\nLIMIT 1;")),
+                        source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11/4f1c9a2e77d0", sql="SELECT d.first_at, d.body\nFROM bb.relay_health_day(relay = 'wss://relay.damus.io') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nORDER BY h.day DESC\nLIMIT 1;")),
                 W.block("diff", f"What changed on {W.day('2026-11-30')}",
                         W.table(dcols, drows, form="list", size="", dense=True)
                         + W.cap("Fields the relay changed between the two versions; volatile fields left out."),
-                        span=5, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nWHERE h.relay_url = 'wss://relay.damus.io'\nORDER BY d.first_at DESC;")),
+                        span=5, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day(relay = 'wss://relay.damus.io') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nORDER BY d.first_at DESC;")),
                 W.block("versions", "Versions",
                         W.table(cols, rows, form="list", size="", dense=True),
-                        span=12, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nWHERE h.relay_url = 'wss://relay.damus.io'\nORDER BY d.first_at DESC;"))))
+                        span=12, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day(relay = 'wss://relay.damus.io') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nORDER BY d.first_at DESC;"))))
     return W.Page("relay-docs.html", f"{BASE}?view=docs", "NIP-11 documents of relay.damus.io", body, place="Relays",
                   json=f"{JSON}/-/nip11", operator=False, public=True, share_title=share_title(S.RELAY, "documents"),
                   state="tab Documents: the NIP-11 document and its versions")
@@ -717,7 +717,7 @@ CHARTS["relay-days-bg"] = {"form": "columns", "src": ["bb.relay_day"], "api": "r
                                     "missing": "refused: no session since 2026-12-02",
                                     "tip": "events", "col_day": "Day", "col_value": "Events", "height": 96}}
 API["relay-days-bg"] = (BG_JSON,
-                        "SELECT day, events\nFROM bb.relay_day\nWHERE relay_url = 'wss://relay.nostr.bg' AND day >= today() - 30\nORDER BY day;")
+                        "SELECT day, events\nFROM bb.relay_day(relay = 'wss://relay.nostr.bg')\nWHERE day >= today() - 30\nORDER BY day;")
 
 
 def bg_seen():
@@ -864,7 +864,7 @@ def dormant_seen():
                    + W.say(f"The stored sightings stay: {W.big(2_402_118)} events were seen on this relay before it went "
                            "dormant."),
                    span=12, source=W.src(["bb.relay_day"], json=f"/v1/stats/relays/wss/relay.nostrich.de?since=2026-11&until=2026-11",
-                                        sql=f"SELECT day, events\nFROM bb.relay_day\nWHERE relay_url = '{DORMANT}'\nORDER BY day DESC\nLIMIT 30;"))
+                                        sql=f"SELECT day, events\nFROM bb.relay_day(relay = '{DORMANT}')\nORDER BY day DESC\nLIMIT 30;"))
 
 
 

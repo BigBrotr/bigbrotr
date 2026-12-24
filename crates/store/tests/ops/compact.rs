@@ -15,7 +15,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk, Disk};
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::compact::{self, Partition, Replaced, Report, Step, Target};
-use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::ops::prune::{Month, Poorer};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
@@ -259,6 +259,7 @@ fn drawn() -> impl Strategy<Value = (Partition, Repeats)> {
                     part,
                     rows: rep,
                     pruned_at: pruned.then_some(SystemTime::UNIX_EPOCH),
+                    compacted_at: None,
                 },
             )
         })
@@ -543,6 +544,47 @@ async fn writes_during_rewrite_stay() {
     assert_eq!(counts(&db).await.0, [150; 3]);
     // The two parts written during the rewrite and its one part.
     assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 3);
+}
+
+// compact::lowered_leaves. Property: the compaction of a partition with lowered events takes their old rows, with the
+// content, off the parts, leaves one row for each event, and writes when it ended; so it does for a partition that is
+// compacted for its parts and has no counter. Source of truth: docs/spec/data.md#marked-gone and #compaction, the
+// content written here, and `events` read without `FINAL`.
+#[tokio::test]
+async fn lowered_leaves() {
+    let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let m = "2025-01";
+    let key = &bigbrotr_replay::fixtures::keys()[0];
+    let event = |n: u64| {
+        let kind = bigbrotr_core::Kind(1);
+        bigbrotr_replay::fixtures::signed(key, start(m) + n, kind, Vec::new(), format!("text {n}"))
+    };
+    let events = [event(1), event(2)];
+    super::rebuild::commit(&db, 1, &events, 20_000).await;
+    db.lower_to(&[events[0].id], Poorer::Lean).await;
+    repeats::mark_pruned(db.postgres(), Table::Events, part(m), SystemTime::now())
+        .await
+        .unwrap();
+    parts_of_keys(&db, Table::Events, "2025-02", 31, 1).await;
+    let content = async || -> Vec<String> {
+        let sql = "SELECT content FROM events WHERE _partition_id = '202501' ORDER BY content";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(content().await, ["", "text 1", "text 2"]);
+    let from = SystemTime::now() - Duration::from_secs(2);
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
+    assert_eq!(report.done.len(), 2);
+    assert_eq!(content().await, ["", "text 2"]);
+    let read = repeats::list(db.postgres()).await.unwrap();
+    let ended: Vec<_> = read.iter().map(|r| (r.part, r.pruned_at)).collect();
+    assert_eq!(ended, [(part(m), None), (part("2025-02"), None)]);
+    for r in read {
+        let at = r.compacted_at.unwrap();
+        assert!(from <= at && at <= SystemTime::now(), "{r:?}");
+    }
 }
 
 // Property: a run killed after its rewrite and before the reset leaves the record whole (the exact counts as before)

@@ -682,9 +682,10 @@ fn check_list(
         if bytes[i].first() != Some(name)
             || bytes[i].get(1) != Some(&share.as_str())
             || per_event <= 0.0
+            || bytes[i].get(3) != Some(&"0")
         {
             return fail(format!(
-                "the bytes line of {name}: want share {share} and bytes above 0"
+                "the bytes line of {name}: want share {share}, bytes above 0 and no large content"
             ));
         }
     }
