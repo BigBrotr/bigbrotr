@@ -168,14 +168,13 @@ async fn reader_cannot_write() {
 // 0 (no limit); a query that asks for more memory than 4 GB, or runs longer than its time, is stopped by the engine.
 // Source of truth: the profile of docs/spec/api.md#sql-limits (max_memory_usage 4000000000 CONST, max_threads 4
 // CONST, max_concurrent_queries_for_user 16 CONST, use_concurrency_control 1 CONST, max_execution_time 600 MIN 1
-// MAX 3600, workload reads_operator CONST) and the engine's own errors. Before the CONST, a query with
-// max_concurrent_queries_for_user = 1000 ran as the 17th to 20th of 20 at once, and one with use_concurrency_control
-// = 0 took no CPU slot of the workload (review of #1332). The memory case asks for one array of 600 M UInt64, 4.8 GB,
-// in one allocation: the engine refuses it against the cap of the query, 4000000000 B = 3.73 GiB, before it takes
-// any. So the query holds no memory of the shared engine: the earlier form (arrayResize) held 3 GiB of its 8 GiB for
-// a second, and four of them at once made the engine refuse the queries of every test with its total limit.
-// reader_public has readonly = 1, so every change of a setting is refused, of its budget and of any other, with
-// READONLY and in the same three ways, a lower value too; its budget itself: public::public_budget_is_of_the_engine.
+// MAX 3600, workload reads_operator CONST) and the engine's own errors. Without the CONST, a query with
+// max_concurrent_queries_for_user = 1000 runs as the 17th to 20th of 20 at once, and one with use_concurrency_control =
+// 0 takes no CPU slot of the workload. The memory case asks for one array of 600 M UInt64, 4.8 GB, in one allocation:
+// the engine refuses it against the cap of the query, 4000000000 B = 3.73 GiB, before it takes any. So the query holds
+// no memory of the shared engine. reader_public has readonly = 1, so every change of a setting is refused, of its
+// budget and of any other, with READONLY and in the same three ways, a lower value too; its budget itself:
+// public::public_budget_is_of_the_engine.
 #[tokio::test]
 async fn reader_cannot_raise_limits() {
     let db = TempDb::new().await;
@@ -377,11 +376,10 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
 // Property: after the user statements of the schema file ran, the user logs in with the password of the engine URL and
 // with no other, also when it was there before with other passwords; and it has the profile list of the file, whole,
 // also when it had another: a profile of an earlier list goes, with its limit (docs/spec/data.md#global-objects).
-// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user
-// before the run is the one that made every reader login of a full gate fail with AUTHENTICATION_FAILED (the train
-// log of #1332): a reader that a hand made on the shared engine with another password, which `CREATE USER IF NOT
-// EXISTS` leaves as it is. Here it has two passwords, as `ADD IDENTIFIED` gives, and a second profile that the file
-// does not name, with one limit that bb_reader does not set.
+// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user before
+// the run is a reader that a hand made on the shared engine with another password, which `CREATE USER IF NOT EXISTS`
+// leaves as it is. Here it has two passwords, as `ADD IDENTIFIED` gives, and a second profile that the file does not
+// name, with one limit that bb_reader does not set.
 #[tokio::test]
 async fn stale_reader_takes_the_url_password() {
     let db = TempDb::new().await;

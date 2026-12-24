@@ -228,23 +228,11 @@ impl Permit {
         wake(waiters);
     }
 
-    /// A top-up of `bytes` from the same pool, under the same rule as a take; `false` leaves the permit as it was.
-    pub fn try_grow(&mut self, bytes: u64) -> bool {
-        let Some(total) = self.bytes.checked_add(bytes) else {
-            return false;
-        };
-        if !self.pool.lock().try_add(self.kind, bytes) {
-            return false;
-        }
-        self.bytes = total;
-        true
-    }
-
     /// Moves `bytes` of this permit into a new permit of the same pool; the pool counts no byte more or less, so the
     /// move never fails for want of room or credit. A history request holds its worst case, and each message of the
     /// answer moves its received size out of it, so a spot check answer is read at credit 0 from that reservation
-    /// (docs/spec/flow.md#permits, item 3). `None` leaves the permit as it was: `bytes` is more than it holds, and
-    /// only a top-up (`try_grow`) can cover the rest.
+    /// (docs/spec/flow.md#permits, item 3). `None` leaves the permit as it was: `bytes` is more than it holds, and the
+    /// caller takes a new permit of the whole size.
     pub fn split(&mut self, bytes: u64) -> Option<Permit> {
         self.bytes = self.bytes.checked_sub(bytes)?;
         Some(Permit {
@@ -270,7 +258,7 @@ pub struct Credit {
 
 impl Credit {
     /// Sets the credit, clamped to the history cap, and returns the value set. A credit below the bytes in flight
-    /// blocks new history takes and top-ups; it never revokes a permit. A change wakes the waiting history takes: a
+    /// blocks new history takes; it never revokes a permit. A change wakes the waiting history takes: a
     /// rise so that they take, a drop so that a waiter that ends at credit 0 sees it without a give-back of bytes.
     pub fn set(&self, bytes: u64) -> u64 {
         let mut state = self.pool.lock();

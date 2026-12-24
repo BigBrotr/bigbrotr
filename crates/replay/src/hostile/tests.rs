@@ -63,8 +63,8 @@ fn running() -> Runtime {
 
 /// The socket of a test client: a read or a write that a signal interrupts runs again, as `read_exact` and
 /// `write_all` of std do. With a read limit the kernel ends a blocking read with EINTR when a signal arrives, also
-/// with no handler after a stop and a continue of the process (signal(7), `SO_RCVTIMEO`), and tungstenite returns
-/// that error: a full gate once failed a test so (#605).
+/// with no handler after a stop and a continue of the process (signal(7), `SO_RCVTIMEO`), and tungstenite returns that
+/// error.
 struct Retry<S>(S);
 
 fn again<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -138,8 +138,7 @@ fn json<S: Read + Write>(ws: &mut tungstenite::WebSocket<S>) -> Value {
     serde_json::from_str(&text(ws)).unwrap()
 }
 
-/// A socket that fails its next `interrupts` reads with EINTR, the error of the read that failed a full gate (#605),
-/// then reads on.
+/// A socket that fails its next `interrupts` reads with EINTR, then reads on.
 struct Interrupting {
     tcp: TcpStream,
     interrupts: usize,
@@ -164,10 +163,9 @@ impl Write for Interrupting {
     }
 }
 
-/// Property: a read that a signal interrupts fails a client of tungstenite alone with the error of the full gate of
-/// #605; the test client reads on through two of them, and its next message is the answer of the relay. Source of
-/// truth: the error in the log of that gate, `Io(Os { code: 4, kind: Interrupted })` (EINTR is 4 on Linux), and the
-/// `EOSE` of NIP-01 for a `REQ` that asks no stored event.
+/// Property: a read that a signal interrupts fails a client of tungstenite alone; the test client reads on through two
+/// of them, and its next message is the answer of the relay. Source of truth: the error of such a read, `Io(Os { code:
+/// 4, kind: Interrupted })` (EINTR is 4 on Linux), and the `EOSE` of NIP-01 for a `REQ` that asks no stored event.
 #[test]
 fn a_read_goes_on_after_a_signal() {
     let rt = running();
@@ -1262,7 +1260,7 @@ fn limit_conn_third_gets_503() {
 
 /// Property: after `stop_backend` the open sockets close and every request gets HTTP 503 without `Retry-After`: an
 /// upgrade, also one under the limit, and a NIP-11 GET of a relay that served its document before; on a `LimitConn`
-/// relay and on a normal one. Source of truth: the design of #632, and the document set here.
+/// relay and on a normal one. Source of truth: the document set here, and RFC 9110 for the status.
 #[test]
 fn limit_conn_backend_down() {
     let rt = running();
@@ -1535,7 +1533,7 @@ fn closed_by_server(ws: &mut Ws) {
 /// Property: a client whose upgrade got 101 is closed by a `stop_backend` that runs right after it, with no step
 /// between: the connection is registered under the lock that answered the upgrade. Each of 64 relays plays the
 /// sequence once on a runtime of several threads, so the server task may still run when `stop_backend` does.
-/// Source of truth: the design of #632 ("the open sockets close").
+/// Source of truth: the one socket that this test opens on each relay, which it reads to its end.
 #[test]
 fn stop_backend_closes_a_fresh_upgrade() {
     let rt = running();
@@ -2246,8 +2244,8 @@ fn refuse_old_corpus() -> (Vec<Event>, u64) {
 
 /// Property: `RefuseOld` answers a `REQ` with an `until` below `before` with one `CLOSED restricted:` and no
 /// `EVENT` or `EOSE`; the subscription is not open after it, also when its id was open before, so a live event it
-/// would match does not reach it; the request is counted. Source of truth: the design of #1414 and a live
-/// subscription beside it that gets the event.
+/// would match does not reach it; the request is counted. Source of truth: a live subscription beside it that gets the
+/// event.
 #[test]
 fn refuse_old_closes_restricted() {
     let rt = running();
@@ -2321,7 +2319,7 @@ fn refuse_old_serves_the_rest() {
 
 /// Property: one filter with an `until` below `before` refuses its whole `REQ`; `until` 0 is refused, `until` with
 /// `ids` is served, a `since` above its `until` is refused below `before` and served (empty) at it; the connection
-/// serves the next request after each refusal. Source of truth: the rule of #1414 and the normal relay beside it.
+/// serves the next request after each refusal. Source of truth: the normal relay beside it.
 #[test]
 fn refuse_old_any_filter() {
     let rt = running();
@@ -2495,7 +2493,7 @@ fn page_cap_hostile_edges() {
 /// Property: `RateLimitedIds` refuses each `REQ` whose filters all have `ids` with `CLOSED rate-limited:` and the
 /// wait as a fourth element, or with 3 elements without one, and keeps the refused `REQ` in its log; a `REQ`
 /// without `ids` or with one broad filter beside an `ids` one, `COUNT` and `NEG-OPEN` get on the same connection
-/// the answers of a normal relay. Source of truth: the normal relay beside it and the design of #1608.
+/// the answers of a normal relay. Source of truth: the normal relay beside it.
 #[test]
 fn refuse_ids_only() {
     let rt = running();
@@ -2593,8 +2591,8 @@ fn spawn_auth_ids(rt: &Runtime, corpus: Vec<Event>) -> Handle {
 /// Property: `AuthIds` sends no `AUTH` challenge and answers each `REQ` whose filters all have `ids` (hidden ids,
 /// `ids: []`, two such filters) with one `CLOSED auth-required:` and no `EVENT` or `EOSE`, on a NIP-77 and a paged
 /// relay; the subscription is not open after it, also when its id was open before, so a live event that its
-/// broad filter matched reaches only the other open subscription; each refused `REQ` is counted. Source of truth:
-/// the rule of #1885 and a live subscription beside it that gets the event.
+/// broad filter matched reaches only the other open subscription; each refused `REQ` is counted. Source of truth: a
+/// live subscription beside it that gets the event.
 #[test]
 fn auth_ids_refuses_by_id() {
     let rt = running();

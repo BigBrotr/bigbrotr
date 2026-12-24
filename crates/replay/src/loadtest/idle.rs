@@ -6,6 +6,8 @@
 use std::io;
 use std::time::Duration;
 
+use bigbrotr_core::time::{self, Axis, End, Time};
+
 use super::stack::{self, Stack};
 
 /// The pools of `bb_permits_bytes`, in the order of the report.
@@ -133,37 +135,14 @@ pub async fn read(stack: &Stack) -> io::Result<Idle> {
 /// A raw `State.StartedAt` of Docker (`2026-12-18T10:11:12.123456789Z`, UTC) in Unix ms.
 pub fn unix_ms(at: &str) -> io::Result<u64> {
     let bad = || io::Error::other(format!("State.StartedAt '{at}' is no UTC time"));
-    let (date, time) = at
-        .strip_suffix('Z')
-        .and_then(|t| t.split_once('T'))
-        .ok_or_else(bad)?;
-    let num = |s: &str| s.parse::<i64>().map_err(|_| bad());
-    let d: Vec<&str> = date.split('-').collect();
-    let (whole, frac) = time.split_once('.').unwrap_or((time, ""));
-    let t: Vec<&str> = whole.split(':').collect();
-    let ([y, mo, da], [h, mi, s]) = (d.as_slice(), t.as_slice()) else {
-        return Err(bad());
-    };
-    let (y, mo, da) = (num(y)?, num(mo)?, num(da)?);
-    if !(1..=12).contains(&mo)
-        || !(1..=31).contains(&da)
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(bad());
+    let second = at.strip_suffix('Z').ok_or_else(bad)?;
+    // Docker writes up to 9 digits of a second, a time value has at most 3.
+    let (second, part) = second.split_once('.').unwrap_or((second, "0"));
+    let part = part.get(..3).unwrap_or(part);
+    match time::parse(&format!("{second}.{part}Z"), Axis::Clock, End::First) {
+        Ok(Time::At(ms)) => Ok(ms),
+        _ => Err(bad()),
     }
-    // Days since 1970-01-01 from the civil date (H. Hinnant's algorithm, the inverse of `utc_name`).
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (mo + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + da - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let ms = format!("{frac:0<3}")[..3]
-        .parse::<i64>()
-        .map_err(|_| bad())?;
-    let total = ((days * 24 + num(h)?) * 60 + num(mi)?) * 60 + num(s)?;
-    u64::try_from(total * 1000 + ms).map_err(|_| bad())
 }
 
 #[cfg(test)]
