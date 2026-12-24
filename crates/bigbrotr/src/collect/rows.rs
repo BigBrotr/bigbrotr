@@ -1020,7 +1020,7 @@ pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use bigbrotr_core::asks::Asked;
-    use bigbrotr_core::refusal::Refusal;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::{EventId, Method};
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;
@@ -1213,7 +1213,7 @@ pub(super) mod tests {
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
     // truth: docs/spec/data.md#postgresql (`outcome_reason`: the check reason of census.md#check-result or the
-    // refused answer; `refusals_day` keys 429, 403, 503, rate-limited, notice) and the reason list of
+    // refused answer; `refusals_day` keys 429, 403, 503, rate-limited, notice_slow) and the reason list of
     // docs/spec/census.md#check-result, by hand.
     #[test]
     fn outcome_words_and_kept_columns() {
@@ -1233,7 +1233,11 @@ pub(super) mod tests {
                 "refused",
                 Some("rate-limited"),
             ),
-            (Outcome::Refused(Refusal::Notice), "refused", Some("notice")),
+            (
+                Outcome::Refused(Refusal::Notice(RateWord::Slow)),
+                "refused",
+                Some("notice_slow"),
+            ),
         ];
         let mut base = Tick::new(7);
         base.class = Some(relay_status::Class::Nip77);

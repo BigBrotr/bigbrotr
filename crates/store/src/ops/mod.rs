@@ -347,6 +347,7 @@ impl OpsCmd {
                     if let Some(stop) = &stop {
                         begin(&Plan::Stop(stop.clone()));
                     }
+                    // Boxed: it alone makes the future of each command too large (`clippy::large_futures`).
                     Box::pin(doctor::run(store, full, &facts)).await
                 })
                 .await?;

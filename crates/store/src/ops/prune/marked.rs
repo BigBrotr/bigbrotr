@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::keys::PARTITION;
 use super::{Form, Lock, Plan, Poorer, Stop, freed, keys, room};
 use crate::calendar::date;
-use crate::ops::PER_PARTITION;
+use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{derived, job, own_events};
 use crate::writer::{Lowering, REQUESTS};
@@ -91,8 +91,7 @@ impl Marks {
                 fix: "bigbrotr rebuild deletion, if no rebuild of it runs; then the same prune".to_owned(),
             });
         }
-        let requests: Vec<(u8, u64)> = store
-            .clickhouse()
+        let requests: Vec<(u8, u64)> = bulk::limited(store.clickhouse())
             .query(
                 "SELECT reinterpretAsUInt8(substring(author, 1, 1)) AS byte, count() FROM deletion \
                  GROUP BY byte ORDER BY byte",
@@ -194,8 +193,7 @@ pub(super) async fn plan(store: &Store, to: Poorer) -> Result<Plan, Error> {
     };
     let mut richer: Vec<(u32, u64)> = Vec::new();
     for &slice in &marks.slices {
-        let found: Vec<Found> = store
-            .clickhouse()
+        let found: Vec<Found> = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT {PARTITION} AS p, countIf(reason = 'deleted') AS deleted, countIf(reason = 'expired') AS expired, \
                    countIf(reason = 'vanished') AS vanished, countIf(level > '{}') AS richer \
@@ -245,8 +243,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
     };
     for &slice in &marks.slices {
         lock.prove().await?;
-        store
-            .clickhouse()
+        bulk::limited(store.clickhouse())
             .query(&format!(
                 "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
                  SELECT {id}, kind, pubkey, created_at, id FROM ({}) {PER_PARTITION}",
@@ -265,8 +262,7 @@ async fn left(store: &Store, lowering: Lowering) -> Result<Vec<(u32, u64)>, Erro
     let mut left = Vec::new();
     let partitions = keys::months(store, lowering.run).await?;
     for p in room::smallest_first(store, "events", partitions).await? {
-        let rows: u64 = store
-            .clickhouse()
+        let rows: u64 = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT count() FROM events FINAL WHERE {} {PER_PARTITION}",
                 lowering.missing(p)
@@ -317,8 +313,7 @@ pub(super) async fn mark(store: &Store, lock: &Lock, id: u64) -> Result<(Vec<u32
     for part in months.iter().filter_map(|p| i32::try_from(*p).ok()) {
         repeats::mark_pruned(store.postgres(), Table::Events, part, at).await?;
     }
-    let events = store
-        .clickhouse()
+    let events = bulk::limited(store.clickhouse())
         .query("SELECT count() FROM prune_keys FINAL WHERE run = ?")
         .bind(id)
         .fetch_one()

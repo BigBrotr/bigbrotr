@@ -291,7 +291,8 @@ CREATE TABLE bigbrotr.sightings (
   first_seen SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
   ins        SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
   kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
+  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  INDEX relay_set relay TYPE set(0) GRANULARITY 1       -- a read of one relay skips the granules without it
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
@@ -315,6 +316,18 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
 | `kind` | Copied from the event, so counts per kind and relay need no join. |
 
 **What reads do with `src`.** Local evidence is `src = 0`. Presence, the relay statistics and `bb.sighting` count imported rows as evidence that the relay had the event and name them "imported" ([#presence](#presence), [#views](#views)). Every time statistic (delay, lead, spread) reads only `src = 0` rows of method `live`: a time from another installation or an archive is not an arrival here ([statistics.md#delay-first](statistics.md#delay-first)). The first and last times seen on a relay (`relay_span`) read only `src = 0` rows ([statistics.md#relay-span](statistics.md#relay-span)). Sessions are local only, so absence is local evidence only.
+
+**The reads of one relay.** The key starts with `created_at`, so the rows of one relay lie in every month. The skip index `relay_set` keeps the set of relays of each granule, and a read `WHERE relay = R` skips the granules without R, in its estimate too ([api.md#read-paths](api.md#read-paths)). Measured on one month of 31.2 M rows and 1,300 relays, the newest 101 rows of one relay:
+
+| Rows of the relay | No index | `relay_set` | Projection of row positions by (`relay`, `created_at`) |
+|---|---|---|---|
+| 31 | 31.2 M rows read, 129 ms CPU | 0.25 M, 21 ms | 4.1 M, 34 ms |
+| 162 | 26.7 M, 125 ms | 1.19 M, 38 ms | 5.0 M, 54 ms |
+| 115,711 | 0.25 M, 13 ms | 0.25 M, 20 ms | 0.25 M, 12 ms |
+| Merge, CPU for 1,000 rows | 302 us | 311 us | 461 us |
+| Disk | 469.6 MiB | 471.4 MiB | 687.1 MiB |
+
+An insert of 24,455 rows takes 17.9, 18.4 and 19.9 ms of CPU. A key that starts with `relay` is not an option: "which relays had E" and the window of a NIP-77 session would read the rows of every relay.
 
 **One time per sighting.** A sighting keeps one time: the first time on that relay, with its method. There is no "last seen" column. A last time would change at every pass and rewrite the table. "Is it still there?" is answered by `sessions` (which relay and window was checked, with what result) and `transitions` (`gone`, `back`) ([#presence](#presence)).
 
@@ -1145,7 +1158,7 @@ CREATE TABLE open_epoch (                -- v0.4: one row per epoch number that 
 );
 
 CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect with a body row or, from v0.3, a sample, written before its bodies and deleted with its acknowledgement (flow.md#epoch); collect only: an import (v0.4) writes none
-  epoch    bigint PRIMARY KEY,           -- the number of the epoch, from v0.4 the one taken in open_epoch; a retry writes the row again
+  epoch    bigint PRIMARY KEY,           -- the number of the epoch, from v0.4 the one taken in open_epoch, in the same transaction; a retry writes the row again
   ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples
   n        integer NOT NULL,             -- sightings in rows
   rows     bytea NOT NULL,               -- n sightings of 87 B: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms); little-endian
@@ -1465,7 +1478,7 @@ Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`
 <a id="write-chain"></a>
 ## The write chain and the invariants
 
-Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` and `hosts` copies that do not exist yet and, from v0.2, the epoch's `epoch_journal` row; from v0.4 `by_arrival`, then `events`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal row. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
+Every 2 s the writer closes an epoch and writes it in a fixed order: from v0.2 the epoch's `epoch_journal` row, from v0.4 with the number of the epoch; `relays` and `hosts` copies that do not exist yet; from v0.4 `by_arrival`, then `events`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal row. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
 
 | Invariant | Who keeps it | Who checks it |
 |---|---|---|

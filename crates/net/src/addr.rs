@@ -1506,6 +1506,8 @@ mod tests {
     // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::refusal::RateWord;
+
     use super::*;
 
     /// A clock that moves only when the test moves it.
@@ -1631,7 +1633,7 @@ mod tests {
         );
         let first = table.refused(&r, Refusal::Http(429), None, 0);
         for n in 0..100_000 {
-            let refusal = [Refusal::Notice, Refusal::ClosedRateLimited][n % 2];
+            let refusal = [Refusal::Notice(RateWord::Rate), Refusal::ClosedRateLimited][n % 2];
             // Values made to look like another class: an own value shorter than the rest of the pause.
             let own = (n % 3 == 0).then_some(30);
             assert_eq!(table.refused(&other, refusal, own, 0), first);
@@ -1653,7 +1655,7 @@ mod tests {
         assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
         // At the end the next refusal starts a doubled pause with one end; the same pause set again, by hand, adds
         // none; a pause that is over, set again, counts no host and holds no end.
-        let doubled = table.refused(&r, Refusal::Notice, None, 0);
+        let doubled = table.refused(&r, Refusal::Notice(RateWord::Rate), None, 0);
         table.pause(&other, doubled);
         assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
         clock.advance(Duration::from_secs(240));

@@ -500,10 +500,11 @@ fn row0_finds_a_missing_copy() {
     }
 }
 
-// Property: a join of row 0 that needs more buckets than ClickHouse allows (1,024) under its bound fails the check;
-// no count comes from a join past its bound. 3,000 served lines and 1,500 sightings need more than 1,024 buckets of
-// 1 byte. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read from the error text, and the
-// 1,500 lines planted with no sighting.
+// Property: a join of row 0 that needs more buckets than its bound allows fails the check; no count comes from a join
+// past its bound. 3,000 served lines and 1,500 sightings need more than 16 buckets of 1 byte. A bucket holds 4 MiB, and
+// the data of the other tests lowers the memory of the server, so 1,024 buckets reach the memory bound of the query
+// first on some hosts; 16 take 60 MiB. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read
+// from the error text, and the 1,500 lines planted with no sighting.
 #[test]
 fn row0_fails_past_its_join_bound() {
     let db = TempCh::new();
@@ -521,13 +522,11 @@ fn row0_fails_past_its_join_bound() {
         T0 + 20
     ))
     .unwrap();
-    // The 1,024 buckets take 4 GiB of buffers at once (measured), more than half of a server of 7 GB: with the bound of
-    // such a server the query ends at its own memory, before the limit of the buckets.
-    let bound = row0::Bound {
-        query: 5 << 30,
-        join: 1,
+    let past = row0::Bound {
+        buckets: 16,
+        ..joins_of(ch, 1)
     };
-    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", bound).unwrap_err();
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", past).unwrap_err();
     assert!(err.to_string().contains("Code: 290."), "{err}");
     let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
     assert_eq!((c.missing, c.extra), (1_500, 0));
@@ -543,8 +542,11 @@ fn row0_bound_follows_the_server_memory() {
     let small = row0::Bound::of(3_038_000_000);
     assert_eq!((small.query, small.join), (1_519_000_000, 506_333_333));
     assert_eq!(row0::Bound::of(9_588_433_305).join, row0::JOIN_BYTES);
-    assert_eq!(row0::Bound::of(1), row0::Bound { query: 1, join: 1 });
-    assert_eq!(row0::Bound::of(5), row0::Bound { query: 2, join: 1 });
+    let least = |server| {
+        let of = row0::Bound::of(server);
+        (of.query, of.join, of.buckets)
+    };
+    assert_eq!((least(1), least(5)), ((1, 1, 1_024), (2, 1, 1_024)));
     assert_eq!(row0::bound_of("3038000000\n").unwrap(), small);
     for hostile in [
         "0",
@@ -655,6 +657,7 @@ fn row0_fails_past_its_query_bound() {
     let small = row0::Bound {
         query: 4 << 20,
         join: row0::JOIN_BYTES,
+        buckets: row0::JOIN_BUCKETS,
     };
     let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", small)
         .unwrap_err()
@@ -3156,7 +3159,7 @@ mod readload {
     use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
     use bigbrotr_replay::loadtest::readload::{
         COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
-        chain_of, lookup_ids, measures_of,
+        chain_of, each_lookup_answers, lookup_ids, measures_of,
     };
 
     use super::{TempCh, TempStack, code_md_measures, numbers, row0, stage_row, temp_stack};
@@ -3452,7 +3455,40 @@ mod readload {
         assert_eq!(count("1"), f64::from(asked), "every ask is in a sample");
     }
 
-    // Property: the two cases above, on one engine. Each has a user of its own there; the first counts the queries of
+    // Property: a load run starts only when each of the four lookups answers: with all four, `Ok`; with one that fails,
+    // whichever it is, the error names it and holds the text of ClickHouse. Source of truth: views that this test
+    // makes under the names of the lookups, and the text that the failing one throws.
+    fn a_lookup_that_fails_is_named(engine: &TempStack, admin: &Ch) {
+        let reader = user(engine, admin, "lookups", "");
+        admin.query("CREATE DATABASE bb").unwrap();
+        let views = [
+            ("event_by_id", "SELECT {id:String} AS x"),
+            ("sightings_of", "SELECT {id:String} AS x"),
+            ("presence_of", "SELECT {id:String} AS x, {at:String} AS y"),
+            ("relay", "SELECT 7 AS relay_id"),
+        ];
+        let view = |name: &str, sql: &str| {
+            admin
+                .query(&format!("CREATE OR REPLACE VIEW bb.{name} AS {sql}"))
+                .unwrap();
+        };
+        for (name, sql) in views {
+            view(name, sql);
+        }
+        each_lookup_answers(&reader, 7).unwrap();
+        for (name, sql) in views {
+            view(
+                name,
+                &format!("{sql}, throwIf(1, 'no user of the map') AS e"),
+            );
+            let error = each_lookup_answers(&reader, 7).unwrap_err().to_string();
+            assert!(error.starts_with(name), "{name}: {error}");
+            assert!(error.contains("no user of the map"), "{name}: {error}");
+            view(name, sql);
+        }
+    }
+
+    // Property: the three cases above, on one engine. Each has a user of its own there; the first counts the queries of
     // every user, so it comes first.
     #[test]
     fn reads_run_as_reader_and_a_refused_one_runs_again() {
@@ -3461,6 +3497,9 @@ mod readload {
         cases.run("clients_are_reader", || clients_are_reader(&engine, &admin));
         cases.run("a_read_refused_at_the_stop_runs", || {
             a_read_refused_at_the_stop_runs(&engine, &admin);
+        });
+        cases.run("a_lookup_that_fails_is_named", || {
+            a_lookup_that_fails_is_named(&engine, &admin);
         });
     }
 }

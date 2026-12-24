@@ -545,6 +545,59 @@ async fn lower_by_keys() {
     doctor_clean(&db).await;
 }
 
+// Property: each statement of the command that reads the events, the requests or the keys runs in the workload `jobs`,
+// so it takes neither the memory nor the cores of the writer beside it. The copy of the lowered rows is the write of
+// `writer::level`, one partition at a time, and has no limits. Source of truth: docs/spec/flow.md#jobs-limits ("every
+// read of the record by `prune`"), and the settings of each statement of the command in `system.query_log`.
+#[tokio::test]
+async fn marked_reads_under_the_limits_of_a_job() {
+    let (db, _) = setup().await;
+    let say = async |word: &str| {
+        let sql = format!("SELECT '{word}'");
+        let said: String = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+        assert_eq!(said, word);
+    };
+    say("begin").await;
+    confirmed(db.store(), Action::Marked(Poorer::Lean)).await;
+    say("end").await;
+    let logged: Vec<(String, String)> = db
+        .query_log(
+            "SELECT query, Settings['workload'] FROM system.query_log WHERE type = 'QueryStart' \
+             AND current_database = ? ORDER BY event_time_microseconds",
+            1,
+        )
+        .await;
+    let at = |word: &str| {
+        let start = format!("SELECT '{word}'");
+        (logged.iter().position(|(query, _)| query.starts_with(&start))).unwrap()
+    };
+    let reads = |query: &str| {
+        !query.starts_with("INSERT INTO events ")
+            && (query.starts_with("SELECT") || query.starts_with("INSERT"))
+            && ["events", "deletion", "prune_keys"]
+                .iter()
+                .any(|table| query.contains(&format!("FROM {table} ")))
+    };
+    let of_command: Vec<&(String, String)> = (logged[at("begin")..at("end")].iter())
+        .filter(|(query, _)| reads(query))
+        .collect();
+    for (query, workload) in &of_command {
+        assert_eq!(workload, "jobs", "{query}");
+    }
+    for part in [
+        "count() FROM deletion ",
+        "countIf(reason = 'deleted')",
+        "INSERT INTO prune_keys ",
+        "SELECT count() FROM events FINAL ",
+        "SELECT count() FROM prune_keys FINAL ",
+    ] {
+        assert!(
+            of_command.iter().any(|(query, _)| query.contains(part)),
+            "{part} is not in {of_command:#?}"
+        );
+    }
+}
+
 // prune::marked_twice_writes_nothing. Property: a second run finds nothing: no row of `events`, no key, no row of
 // `prune_log` and no mark; neither does a run at `lean` after one at `meta`. Source of truth: the rows read before it.
 #[tokio::test]

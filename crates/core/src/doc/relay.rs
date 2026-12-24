@@ -2,6 +2,7 @@
 //! counts, one relay, and the pages of its sessions and its checks. A field whose source comes in a later stage is
 //! `null` until then; the census defines the check fields (docs/spec/census.md#reading).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
 
@@ -395,6 +396,8 @@ pub struct RelayDoc {
     /// The last 30 closed UTC days.
     pub health_days: Option<Vec<HealthDay>>,
     pub open_success: OpenSuccess,
+    /// Null for an alias and for a relay with no count on the UTC day of the read.
+    pub asked: Option<Asked>,
     /// What collect asked the relay for; null for a relay that is not collected.
     pub collection: Option<Collection>,
     pub missing: Missing,
@@ -408,6 +411,23 @@ pub struct Discovered {
     pub at_ms: i64,
     /// Where the URL came from: `seed`, `operator`, `directory`, or the kind of source that named it.
     pub source: String,
+}
+
+// docs/spec/data.md#postgresql: the day counters of `relay_status`.
+/// What this installation asked of the relay on the current UTC day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Asked {
+    /// The UTC day of the counts, as `2026-12-09`.
+    pub day: String,
+    /// The new connection attempts of every role and of the command line, also the refused and the failed ones.
+    pub connections: u64,
+    /// The requests that this installation sent to the relay.
+    pub requests: u64,
+    /// The bytes that the relay served to history sessions.
+    pub history_bytes: u64,
+    /// The refusals by answer: the HTTP status (`401`, `402`, `403`, `429`, `451`, `503`), `rate-limited`, `blocked`,
+    /// `notice_rate`, `notice_limit`, `notice_slow`; an answer with no refusal has no key.
+    pub refusals: BTreeMap<String, u64>,
 }
 
 // docs/spec/census.md#refused.

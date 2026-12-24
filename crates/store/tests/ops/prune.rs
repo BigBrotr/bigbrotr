@@ -3876,6 +3876,52 @@ async fn kinds_list() {
     doctor_clean(&db).await;
 }
 
+/// 400,000 events of kind 4 in the four `MONTHS`, each with one sighting, by SQL.
+async fn many_of_one_kind(db: &TempDb) {
+    for m in MONTHS {
+        let from = month(m).start_s();
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 4, SHA256('a'), {from} + number, SHA256(toString({from} + number)), toFixedString('', 64), [], '', 0, \
+                 'full', 20000 FROM numbers(100000)"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {from} + number, SHA256(toString({from} + number)), 1, 'live', 0, now64(3), 20000, 4 FROM numbers(100000)"
+            ),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+}
+
+// Property: step 1 of a prune by kind holds no key in memory, so a prune whose plan fits in the memory of one statement
+// of a job (docs/spec/flow.md#jobs-limits) goes to its end: the 400,000 events of the kind and their sightings are gone,
+// the row is `done`, and the start of maintain has nothing to finish. A step 1 that needs more than the plan leaves a
+// row `running` that every later prune and each start of maintain try to finish first, with the same error (code 241).
+// Source of truth: the rows that this test wrote, and `prune_log`.
+#[tokio::test]
+async fn kind_with_more_keys_than_a_statement_holds() {
+    let db = TempDb::new().await;
+    many_of_one_kind(&db).await;
+    // Of the statements of the run, the plan needs the most: 80 MB at these rows, with two threads.
+    let store = db
+        .store_limited("max_threads = 2, max_untracked_memory = 0, max_memory_usage = 110000000")
+        .await;
+    let doc = confirmed(&store, kinds("4", None, None, Level::Skip)).await;
+    assert_eq!(doc.events, Some(400_000));
+    for table in ["events", "sightings", "prune_keys"] {
+        let rows = format!("SELECT count() FROM {table}");
+        let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+    let states: Vec<String> = log(&db).await.into_iter().map(|row| row.3).collect();
+    assert_eq!(states, ["done"]);
+    let left = prune::finish_running(&store).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 // Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events, sightings and transitions (kind
 // 1059 has three in each month, kind 4 none), and leaves every row of kind 1 as it was: one `prune_log` row per kind,
 // each `done`, no key left in `prune_keys`, `prune_pause` free and `doctor` clean. Each kind has a pause of its own:

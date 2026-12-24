@@ -12,7 +12,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
 /// The label of `bb_net_refused_total`: the refused answer, by the names of the refusal measure
-/// (docs/spec/collect.md#limits, `Refusal::name`).
+/// (docs/spec/collect.md#limits, `Refusal::key`).
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct AnswerLabel {
     pub answer: String,
@@ -97,7 +97,7 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
     );
     r.register(
         "refused",
-        "Answers of the refused class, by answer: 401, 402, 403, 429, 451, 503, rate-limited, notice",
+        "Answers of the refused class, by answer: 401, 402, 403, 429, 451, 503, rate-limited, notice_rate, notice_limit, notice_slow",
         metrics.refused.clone(),
     );
     r.register(

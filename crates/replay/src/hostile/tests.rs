@@ -597,7 +597,7 @@ fn refuse_answers() {
         upgrade(503, Some(120), false),
         upgrade(503, None, false),
         Hostile::Refuse(Refusal::RateLimited { per_minute: 20 }),
-        Hostile::Refuse(Refusal::Notice),
+        Hostile::Refuse(Refusal::Notice(RATE_NOTICE)),
     ];
     let handle = spawn(&rt, fixtures::synthetic(3), modes);
     let handle = std::sync::Arc::new(handle);

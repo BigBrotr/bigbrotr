@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
-use super::bulk::Ids;
+use super::bulk::{self, Ids};
 use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Turns};
@@ -252,6 +252,7 @@ async fn steps(
     lock.state(store, tbl, State::Rebuilding).await?;
     lock.prove().await?;
     let ch = store.clickhouse();
+    let limited = bulk::limited(ch);
     let ids = Ids::of(ch).await?;
     ch.query(&format!("TRUNCATE TABLE {} {NO_DROP_LIMIT}", tbl.as_str()))
         .execute()
@@ -292,7 +293,7 @@ async fn steps(
         }
         lock.prove().await?;
         let start = Instant::now();
-        ids.tag(ch.query(&rows.insert("_partition_id = ?")), "rebuild")
+        ids.tag(limited.query(&rows.insert("_partition_id = ?")), "rebuild")
             .bind(month)
             .execute()
             .await
