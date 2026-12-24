@@ -1,8 +1,8 @@
 #!/bin/sh
 # v1.0 exit, row 15 of docs/EXIT.md#v1.0: the audit round (docs/spec/collect.md#audit, #scheduler;
 # statistics.md#relay-removal-month), over the days of the 7-day run of row 2 (v1.0-run7d.sh, run folder
-# /work/staging/run7d), on the staging stack (project bigbrotr-staging). The outside reference list is the v0l JSONL
-# dumps of those days, placed in /work/staging/v0l/ (one event per line; plain, .gz or .zst files). Independent
+# /data/staging/run7d), on the staging stack (project bigbrotr-staging). The outside reference list is the v0l JSONL
+# dumps of those days, placed in /data/staging/v0l/ (one event per line; plain, .gz or .zst files). Independent
 # client: jq reads the dumps; nothing is sent to any relay. Own SQL only (the staging ClickHouse and PostgreSQL).
 # Pass values:
 # - a full audit round over all NIP-77 relays ends in less than 7 days: the round starts at RUN_START; each relay
@@ -37,8 +37,8 @@ P=bigbrotr-staging
 # com.docker.compose.project.working_dir of its collect container).
 sdir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$(docker compose -p "$P" ps -q collect | head -n 1)"; }
 sch() { CLICKHOUSE_PASSWORD=$(cat "$(sdir)/secrets/ch_admin") docker compose -p "$P" exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin "$@"; }
-RUN_LOG=/work/staging/run7d
-V0L=/work/staging/v0l
+RUN_LOG=/data/staging/run7d
+V0L=/data/staging/v0l
 fail() { acc_fail "$@"; }
 
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"

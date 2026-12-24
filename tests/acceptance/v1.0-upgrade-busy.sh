@@ -2,8 +2,10 @@
 # v1.0 exit, row 12 of docs/EXIT.md#v1.0: upgrade during a backup, at size (docs/spec/deploy.md#upgrade, "Two versions
 # never write at the same time"). The upgrade of row 11 (v1.0-upgrade.sh) while `backup run` copies a base of its
 # record. Two modes:
-#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the build of the tag 0.1.0 as row 11 does, in
-#                                                    $ACC_WORK/upgrade-busy-v1.0, and writes RUN_START (Unix ms)
+#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the CI artefact `candidate` of the commit under
+#                                                    test as row 11 does, in $ACC_WORK/upgrade-busy-v1.0, and
+#                                                    writes RUN_COMMIT and RUN_START (Unix ms); the check takes
+#                                                    its commit from RUN_COMMIT
 #   sh tests/acceptance/v1.0-upgrade-busy.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
 # 0. 24 h of collect: the sightings of this installation (src 0) first seen since RUN_START span at least 86,400 s less
@@ -16,7 +18,7 @@
 #    has no row with its sha256;
 # 2. the script sets `chain_bad` in `backup_proof` for each partition of `events` (the active partitions of
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
-# 3. `backup run` starts in the running maintain container of 0.1.0 (its image entrypoint, the binary, by the absolute
+# 3. `backup run` starts in the running maintain container of the installed build (its image entrypoint, the binary, by the absolute
 #    name that the container gives), and the script waits until ClickHouse runs a
 #    BACKUP statement of it that copies a base of `events` (a `BACKUP TABLE bigbrotr.events` with no `base_backup`
 #    setting, system.processes; the partitions of events are the ones that step 2 marks chain_bad); a
@@ -44,7 +46,6 @@ ACC_NAME=v1.0-upgrade-busy
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git jq sha256sum python3
-PREV_TAG=v0.1.0
 COLLECT_S=86400
 RESUME_S=300
 BACKUP_DIR=/var/tmp/bigbrotr-acceptance/upgrade-busy-v1.0
@@ -52,8 +53,9 @@ a=$ACC_WORK/upgrade-busy-v1.0
 now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 
 if [ "${1:-}" = start ]; then
-  rb=$(release_build "$PREV_TAG") || exit 1
-  candidate "$rb"
+  COMMIT=$(sha) || exit 1
+  artefact candidate-next > /dev/null || exit 1  # now: GitHub keeps an artefact for a limited time
+  candidate ""
   mkdir -p "$BACKUP_DIR" "$ACC_WORK"
   [ "$(stat -c %d "$BACKUP_DIR")" != "$(stat -c %d "$ACC_WORK")" ] \
     || acc_fail "$BACKUP_DIR is on the file system of $ACC_WORK: the backup target must be on another one"
@@ -61,15 +63,17 @@ if [ "${1:-}" = start ]; then
   install upgrade-busy-v1.0
   sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$BACKUP_DIR|" "$a/.env"
   up "$a"
+  echo "$COMMIT" > "$a/RUN_COMMIT"
   now_ms > "$a/RUN_START"
-  echo "$ACC_NAME: $PREV_TAG ($VERSION) installed in $a; RUN_START $(cat "$a/RUN_START"); run the check after 24 h"
+  echo "$ACC_NAME: $VERSION ($COMMIT) installed in $a; RUN_START $(cat "$a/RUN_START"); run the check after 24 h"
   exit 0
 fi
 
 test -s "$a/RUN_START" || acc_fail "no $a/RUN_START: run 'sh tests/acceptance/v1.0-upgrade-busy.sh start' first"
 start=$(cat "$a/RUN_START")
 age=$(($(date +%s) - start / 1000))
-[ "$age" -ge "$COLLECT_S" ] || acc_fail "$PREV_TAG collected for $age s, under the 86,400 s (24 h) of the row"
+[ "$age" -ge "$COLLECT_S" ] || acc_fail "the installation collected for $age s, under the 86,400 s (24 h) of the row"
+COMMIT=$(cat "$a/RUN_COMMIT")
 under=$(sha) || exit 1
 git cat-file -e "$under:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
 probe=$(git show "$under:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
@@ -122,7 +126,7 @@ migrated() {  # the exit code of that migrate container (at most 600 s)
 
 # 1. The upgrade up to the start of the new stack.
 maintain=$(docker compose ps -q maintain)
-[ -n "$maintain" ] || acc_fail "no running maintain container of $PREV_TAG"
+[ -n "$maintain" ] || acc_fail "no running maintain container of the installed build"
 rm -rf next && mkdir next && cp "$CANDIDATE/compose.yaml" "$CANDIDATE/SHA256SUMS" next/
 ./bigbrotr upgrade --from next > upgrade.out 2>&1 || { tail -n 20 upgrade.out >&2; acc_fail "upgrade --from exited non-zero"; }
 ./bigbrotr config env > config-env.out 2>&1 || { tail -n 20 config-env.out >&2; acc_fail "config env after the upgrade failed"; }
@@ -147,7 +151,7 @@ check "$(pg "$a" "SELECT count(*) FROM backup_proof WHERE tbl = 'events' AND cha
 # (deploy.md#compose-yaml), so the backup runs that entrypoint as the container names it (docker exec finds it as the
 # start of the container did).
 ep=$(docker inspect -f '{{if .Config.Entrypoint}}{{index .Config.Entrypoint 0}}{{end}}' "$maintain")
-[ -n "$ep" ] || acc_fail "the maintain container of $PREV_TAG has no entrypoint: cannot run backup run in it"
+[ -n "$ep" ] || acc_fail "the maintain container has no entrypoint: cannot run backup run in it"
 docker exec "$maintain" "$ep" backup run > busy-backup.out 2>&1 &
 busy=$!
 qid=""; i=0
