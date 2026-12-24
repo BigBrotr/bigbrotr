@@ -112,9 +112,9 @@ jobs:
               green=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""') || green=
               [ "$green" != "$GITHUB_SHA" ] || run=false tests=false release=false ;;
             push*)
-              tip=$(gh api "repos/$GH_REPO/commits/dev" --jq .sha) || tip=$GITHUB_SHA
-              if [ "$tip" != "$GITHUB_SHA" ] && gh run cancel "$GITHUB_RUN_ID"; then
-                echo "dev is at $tip: its run takes the place of this one"
+              behind=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...dev" --jq .status) || behind=
+              if [ "$behind" = ahead ] && gh run cancel "$GITHUB_RUN_ID"; then  # dev is ahead of this commit; an old answer says "behind"
+                echo "dev has a newer commit: its run takes the place of this one"
                 sleep 60  # the cancel ends this step
               fi
               tree() { gh api "repos/$GH_REPO/git/commits/$1" --jq .tree.sha; }  # also of a deleted branch train/*
