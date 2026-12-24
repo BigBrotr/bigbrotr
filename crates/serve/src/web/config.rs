@@ -32,7 +32,7 @@ pub(super) async fn config(
     p: Params,
 ) -> Result<Html, Problem> {
     p.done()?;
-    let doc = app.installation.config();
+    let doc = app.installation.config().await?;
     let anonymous = Anonymous::new(&app, &doc, &routes);
     let hash = app.installation.config_hash();
     let agent = app.installation.user_agent();
