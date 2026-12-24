@@ -40,7 +40,7 @@ pub(crate) struct CoverageArgs {
     /// How the windows were read
     #[arg(long, value_enum)]
     pub(crate) method: Option<Method>,
-    /// Statuses of a window, comma-separated
+    /// Status of a window
     #[arg(long, value_parser = status())]
     pub(crate) status: Option<Status>,
     #[command(flatten)]

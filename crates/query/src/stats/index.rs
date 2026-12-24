@@ -10,10 +10,11 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::{Kind, Level};
 
-use super::frame::{Reads, Tables, states, written};
+use super::frame::{Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{author_volume, authors, delay, deletions, events, overlap, relay, replication};
 use crate::error::date;
+use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
 /// Every question of the build. The headline log is read once for all of them.
@@ -22,7 +23,8 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
         .collect();
-    let written = written(&r.within(q.unrecorded_days(r.rest)).await?);
+    let off = r.within(q.unrecorded_days(r.rest)).await?;
+    let written = written(&off);
     let tables = of.iter().map(|(_, _, source)| source.tables);
     let tables = tables.flat_map(|tables| tables.needed.iter().chain(tables.daily));
     let tables: BTreeSet<&str> = tables.chain(written).copied().collect();
@@ -41,7 +43,13 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
     };
     let can_be_empty =
         |(_, _, source): &&(_, _, Source)| cause(source.tables, source.kinds).is_some();
-    let with_items = with_items(r, of.iter().filter(can_be_empty)).await?;
+    let mut can_have = Vec::new();
+    for (_, built, source) in of.iter().filter(can_be_empty) {
+        let newest = source.tables.newest(built.question, written, done);
+        let months = not_recorded(r, source.tables, &off, newest).await?;
+        can_have.push((built.question.word(), source.item.replace("{off}", &months)));
+    }
+    let with_items = with_items(r, &can_have).await?;
     let log = Log::read(r, u16::MAX).await?;
 
     let mut missing = Missing::default();
@@ -107,7 +115,8 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
 struct Source {
     tables: &'static Tables,
     /// A `FROM` that has a row when the question, asked with no filter, has an item. The rows of a table that grows with
-    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough.
+    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough. `{off}`: the months
+    /// that have no number of sightings.
     item: &'static str,
     /// The kinds that it counts; empty for every kind.
     kinds: &'static [u16],
@@ -125,13 +134,13 @@ impl Source {
             Question::Events => of(&events::TABLES, "bigbrotr.kind_day WHERE n > 0"),
             Question::Replication(_) => of(
                 &replication::SEEN,
-                "(SELECT delta FROM bigbrotr.replication LIMIT 1000000) WHERE delta > 0",
+                "(SELECT delta FROM bigbrotr.replication WHERE month NOT IN ({off}) LIMIT 1000000) WHERE delta > 0",
             ),
             Question::Authors => of(&authors::TABLES, "bigbrotr.active_authors WHERE n > 0"),
             Question::AuthorVolume => of(&author_volume::TABLES, "bigbrotr.author_volume_month"),
             Question::Delay => of(
                 &delay::TABLES,
-                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059",
+                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059 AND toYYYYMM(day) NOT IN ({off})",
             ),
             Question::Deletions => Source {
                 tables: &deletions::TABLES,
@@ -141,7 +150,8 @@ impl Source {
             // a relay has one row with itself for each month: of a million rows some are pairs
             Question::Overlap => of(
                 &overlap::TABLES,
-                "(SELECT r1, r2, n FROM bigbrotr.overlap LIMIT 1000000) WHERE r1 != r2 AND n > 0",
+                "(SELECT r1, r2, n FROM bigbrotr.overlap WHERE month NOT IN ({off}) LIMIT 1000000) \
+                 WHERE r1 != r2 AND n > 0",
             ),
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
             _ => return None,
@@ -156,19 +166,37 @@ fn kinds_of(args: &[(&str, &str)]) -> Vec<u16> {
     kinds.filter_map(|kind| kind.parse().ok()).collect()
 }
 
-/// The words of the questions that have an item.
-async fn with_items<'a>(
+/// The months that the document of a question over `tables` leaves out as not recorded, for a list of SQL; a list of no
+/// month when there is none.
+async fn not_recorded(
     r: Reads<'_>,
-    of: impl Iterator<Item = &'a (&'a StatsQuestion, &'a Built, Source)>,
-) -> Result<BTreeSet<String>, ReadError> {
-    let one = |(_, built, source): &(&StatsQuestion, &Built, Source)| {
-        let word = built.question.word();
-        format!("(SELECT '{word}' FROM {} LIMIT 1)", source.item)
-    };
-    let sql: Vec<String> = of.map(one).collect();
-    if sql.is_empty() {
+    tables: &Tables,
+    off: &[Days],
+    newest: u16,
+) -> Result<String, ReadError> {
+    const EVERY: (u32, u32) = (0, 999_912);
+    const NO_MONTH: u32 = 0;
+    if !tables.sightings {
+        return Ok(NO_MONTH.to_string());
+    }
+    let mut months = first_off(r, off, EVERY, newest).await?;
+    if let Some(month) = tables.by_run {
+        // a run has the events of its month up to its own day
+        let runs = runs(r, (tables.needed[0], month), EVERY).await?;
+        months.retain(|month, day| *day <= *runs.get(month).unwrap_or(&newest));
+    }
+    let months = [NO_MONTH].into_iter().chain(months.into_keys());
+    let months: Vec<String> = months.map(|month| month.to_string()).collect();
+    Ok(months.join(", "))
+}
+
+/// Of the questions `of`, each with the `FROM` of its items, the words of those that have an item.
+async fn with_items(r: Reads<'_>, of: &[(&str, String)]) -> Result<BTreeSet<String>, ReadError> {
+    if of.is_empty() {
         return Ok(BTreeSet::new());
     }
+    let one = |(word, item): &(&str, String)| format!("(SELECT '{word}' FROM {item} LIMIT 1)");
+    let sql: Vec<String> = of.iter().map(one).collect();
     let sql = sql.join(" UNION ALL ");
     let found: Vec<String> = r.rows("questions with an answer", &sql, &[]).await?;
     Ok(found.into_iter().collect())

@@ -1586,7 +1586,7 @@ async fn counts_with_marks() {
             ),
         ),
         (101, format!("[['a', '30023:{me}:a']]")),
-        (102, format!("[['e', '{}']]", id(100))),
+        (102, format!("[['e', '{}'], ['a', '']]", id(100))),
     ];
     for (n, tags) in &requests {
         event(&db, *n, A, 5, ago(15), tags).await;

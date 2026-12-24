@@ -447,6 +447,10 @@ impl Reads<'_> {
         items.truncate(want - out.items.len());
         let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
         let beside = self.beside(f, &of_items).await?;
+        if beside.is_empty() && !items.is_empty() {
+            // the sightings of the next event are for the next page
+            return Ok(0);
+        }
         let is_cut = beside.len() < items.len();
         items.truncate(beside.len());
         let last = items.last().map(|(key, _)| *key);

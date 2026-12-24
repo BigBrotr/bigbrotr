@@ -12,11 +12,12 @@ WITH
     FROM bigbrotr.events AS e
     WHERE e.kind IN (SELECT kind FROM kinds) AND e.pubkey = {P} AND e.ins <= {T}
     GROUP BY created_at, id),
+  -- an empty coordinate names nothing: '' is the address of every event that has none
   requests AS (
     SELECT t[1] AS what, if(what = 'e', unhex(t[2]), t[2]) AS target, max(created_at) AS at
     FROM (SELECT created_at, arrayJoin(tags) AS t FROM bigbrotr.events
           WHERE kind IN (SELECT kind FROM kinds WHERE kind = 5) AND pubkey = {P} AND ins <= {T})
-    WHERE length(t) >= 2 AND (t[1] = 'a' OR t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'))
+    WHERE length(t) >= 2 AND (t[1] = 'a' AND t[2] != '' OR t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'))
     GROUP BY what, target),
   assumeNotNull((SELECT max(del_ca) FROM bigbrotr.deletion
                  WHERE tk = 'v' AND target = {P} AND author = {P} AND scope = '')) AS vanished,
