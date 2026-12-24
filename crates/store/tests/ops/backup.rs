@@ -2611,11 +2611,11 @@ fn backup_run(facts: &Facts) -> BackupCmd {
 /// `facts` with a checked configuration: a `disk_free_min` of 1 byte and the ClickHouse share of `"6GB"`.
 fn checked(facts: &Facts) -> Facts {
     Facts {
-        config: Some(Checked {
+        config: Some(Box::new(Checked {
             disk_free_min: DiskFreeMin::Bytes(1),
             backup_days: KEEP_DAYS,
             clickhouse_share: super::SHARE_6GB,
-        }),
+        })),
         ..facts.clone()
     }
 }
@@ -3102,7 +3102,7 @@ async fn json_matches_schema() {
     let documents = [
         (
             "backup.run-1.json",
-            super::json(&OpsReport::Backup(Report::Run(done))),
+            super::json(&OpsReport::Backup(Report::Run(Box::new(done)))),
         ),
         (
             "backups-1.json",

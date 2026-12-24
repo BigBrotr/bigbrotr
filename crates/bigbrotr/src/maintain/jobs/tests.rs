@@ -936,7 +936,7 @@ async fn a_lost_lock_holds_back_no_alert() {
 /// A new pair with the record of `a`, by a backup at `kept` and its restore.
 async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
     let facts = Facts {
-        config: Some(checked()),
+        config: Some(Box::new(checked())),
         users: Vec::new(),
         restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
         ..kept.facts.clone()

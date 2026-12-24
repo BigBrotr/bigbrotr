@@ -147,13 +147,13 @@ impl BackupCmd {
                 let work = Box::pin(act(store, &target, plan, begin, Hooks::default()));
                 // maintain ends its own jobs when it stops.
                 if facts.daily {
-                    return work.await.map(Report::Run);
+                    return work.await.map(Box::new).map(Report::Run);
                 }
                 let Some(done) = interrupt::until(interrupt::ctrl_c(), work).await else {
                     end_stopped(store).await;
                     return Err(stopped());
                 };
-                done.map(Report::Run)
+                done.map(Box::new).map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
@@ -261,7 +261,7 @@ fn stopped() -> Error {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Report {
-    Run(RunDoc),
+    Run(Box<RunDoc>),
     Verify(VerifyDoc),
     List(ListDoc),
 }

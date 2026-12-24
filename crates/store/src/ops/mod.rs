@@ -77,7 +77,7 @@ pub struct Checked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup verify` then refuses; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
-    pub config: Option<Checked>,
+    pub config: Option<Box<Checked>>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
@@ -186,7 +186,7 @@ impl Facts {
     /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2). The
     /// reason names both causes of `None`: the store cannot tell them apart (review of #1813).
     pub fn config(&self, command: &str) -> Result<&Checked, Error> {
-        self.config.as_ref().ok_or_else(|| Error::BackupRefused {
+        self.config.as_deref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
                 "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
                  pass its check"

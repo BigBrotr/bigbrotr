@@ -421,7 +421,7 @@ impl Jobs {
         settings: Settings,
     ) -> Jobs {
         let facts = Facts {
-            config: Some(config.clone()),
+            config: Some(Box::new(config.clone())),
             daily: true,
             ..facts
         };

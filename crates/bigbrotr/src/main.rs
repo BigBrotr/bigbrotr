@@ -413,7 +413,7 @@ fn with_file(
     facts.public_without_proxy = checked.config().is_some_and(|config| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
-    facts.config = of_store(checked);
+    facts.config = of_store(checked).map(Box::new);
     cmd
 }
 
