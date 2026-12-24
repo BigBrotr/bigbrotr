@@ -10,6 +10,17 @@ use sha2::{Digest, Sha256};
 use crate::nip19::{self, Input};
 use crate::{Event, EventId, Kind, PubKey};
 
+/// The clock of the host may be off by this much while this installation signs for the network, in seconds (start value,
+/// docs/spec/nip66.md#enable, "The clock").
+pub const CLOCK_LIMIT_S: i64 = 60;
+
+/// Whether an event may be signed now for the network, whatever signs it: an own event, a probe event, an AUTH. `offset_s`
+/// is the offset of the clock of the host, the one that `status` shows and the alert `ClockOffset` reads. An offset that
+/// is not known is not a wrong one.
+pub fn may_sign(offset_s: Option<i64>) -> bool {
+    offset_s.is_none_or(|s| s.unsigned_abs() <= CLOCK_LIMIT_S.unsigned_abs())
+}
+
 /// A secret key of BIP-340: 32 bytes, big-endian, a number from 1 to n - 1, with n the order of the secp256k1 group.
 /// `Debug` shows no byte of it, and it has no `Display`, no serde form and no `Clone`, so it reaches no log, error
 /// text, document or test output by mistake. `==` takes the same time for each pair of keys.

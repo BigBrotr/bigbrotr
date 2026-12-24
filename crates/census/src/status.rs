@@ -122,13 +122,14 @@ pub async fn beside(
 }
 
 /// Reads the fields of `roles.census` of `bigbrotr.status/1` but `state`, `since_ms` and `heartbeat_age_s`
-/// (docs/spec/api.md#res-status): `last_check_ms` as given (`CensusStatus::last_check_ms`), and the `active` relays of
+/// (docs/spec/api.md#res-status): `last_check_ms` as given (`CensusStatus::last_check_ms`), the offset of the clock (`Net::clock_offset_s`), and the `active` relays of
 /// the registry at `now_ms`. A relay whose run of refused rounds is 7 days or more counts in `refusing` in place of its
 /// health word (docs/spec/census.md#refusals), so the five counts add up to the `active` relays; the addresses are
 /// those of all of them (`lookup::address_counts`).
 pub async fn role_fields(
     store: &Store,
     last_check_ms: Option<i64>,
+    clock_offset_s: Option<i64>,
     now_ms: i64,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
     let registry = store.census_relays().await?;
@@ -166,6 +167,7 @@ pub async fn role_fields(
     };
     Ok(Map::from_iter([
         ("last_check_ms".to_owned(), json!(last_check_ms)),
+        ("clock_offset_s".to_owned(), json!(clock_offset_s)),
         ("relays".to_owned(), json!(relays)),
     ]))
 }
@@ -558,6 +560,7 @@ mod tests {
                 families: Some(Families::V4V6),
                 vantage: String::new(),
                 vantage_asn: Some(64_496),
+                clock_offset_s: None,
             },
         }
     }

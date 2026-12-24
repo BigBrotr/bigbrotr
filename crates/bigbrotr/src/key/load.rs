@@ -264,9 +264,13 @@ pub(crate) fn identity(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
     Some(key.public_key())
 }
 
-/// The mode of the file of the NIP-85 secret; `None`: there is none.
-pub(crate) fn secret_mode(env: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let path = KeyFile::Nip85.path(None, env)?;
+/// The mode of `file`, as `0600`, with the `[census.publish] key_file` of the file; `None`: there is none.
+pub(crate) fn file_mode(
+    file: KeyFile,
+    key_file: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let path = file.path(key_file, env)?;
     let file = std::fs::metadata(path).ok()?;
     Some(super::mode(file.mode() & 0o777))
 }

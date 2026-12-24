@@ -19,11 +19,11 @@ mod publish {
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::{RelayUrl, canonical};
-    use bigbrotr_net::addr::{Table, TokioClock};
+    use bigbrotr_net::addr::{Kind, Table, TokioClock};
     use bigbrotr_net::auth::OK_WAIT;
     use bigbrotr_net::dial::Guard;
     use bigbrotr_net::metrics::NetMetrics;
-    use bigbrotr_net::publish::{ACK_WAIT, Ack, Answer, publish};
+    use bigbrotr_net::publish::{self, ACK_WAIT, Ack, Answer, Outgoing, publish};
     use bigbrotr_net::validate::Failure;
     use bigbrotr_replay::{Config, Handle, Hostile, Rate, Server, WriteGate, fixtures};
     use tokio::time::Instant;
@@ -384,5 +384,122 @@ mod publish {
             only(Answer::Refused(Refusal::Notice, None))
         );
         assert!(table.paused(&other).is_some());
+    }
+
+    /// Between two events of a batch in these tests.
+    const GAP: Duration = Duration::from_millis(100);
+
+    /// Each answer with the place of its event, whether the connection stays, and the time that it took.
+    type Sent = (Vec<(usize, Answer)>, bool, Duration);
+
+    /// `Opened::send_all` of `events` to `relay` in a task of its own.
+    fn batch(relay: &Raw, events: &[Event], table: Table) -> tokio::task::JoinHandle<Sent> {
+        let url = on(relay.addr);
+        let events: Vec<Outgoing> = events
+            .iter()
+            .map(|e| Outgoing::of(&e.to_json()).unwrap())
+            .collect();
+        tokio::spawn(async move {
+            let guard = Guard::default();
+            let opened = publish::open(&url, Kind::Live, &guard, &At(LOOPBACK), &table);
+            let mut opened = opened.await.unwrap();
+            let from = Instant::now();
+            let mut answers = Vec::new();
+            let mut batch = opened.send_all(&events, GAP, &url, &table);
+            while let Some(answer) = batch.next().await {
+                answers.push(answer);
+            }
+            (answers, batch.stays(), from.elapsed())
+        })
+    }
+
+    /// Property: the events of a batch go out in their order on one connection, one each `GAP` whether the relay has
+    /// answered or not, each once; an `OK` counts for the event of its id in any order, and one with no `OK` ends with
+    /// its own `timeout`. The connection stays open. Source of truth: NIP-01 (`OK` names the id); the frames that the
+    /// relay of the test reads; docs/spec/nip66.md#own-events (at most 10 a second to one relay).
+    #[tokio::test(start_paused = true)]
+    async fn batch_answers_by_id() {
+        let events = fixtures::synthetic(4);
+        let relay = Raw::bind().await;
+        let sent = batch(&relay, &events, table());
+        let mut conn = relay.accept().await;
+        for e in &events {
+            let json = String::from_utf8(e.to_json()).unwrap();
+            assert_eq!(hear(&mut conn).await, format!(r#"["EVENT",{json}]"#));
+        }
+        say(&mut conn, &ok(&events[2], false, "blocked: not here")).await;
+        say(&mut conn, r#"["AUTH","c-1"]"#).await;
+        say(&mut conn, &ok(&events[0], true, "")).await;
+        say(&mut conn, &ok(&events[3], true, "")).await;
+        let (answers, more, took) = sent.await.unwrap();
+        let refused = Answer::Ok {
+            accepted: false,
+            message: "blocked: not here".to_owned(),
+        };
+        let silent = failed(CheckReason::Timeout);
+        let want = [(2, refused), (0, accepted()), (3, accepted()), (1, silent)];
+        assert_eq!(answers, want);
+        assert!(more);
+        assert!(took >= 2 * GAP + ACK_WAIT, "{took:?}");
+    }
+
+    /// Property: a relay that asks to slow down gets no more of the batch: after an `OK false` with `rate-limited:` the
+    /// events that are out still get their answer and the connection stays; a `NOTICE` of the refused class and an
+    /// ended socket answer every event that is out and end the connection, and the `NOTICE` pauses the host. The
+    /// events that did not go out have no answer. Source of truth: docs/spec/nip66.md#own-events,
+    /// docs/spec/census.md#refused, and the frames read here.
+    #[tokio::test(start_paused = true)]
+    async fn batch_ends_with_the_relay() {
+        let events = fixtures::synthetic(4);
+        for how in ["OK", "NOTICE", "gone"] {
+            let relay = Raw::bind().await;
+            let table = table();
+            let sent = batch(&relay, &events, table.clone());
+            let mut conn = relay.accept().await;
+            for _ in 0..2 {
+                hear(&mut conn).await;
+            }
+            match how {
+                "OK" => {
+                    say(&mut conn, &ok(&events[1], false, "rate-limited: slow down")).await;
+                    say(&mut conn, &ok(&events[0], true, "")).await;
+                }
+                "NOTICE" => say(&mut conn, r#"["NOTICE","rate limited: slow down"]"#).await,
+                _ => drop(conn),
+            }
+            let (answers, more, _) = sent.await.unwrap();
+            let places: Vec<usize> = answers.iter().map(|(i, _)| *i).collect();
+            let (want, last) = match how {
+                "OK" => ([1, 0], accepted()),
+                "NOTICE" => ([0, 1], Answer::Refused(Refusal::Notice, None)),
+                _ => ([0, 1], failed(CheckReason::Protocol)),
+            };
+            assert_eq!(places, want, "{how}");
+            assert_eq!(answers[1].1, last, "{how}");
+            assert_eq!(more, how == "OK");
+            assert_eq!(table.paused(&on(relay.addr)).is_some(), how == "NOTICE");
+        }
+    }
+
+    /// Property: `ended` answers the pings of the relay while it waits, and ends with the connection, not before.
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_end() {
+        let relay = Raw::bind().await;
+        let (url, table) = (on(relay.addr), table());
+        let line = tokio::spawn(async move {
+            let guard = Guard::default();
+            let opened = publish::open(&url, Kind::Live, &guard, &At(LOOPBACK), &table);
+            opened.await.unwrap().ended().await;
+        });
+        let mut conn = relay.accept().await;
+        conn.send(&frame(true, 9, b"a")).await;
+        let pong = conn.next().await;
+        assert!(
+            matches!(&pong, Some(Message::Pong(p)) if p[..] == *b"a"),
+            "{pong:?}"
+        );
+        assert!(!line.is_finished());
+        drop(conn);
+        line.await.unwrap();
     }
 }

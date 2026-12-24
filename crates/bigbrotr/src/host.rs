@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::records::Records;
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -15,6 +16,11 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::Instant;
 
 use crate::cli::Failure;
+use crate::config::Config;
+
+/// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
+const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
+const TOR_SERVICE: &str = "socks5h://tor:9050";
 
 /// The wait before an engine that does not answer, or whose host has no address, is asked again.
 pub(crate) const ENGINES_RETRY: Duration = Duration::from_secs(2);
@@ -79,6 +85,22 @@ impl Signals {
             _ = self.interrupt.recv() => Stopped::Interrupt,
         }
     }
+}
+
+/// The proxy that Tor relays are dialled through: `None` when `networks` of `config` does not hold `"tor"`, which leaves
+/// the variable unread. `Err`: its value is no proxy; it can hold a password, so it is never shown.
+pub(crate) fn tor_proxy(config: &Config) -> Result<Option<Proxy>, Failure> {
+    if !config.tor() {
+        return Ok(None);
+    }
+    let value = std::env::var(TOR_PROXY).unwrap_or_else(|_| TOR_SERVICE.to_owned());
+    Proxy::parse(&value).map(Some).map_err(|bad| {
+        Failure::usage(
+            format!("{TOR_PROXY} is not a proxy"),
+            bad.to_string(),
+            vec![format!("unset {TOR_PROXY}")],
+        )
+    })
 }
 
 /// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).

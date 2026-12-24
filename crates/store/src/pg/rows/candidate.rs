@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
@@ -115,20 +115,23 @@ pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Res
     Ok(changed == 1)
 }
 
-/// The `waiting` rows whose next attempt is due at `now`, the oldest first, at most `limit`. A row with no
-/// `next_attempt_at` has no attempt planned and is never due.
+/// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`. A row with
+/// no `next_attempt_at` has no attempt planned and is never due.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
+    networks: &[Network],
     limit: i64,
 ) -> Result<Vec<Candidate>, Error> {
     let at = "read the due candidates";
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
     let rows = c
         .query(
             "SELECT url, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
                next_attempt_at, last_reason, status FROM candidate \
-             WHERE status = 'waiting' AND next_attempt_at <= $1 ORDER BY next_attempt_at, url LIMIT $2",
-            &[&now, &limit],
+             WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = ANY($2) \
+             ORDER BY next_attempt_at, url LIMIT $3",
+            &[&now, &networks, &limit],
         )
         .await
         .map_err(pg_error(at))?;

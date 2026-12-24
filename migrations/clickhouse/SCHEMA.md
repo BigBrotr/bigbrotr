@@ -27,7 +27,7 @@ SELECT start, authors FROM bb.active_authors WHERE period = 'month' ORDER BY sta
 
 Statistics view.
 
-Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
+Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
 
 Answers: How far apart did the live arrivals of one event on several relays come?
 

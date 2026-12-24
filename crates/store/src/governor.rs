@@ -42,7 +42,7 @@ const CHAIN_CALM: f64 = 0.25;
 /// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
-const ROW_FRESH: Duration = Duration::from_secs(30);
+pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
 const CHAIN_WINDOW: usize = 30;
 /// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a

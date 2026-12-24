@@ -19,7 +19,7 @@ use bigbrotr_census::checks::Net;
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -521,6 +521,10 @@ impl<'a> Recorded<'a> {
 }
 
 impl Asks for Recorded<'_> {
+    fn dials(&self, _: Network) -> bool {
+        true
+    }
+
     async fn attempt(&self, url: &RelayUrl, _: i64) -> Outcome {
         self.note("attempt", &[url]);
         self.attempts.next(url.as_str()).unwrap_or(Outcome::Passed)
@@ -1605,6 +1609,10 @@ struct Listeners<'a> {
 }
 
 impl Asks for Listeners<'_> {
+    fn dials(&self, _: Network) -> bool {
+        true
+    }
+
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
         self.net.attempt(&self.of[url.as_str()], at_ms).await
     }
