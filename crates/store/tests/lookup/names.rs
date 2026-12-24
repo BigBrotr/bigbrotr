@@ -23,12 +23,12 @@ async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
         .unwrap_or_else(|e| panic!("{select}: {e}"))
 }
 
-// Property: the event document and the relay document print the names of the vocabulary with the values of the
-// record: `insert_day`, the marks, the presence words with `gone` and `gone_by_cause`, which hold `null` and never 0
-// while no audit runs (v0.5), `received` with its `last_24h`, the medians `open_p50_ms` and `read_p50_ms`, `last` of
-// each span, the socket word of the row, and the tokens of `missing`; no name of before is in either text. The
-// replaced version of a coordinate carries its mark, and the current one does not; a relay with no session has counts
-// of 0 and a relay that is not collected `null` with `not_collected`.
+// Property: the event document and the relay document print the names of the vocabulary with the values of the record:
+// `insert_day`, the marks, the presence words with `gone` and `gone_by_cause`, which hold `null` and never 0 while no
+// audit runs (v0.5), `received` with its `last_24h` and its `open_sessions`, the medians `open_p50_ms` and
+// `read_p50_ms`, `last` of each span, the socket word of the row, and the tokens of `missing`; no name of before is in
+// either text. The replaced version of a coordinate carries its mark, and the current one does not; a relay with no
+// session has counts of 0 and a relay that is not collected `null` with `not_collected`.
 // Source of truth: docs/spec/README.md#vocabulary for the names, and the SQL below on the rows of the fixture.
 #[tokio::test]
 async fn documents_with_vocabulary_names() {
@@ -183,10 +183,13 @@ async fn documents_with_vocabulary_names() {
     )
     .await;
     assert_eq!(sums, [5, 25, 3, 30, 37]);
+    let open = "(SELECT uniqExact(id) FROM sessions WHERE relay = 5 AND status = 'open')";
+    let open = numbers(&db, open).await;
+    assert_eq!(open, [1]);
     assert_eq!(
         doc["received"],
         json!({ "last_24h": sums[0], "total": sums[1], "rejected": sums[2],
-            "announced": { "last_24h": sums[3], "total": sums[4] } })
+            "announced": { "last_24h": sums[3], "total": sums[4] }, "open_sessions": open[0] })
     );
     let medians = numbers(
         &db,
