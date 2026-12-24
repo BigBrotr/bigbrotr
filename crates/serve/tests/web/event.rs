@@ -56,16 +56,17 @@ async fn event_page_reads_each_view_once() {
     for _ in 0..2 {
         page(addr, &format!("/events/{}", id(NOTE))).await;
     }
-    for columns in [
-        "relay, presence, reason, toUnixTimestamp64Milli(absent_as_of)",
-        "relay, method, access, import_id, toUnixTimestamp64Milli(first_seen)",
+    // the name of the view, or a column that no other view makes: whatever a statement selects of it, it is found
+    for (view, column) in [
+        ("bb_presence", "AS removed_by"),
+        ("bb_sightings_of", "AS delay_ms"),
     ] {
         let sql = format!(
             "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND query_kind = 'Select' AND startsWith(query, 'SELECT {columns}')"
+             AND query_kind = 'Select' AND multiSearchAny(query, ['{view}', '{column}']) AND query NOT LIKE '%query_log%'"
         );
         let asked: Vec<String> = db.query_log(&sql, 2).await;
-        assert_eq!(asked.len(), 2, "{columns}: {asked:#?}");
+        assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
     }
 }
 

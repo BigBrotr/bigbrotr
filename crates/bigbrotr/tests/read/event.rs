@@ -61,7 +61,8 @@ async fn event_asks_the_presence_once() {
     let asked: Vec<String> = db
         .query_log(
             "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND startsWith(query, 'SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of)')",
+             AND query_kind = 'Select' AND multiSearchAny(query, ['bb_presence', 'AS removed_by']) \
+             AND query NOT LIKE '%query_log%'",
             1,
         )
         .await;

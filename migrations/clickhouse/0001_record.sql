@@ -3833,8 +3833,9 @@ WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND t_from <=
 -- collect in checks. A neg session proves no absence of its unserved ids: the relay said that it holds them.
 -- The engine plans a scalar again wherever a nested part uses it, and an argument of a view is a literal, so the event is
 -- found once (event_facts) and its facts come as one argument: whether the record knows it, whether its body was removed,
--- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the hash of the d tag (hex: the tag can
--- be as long as an event, and a statement cannot), the expiration and the insert day.
+-- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the d tag as its hash and its first 128
+-- bytes (hex: the tag can be as long as an event, and a statement cannot; one signer can have millions of tags of one
+-- kind, and the first bytes find the row by the key), the expiration and the insert day.
 CREATE OR REPLACE VIEW event_presence AS
 WITH
   {at:DateTime64(3)} AS t,
@@ -3899,16 +3900,22 @@ WITH
   -- would cost as much as the rest of this one. An event whose body was removed has no cause.
   gone = 0 AND (k IN (0, 3) OR k BETWEEN 10000 AND 19999 OR k BETWEEN 30000 AND 39999) AS repl,
   tuple(ca, bitNot(toFixedString(substring(eid, 1, 32), 32))) AS version,
+  -- the d tag, whole when it is shorter than 128 bytes: a read by it uses the key, one by the hash does not
+  unhex(substring(event.6, 33)) AS d_start,
+  concat(toString(k), ':', event.5, ':') AS of_author,
   (SELECT max(w) FROM bigbrotr.current
-   WHERE repl AND kind = k AND pubkey = unhex(event.5) AND hex(sipHash128(d)) = event.6) AS winner,
+   WHERE repl AND kind = k AND pubkey = unhex(event.5)
+     AND startsWith(d, d_start) AND (d = d_start OR length(d_start) = 128)
+     AND hex(sipHash128(d)) = substring(event.6, 1, 32)) AS winner,
   -- how many requests to delete it, and the scopes of the requests to vanish at or after it
   (SELECT (countIf(tk = 'e' OR tk = 'a' AND del_ca >= ca),
            groupArrayIf(scope, tk = 'v' AND scope != 'none' AND del_ca >= ca))
    FROM bigbrotr.deletion
    WHERE gone = 0 AND author = unhex(event.5)
      AND (tk = 'e' AND k != 5 AND target = eid
-          OR tk = 'a' AND repl AND startsWith(target, concat(toString(k), ':', event.5, ':'))
-             AND hex(sipHash128(substring(target, length(concat(toString(k), ':', event.5, ':')) + 1))) = event.6
+          OR tk = 'a' AND repl AND startsWith(target, concat(of_author, d_start))
+             AND (target = concat(of_author, d_start) OR length(d_start) = 128)
+             AND hex(sipHash128(substring(target, length(of_author) + 1))) = substring(event.6, 1, 32)
           OR tk = 'v' AND target = unhex(event.5))) AS requests,
   repl AND (winner > version
             OR winner != version
@@ -4021,9 +4028,10 @@ SETTINGS join_use_nulls = 0;
 -- Not a view of bb: the facts of each stored event, as event_presence takes them. The rows of one id count as one: the
 -- body of the last version, the first insert day.
 CREATE OR REPLACE VIEW stored_facts AS
+WITH argMax(if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS d_tag
 SELECT kind, pubkey, created_at, id,
        tuple(toUInt8(1), toUInt8(0), created_at, kind, lower(hex(pubkey)),
-             hex(sipHash128(argMax(if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver))),
+             concat(hex(sipHash128(d_tag)), hex(substring(d_tag, 1, 128))),
              argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]), ver), min(ins)) AS facts
 FROM bigbrotr.events GROUP BY kind, pubkey, created_at, id;
 
