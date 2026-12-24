@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
+use bigbrotr_query::country_code;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
@@ -157,6 +158,14 @@ pub(crate) struct RelayListArgs {
     /// Relays that require it
     #[arg(long, value_enum)]
     pub(crate) requires: Option<Requires>,
+    /// Countries, comma-separated: the code of two letters, as DE
+    #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country_code)]
+    pub(crate) country: Vec<String>,
+    /// Count the relays per value of this field instead
+    #[arg(long, value_enum, value_name = "FIELD", conflicts_with_all = [
+        "sort", "limit", "cursor", "all", "candidates",
+    ])]
+    pub(crate) count_by: Option<RelaysBy>,
     /// The order
     #[arg(long, value_enum)]
     pub(crate) sort: Option<Sort>,
@@ -164,7 +173,7 @@ pub(crate) struct RelayListArgs {
     pub(crate) page: Page,
     /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
     #[arg(long, conflicts_with_all = [
-        "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "sort",
+        "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "sort",
     ])]
     pub(crate) candidates: bool,
     /// List the aliases instead
@@ -172,10 +181,10 @@ pub(crate) struct RelayListArgs {
     pub(crate) aliases: bool,
 }
 
-/// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]]`.
+/// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]`.
 #[derive(clap::Args, Debug)]
 #[command(
-    group(ArgGroup::new("listed").args(["sessions", "checks"])),
+    group(ArgGroup::new("listed").args(["sessions", "checks", "nip11"])),
     mut_arg("limit", |a| a.requires("listed")),
     mut_arg("cursor", |a| a.requires("listed")),
     mut_arg("all", |a| a.requires("listed"))
@@ -189,6 +198,9 @@ pub(crate) struct RelayShowArgs {
     /// List the checks of the relay, newest first
     #[arg(long)]
     pub(crate) checks: bool,
+    /// List the versions of its NIP-11 document, the one it gave last first
+    #[arg(long)]
+    pub(crate) nip11: bool,
     /// The check type
     #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
     pub(crate) check_type: Option<CheckType>,
@@ -326,6 +338,14 @@ pub(crate) enum Network {
 pub(crate) enum Requires {
     Auth,
     Payment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RelaysBy {
+    State,
+    Health,
+    Network,
+    Country,
 }
 
 /// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.

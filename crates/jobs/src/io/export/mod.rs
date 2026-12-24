@@ -148,6 +148,7 @@ pub struct PlanDoc {
     pub after: Option<String>,
     /// The rows of the filter that entered after `as_of`, which are in no folder yet.
     pub entered_after: u64,
+    /// The most rows of each table that the files will hold.
     pub at_most: Vec<AtMost>,
     /// The size of the files, an estimate from the indexes.
     pub bytes: u64,

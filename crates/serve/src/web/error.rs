@@ -6,8 +6,9 @@ use bigbrotr_core::doc::ProblemDoc;
 
 use super::blocks::Title;
 use super::fmt;
+use super::head::Context;
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::Page;
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -20,8 +21,8 @@ struct ErrorPage<'a> {
     json: String,
 }
 
-/// The page of `doc` for `reader`. Input that the problem echoes is text here as in the JSON.
-pub(crate) fn page(doc: &ProblemDoc, reader: Reader) -> Html {
+/// The page of `doc` in `context`. Input that the problem echoes is text here as in the JSON.
+pub(crate) fn page(doc: &ProblemDoc, context: Context) -> Html {
     let kind = doc
         .kind
         .rsplit_once('#')
@@ -31,7 +32,7 @@ pub(crate) fn page(doc: &ProblemDoc, reader: Reader) -> Html {
     Html::of(&ErrorPage {
         page: Page {
             title: doc.title.clone(),
-            reader,
+            context,
             ..Page::default()
         },
         title: Title {

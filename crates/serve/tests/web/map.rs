@@ -1,0 +1,62 @@
+//! The relays by country and network (docs/spec/web.md#map), over a socket. The page with no geo database is tested
+//! beside its template.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use bigbrotr_serve::{http, web};
+use bigbrotr_store::testkit::TempDb;
+
+use crate::common::{OPS, asked, private, query, start};
+use crate::markup::{said, tags, within};
+use crate::recorded::canon_loader;
+use crate::world;
+
+// Property (`web::map_cdn_apart`): the relays behind a CDN are in no country, those on Tor and those with no address have
+// none, and each country has its relays with their distinct addresses. Source of truth: the rows of `world::placed`.
+#[tokio::test]
+async fn map_cdn_apart() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    world::placed(&db, bigbrotr_core::unix_ms(SystemTime::now())).await;
+    let mut app = private(&db, query(&db, "bigbrotr").await).await;
+    let serve = Arc::get_mut(&mut app).unwrap();
+    serve.installation.about.geo = true;
+    let addr = start(app, http::api(), web::pages()).await;
+
+    let answer = asked(addr, "/map?scope=known", OPS).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let page = tags(answer.text());
+    let words = |id: &str| {
+        let text = said(within(&page, id));
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    // 1, 2 and 3 in Germany, 4 and 5 in the United States; `said` joins the cells of a row
+    let countries = words("countries");
+    for row in [
+        "1 DE360.0 %",
+        "2 US240.0 %",
+        "DE33US22",
+        "1 relay has no place",
+    ] {
+        assert!(countries.contains(row), "{row}: {countries}");
+    }
+    // 6 and 7 are behind one address
+    assert!(
+        words("cdn").contains("Behind a CDN2 relayson 1 address"),
+        "{}",
+        words("cdn")
+    );
+    let networks = words("networks");
+    for row in ["clearnet851", "tor11–", "all networks961"] {
+        assert!(networks.contains(row), "{row}: {networks}");
+    }
+    let of_germany = page.iter().filter_map(|tag| tag.get("href"));
+    let of_germany = of_germany.filter(|href| href.contains("country=DE"));
+    assert_eq!(
+        of_germany.collect::<Vec<_>>(),
+        ["/relays?country=DE&scope=known"]
+    );
+
+    assert_eq!(asked(addr, "/map?scope=all", OPS).await.status, 400);
+}

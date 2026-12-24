@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="title">
+  <h1>{{ page.title }}</h1>
+</div>
+{{ field }}
+<p class="hint">{% if collects %}Never paste a secret key (<code>nsec</code>).{% else %}A relay URL or a host name opens its page. Events and authors are not collected: this installation runs only the census.{% endif %}</p>
+{%- if !tiles.is_empty() %}
+<div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="The headline numbers">
+  {%- for tile in tiles -%}
+  <div><p class="fig-label">{{ tile.label }}</p><p class="fig-num"><a href="{{ tile.href }}">{{ tile.value }}</a></p>{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}</div>
+  {%- endfor -%}
+</div>
+{%- endif %}
+{%- if let Some(notice) = notice %}
+{{ notice }}
+{%- endif %}
+{%- if let Some(start) = start %}
+{{ start }}
+{%- endif %}
+{%- if !tiles.is_empty() %}
+<div class="home-lines">
+{%- if let (Some(day), Some(keys)) = (day.as_ref(), keys_day.as_ref()) %}<p class="say"><span class="d nowrap">{{ day }}</span>: {{ keys }} keys signed an event</p>{% endif -%}
+{%- if let Some(c) = covered -%}
+<div class="cov"><p class="say"><a href="/coverage">Coverage</a> of <span class="d">{{ c.month }}</span>: {{ fmt::number(c.covered) }} of {{ fmt::number(c.collected) }} collected relays covered the month</p>{{ c.meter }}</div>
+<p class="cap">{% for part in c.parts %}{% if !loop.first %}&nbsp;· {% endif %}{{ part.name }} {{ fmt::number(part.count) }}{% endfor %}{% if let Some(day) = day %}&nbsp;· complete to <span class="d nowrap">{{ day }}</span>{% endif %}</p>
+{%- endif %}
+{{ source }}</div>
+{%- endif %}
+<div class="home-more"><nav class="entries" aria-label="Where to go">
+{%- for (href, name, what) in [
+  ("/relays", "Relays", ": find and compare"),
+  ("/stats", "Statistics", ": one page per question, by theme"),
+  ("/coverage", "Coverage", ": what was asked, and what was not"),
+  ("/about", "About and method", ""),
+] if page.context.leads(href) -%}
+<a href="{{ href }}"><b>{{ name }}</b>{{ what }} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>
+{%- endfor -%}
+</nav></div>
+{% endblock %}

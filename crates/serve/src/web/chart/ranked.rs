@@ -3,7 +3,7 @@
 use askama::Template;
 
 use super::draw::Pc;
-use super::{Frame, figure, no_rows};
+use super::{Cell, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -56,6 +56,23 @@ pub struct Rank<'a> {
 
 /// The rows in their order, each with its position, its value, its share with a bar, and what `Compared` says.
 pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Html {
+    ranked_over(frame, ranking, rows, &Under::default())
+}
+
+/// The numbers under a list, with the rows that it folds into the others: a name and one count for each head.
+#[derive(Clone, Debug, Default)]
+pub struct Under<'a> {
+    pub heads: &'a [&'a str],
+    pub rows: Vec<(&'a str, Vec<u64>)>,
+}
+
+/// `ranked` with `under` below it.
+pub fn ranked_over(
+    frame: &Frame<'_>,
+    ranking: &Ranking<'_>,
+    rows: &[Rank<'_>],
+    under: &Under<'_>,
+) -> Html {
     #[derive(Template)]
     #[template(path = "chart-ranked.html")]
     struct Ranked<'a> {
@@ -118,7 +135,23 @@ pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Ht
         },
         rows: named.chain((others > 0).then(|| row(others))).collect(),
     };
-    figure(frame, Html::default(), Html::of(&list), Html::default())
+    let under = if under.rows.is_empty() {
+        Html::default()
+    } else {
+        let heads = under
+            .heads
+            .iter()
+            .map(|head| Head::Number((*head).to_owned()));
+        let head = std::iter::once(Head::Words(ranking.things.to_owned())).chain(heads);
+        let cells = under.rows.iter().map(|(name, counts)| {
+            let counts = counts.iter().map(|n| Cell::Number(fmt::count(*n)));
+            std::iter::once(Cell::Text(fmt::visible(name)))
+                .chain(counts)
+                .collect()
+        });
+        table(frame, head.collect(), cells.collect())
+    };
+    figure(frame, Html::default(), Html::of(&list), under)
 }
 
 /// Against the period before: "+2" for a row at position 3 that was at 5, or the change of its value.

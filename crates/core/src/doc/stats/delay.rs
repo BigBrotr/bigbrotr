@@ -36,8 +36,11 @@ pub struct DelayFields {
     pub kind: u16,
     /// `from_s ≤ delay < to_s`, in whole seconds; null with `to_s` 0 for the arrivals before `created_at`.
     pub from_s: Option<u64>,
+    /// The end of the bucket in seconds, not included.
+    #[schemars(title = "Delay below")]
     pub to_s: u64,
     pub late: Late,
+    /// The events of the bucket.
     pub events: u64,
 }
 
@@ -80,10 +83,10 @@ impl TryFrom<DelayFields> for DelayBucket {
     }
 }
 
-/// The class of a first live arrival (docs/spec/statistics.md#delay-first): `no` under 1 h (start value); a late one is
-/// `sync` (the relay of the first live arrival delivered at least 20 late first live arrivals in the same UTC minute),
-/// `backdated` (a history session of another relay covered `created_at` and ended before the event's insert day), or
-/// `unclassified`.
+// docs/spec/statistics.md#delay-first.
+/// The class of a first live arrival: `no` under 1 h (start value); a late one is `sync` (the relay of the first live
+/// arrival delivered at least 20 late first live arrivals in the same UTC minute), `backdated` (a history session of
+/// another relay covered `created_at` and ended before the event's insert day), or `unclassified`. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Late {

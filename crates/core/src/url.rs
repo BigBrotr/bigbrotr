@@ -594,6 +594,38 @@ fn dots(segment: &str) -> u8 {
     }
 }
 
+/// The canonical relay URL `url` inside the path of a route (docs/spec/api.md#relay-path): `wss/example.com/%2D/x` for
+/// `wss://example.com/-/x`. A `%` is written `%25`, the brackets of an IPv6 host `%5B` and `%5D`, and a segment that is
+/// exactly `-`, which separates a relay from its sub-resource, `%2D`.
+// Not a parser: it writes a URL that `canonical` gave.
+pub fn relay_path(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let rest = rest.replace('%', "%25");
+    let mut segments = rest.split('/');
+    let host = segments.next().unwrap_or_default();
+    let mut out = format!("{scheme}/{}", host.replace('[', "%5B").replace(']', "%5D"));
+    for segment in segments {
+        out.push('/');
+        out.push_str(if segment == "-" { "%2D" } else { segment });
+    }
+    out
+}
+
+/// `text` as one segment of a path or one value of a query string: every byte but a letter, a digit and `-._~:,` is
+/// written `%XX`.
+// Not a parser: it writes each byte, and reads nothing of the text.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:,".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The WHATWG path percent-encode set, so that a path has one form: controls, space, `"#<>?^`{}`, non-ASCII.
 fn percent_encode(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());

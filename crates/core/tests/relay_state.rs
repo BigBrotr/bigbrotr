@@ -725,7 +725,7 @@ fn says(r: &Relay, checks: &[Round]) -> String {
     let tried: Vec<(i64, bool)> = checks.iter().filter_map(failed).collect();
     sentence(&Standing {
         state: r.state,
-        health: r.health,
+        health: Some(r.health),
         copy_of: Some("wss://real.example"),
         silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
         refused: r.refused_since_ms.map(|since| (since, "HTTP 402")),
@@ -798,6 +798,18 @@ fn three_words() {
         assert_eq!(says(&of(state), &[first]), said);
     }
     assert_eq!(says(&of(RelayState::Dormant), &[]), "it does not answer");
+    let census_off = sentence(&Standing {
+        state: RelayState::Active,
+        health: None,
+        copy_of: None,
+        silent_since_ms: None,
+        refused: None,
+        failing: None,
+    });
+    assert_eq!(
+        census_off,
+        "its health is not measured by this installation"
+    );
 }
 
 #[test]

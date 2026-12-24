@@ -152,7 +152,8 @@ CREATE TABLE IF NOT EXISTS config_log (
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
   provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
   levels      String CODEC(ZSTD(3)),       -- the effective level per kind rule, as JSON
-  since       UInt64 DEFAULT 0 CODEC(LZ4)  -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
+  since       UInt64 DEFAULT 0 CODEC(LZ4), -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
+  networks    Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4)  -- the networks of [collect], in the order of the file
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
@@ -1293,6 +1294,48 @@ CREATE TABLE IF NOT EXISTS rank (
   reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The graph of the two newest converged runs: serve walks the one of the newest from any key
+CREATE TABLE IF NOT EXISTS rank_edges (
+  run    UInt32 COMMENT 'The run (rank_runs).' CODEC(ZSTD(3)),
+  source UInt32 COMMENT 'The follower: its node in rank.' CODEC(Delta, ZSTD(3)),
+  target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
+) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The working tables of a run of the ranking, which each run makes new (docs/spec/statistics.md#rank-steps).
+
+CREATE TABLE IF NOT EXISTS rank_seeds (
+  pubkey FixedString(32) COMMENT 'A seed.'
+) ENGINE = MergeTree ORDER BY pubkey SETTINGS storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS rank_targets (
+  place     UInt32          COMMENT 'Place of the key among the followed keys in byte order, from 0.',
+  target    FixedString(32) COMMENT 'A key that a list of the graph follows.',
+  followers UInt32          COMMENT 'Its followers in the graph.'
+) ENGINE = MergeTree ORDER BY target SETTINGS storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS rank_follows (
+  author FixedString(32) COMMENT 'The follower.',
+  place  UInt32          COMMENT 'The followed key: its place in rank_targets.'
+) ENGINE = MergeTree ORDER BY author SETTINGS storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS rank_nodes (
+  node      UInt32          COMMENT 'Place of the key among the keys of the graph in byte order, from 0.',
+  pubkey    FixedString(32) COMMENT 'A key of a follow, or a seed.',
+  followers UInt32          COMMENT 'Its followers in the graph.',
+  place     UInt32          COMMENT 'Its place in rank_targets; 0 with no follower.',
+  follows   UInt32          COMMENT 'The keys that it follows in the graph.',
+  listed    UInt8           COMMENT '1: it has a follow list at the cut whose follows are known.',
+  list_at   UInt64          COMMENT 'created_at of that list; 0: none.'
+) ENGINE = MergeTree ORDER BY pubkey SETTINGS storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS rank_scores (
+  node     UInt32  COMMENT 'The node.',
+  score    Float64 COMMENT 'Its score.',
+  rank     UInt8   COMMENT 'The scaled rank, 0 to 100.',
+  position UInt32  COMMENT '1: the largest score; equal scores by key.'
+) ENGINE = MergeTree ORDER BY node SETTINGS storage_policy = 'derived';
 
 -- The zap tables of v0.10 (docs/spec/statistics.md#zap-month): the amounts that kind 9735 receipts state. A receipt is
 -- a claim of its publisher: nothing here is verified.
@@ -3474,6 +3517,34 @@ INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discov
             FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.canonical
 GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
+
+-- Not views of bb: the graph of the follows at a cut (docs/spec/statistics.md#rank), in one place for every reader. {cut}
+-- is an insert day: only the versions that had entered by its end, and are not dated after it, compete.
+
+-- The list of each author at the cut. known = 0: the version is stored at meta, or no version of the author competes
+CREATE OR REPLACE VIEW lists_at AS
+SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
+FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)),
+                              t_from < (toUInt64({cut:UInt16}) + 1) * 86400 AND ins <= {cut:UInt16}) AS win
+      FROM bigbrotr.list_span FINAL
+      WHERE kind = 3 AND target = toFixedString('', 32)
+      GROUP BY author);
+
+-- The follows of these lists. Only an author with a version that came after the cut or is dated after it has another list
+-- at the cut than now: these authors are few, so the join holds few keys and the read of the others is one pass
+CREATE OR REPLACE VIEW follows_at AS
+SELECT f.target AS target, f.author AS author
+FROM (SELECT target, author, t_from, t_to, list FROM bigbrotr.list_span FINAL
+      WHERE kind = 3 AND target != toFixedString('', 32)) AS f
+LEFT JOIN (
+  SELECT author, list, t_from, t_to, known, 1 AS hit FROM bigbrotr.lists_at(cut = {cut:UInt16})
+  WHERE author IN (SELECT author FROM bigbrotr.list_span
+                   WHERE kind = 3 AND target = toFixedString('', 32)
+                     AND (t_from >= (toUInt64({cut:UInt16}) + 1) * 86400 OR ins > {cut:UInt16}))
+) AS w ON w.author = f.author
+-- the span that the list is in; a version that lost at its created_at has rows of its own
+WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
+         w.known = 1 AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list));
 
 -- Not a view of bb: the one classification of the removal causes (docs/spec/statistics.md#removal-causes). Per event of
 -- a range of the key of `events`: whether it is a version that is not the current one, whether its author asked to delete

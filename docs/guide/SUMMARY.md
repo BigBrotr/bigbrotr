@@ -17,3 +17,4 @@
 - [Alerts](alerts.md)
 - [Metrics](reference/metrics.md)
 - [JSON documents](reference/schemas.md)
+- [Data dictionary](reference/dictionary.md)

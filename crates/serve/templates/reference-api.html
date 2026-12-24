@@ -1,0 +1,74 @@
+{%- macro table(rows, head) -%}
+<table class="tbl {% if head == "Default" %}params{% else %}fields{% endif %} rows g4">
+<thead><tr><th>{% if head == "Default" %}Name{% else %}Field{% endif %}</th><th>Type</th><th>{{ head }}</th><th>Meaning</th></tr></thead>
+<tbody>
+{%- for row in rows.iter() %}
+<tr><td class="lead wrap">{% if !row.under.is_empty() %}<span class="pre">{{ row.under }}</span>{% endif %}{{ row.name }}{% if !row.place.is_empty() %}<span class="req">{{ row.place }}</span>{% endif %}</td><td class="ty">{{ row.kind }}</td>
+{%- if head == "Default" %}<td class="w" data-k="default">{% if row.place == "in the path" %}required{% else if row.default.is_empty() %}<span class="muted">none</span>{% else %}<code>{{ row.default }}</code>{% endif %}</td>
+{%- else %}<td class="u br" data-k="form">{% for word in row.form %}<code>{{ word }}</code>{% if !loop.last %}, {% endif %}{% endfor %}</td>{% endif -%}
+<td class="w br"><span class="say">{{ row.meaning }}{% if head == "Default" && !row.form.is_empty() %} One of {% for word in row.form %}<code>{{ word }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</span>{% if head != "Default" && !row.label.is_empty() %}<span class="why">On a page: {{ row.label }}.</span>{% endif %}</td></tr>
+{%- endfor %}
+</tbody>
+</table>
+{%- endmacro -%}
+<header class="ahead">
+  <h1>HTTP API</h1>
+  <p class="lede">Every resource of this installation, what it answers, and the type and meaning of each field. This page is made from <a href="/openapi.json"><code>/openapi.json</code></a>, which is generated from the code, so the two cannot differ.</p>
+  <ul class="inline pagefacts">
+    <li>BigBrotr <span class="d">{{ version }}</span></li>
+    <li>OpenAPI <span class="d">3.1</span></li>
+    <li>error types: <a href="/docs/problems"><code>/docs/problems</code></a></li>
+  </ul>
+</header>
+<details class="side aidx">
+  <summary><span><b>Paths</b></span><span class="open"></span></summary>
+  <nav aria-label="Paths" class="cols">
+    <div><p class="grp">Basics</p><ul><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="/docs/problems">Errors</a></li></ul></div>
+    {%- for group in groups %}
+    <div><p class="grp">{{ group.name }}</p><ul>
+    {%- for entry in group.entries %}<li><a href="#{{ entry.id }}"><span class="m">{{ entry.verb }}</span><span class="p">{% for (_, piece) in entry.path %}{{ piece }}{% endfor %}</span></a></li>{% endfor -%}
+    </ul></div>
+    {%- endfor %}
+  </nav>
+</details>
+<div class="abody">
+<section class="basics block" id="basics" aria-labelledby="h-basics">
+  <div class="head"><h2 id="h-basics">Basics</h2><span class="aside">true for every path</span></div>
+  <dl class="facts">
+    <dt>Address</dt><dd class="w">The address of this page. In the access mode <code>private</code> send <code>Authorization: Bearer &lt;token&gt;</code>. In <code>public</code> mode a request reads without a token, but not the paths marked <b>operator</b>.</dd>
+    <dt>A document</dt><dd class="w">It starts with <code>format</code>, <code>bigbrotr.&lt;name&gt;/&lt;major&gt;</code>. A document changes only by adding: a rename, a removal or a new meaning makes <code>/2</code>.</dd>
+    <dt>A page</dt><dd class="w">It has <code>items</code> and <code>next</code>. Send <code>next</code> back as <code>cursor</code>, with the same filter; <code>null</code> is the end.</dd>
+    <dt><code>null</code> and <code>0</code></dt><dd class="w"><code>null</code> is unknown or not measured. <code>0</code> is measured and zero. A value that is missing for a known cause is named in <code>missing</code>.</dd>
+    <dt>Times</dt><dd class="w"><code>created_at</code> is in seconds, as signed. A time that BigBrotr measured is in milliseconds, and its name ends with <code>_ms</code>. A day is <code>YYYY-MM-DD</code>, in UTC.</dd>
+    <dt>Ids</dt><dd class="w">Lower-case hex in answers. A request can also have <code>note1…</code>, <code>nevent1…</code>, <code>naddr1…</code>, <code>npub1…</code> and <code>nprofile1…</code>.</dd>
+    <dt>Errors</dt><dd class="w"><code>application/problem+json</code> with a <code>type</code> of <a href="/docs/problems">one closed list</a>.</dd>
+  </dl>
+</section>
+{%- for group in groups %}
+<section class="agroup" aria-labelledby="g-{{ group.id }}">
+  <h2 id="g-{{ group.id }}">{{ group.name }} <span class="n">{{ group.entries.len() }}</span></h2>
+  <div class="eps">
+  {%- for entry in group.entries %}
+  <details class="ep" id="{{ entry.id }}">
+    <summary><p class="pathline"><b class="verb">{{ entry.verb }}</b><span class="path">{% for (place, piece) in entry.path %}{% if *place %}<var>{{ piece }}</var>{% else %}{{ piece }}{% endif %}{% endfor %}</span></p><p class="say">{{ entry.says }}.{% if entry.ops %} <b>operator</b>{% endif %}</p></summary>
+    <div class="ep-body">
+      {%- if !entry.parameters.is_empty() %}
+      <h3>Parameters</h3>
+      {% call table(entry.parameters, "Default") %}{% endcall %}
+      {%- endif %}
+      {%- if !entry.body.is_empty() %}
+      <h3>Body <span class="aside"><code>application/json</code></span></h3>
+      <p>{{ entry.body_says }}</p>
+      {% call table(entry.body, "Form") %}{% endcall %}
+      {%- endif %}
+      <h3>Response <code>200</code> <span class="aside"><code>application/json</code>&nbsp;· schema <code>{{ entry.document }}</code></span></h3>
+      {% call table(entry.fields, "Form") %}{% endcall %}
+      <h3>Errors <span class="aside"><code>application/problem+json</code></span></h3>
+      <p>{% for (status, name) in entry.problems %}<span class="d">{{ status }}</span> <a href="/docs/problems#{{ name }}"><code>{{ name }}</code></a>{% if !loop.last %}, {% endif %}{% endfor %}.</p>
+    </div>
+  </details>
+  {%- endfor %}
+  </div>
+</section>
+{%- endfor %}
+</div>
