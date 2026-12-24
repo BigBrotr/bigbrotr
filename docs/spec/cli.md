@@ -1026,7 +1026,7 @@ The mechanism (target, manifest, pieces, retention, the daily verify step) is in
 
 `backup verify` first says whether what it restored is as it was written; a proof that failed has a line of its own with what went wrong, and the way forward is the next `backup run`; a partition with no room for its proof stands on the line `no room`, with its size, and a target that took no `PROOF.json` on the line `proofs` ([deploy.md#proofs](deploy.md#proofs)). Screens: [backup/verify.txt](../../crates/bigbrotr/screens/backup/verify.txt), [backup/verify-failed.txt](../../crates/bigbrotr/screens/backup/verify-failed.txt), [backup/verify-unwritten.txt](../../crates/bigbrotr/screens/backup/verify-unwritten.txt).
 
-`backup list` prints one row a backup with what is known of it, `proven`, `proven in part: 12 of 126`, `damaged: events March 2026` or `not proven yet`, and under the one to take the command that restores it. It reads the target alone, so a new machine with empty engines prints the same ([deploy.md#proofs](deploy.md#proofs)). In a pipe a row is: id, tag, bytes written, pieces, shared pieces, the word of `trust`, proven parts, parts, `take`, and each damaged part with its cause. Screens: [backup/list.txt](../../crates/bigbrotr/screens/backup/list.txt), [backup/list-proven.txt](../../crates/bigbrotr/screens/backup/list-proven.txt), [backup/list-empty.txt](../../crates/bigbrotr/screens/backup/list-empty.txt).
+`backup list` prints one row a backup with what is known of it, `proven`, `proven in part: 12 of 126`, `damaged: events March 2026` or `not proven yet`, and under the one to take the command that restores it. It reads the target alone, so a new machine with empty engines prints the same ([deploy.md#proofs](deploy.md#proofs)). In a pipe a row is: id, tag, bytes written, pieces, shared pieces, the word of `trust`, proven parts, parts, `take`, and each damaged part with its cause. A backup whose `BACKUP.json` is damaged, or of another build, ends no list: it has its row with the word `unreadable`, `unreadable` of the document names it, `-q` leaves it out, and the one to take is another. Screens: [backup/list.txt](../../crates/bigbrotr/screens/backup/list.txt), [backup/list-proven.txt](../../crates/bigbrotr/screens/backup/list-proven.txt), [backup/list-unreadable.txt](../../crates/bigbrotr/screens/backup/list-unreadable.txt), [backup/list-empty.txt](../../crates/bigbrotr/screens/backup/list-empty.txt).
 
 ```
 $ ./bigbrotr backup list --json
@@ -1036,7 +1036,8 @@ $ ./bigbrotr backup list --json
            "damaged":[{"table":"events","partition":"202603","name":"events March 2026",
                        "detail":"checksum: part 202603_1_9_2: Checksum doesn't match"}],"take":true},
           {"id":"2027-05-15T0911Z","tag":"pre-0.5.0","bytes_written":604113802,"pieces":31,"pieces_shared":28,
-           "parts":126,"proven":12,"trust":"in_part","damaged":[],"take":false}]}
+           "parts":126,"proven":12,"trust":"in_part","damaged":[],"take":false}],
+ "unreadable":[]}
 ```
 
 `backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `bytes_written` (as `backup list` gives it), `room` (`used_bytes`, `free_bytes`, `in_30_days_bytes`: [deploy.md#target-room](deploy.md#target-room)), `elapsed_s`.

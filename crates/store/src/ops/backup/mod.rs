@@ -774,7 +774,7 @@ pub(crate) async fn readable(
         match read_manifest(target, &id).await? {
             None => {}
             Some(Ok(m)) => all.push(m),
-            Some(Err(e)) => drop(bad.insert(id, e)),
+            Some(Err(e)) => drop(bad.insert(id, e.into())),
         }
     }
     all.sort_by(|a, b| a.id.cmp(&b.id));
@@ -783,14 +783,44 @@ pub(crate) async fn readable(
 
 /// The manifest of the folder `backups/<id>`; `None` for a folder with none.
 async fn manifest_of(target: &Target, id: &str) -> Result<Option<Manifest>, Error> {
-    read_manifest(target, id).await?.transpose()
+    let read = read_manifest(target, id).await?.transpose();
+    read.map_err(Error::from)
 }
 
-/// `manifest_of`, with the error of a file that is no manifest apart from the one of a target that does not answer.
+/// A `BACKUP.json` that this build does not read.
+struct NotRead {
+    id: String,
+    /// The build that wrote it, when the file says so.
+    build: Option<String>,
+}
+
+impl From<NotRead> for Error {
+    fn from(NotRead { id, build }: NotRead) -> Error {
+        let detail = match build {
+            Some(build) => format!(
+                "backups/{id}/BACKUP.json at the target is not a manifest that this build reads: another build, bigbrotr \
+                 {build}, wrote it, or it was changed since; nothing was written or deleted"
+            ),
+            None => format!(
+                "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup {id}; nothing was \
+                 written or deleted"
+            ),
+        };
+        Error::BackupFailed {
+            detail,
+            fix: format!(
+                "check the target; move backups/{id} out of it if that backup is damaged, or use an empty folder: only \
+                 the build that made a backup restores it"
+            ),
+        }
+    }
+}
+
+/// `manifest_of`, with a file that is no manifest apart from a target that does not answer.
 async fn read_manifest(
     target: &Target,
     id: &str,
-) -> Result<Option<Result<Manifest, Error>>, Error> {
+) -> Result<Option<Result<Manifest, NotRead>>, Error> {
     let Some(bytes) = target.get(&format!("backups/{id}/BACKUP.json")).await? else {
         return Ok(None);
     };
@@ -801,28 +831,13 @@ async fn read_manifest(
         return Ok(Some(Ok(m)));
     }
     // A build before 1.0.0 can write another form of the same document, and no build reads the form of another.
-    let made_by = serde_json::from_slice::<serde_json::Value>(&bytes)
+    let build = serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .filter(|m| m["format"] == "bigbrotr.backup/1" && m["id"] == id)
         .and_then(|m| Some(m["bigbrotr"].as_str()?.to_owned()))
         .filter(|build| safe_segment(build));
-    let detail = match made_by {
-        Some(build) => format!(
-            "backups/{id}/BACKUP.json at the target is not a manifest that this build reads: another build, bigbrotr \
-             {build}, wrote it, or it was changed since; nothing was written or deleted"
-        ),
-        None => format!(
-            "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup {id}; nothing was \
-             written or deleted"
-        ),
-    };
-    Ok(Some(Err(Error::BackupFailed {
-        detail,
-        fix: format!(
-            "check the target; move backups/{id} out of it if that backup is damaged, or use an empty folder: only the \
-             build that made a backup restores it"
-        ),
-    })))
+    let id = id.to_owned();
+    Ok(Some(Err(NotRead { id, build })))
 }
 
 /// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag

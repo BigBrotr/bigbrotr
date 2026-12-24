@@ -1,8 +1,9 @@
 //! `bigbrotr backup list` (docs/spec/cli.md#backup): the complete backups at the target, newest first, and what is known
 //! of each, from the target alone: the manifests, the proofs beside them and one listing of the files. So the words are
-//! the same on the machine that made them and on one with empty engines. A folder with no `BACKUP.json` (a backup that did not end, or a folder that is no backup) is not
-//! listed; a `BACKUP.json` that is not the manifest of its folder ends the command with exit 1. It writes nothing at
-//! the target and takes no lock: a manifest is written last and whole, so a backup that runs now is not listed yet.
+//! the same on the machine that made them and on one with empty engines. A folder with no `BACKUP.json` (a backup that did
+//! not end, or a folder that is no backup) is not listed; one whose `BACKUP.json` does not read is named and holds back no
+//! other: this is the first command of a person who lost the disk. It writes nothing at the target and takes no lock: a
+//! manifest is written last and whole, so a backup that runs now is not listed yet.
 //! The target is read through this process alone, and the named collection is not written either
 //! (`Target::write_collection`).
 
@@ -14,10 +15,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::Manifest;
-use super::manifest_of;
 use super::piece::Pieces;
 use super::proof::{BadPart, Known, Proofs, Trust, known};
 use super::target::Target;
+use super::{NotRead, read_manifest};
 use crate::Error;
 use crate::lookup::cursor;
 
@@ -32,6 +33,17 @@ pub struct ListDoc {
     /// The `--cursor` of the next page; `null` on the last one.
     pub next: Option<String>,
     pub items: Vec<Item>,
+    /// The backups between those of `items` whose `BACKUP.json` does not read, newest first. No command restores one.
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// One backup whose `BACKUP.json` this build does not read: damaged, changed by hand, or of another build.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unreadable {
+    /// The name of its folder.
+    pub id: String,
+    /// The version that wrote it, as the file says; null when it says none.
+    pub bigbrotr: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -70,7 +82,8 @@ pub struct Item {
 pub const NOT_ITS_CURSOR: &str = "the cursor is not one of the backups at this target";
 
 /// The page of `limit` backups older than the one of the cursor `after`, the `next` of an earlier page. It reads one
-/// manifest more than the page has, so `next` is `null` on the last page. A backup that ends between two pages is
+/// manifest more than the page has, so `next` is `null` on the last page. A backup that does not read counts as one of
+/// the page. A backup that ends between two pages is
 /// newer than each backup of the first page, so no later page has it.
 pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<ListDoc, Error> {
     let filter = cursor::Fields::from([("backups", target.shown().into())]);
@@ -97,19 +110,28 @@ pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<
         target: target.shown().to_owned(),
         next: None,
         items: Vec::new(),
+        unreadable: Vec::new(),
     };
+    let mut last: Option<&String> = None;
     let older = ids
         .iter()
         .filter(|id| after.as_ref().is_none_or(|a| *id < a));
     for id in older.rev() {
-        let Some(m) = manifest_of(target, id).await? else {
+        let Some(read) = read_manifest(target, id).await? else {
             continue;
         };
-        if doc.items.len() == limit {
-            doc.next = doc.items.last().map(|last| cursor::next(&last.id, &hash));
+        if doc.items.len() + doc.unreadable.len() == limit {
+            doc.next = last.map(|last| cursor::next(last, &hash));
             break;
         }
-        doc.items.push(item(&m, &known, take.as_deref()));
+        last = Some(id);
+        match read {
+            Ok(m) => doc.items.push(item(&m, &known, take.as_deref())),
+            Err(NotRead { id, build }) => doc.unreadable.push(Unreadable {
+                id,
+                bigbrotr: build,
+            }),
+        }
     }
     Ok(doc)
 }
@@ -130,7 +152,7 @@ impl What {
 /// The backup of the folders `ids` (newest last) to restore (`Item::take`).
 async fn take(target: &Target, ids: &[String], what: &What) -> Result<Option<String>, Error> {
     for id in ids.iter().rev() {
-        if let Some(m) = manifest_of(target, id).await?
+        if let Some(Ok(m)) = read_manifest(target, id).await?
             && what.of(&m).months_only
         {
             return Ok(Some(m.id));

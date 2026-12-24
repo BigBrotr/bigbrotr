@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_store::ops::backup::list::{self, ListDoc, NOT_ITS_CURSOR};
+use bigbrotr_store::ops::backup::list::{self, ListDoc, NOT_ITS_CURSOR, Unreadable};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::backup::target::Target;
@@ -53,9 +53,10 @@ fn pieces(m: &Manifest) -> BTreeSet<&str> {
 // Property (test `backup::list_reads_manifests`): after two backups, one backup interrupted before its manifest and a
 // folder that is no backup, `backup list --json` gives the two complete ones, newest first, with `pieces`,
 // `pieces_shared` and `parts` as their manifests name them, `bytes_written` equal to the bytes of the files each
-// wrote at the target, and `proven` from the passed proofs on the pieces each names; the newest is the one to take; a
-// damaged `BACKUP.json` ends the command with exit 1. Source of truth: the manifests and files at the target, and the
-// proofs written here.
+// wrote at the target, and `proven` from the passed proofs on the pieces each names; the newest is the one to take. A
+// `BACKUP.json` that is cut, or of another build, ends no list: that backup is named, once in the walk of the pages, and
+// the one to take is the newest that reads. Source of truth: the manifests and files at the target, the proofs written
+// here, and the two manifests changed here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_reads_manifests() {
     let db = TempDb::new().await;
@@ -147,20 +148,33 @@ async fn list_reads_manifests() {
     assert_eq!(json["format"], "bigbrotr.backups/1");
     assert_eq!(json["next"], serde_json::Value::Null);
 
-    target
-        .put(
-            &format!("backups/{}/BACKUP.json", first.id),
-            b"{\"format\":".to_vec(),
-        )
-        .await
-        .unwrap();
-    let e = list::page(&target, usize::MAX, None).await.unwrap_err();
-    assert_eq!(e.exit_code(), 1, "{e}");
-    assert!(
-        e.to_string()
-            .contains(&format!("backups/{}/BACKUP.json", first.id)),
-        "{e}"
-    );
+    let path = format!("backups/{}/BACKUP.json", second.id);
+    let of_another =
+        serde_json::json!({ "format": "bigbrotr.backup/1", "id": second.id, "bigbrotr": "0.0.1" });
+    let of_another = serde_json::to_vec(&of_another).unwrap();
+    for (bytes, build) in [
+        (b"{\"format\":".to_vec(), None),
+        (of_another, Some("0.0.1".to_owned())),
+    ] {
+        target.put(&path, bytes).await.unwrap();
+        let bad = [Unreadable {
+            id: second.id.clone(),
+            bigbrotr: build,
+        }];
+        let doc = list::page(&target, usize::MAX, None).await.unwrap();
+        assert_eq!(doc.unreadable, bad);
+        let [item] = &doc.items[..] else {
+            panic!("{doc:?}")
+        };
+        assert_eq!((&item.id, item.take), (&first.id, true));
+        let one = list::page(&target, 1, None).await.unwrap();
+        assert_eq!((one.items.len(), &one.unreadable[..]), (0, &bad[..]));
+        let last = list::page(&target, 1, one.next.as_deref()).await.unwrap();
+        assert_eq!(
+            (last.items, last.unreadable, last.next),
+            (doc.items, vec![], None)
+        );
+    }
     target.remove("backups/notes").await.unwrap();
     clean(&target).await;
 }

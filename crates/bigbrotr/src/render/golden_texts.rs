@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::backup::list::ListDoc;
+use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
 use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
@@ -442,6 +442,18 @@ fn ops_references() -> Vec<Reference> {
     (newest.trust, newest.take, newest.proven) = (Trust::NotProven, true, 0);
     newest.damaged.clear();
     (older.trust, older.take, older.proven) = (Trust::Proven, false, older.parts);
+    let mut unread = checked.clone();
+    unread.items[1].take = true;
+    unread.items.remove(0);
+    unread.unreadable = [
+        ("2027-05-16T0911Z", None),
+        ("2027-05-14T0911Z", Some("0.2.0")),
+    ]
+    .map(|(id, build)| Unreadable {
+        id: id.to_owned(),
+        bigbrotr: build.map(str::to_owned),
+    })
+    .to_vec();
     let mut no_backup = backups_doc.clone();
     no_backup.items.clear();
     let prune = |name, typed: &str, question: &'static str, doc: PruneDoc| {
@@ -457,6 +469,7 @@ fn ops_references() -> Vec<Reference> {
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
         Reference::new("backup/list-proven", list, &checked, backups),
+        Reference::new("backup/list-unreadable", list, &unread, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
         Reference::fixed(
             "restore/dry-run",
@@ -1226,6 +1239,20 @@ fn backup_list_in_a_pipe() {
         backups(&doc, &quiet),
         "2027-05-16T0911Z\n2027-05-15T0911Z\n"
     );
+    // A backup that does not read has its row, in its place, and `-q` gives no id that a restore refuses.
+    let lost = ListDoc {
+        items: doc.items[..1].to_vec(),
+        unreadable: vec![Unreadable {
+            id: "2027-05-17T0911Z".to_owned(),
+            bigbrotr: Some("0.2.0".to_owned()),
+        }],
+        ..doc.clone()
+    };
+    let rows = backups(&lost, &PIPE);
+    let first =
+        "2027-05-17T0911Z\t—\t—\t—\t—\tunreadable\t—\t—\t—\tbigbrotr 0.2.0\n2027-05-16T0911Z\t";
+    assert!(rows.starts_with(first), "{rows}");
+    assert_eq!(backups(&lost, &quiet), "2027-05-16T0911Z\n");
     let empty = ListDoc {
         items: Vec::new(),
         ..doc
