@@ -27,10 +27,10 @@ use bigbrotr_core::doc::{
     NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
     ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
     RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
-    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
-    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
-    keys, params_slot,
+    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
+    WriteRelays, ZapsDoc, keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -703,8 +703,11 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
-        ("events", vec!["arrived_ms", "not_found"]),
-        ("count", vec!["complete_to", "cut"]),
+        (
+            "events",
+            vec!["arrived_ms", "matching_at_most", "not_found"],
+        ),
+        ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),
         ("stats.relay_reach", vec!["network"]),
@@ -1554,6 +1557,7 @@ fn status_keeps_the_keys_of_v02() {
         "roles.maintain.rank",
         "memory.clickhouse.limit_bytes",
         "backup.verify.cycle_done",
+        "backup.verify.last_proven_ms",
         "notify.on",
         "heartbeat.last_error",
     ] {
@@ -1660,19 +1664,19 @@ fn relay_lines_are_fields() {
         (CheckReason::Http, Some(503), None)
     );
 
-    // pace      checked every 60 min, not 30: host relay.example.com has 40 active relays (host ceiling 60 new …)
+    // pace      checked every 7.5 h, not every 30 min: host relay.example.com has 40 active relays (the census opens …)
     let line = spec_line("census.md", "reading", "pace ");
     let n = numbers(&line);
     let host = between(&line, ": host ", " has ");
     let doc = relay_with(|d| {
-        d["pace"] = json!({ "interval_s": n[0] * 60, "base_interval_s": n[1] * 60, "stretched": true,
-            "host": host, "host_active_relays": n[2], "host_ceiling_per_h": n[3] });
+        d["pace"] = json!({ "interval_s": n[0] * 3600 + n[1] * 360, "base_interval_s": n[2] * 60,
+            "stretched": true, "host": host, "host_active_relays": n[3], "host_ceiling_per_h": n[4] });
     })
     .unwrap();
     let pace = doc.pace.unwrap();
     assert_eq!(
         (pace.interval_s, pace.base_interval_s, pace.stretched),
-        (3600, 1800, true)
+        (27_000, 1800, true)
     );
     assert_eq!(
         (
@@ -1680,7 +1684,7 @@ fn relay_lines_are_fields() {
             pace.host_active_relays,
             pace.host_ceiling_per_h
         ),
-        ("relay.example.com", 40, 60)
+        ("relay.example.com", 40, 10)
     );
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
@@ -2007,7 +2011,7 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
 ];
 
 /// The keys of the check types of v0.5 in an item of another type, in their order: each `null`.
-const V05_NULLS: &str = r#""probe_event": null, "probe_slot": null, "probe_age_s": null, "software": null,
+const V05_NULLS: &str = r#""probe_event": null, "probe_age_s": null, "software": null,
     "version": null, "declared_nips": null, "limitation": null, "retention": null, "conformance_errors": null,
     "rule_version": null, "http_status": null, "server": null, "a": null, "aaaa": null, "verify": null,
     "not_after_ms": null, "issuer": null, "asn": null, "as_org": null, "prefix": null, "edge": null, "country": null"#;
@@ -2021,7 +2025,6 @@ const CHECKS_ADDED: &[(&str, &str)] = &[
     ("items[].phases_ms", "null|object"),
     ("items[].events", "integer|null"),
     ("items[].probe_event", "null|string"),
-    ("items[].probe_slot", "null|string"),
     ("items[].probe_age_s", "integer|null"),
     ("items[].software", "null|string"),
     ("items[].version", "null|string"),
@@ -2722,7 +2725,12 @@ fn v04_examples_of_api_md() {
         ),
         (
             "counts",
-            "$ curl -s 'http://localhost:7070/v1/count?",
+            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=7",
+            "count",
+        ),
+        (
+            "counts",
+            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=1&%23t=relays",
             "count",
         ),
         (
@@ -2788,8 +2796,8 @@ fn v04_examples_of_api_md() {
     assert!(back["items"][1].get("arrived_ms").is_none());
     assert_eq!(schema_errors("events", &back), Vec::<String>::new());
 
-    // A count from a statistics table says up to which insert day it is complete and carries the cut; a count of a
-    // key range has neither key.
+    // A count from a statistics table says up to which insert day it is complete and carries the cut; any other count
+    // has neither key.
     let mut count: Value = serde_json::from_str(&golden("count")).unwrap();
     assert!(count.get("cut").is_none() && count.get("complete_to").is_none());
     let replication: Value = serde_json::from_str(&golden("stats.replication")).unwrap();
@@ -2803,6 +2811,32 @@ fn v04_examples_of_api_md() {
         "stats count"
     );
     assert_eq!(schema_errors("count", &count), Vec::<String>::new());
+    // The groups of a count: each has a day, `null` after the year 9999, or a kind.
+    for (by, items) in [
+        (
+            "day",
+            json!([{ "start": "2026-11-28", "count": 9 }, { "start": null, "count": 400 }]),
+        ),
+        ("kind", json!([{ "kind": 1, "count": 409 }])),
+        ("month", json!([])),
+    ] {
+        let mut groups = count.clone();
+        groups["by"] = json!(by);
+        groups["items"] = items;
+        let back = round_trip("count", &groups.to_string()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&back).unwrap(),
+            groups,
+            "{by}"
+        );
+        assert_eq!(
+            schema_errors("count", &groups),
+            Vec::<String>::new(),
+            "{by}"
+        );
+        groups["by"] = json!("week");
+        assert!(round_trip("count", &groups.to_string()).is_err());
+    }
     count["cut"]["canon"] = json!("14");
     assert!(round_trip("count", &count.to_string()).is_err());
     assert!(!schema_errors("count", &count).is_empty());
@@ -3503,7 +3537,6 @@ const ITEM_FIELDS: &[&str] = &[
     "phases_ms",
     "events",
     "probe_event",
-    "probe_slot",
     "probe_age_s",
     "software",
     "version",
@@ -3541,11 +3574,11 @@ fn v05_check_fields() {
         r#"{{"open": null, "read": null,
         "write": {{
           "retained": {{"at_ms": 1796824800000, "status": "ok", "ms": null, "probe_event": "{id}",
-                        "probe_slot": "h", "probe_age_s": 3594}},
+                        "probe_age_s": 86390}},
           "accepted": {{"at_ms": 1796824801000, "status": "ok", "reason": "after-auth", "ms": 212,
-                        "probe_event": "{id}", "probe_slot": "d", "probe_age_s": null}},
+                        "probe_event": "{id}", "probe_age_s": null}},
           "stored": {{"at_ms": 1796824802000, "status": "fail", "reason": "missing", "reason_text": "not served",
-                      "ms": null, "probe_event": "{id}", "probe_slot": "d", "probe_age_s": null}} }},
+                      "ms": null, "probe_event": "{id}", "probe_age_s": null}} }},
         "nip11": {{"at_ms": 1796824803000, "status": "fail", "reason": "http", "reason_text": "HTTP 404",
                    "software": null, "version": null, "declared_nips": null, "limitation": null, "retention": null,
                    "conformance_errors": [], "rule_version": 1}},
@@ -3595,7 +3628,6 @@ fn v05_check_fields() {
         ("/net/edge", json!("cloudflare")),
         ("/net/asn", json!(-1)),
         ("/geo/country", json!(49)),
-        ("/write/retained/probe_slot", json!("w")),
         ("/write/retained/probe_age_s", json!(-1)),
         ("/write/accepted/status", json!("accepted")),
     ] {
@@ -3666,18 +3698,9 @@ fn v05_check_fields() {
             "phases_ms": {"dns": 4, "tcp": 30, "tls": 41, "upgrade": 20}}),
         ),
         ("read", json!({"events": 0})),
-        (
-            "write",
-            json!({"probe_event": id, "probe_slot": "h", "probe_age_s": null}),
-        ),
-        (
-            "stored",
-            json!({"probe_event": id, "probe_slot": "h", "probe_age_s": null}),
-        ),
-        (
-            "retained",
-            json!({"probe_event": id, "probe_slot": "d", "probe_age_s": 86390}),
-        ),
+        ("write", json!({"probe_event": id, "probe_age_s": null})),
+        ("stored", json!({"probe_event": id, "probe_age_s": null})),
+        ("retained", json!({"probe_event": id, "probe_age_s": 86390})),
         (
             "nip11",
             json!({"software": "strfry", "version": "1.0.4", "declared_nips": [1, 11, 77],
@@ -4945,7 +4968,7 @@ fn quoted_words(anchor: &str, marker: &str, until: &str) -> Vec<String> {
         .collect()
 }
 
-/// Property: `rank_state` of the author and `surfaces.rank` and `surfaces.nip85` of the meta document are the words of
+/// Property: `rank_state` of the author and `surfaces.rank`, `search` and `nip85` of the meta document are the words of
 /// the specification, each one reads and is written back, and no other string reads; an author without a rank keeps
 /// `"rank": null` and says its state, and one with a rank has no `rank_state`. Source of truth: the lists of words in
 /// api.md#res-author and api.md#res-meta, parsed here.
@@ -4974,6 +4997,9 @@ fn rank_state_words() {
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
     assert_eq!(ranks.len(), 4, "{ranks:?}");
     words::<RankSurface>(&ranks);
+    let search = quoted_words("res-meta", "`search` is ", ";");
+    assert_eq!(search.len(), 3, "{search:?}");
+    words::<SearchSurface>(&search);
     let nip85 = quoted_words("res-meta", "; `nip85` is ", ". Provenance");
     assert_eq!(nip85.len(), 4, "{nip85:?}");
     words::<Nip85Surface>(&nip85);

@@ -58,7 +58,7 @@ LISTS = {
     # what BigBrotr does with a relay: a word, no lens; the lens is on health
     "relay_state": ("relay `state`", {"nolens": ["active", "dormant", "alias", "blocked"]}),
     # what the last rounds say, from this installation; unknown is grey, never red
-    "relay_health": ("relay `health`", {"ok": ["up"], "part": ["flaky"], "down": ["down"], "unknown": ["unknown"]}),
+    "relay_health": ("relay `health`", {"ok": ["up"], "down": ["down"], "unknown": ["unknown"]}),
     # did relay R have event E at time T
     "presence": ("`presence`", {"ok": ["served"], "open": ["announced"], "none": ["absent"], "unknown": ["unknown"]}),
     "check_status": ("check `status`", {"ok": ["ok"], "down": ["fail"], "off": ["skip"], "unknown": ["unknown"]}),

@@ -230,21 +230,6 @@ engines() {
   echo "engines: ClickHouse $ch, PostgreSQL $pg"
 }
 
-# Test databases older than 24 h are dropped. A failure here fails nothing. Hosted CI starts empty engines.
-# Only whole names t_<unix>_<hex> match, as TempDb and the gates make them: no space to split, no stamp to overflow.
-prune() {
-  [ -z "${CI:-}" ] || return 0
-  old=$(( $(date +%s) - 86400 ))
-  for d in $(curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary \
-      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]{1,10}_[0-9a-f]+\$') AND toUInt64OrZero(extract(name, '^t_([0-9]+)_')) < $old"); do
-    curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary "DROP DATABASE IF EXISTS \`$d\`" > /dev/null
-  done
-  for d in $(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc \
-      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]{1,10}_[0-9a-f]+\$' AND split_part(datname, '_', 2)::bigint < $old"); do
-    docker compose exec -T postgres psql -U bigbrotr -d postgres -qc "DROP DATABASE IF EXISTS \"$d\""
-  done
-}
-
 # The test units of "tests" and their shares. A unit is one target selector of cargo test on the whole workspace:
 # "--lib" (the unit tests of every library), "--bin NAME", "--test NAME" (the binaries of that name in every crate),
 # and "--doc" (every doc test, so in exactly one share). A target that opts out (test = false, a library with
@@ -260,7 +245,9 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 51390698197 (2026-12-23, 17:10 UTC): the longest share by weight 374 s, 457 s with the weights of that morning. Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
+# slowest test. Here: the middle value of the runs 51462098583, 51468526067, 51471296269 and 51474320829 (2026-12-23
+# and 24): one unit takes up to 1.5 times as long on another runner, so one run is not enough.
+# Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
@@ -271,87 +258,93 @@ prune() {
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='
---bin bigbrotr 2992
---test stats 2623
---test ops 1861
---test collect 1616
---test io 1171
---test schema 611
---test lookup 520
---test arrival 464
---test deploy 358
---test life 313
---test presence 258
---test slices 239
---test read 222
---test loadtest 195
---test author 191
---test chain_3 175
---test chain_2 173
---test census_epoch 172
---test validate 169
---test plan 158
---test generate 154
---test census 136
---test chain_1 134
---test migrate 129
---test event 121
---test collect_lock 114
---test chain_4 108
---lib 102
---test dedupe 100
---test rebuild 89
---test cli 89
---test coverage 83
---test dedupe_memory 77
---test catch_all 77
---test pg 75
---test nip11 72
---test incomplete 67
---test testkit 66
---test registry 65
---test logs 58
---test status 57
---test walk 56
---test governor 52
---test alias 52
---test collection 52
---test bandwidth 51
---test sql 49
---test checks 47
---test cycle 43
---test page 42
---test values 41
---test query 41
---test denominator 40
---test neg 37
---test maintain 33
---test disk 32
---test census_reads 30
---test canon 29
---test rank 29
---test live 27
---test census_doors 23
---test recipes 23
---test config 20
---test live_pause 19
---test alerts 19
---test differential 17
---test discover 16
---test monitor 15
---test run 14
---test verify 14
---test limit 13
---test store 13
---test window 13
---test coordination 13
---test user_agent 11
---test url 10
---test probe 8
---test http 8
---test actor 7
---test endpoints 5
---test metrics 5
+--bin bigbrotr 4040
+--test stats 3282
+--test ops 2018
+--test io 1724
+--test collect 1067
+--test deploy 983
+--test lookup 854
+--test schema 848
+--test read 688
+--test arrival 524
+--test chain_2 300
+--test rebuild 299
+--test life 271
+--test presence 216
+--test loadtest 211
+--test slices 205
+--test chain_3 187
+--test census 186
+--test plan 186
+--test author 180
+--test chain_1 168
+--test status 168
+--test event 156
+--test probe 150
+--test chain_4 148
+--test generate 146
+--test walk 146
+--test cli 145
+--test page 126
+--test census_epoch 114
+--test migrate 96
+--test cycle 92
+--test catch_all 88
+--test pg 88
+--test collect_lock 82
+--test bandwidth 82
+--test dedupe 80
+--lib 74
+--test governor 74
+--test sql 74
+--test coverage 72
+--test dedupe_memory 68
+--test incomplete 62
+--test testkit 56
+--test checks 53
+--test registry 53
+--test canon 52
+--test collection 50
+--test live_pause 48
+--test alerts 46
+--test alias 46
+--test denominator 46
+--test query 44
+--test logs 41
+--test validate 36
+--test values 34
+--test maintain 34
+--test neg 33
+--test recipes 32
+--test url 32
+--test serve 32
+--test census_reads 28
+--test nip11 27
+--test census_doors 26
+--test store 24
+--test differential 22
+--test count 22
+--test config 19
+--test rank 18
+--test coordination 14
+--test user_agent 14
+--test history_dial 12
+--test http 12
+--test limit 12
+--test run 12
+--test disk 12
+--test discover 12
+--test window 12
+--test verify 11
+--test live 10
+--test monitor 10
+--test actor 9
+--test config_log 8
+--test endpoints 8
+--test metrics 7
+--test web 7
+--test texts 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
@@ -628,7 +621,6 @@ full() {
   start_engines
   fast
   engines
-  prune || echo "tools/gate: prune of old test databases failed" >&2
   run_tests
   cargo test --workspace --locked --doc  # nextest runs no doc test
   covered
@@ -667,7 +659,6 @@ share() {
   # shellcheck disable=SC2086 # the selectors split into words
   if [ -n "$targets" ]; then cargo test --workspace --locked --no-run $targets; fi
   engines
-  prune || echo "tools/gate: prune of old test databases failed" >&2
   red=0
   # shellcheck disable=SC2086
   if [ -n "$targets" ]; then nextest --no-fail-fast $targets || red=$?; fi
@@ -806,14 +797,14 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   done
   # full goes red, before the other checks, when units covered fails (not only: the line is there). Run in the
   # background, so that set -e counts inside it.
-  ( start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }; cargo() { :; }
+  ( start_engines() { :; }; fast() { :; }; engines() { :; }; cargo() { :; }
     units() { [ "$1" != covered ]; }; rest() { : > "$ws/rest"; }; full ) 2> /dev/null &
   if wait $!; then fail "7. full passed with a failing units covered"; fi
   [ ! -e "$ws/rest" ] || fail "7. full ran on after a failing units covered"
   # The runner: a share, then full, with cargo as a function that writes its arguments. Both run under nextest, with
   # one retry, no default filter and 8 tests at a time: the share its units, with --no-fail-fast, full every test;
   # then the doc tests under cargo test. Not on hosted CI (the self-test runs there too): no hard limit, see 16.
-  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }
+  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; fast() { :; }; engines() { :; };
     cargo() { echo "$*" >> "$ws/calls"; }; rest() { : > "$ws/rest"; }
     share 1/1 > /dev/null; units() { :; }; full ) 2> /dev/null &
   wait $! || fail "12. a share or full failed with every check green"
@@ -826,13 +817,13 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   # A red test stops no share: nextest runs the others (--no-fail-fast), the doc tests run after it, and the share
   # is red. A build that fails stops the share at once.
   : > "$ws/calls"
-  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; engines() { :; }; prune() { :; }
+  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; engines() { :; };
     cargo() { echo "$*" >> "$ws/calls"; case "$*" in "nextest --version"|*--no-run*|*--doc) ;; *) return 100 ;; esac; }; share 1/1 > /dev/null ) 2> /dev/null &
   if wait $!; then fail "12. a share with a red test passed"; fi
   [ "$(sed -n 3p "$ws/calls")" = "$nx --no-fail-fast $sel" ] && [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-fail-fast --doc" ] \
     || fail "12. a red test stopped the doc tests of its share: $(cat "$ws/calls")"
   : > "$ws/calls"
-  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+  ( cd "$ws"; start_engines() { :; }; engines() { :; };
     cargo() { echo "$*" >> "$ws/calls"; [ "$*" = "nextest --version" ]; }; share 1/1 > /dev/null ) 2> /dev/null &
   if wait $!; then fail "12. a share whose build failed passed"; fi
   [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-run $sel" ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"

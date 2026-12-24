@@ -2,9 +2,9 @@
 //! the facts of the machine, and the one writer, which never overwrites a file.
 
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
@@ -16,9 +16,10 @@ use bigbrotr_store::migrations::users::USERS;
 use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
-use crate::config::kinds::{self, Left, level_name};
+use crate::config::kinds::{self, Left, SearchKinds, level_name};
 use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
+use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
 
 /// Where a comment of `bigbrotr.toml` starts.
@@ -61,6 +62,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
     ),
     ("rank", &["seeds"]),
     ("rank.publish", &["enabled", "relays"]),
+    ("search", &["enabled", "kinds"]),
     (
         "resources",
         &[
@@ -161,6 +163,9 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     }
     if !answers.provenance {
         said.push("provenance off".into());
+    }
+    if answers.search != Some(SearchKinds::Text) {
+        said.push(format!("search {}", answers.search_name()));
     }
     said.push(format!("since {}", answers.since));
     said.push(format!(
@@ -345,15 +350,13 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "identity.licence" => of_default(
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
         ),
-        "census.canary" => {
-            of_default("empty: a pool of 9 relays with the most answered checks in 7 days")
-        }
+        "census.canary" => of_default("empty: a pool of the 9 relays that answered best in 7 days"),
         "resources.memory" => {
             let need = format!(
                 "the whole installation; computed need for these answers: {} GB",
-                gb1(derived.need)
+                gb1(derived.memory_need())
             );
-            if derived.need < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
+            if derived.memory_need() < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
                 format!("{need}; the smallest supported memory")
             } else {
                 need
@@ -404,6 +407,10 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
+        ),
+        "search.enabled" => of_default("the text index of the search; false: no index, no search"),
+        "search.kinds" => of_default(
+            "the kinds that people write to be read; \"all\", or a list such as [1, \"30000-30009\"]",
         ),
         _ => String::new(),
     }
@@ -664,8 +671,13 @@ pub(super) struct Installed {
 /// Writes the install folder into the working folder: every file new, in an order in which `.env`, that makes the folder
 /// an installation, comes after what it names. A run that cannot end takes away what it made, so that the next one
 /// finds an empty folder.
-pub(super) fn write(files: &Files, compose: &[u8], toml: &env::Toml) -> Result<Installed, Failure> {
-    let mut made = Made::default();
+pub(super) fn write(
+    files: &Files,
+    compose: &[u8],
+    toml: &env::Toml,
+    owner: Owner,
+) -> Result<Installed, Failure> {
+    let mut made = Made::of(owner);
     let result = install(&mut made, files, compose, toml);
     if result.is_err() {
         made.undo();
@@ -729,7 +741,7 @@ fn secret(name: &str) -> Result<Vec<u8>, Failure> {
 /// `init --secrets`: writes each secret file of `secrets/` that is missing and gives their names. A run that cannot end
 /// takes away what it made: the next one skips a file that is there, also an empty one.
 pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
-    let mut made = Made::default();
+    let mut made = Made::of(env::owner_here()?);
     let result = make_secrets(&mut made);
     if result.is_err() {
         made.undo();
@@ -759,19 +771,30 @@ fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
     Ok(written)
 }
 
-/// What a run made, in the order in which it made it.
-#[derive(Default)]
+/// What a run made, in the order in which it made it, and whom it gives that.
 struct Made {
+    owner: Owner,
     paths: Vec<PathBuf>,
     trees: Vec<PathBuf>,
 }
 
 impl Made {
-    fn folder(&mut self, path: &Path, mode: u32) -> Result<(), Failure> {
-        match DirBuilder::new().mode(mode).create(path) {
-            Ok(()) => self.paths.push(path.to_owned()),
-            Err(e) => return Err(refused(path, "/", &e)),
+    fn of(owner: Owner) -> Made {
+        Made {
+            owner,
+            paths: Vec::new(),
+            trees: Vec::new(),
         }
+    }
+
+    /// A new folder; never one that is there.
+    fn folder(&mut self, path: &Path, mode: u32) -> Result<(), Failure> {
+        let made = match fs::symlink_metadata(path) {
+            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+            Err(_) => self.owner.make(path, mode),
+        };
+        made.map_err(|e| refused(path, "/", &e))?;
+        self.paths.push(path.to_owned());
         Ok(())
     }
 
@@ -786,9 +809,11 @@ impl Made {
             .write(true)
             .create_new(true)
             .mode(mode)
-            .open(path)?;
+            .open(self.owner.place(path)?.path())?;
         self.paths.push(path.to_owned());
-        file.write_all(bytes).and_then(|()| file.sync_all())
+        file.write_all(bytes)
+            .and_then(|()| self.owner.give(&file))
+            .and_then(|()| file.sync_all())
     }
 
     /// A folder that a later step makes with all that is in it, when it is not there yet.
@@ -803,6 +828,10 @@ impl Made {
             let _ = fs::remove_dir_all(tree);
         }
         for path in self.paths.into_iter().rev() {
+            let Ok(place) = self.owner.place(&path) else {
+                continue;
+            };
+            let path = place.path();
             if path.is_dir() {
                 let _ = fs::remove_dir(path);
             } else {

@@ -34,6 +34,7 @@
 //!   sent have one number, and a round that is not stored leaves its number to the next.
 
 use std::collections::HashSet;
+use std::future::Future;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
@@ -76,6 +77,12 @@ impl Epochs {
     /// The number of the next round that is sent.
     pub fn next(&self) -> u32 {
         self.next
+    }
+
+    /// Ends once the chain has committed the last round that was sent, at once with none; false when the chain ended.
+    pub fn stored(&self) -> impl Future<Output = bool> + use<> {
+        let (mut acked, waits) = (self.acked.clone(), self.in_flight);
+        async move { !waits || acked.changed().await.is_ok() }
     }
 
     /// Opens the next round once the chain has committed the last one: every row of every round before it, the copies

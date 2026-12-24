@@ -28,7 +28,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use bigbrotr_core::kinds::ENCRYPTED;
+use bigbrotr_core::kinds::{ENCRYPTED, READABLE};
 use clickhouse::Client;
 use serde::Deserialize;
 
@@ -496,6 +496,8 @@ pub(crate) async fn build(
     }
     line("bytes", format!("total 1 {:.0}", bytes.total));
     line("text", format!("{:.0} {:.0}", bytes.text.0, bytes.text.1));
+    let all = bytes.text_all;
+    line("text_all", format!("{:.0} {:.0}", all.0, all.1));
     for (&i, (share, mean)) in list.iter().zip(&numbers) {
         text.push_str(&format!("{}  # {share:.3} {mean:.2}\n", input[i].url));
     }
@@ -529,8 +531,10 @@ struct Bytes {
     groups: Vec<(&'static str, f64, f64)>,
     /// The bytes of every table of the database per stored event.
     total: f64,
-    /// The `content` column per stored event of the groups, uncompressed and compressed.
+    /// The content of the readable kinds per stored event of the groups, uncompressed and compressed, and that of every
+    /// kind.
     text: (f64, f64),
+    text_all: (f64, f64),
 }
 
 /// Each group's rows copied into a scratch table with the DDL of `events` (`CREATE TABLE … AS`, in wide parts),
@@ -561,8 +565,8 @@ async fn bytes(ch: &Client) -> Result<Bytes, String> {
     Ok(measured)
 }
 
-/// The scratch database of this process: `t_<unix>_<hex>`, the form that the prune of `tools/gate` drops after
-/// 24 h, so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
+/// The scratch database of this process: `t_<unix>_<hex>`, the form that the tests remove after 30 minutes
+/// (`leftovers` of `testkit`), so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
 pub(crate) fn scratch_db() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| format!("t_{}_{:x}", file::now_s(), std::process::id()))
@@ -579,22 +583,32 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         .await
         .map_err(err("count"))?;
     let mut groups = Vec::new();
-    let (mut rows_all, mut text) = (0u64, (0u64, 0u64));
+    let readable = READABLE.map(|k| k.0.to_string()).join(", ");
+    let (mut rows_all, mut text) = (0u64, [0u64; 4]);
     for (name, kinds) in kind_groups() {
         let table = format!("{scratch}.{name}");
         let run = |sql: String| async move { ch.query(&sql).execute().await };
         run(format!("CREATE TABLE {table} AS {db}.events"))
             .await
             .map_err(err("create"))?;
-        // Wide parts: the engine counts the bytes of each column only there, and the text line needs `content`.
-        // A part of the record over 10 MB (min_bytes_for_wide_part) is wide already.
+        // Wide parts: the engine counts the bytes of each column only there, and the text lines need them. A part of the
+        // record over 10 MB (min_bytes_for_wide_part) is wide already. The column and the index of the search are no
+        // bytes of the record: the binary adds them from the text lines (docs/spec/config.md#search-cost).
         run(format!(
-            "ALTER TABLE {table} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
+            "ALTER TABLE {table} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, \
+             exclude_materialize_skip_indexes_on_merge = 'search_text'"
         ))
         .await
         .map_err(err("wide parts"))?;
         run(format!(
-            "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds}"
+            "ALTER TABLE {table} MODIFY COLUMN search_text String \
+             MATERIALIZED if(kind IN ({readable}), content, '') CODEC(ZSTD(3))"
+        ))
+        .await
+        .map_err(err("the readable kinds"))?;
+        run(format!(
+            "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds} \
+             SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'"
         ))
         .await
         .map_err(err("copy"))?;
@@ -606,14 +620,18 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .fetch_one()
             .await
             .map_err(err("rows"))?;
-        let (bytes, raw, packed): (u64, u64, u64) = ch
+        let (bytes, plain, packed, plain_all, packed_all): (u64, u64, u64, u64, u64) = ch
             .query(
-                "SELECT toUInt64(sum(bytes_on_disk)), \
-                        toUInt64(ifNull((SELECT sum(column_data_uncompressed_bytes) FROM system.parts_columns \
-                                  WHERE database = {d:String} AND table = {n:String} AND active AND column = 'content'), 0)), \
-                        toUInt64(ifNull((SELECT sum(column_data_compressed_bytes) FROM system.parts_columns \
-                                  WHERE database = {d:String} AND table = {n:String} AND active AND column = 'content'), 0)) \
-                 FROM system.parts WHERE database = {d:String} AND table = {n:String} AND active",
+                "SELECT toUInt64(sum(bytes_on_disk) - any(t.packed)), any(t.plain), any(t.packed), any(t.plain_all), \
+                        any(t.packed_all) \
+                 FROM system.parts, \
+                      (SELECT sumIf(column_data_uncompressed_bytes, column = 'search_text') AS plain, \
+                              sumIf(column_data_compressed_bytes, column = 'search_text') AS packed, \
+                              sumIf(column_data_uncompressed_bytes, column = 'content') AS plain_all, \
+                              sumIf(column_data_compressed_bytes, column = 'content') AS packed_all \
+                       FROM system.parts_columns \
+                       WHERE database = {d:String} AND table = {n:String} AND active) AS t \
+                 WHERE database = {d:String} AND table = {n:String} AND active",
             )
             .param("d", scratch)
             .param("n", name)
@@ -625,17 +643,27 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .map_err(err("drop"))?;
         groups.push((name, ratio(rows, stored), ratio(bytes, rows)));
         rows_all += rows;
-        text = (text.0 + raw, text.1 + packed);
+        for (sum, of_group) in text.iter_mut().zip([plain, packed, plain_all, packed_all]) {
+            *sum += of_group;
+        }
     }
     let all: u64 = ch
-        .query("SELECT toUInt64(sum(bytes_on_disk)) FROM system.parts WHERE database = currentDatabase() AND active")
+        .query(
+            "SELECT toUInt64(sum(bytes_on_disk) - ifNull((SELECT sum(data_compressed_bytes) \
+                    FROM system.data_skipping_indices \
+                    WHERE database = currentDatabase() AND name = 'search_text'), 0) \
+                    - ifNull((SELECT sum(data_compressed_bytes) FROM system.columns \
+                    WHERE database = currentDatabase() AND name = 'search_text'), 0)) \
+             FROM system.parts WHERE database = currentDatabase() AND active",
+        )
         .fetch_one()
         .await
         .map_err(err("parts of the record"))?;
     Ok(Bytes {
         groups,
         total: ratio(all, stored),
-        text: (ratio(text.0, rows_all), ratio(text.1, rows_all)),
+        text: (ratio(text[0], rows_all), ratio(text[1], rows_all)),
+        text_all: (ratio(text[2], rows_all), ratio(text[3], rows_all)),
     })
 }
 

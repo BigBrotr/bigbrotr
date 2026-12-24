@@ -39,7 +39,6 @@ pub(super) fn state_word(s: RelayState) -> &'static str {
 fn health_word(h: Health) -> &'static str {
     match h {
         Health::Up => "up",
-        Health::Flaky => "flaky",
         Health::Down => "down",
         Health::Unknown => "unknown",
     }
@@ -221,17 +220,17 @@ pub async fn decide(c: &impl GenericClient, d: &Decided<'_>) -> Result<(), Error
     Ok(())
 }
 
-/// A health word read back: a word outside the four fails the read.
+/// A health word read back: a word outside the three fails the read.
 struct HealthWord(Health);
 
 impl<'a> FromSql<'a> for HealthWord {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<HealthWord, BoxError> {
         let word = <&str as FromSql>::from_sql(ty, raw)?;
-        [Health::Up, Health::Flaky, Health::Down, Health::Unknown]
+        [Health::Up, Health::Down, Health::Unknown]
             .into_iter()
             .find(|h| health_word(*h) == word)
             .map(HealthWord)
-            .ok_or_else(|| format!("health word outside the four: {word}").into())
+            .ok_or_else(|| format!("health word outside the three: {word}").into())
     }
 
     fn accepts(ty: &Type) -> bool {

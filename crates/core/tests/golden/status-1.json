@@ -71,9 +71,9 @@
       "since_ms": 1810107600000,
       "heartbeat_age_s": 7,
       "last_check_ms": 1815125760000,
+      "clock_offset_s": 0,
       "relays": {
-        "up": 1640,
-        "flaky": 44,
+        "up": 1684,
         "down": 125,
         "unknown": 0,
         "refusing": 3,
@@ -158,7 +158,9 @@
     "verify": {
       "cycle_done": 41,
       "cycle_total": 112,
-      "last_failure_ms": null
+      "last_failure_ms": null,
+      "last_proven_ms": 1814089200000,
+      "unproven": 0
     }
   },
   "notify": {

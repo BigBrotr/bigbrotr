@@ -383,11 +383,9 @@ async fn paid_relays() -> TempDb {
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + r)), {INS}, 1"
         ),
         format!(
-            "INSERT INTO relay_list VALUES (unhex('{author}'), '{one}', ''), (unhex('{author}'), '{two}', 'read')"
-        ),
-        format!(
-            "INSERT INTO write_relay_span \
-             SELECT unhex('{author}'), arrayJoin(['', '{one}']), {AT}, 18446744073709551615, unhex('{list}'), 1"
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) \
+             SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
+             FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
@@ -435,7 +433,6 @@ async fn paid_relays() -> TempDb {
         "relay_day",
         "relay_declared",
         "relay_kind_month",
-        "relay_list",
         "relay_span",
         "replication",
         "replication_month",
@@ -829,7 +826,8 @@ async fn public_serves_the_record() {
             rows.join(", ")
         ),
         format!(
-            "INSERT INTO deletion VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+             VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
              ('v', unhex('{gone}'), unhex('{gone}'), '', {})",
             AT + 9
         ),

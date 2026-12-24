@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{VerdictState, schema_of};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -216,7 +216,7 @@ async fn notify_delivers() {
         .unwrap(),
     )
     .unwrap();
-    let printed = serde_json::to_value(schemars::schema_for!(NotifyDoc)).unwrap();
+    let printed = serde_json::to_value(schema_of::<NotifyDoc>()).unwrap();
     assert_eq!(
         schema, printed,
         "schemas/notify-1.json is not the schema of the body"
@@ -393,10 +393,11 @@ async fn notify_keeps_the_order() {
 
 // alerts::heartbeat_stops_when_unhealthy. Property: over 20 min of 10 s ticks of injected time with the verdict `ok`,
 // and then with a firing `warn` rule, the receiver gets one GET with no body every 5 min, the first at the first tick;
-// for 5 min of a forced `RoleDown` and 5 min of `CollectionPaused` (verdict `fail`), and at ticks that could not evaluate
-// the rules, it gets none; at the first tick back to `ok` it gets one; a stopped maintain sends none. A failed heartbeat is not retried and not
-// counted as a failed post. Source of truth: docs/spec/flow.md#alerts (`heartbeat_url`: one GET every 5 min while the
-// verdict is not `fail`; a `warn` alert keeps it; a missed heartbeat is not retried), the requests the receiver read.
+// for 5 min of a forced `RoleDown` and 5 min of `CollectionPaused` (verdict `fail`), and at ticks that could not
+// evaluate the rules, it gets none; at the first tick back to `ok` it gets one; a stopped maintain sends none. A failed
+// heartbeat is not retried and not counted as a failed post. Source of truth: docs/spec/flow.md#alerts
+// (`heartbeat_url`: one GET every 5 min while the verdict is not `fail`; a `warn` alert keeps it; a missed heartbeat is
+// not retried), the requests the receiver read.
 #[tokio::test]
 async fn heartbeat_stops_when_unhealthy() {
     let (url, mut got) = receiver(Answering::Status(200)).await;
@@ -539,6 +540,7 @@ async fn notify_text_for_chat() {
                 age_ms: Some(hours * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
             }),
             ..asked(&relays)
         };
@@ -571,7 +573,7 @@ fn a_long_value_fits_a_chat() {
             listed_down: (0..relays)
                 .map(|n| RelayDown {
                     relay: 10_000 + n,
-                    health: "down",
+                    word: "down",
                 })
                 .collect(),
             ..calm()
@@ -626,6 +628,7 @@ async fn notify_has_no_relay_bytes() {
             age_ms: Some(27 * 3_600_000),
             none_done: false,
             chain_bad: None,
+            late_proof: None,
         }),
         ..asked(&relays)
     };

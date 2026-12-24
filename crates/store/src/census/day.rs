@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::count;
 use crate::coverage::unix_ms;
 use crate::pg::Again;
-use crate::pg::rows::own_events;
+use crate::pg::rows::{candidate, own_events};
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -73,6 +73,12 @@ impl Store {
             })
         })
         .await
+    }
+
+    /// The URLs found to be no relay in the UTC day of `since` and after it, by reason (`candidate::expired_since`).
+    pub async fn no_relay_since(&self, since: SystemTime) -> Result<Vec<(String, u64)>, Error> {
+        self.postgres_run(Again::Always, |pg| candidate::expired_since(pg, since))
+            .await
     }
 
     /// For each set of `sets`, in order, the median `ms` of the `ok` census `open` rows of its relays since `since`,

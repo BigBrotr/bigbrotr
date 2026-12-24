@@ -70,7 +70,7 @@ fn file_of(release: &Release, service: &str) -> String {
 }
 
 /// `bigbrotr.toml` with the value of its line `key`.
-fn set(release: &Release, key: &str, value: &str) {
+pub(super) fn set(release: &Release, key: &str, value: &str) {
     let path = release.dir.join("bigbrotr.toml");
     let toml = fs::read_to_string(&path).unwrap();
     let start = format!("{key} = ");

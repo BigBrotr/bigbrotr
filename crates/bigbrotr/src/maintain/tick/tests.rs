@@ -85,6 +85,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             checked(),
             Facts::default(),
             Default::default(),
+            None,
         ),
     }
 }
@@ -664,7 +665,8 @@ async fn state_survives_a_restart() {
 // alerts::backup_rules_read_the_jobs. Property: with a backup target and no backup, maintain writes the first sight of
 // the target, and `BackupLate` counts 26 h from it, also after a restart; with a backup run that ended 27 h ago it
 // fires, with the value in hours, and the end of a later run resolves it. A chain that a failed verify marked bad fires
-// `BackupVerifyFailed` until the mark goes. Without a target neither rule has a row and no first sight is written.
+// `BackupVerifyFailed` until the mark goes; partitions that a verify leaves with no proof for 34 days fire `BackupLate`,
+// with their count, until a verify leaves none. Without a target neither rule has a row and no first sight is written.
 // Source of truth: docs/spec/flow.md#alerts (`BackupLate`, `BackupVerifyFailed`), docs/spec/data.md#postgresql ("Backup
 // runs"), the rows planted here by SQL.
 #[tokio::test]
@@ -748,6 +750,32 @@ async fn backup_rules_read_the_jobs() {
         .await
         .unwrap();
     run(&mut m, late + 40_000).await;
+    assert_eq!(firing(&db).await, Vec::<String>::new());
+
+    let verified = async |oldest_ms: i64, n: u64| {
+        let cycle = serde_json::json!({
+            "cycle": 1, "done": 3, "total": 5, "unproven": n, "oldest_ms": oldest_ms, "late": n,
+        });
+        let end = serde_json::json!({ "cycle": cycle, "waits": null, "error": null }).to_string();
+        pg.execute(
+            "INSERT INTO job (name, args, state, started, ended, checkpoint) \
+             VALUES ('backup', '{\"by\": \"backup verify\"}', 'done', $1, $1, $2::text::jsonb)",
+            &[&at(late), &end],
+        )
+        .await
+        .unwrap();
+    };
+    verified(late - 34 * 24 * HOUR, 2).await;
+    run(&mut m, late + 50_000).await;
+    assert_eq!(firing(&db).await, ["BackupLate"]);
+    assert_eq!(
+        stored_row(&db, "BackupLate").await.value.as_deref(),
+        Some(
+            "2 partitions of the backup have had no passed proof for 33 days, the first of them for 34"
+        )
+    );
+    verified(late, 0).await;
+    run(&mut m, late + 60_000).await;
     assert_eq!(firing(&db).await, Vec::<String>::new());
     unlock(m).await;
 }
@@ -1250,8 +1278,8 @@ async fn a_prune_is_no_alert() {
     assert!(idle(&m.courier) && got.try_recv().is_err());
 
     drop(life);
-    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
-    while reader
+    while db
+        .store()
         .roles_alive()
         .await
         .unwrap()

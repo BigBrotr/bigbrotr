@@ -366,7 +366,7 @@ async fn text_renders_from_document() {
         &db,
         &[
             R::active(1, "wss://a.example", 1, "up"),
-            R::active(2, "wss://b.example", 2, "flaky"),
+            R::active(2, "wss://b.example", 2, "up"),
         ],
         now,
     )
@@ -664,6 +664,36 @@ async fn add_cap_reached() {
     assert_eq!(
         (status.as_str(), attempts, next),
         ("waiting", 0, HOUR + 60_000 + hold)
+    );
+}
+
+// Property: `relay add` of a `.onion` URL with Tor off queues it with no attempt, due at the hold of `relay add`, and
+// says which key turns Tor on. Source of truth: docs/spec/census.md#networks ("Tor off by default"); the row read here.
+#[tokio::test]
+async fn add_of_an_onion_waits() {
+    let db = record::database().await;
+    let urls = vec![format!("ws://{}d.onion", "a".repeat(55))];
+    let hosts = (Fixed::default(), &[][..]);
+    let added = run(&db, hosts, &urls, census_gap(1), HOUR, true).await;
+    let item = &added.items[0];
+    assert_eq!(item.result, AddResult::Waiting, "{item:?}");
+    let reason = item.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("[collect] networks does not hold \"tor\""),
+        "{reason}"
+    );
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT status, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint, network FROM candidate",
+            &[],
+        )
+        .await
+        .unwrap();
+    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
+    assert_eq!(
+        (row.get(0), row.get(1), row.get(2), row.get(3)),
+        ("waiting", 0_i16, HOUR + hold, "tor")
     );
 }
 

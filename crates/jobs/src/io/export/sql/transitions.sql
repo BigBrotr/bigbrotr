@@ -1,8 +1,9 @@
 -- The transitions that a filter selects, of the audits that ended up to a cut: the columns of `bb.transition`
 -- (docs/spec/data.md#views). The table has no kind, so a filter on kinds reads the events of its ids.
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls
 SELECT
   t.created_at AS k1, t.id AS k2, t.relay AS k3, toUnixTimestamp64Milli(t.at) AS k4,
   200 AS weight,

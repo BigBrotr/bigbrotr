@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::PoisonError;
 
 use bigbrotr_core::refusal::{Refusal, SPREAD_PERMILLE};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY};
 use bigbrotr_net::dial::{self, DialError, Dialed, Failed, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, HttpUrl, NIP11, Step};
@@ -21,11 +21,16 @@ use tokio::time::timeout;
 
 use super::{Answer, Asks, Held, LIMIT, Side};
 use crate::catch_all::{access, reading};
-use crate::checks::{CLOSE_WAIT, GET_GAP, Net, ask, document, system_time};
+use crate::checks::{CLOSE_WAIT, Net, ask, document, system_time};
 use crate::monitor::{self, MESSAGE_MAX, Read, Reader, SUB};
+use crate::part::{Share, Unit, Use};
 use crate::validate::{self, Budget, Outcome};
 
 impl<R: Resolve + Sync> Asks for Net<R> {
+    fn dials(&self, network: Network) -> bool {
+        self.guard.dials(network)
+    }
+
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
         validate::attempt(self, url, at_ms).await
     }
@@ -62,7 +67,7 @@ impl<R: Resolve + Sync> Asks for Net<R> {
             if to.host() != url.host() {
                 return Ok(None);
             }
-            let turn = self.host_turn(&to, GET_GAP).await;
+            let turn = self.get_turn(&to).await;
             self.counted(&to).await?;
             let step = Box::pin(get.step(&self.guard, &self.resolver, &self.table));
             match turn.open(step).await.ok_or(Held::Late)? {
@@ -89,6 +94,14 @@ impl<R: Resolve + Sync> Asks for Net<R> {
             .ok_or(Held::Late)?
     }
 
+    fn unit(&self, host: &str, what: Use) -> Option<Unit> {
+        self.parts.unit(host, what, self.clock.unix_ms())
+    }
+
+    fn full(&self) -> Vec<String> {
+        self.parts.full(self.clock.unix_ms())
+    }
+
     fn changed(&self) -> HashSet<u32> {
         std::mem::take(&mut *self.changed.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -98,7 +111,7 @@ impl<R: Resolve + Sync> Net<R> {
     /// The budget of one dial to `url`, counted now.
     async fn counted(&self, url: &RelayUrl) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        held(validate::budget(self, url, at).await)
+        held(validate::budget(self, url, at, Share::Unit).await)
     }
 
     /// The end of a test that the pause of the host of `url` stopped.
@@ -153,7 +166,11 @@ impl<R: Resolve + Sync> Net<R> {
         let mut held = None;
         let mut answers = [None, None];
         for (i, (read, reader)) in asked?.into_iter().zip(readers).enumerate() {
-            if let Some(refused) = monitor::read_refusal(&read, self.clock.unix_ms()) {
+            let at_ms = self.clock.unix_ms();
+            if let Some(refused) = monitor::read_refusal(&read, at_ms) {
+                if let Some(relay) = sides[i].relay {
+                    self.asks.refusal(relay, at_ms, refused.0);
+                }
                 held = Some(self.refused(urls[i], refused).await);
             } else if let Some(access) = access(&read) {
                 self.table.on_success(urls[i]);
@@ -203,19 +220,16 @@ impl<R: Resolve + Sync> Net<R> {
         let [slot, other] = slots.map_err(|pause| Held::Later(system_time(pause.until_ms)))?;
         let filter = Filter {
             until: u64::try_from(until).ok(),
-            limit: Some(LIMIT),
-            ..Filter::default()
+            ..Filter::newest(LIMIT)
         };
         let ((a, a_sent), (b, b_sent)) = tokio::join!(
             ask(url, slot, filter.clone(), of_url),
             ask(reference, other, filter, of_reference)
         );
-        let at = system_time(self.clock.unix_ms());
+        let at_ms = self.clock.unix_ms();
         for (side, sent) in sides.into_iter().zip([a_sent, b_sent]) {
-            if let Some(relay) = side.relay.filter(|_| sent)
-                && let Err(e) = self.coordination.count_request(relay, at).await
-            {
-                tracing::warn!(relay_id = relay.0, error = %e, "a request is not counted");
+            if let Some(relay) = side.relay.filter(|_| sent) {
+                self.asks.request(relay, at_ms);
             }
         }
         Ok([a, b])

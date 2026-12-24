@@ -39,6 +39,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -66,6 +67,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::alerts::Starts;
 use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
@@ -74,6 +76,7 @@ use crate::host::{
 };
 use crate::login::User;
 use crate::metrics::Handles;
+use crate::status::stages::MaintainSeen;
 
 pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
@@ -483,7 +486,7 @@ impl Inputs<'_> {
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
             of_rows,
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -649,7 +652,7 @@ async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
-    rows: Option<rows::Rows>,
+    rows: Option<rows::Writing>,
     mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
@@ -677,7 +680,7 @@ async fn stop_end(
         }
     };
     // The row of each relay shows how its actor ended.
-    if let Some(rows) = &rows {
+    if let Some(rows) = rows {
         rows.last(std::time::SystemTime::now(), last).await;
     }
     // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of its
@@ -861,6 +864,7 @@ pub(super) fn shared<R>(
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,
         evidence: true,
+        asks: Asks::default(),
         auth: None,
     }
 }
@@ -869,10 +873,10 @@ pub(super) fn shared<R>(
 /// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
 /// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
 /// (docs/spec/flow.md#neg).
-/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
-/// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
-/// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
-/// monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
+/// own. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row at each
+/// tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary`
+/// give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
@@ -918,8 +922,9 @@ fn governed_flow(
         acks: chain.acks,
         running: chain.running,
         chain_times,
-        rows,
-        refused,
+        rows: rows.begin(refused, summary.tally.clone()),
+        starts: Starts::default(),
+        maintain: MaintainSeen::default(),
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
@@ -1208,7 +1213,8 @@ fn oldest_asked(since: config::Window) -> Option<u64> {
 /// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
 /// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
 /// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
-/// canonical. `since`: what [`oldest_asked`] gives.
+/// canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table can try the paths that are
+/// made of a public key. `since`: what [`oldest_asked`] gives.
 fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
@@ -1232,7 +1238,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let relays = match &config.relays {
         Relays::Discovered => serde_json::json!("discovered"),
         Relays::Listed(list) => {
-            serde_json::json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>())
+            serde_json::json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>())
         }
     };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
@@ -1690,6 +1696,13 @@ mod tests {
         assert_eq!(all.provenance, Provenance::All);
         assert_eq!(all.levels, row.levels);
         assert_ne!(all.config_hash, row.config_hash);
+        // A path made of a public key is in the text as `/…`, so no list of keys finds it back from the hash.
+        for key in ["a1", "b2"] {
+            let path = format!("wss://nos.lol/{}", key.repeat(32));
+            let secret = logged_of("secret", &short.replace("wss://nos.lol", &path));
+            let text = text.replace("wss://nos.lol", "wss://nos.lol/…");
+            assert_eq!(secret.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
+        }
 
         // 2027-01-18, three days before the day of `checked_of`.
         assert_eq!(row.since, 1_800_230_400);

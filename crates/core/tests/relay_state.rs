@@ -10,8 +10,8 @@
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
-    Attempt, Change, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Words,
-    Writer, judge, words,
+    Attempt, Change, ChangeReason, CheckReason, Failing, Open, Outcome, Read, Relay, Round, Slice,
+    Standing, Words, Writer, judge, sentence, words,
 };
 use proptest::prelude::*;
 
@@ -183,24 +183,20 @@ fn transition_table() {
     assert_eq!(c, [active(t, Health::Up, Outcome::Answered)]);
     assert_eq!(r.last_answered_ms, Some(t));
 
-    // active · unknown → active · flaky: 1 failed round.
+    // A failed round keeps the health and is logged: `unknown` stays `unknown`, `up` stays `up`.
     let (_, c) = step(&Relay::validated(T0), failed(t));
-    assert_eq!(c, [active(t, Health::Flaky, Outcome::Failed)]);
-
-    // active · up → active · flaky: 1 failed round.
-    let (flaky, c) = step(&up(), failed(t));
-    assert_eq!(c, [active(t, Health::Flaky, Outcome::Failed)]);
-
-    // active · flaky → active · up: 1 answered round.
-    let (_, c) = step(&flaky, answered(t + HOUR));
+    assert_eq!(c, [active(t, Health::Unknown, Outcome::Failed)]);
+    let (failing, c) = step(&up(), failed(t));
+    assert_eq!(c, [active(t, Health::Up, Outcome::Failed)]);
+    let (_, c) = step(&failing, answered(t + HOUR));
     assert_eq!(c, [active(t + HOUR, Health::Up, Outcome::Answered)]);
 
-    // active · flaky → active · down: 3 failed rounds in a row, the one that made it flaky included. The second
-    // changes neither health nor outcome, so it writes no row; it is still a failed round.
-    let (_, rounds, c) = judge(&flaky, &slice(t + HOUR, vec![failed(t + HOUR)]));
+    // active · up or unknown → active · down: 3 failed rounds in a row. The second changes neither health nor outcome,
+    // so it writes no row; it is still a failed round.
+    let (_, rounds, c) = judge(&failing, &slice(t + HOUR, vec![failed(t + HOUR)]));
     assert!(c.is_empty());
     assert_eq!(rounds, [round(t + HOUR, Outcome::Failed)]);
-    let (down, c) = steps(&flaky, &[failed(t + HOUR), failed(t + 2 * HOUR)]);
+    let (down, c) = steps(&failing, &[failed(t + HOUR), failed(t + 2 * HOUR)]);
     assert_eq!(c, [active(t + 2 * HOUR, Health::Down, Outcome::Failed)]);
     let (_, c) = steps(
         &Relay::validated(T0),
@@ -209,7 +205,7 @@ fn transition_table() {
     assert_eq!(
         c,
         [
-            active(t, Health::Flaky, Outcome::Failed),
+            active(t, Health::Unknown, Outcome::Failed),
             active(t + 2 * HOUR, Health::Down, Outcome::Failed)
         ]
     );
@@ -233,8 +229,8 @@ fn transition_table() {
     assert_eq!(
         c,
         [
-            active(t, Health::Flaky, Outcome::Failed),
-            active(t + 2 * HOUR, Health::Flaky, Outcome::Unknown),
+            active(t, Health::Unknown, Outcome::Failed),
+            active(t + 2 * HOUR, Health::Unknown, Outcome::Unknown),
             active(t + 3 * HOUR, Health::Down, Outcome::Failed)
         ]
     );
@@ -283,11 +279,11 @@ fn transition_table() {
     );
 
     // active (any health) → dormant: every round refused for 30 days; reason refused-30d.
-    let (r, _) = step(&flaky, refused(t));
+    let (r, _) = step(&failing, refused(t));
     let (r, c) = step(&r, refused(t + 30 * DAY - 1));
     assert_eq!(
         (r.state, r.health, c.len()),
-        (RelayState::Active, Health::Flaky, 0)
+        (RelayState::Active, Health::Up, 0)
     );
     let (r, c) = step(&r, refused(t + 30 * DAY));
     assert_eq!(
@@ -376,16 +372,16 @@ fn transition_table() {
     };
     let (_, _, c) = judge(&u, &unknown);
     assert_eq!(c, [active(t, Health::Up, Outcome::Unknown)]);
-    // Neither makes a flaky relay down.
+    // Neither makes a relay whose last round failed down.
     let (r, _) = steps(
-        &flaky,
+        &failing,
         &[
             refused(t + HOUR),
             refused(t + 2 * HOUR),
             refused(t + 3 * HOUR),
         ],
     );
-    assert_eq!(r.health, Health::Flaky);
+    assert_eq!(r.health, Health::Up);
 
     // An `AUTH` challenge, or a `CLOSED` with a prefix other than `rate-limited:`, answers the `REQ`; a `read`
     // timeout or a protocol break is a failed round.
@@ -466,19 +462,19 @@ fn limited_rules() {
         let (_, _, c) = judge(&u, &s);
         assert_eq!(
             c,
-            [active(t, Health::Flaky, Outcome::Failed)],
+            [active(t, Health::Up, Outcome::Failed)],
             "live {at} {last_at}"
         );
     }
 
     // A `live` row and no fresh connection with an outcome: an answered round at the slice start, whose evidence is the
     // `last_at` of the row (docs/spec/nip66.md#rules, G1).
-    let flaky = step(&u, failed(t)).0;
+    let failing = step(&u, failed(t)).0;
     let history = collect(Attempt {
         read: None,
         ..answered(t + HOUR + MIN)
     });
-    let (_, rounds, c) = judge(&flaky, &live(slice(t + HOUR, vec![history])));
+    let (_, rounds, c) = judge(&failing, &live(slice(t + HOUR, vec![history])));
     assert_eq!(c, [active(t + HOUR, Health::Up, Outcome::Answered)]);
     let by_live = Round {
         evidence_ms: t + HOUR + MIN,
@@ -492,12 +488,9 @@ fn limited_rules() {
     let (_, c) = step(&u, http(last + 7 * DAY, 503, false, false, 1));
     assert_eq!(c, [active(last + 7 * DAY, Health::Up, Outcome::Limited)]);
     let (_, c) = step(&u, http(last + 7 * DAY + 1, 503, false, false, 1));
-    assert_eq!(
-        c,
-        [active(last + 7 * DAY + 1, Health::Flaky, Outcome::Failed)]
-    );
+    assert_eq!(c, [active(last + 7 * DAY + 1, Health::Up, Outcome::Failed)]);
     let (_, c) = step(&u, http(t, 503, false, false, 0));
-    assert_eq!(c, [active(t, Health::Flaky, Outcome::Failed)]);
+    assert_eq!(c, [active(t, Health::Up, Outcome::Failed)]);
     let (_, c) = step(&u, http(t, 503, true, false, 1));
     assert_eq!(c, [active(t, Health::Up, Outcome::Refused)]);
 
@@ -507,14 +500,14 @@ fn limited_rules() {
         ..failed(t)
     };
     let (_, _, c) = judge(&u, &live(slice(t, vec![guard])));
-    assert_eq!(c, [active(t, Health::Flaky, Outcome::Failed)]);
+    assert_eq!(c, [active(t, Health::Up, Outcome::Failed)]);
 
     // A limited round ends the run of failed rounds: 2 failed, 1 limited, 2 failed is never down.
     let s = |at| live(slice(at, vec![failed(at)]));
     let (r, _) = steps(&u, &[failed(t), failed(t + HOUR)]);
     let (r, _, _) = judge(&r, &s(t + 2 * HOUR));
     let (r, _) = steps(&r, &[failed(t + 3 * HOUR), failed(t + 4 * HOUR)]);
-    assert_eq!((r.health, r.failed_rounds), (Health::Flaky, 2));
+    assert_eq!((r.health, r.failed_rounds), (Health::Up, 2));
 }
 
 #[test]
@@ -545,7 +538,7 @@ fn collect_rows_by_time() {
         (r.failed_rounds, r.collect_failed_run, r.health),
         (3, 0, Health::Down)
     );
-    // Three failed rounds; the second keeps `flaky`, so it writes no change.
+    // Three failed rounds; the second changes nothing, so it writes no change.
     assert_eq!(
         rounds,
         [
@@ -554,11 +547,11 @@ fn collect_rows_by_time() {
             round(at(13), Outcome::Failed)
         ]
     );
-    let mut flaky = active(at(2), Health::Flaky, Outcome::Failed);
-    flaky.round = round_of(t);
+    let mut failing = active(at(2), Health::Up, Outcome::Failed);
+    failing.round = round_of(t);
     let mut down = active(at(13), Health::Down, Outcome::Failed);
     down.round = round_of(t + 2 * SLICE);
-    assert_eq!(all, [flaky, down]);
+    assert_eq!(all, [failing, down]);
 
     // The same 9 in unknown slices give 0 and end the run that came before them.
     let mut r = Relay {
@@ -613,9 +606,9 @@ fn collect_rows_by_time() {
     let (r, _, c) = judge(&u, &slice(t, vec![fail(at(0)), fail(at(1))]));
     assert_eq!((r.collect_failed_run, c.len()), (2, 0));
     let (r, _, c) = judge(&r, &slice(t + SLICE, vec![fail(at(6))]));
-    let mut flaky = active(at(6), Health::Flaky, Outcome::Failed);
-    flaky.round = round_of(t + SLICE);
-    assert_eq!((r.collect_failed_run, c), (0, vec![flaky]));
+    let mut failing = active(at(6), Health::Up, Outcome::Failed);
+    failing.round = round_of(t + SLICE);
+    assert_eq!((r.collect_failed_run, c), (0, vec![failing]));
 
     // An answered collect connection between them ends the run; the rows are judged in the order of `at`, not of
     // the list.
@@ -657,9 +650,9 @@ fn collect_rows_by_time() {
     );
     let mut refused_round = active(at(2), Health::Up, Outcome::Refused);
     refused_round.round = round_of(t);
-    let mut flaky = active(at(3), Health::Flaky, Outcome::Failed);
-    flaky.round = round_of(t);
-    assert_eq!((r.collect_failed_run, c), (0, vec![refused_round, flaky]));
+    let mut failing = active(at(3), Health::Up, Outcome::Failed);
+    failing.round = round_of(t);
+    assert_eq!((r.collect_failed_run, c), (0, vec![refused_round, failing]));
 
     // An unknown collect connection in a slice not stored `unknown` neither counts nor ends the run either.
     let monitor = collect(Attempt {
@@ -672,11 +665,11 @@ fn collect_rows_by_time() {
     );
     let mut unknown_round = active(at(2), Health::Up, Outcome::Unknown);
     unknown_round.round = round_of(t);
-    let mut flaky = active(at(3), Health::Flaky, Outcome::Failed);
-    flaky.round = round_of(t);
+    let mut failing = active(at(3), Health::Up, Outcome::Failed);
+    failing.round = round_of(t);
     assert_eq!(
         (r.failed_rounds, r.collect_failed_run, c),
-        (1, 0, vec![unknown_round, flaky])
+        (1, 0, vec![unknown_round, failing])
     );
 }
 
@@ -684,14 +677,14 @@ fn collect_rows_by_time() {
 /// answered round in each; two connections in one slice, the second while the first is open, are two rounds.
 #[test]
 fn rounds_that_meet() {
-    let flaky = step(&up(), failed(T0 + DAY)).0;
+    let failing = step(&up(), failed(T0 + DAY)).0;
     let t = T0 + DAY + HOUR;
     let across = (t + SLICE - MIN, t + SLICE + MIN);
     let mut first = slice(t, Vec::new());
     first.live = vec![across];
     let mut second = slice(t + SLICE, Vec::new());
     second.live = vec![across];
-    let (r, rounds, _) = judge(&flaky, &first);
+    let (r, rounds, _) = judge(&failing, &first);
     let by_live = |at_ms| Round {
         evidence_ms: t + SLICE + MIN,
         ..round(at_ms, Outcome::Answered)
@@ -701,7 +694,7 @@ fn rounds_that_meet() {
     assert_eq!((rounds, c.len()), (vec![by_live(t + SLICE)], 0));
 
     let (_, rounds, c) = judge(
-        &flaky,
+        &failing,
         &slice(
             t,
             vec![failed(t + MIN), answered(t), collect(answered(t + 1))],
@@ -718,8 +711,93 @@ fn rounds_that_meet() {
     assert_eq!(
         c.len(),
         2,
-        "up, then flaky: the second answered round is no change"
+        "answered, then failed: the second answered round is no change"
     );
+}
+
+/// What a surface says of `r` with `checks`, the last ones of the census.
+fn says(r: &Relay, checks: &[Round]) -> String {
+    let failed = |c: &Round| match c.outcome {
+        Outcome::Answered => Some((c.at_ms, false)),
+        Outcome::Failed => Some((c.at_ms, true)),
+        _ => None,
+    };
+    let tried: Vec<(i64, bool)> = checks.iter().filter_map(failed).collect();
+    sentence(&Standing {
+        state: r.state,
+        health: r.health,
+        copy_of: Some("wss://real.example"),
+        silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
+        refused: r.refused_since_ms.map(|since| (since, "HTTP 402")),
+        failing: Failing::of(&tried),
+    })
+}
+
+/// Health has the words `up`, `down` and `unknown`. A relay that fails every second round stays `up`, and what it is
+/// says so each time; a relay that answers each round has no such fact. HTTP 401, 402, 403 and 451 never give `down`,
+/// whatever their number, and read as a refusal; as many timeouts give `down`. Each other standing has its one sentence
+/// (docs/spec/census.md#sentence, the times by hand: `T0` is 2025-12-06 05:46:40 UTC).
+#[test]
+fn three_words() {
+    let t = T0 + DAY;
+    let day = |fails: fn(i64) -> bool| -> (Relay, Vec<Round>) {
+        let mut r = up();
+        let mut rounds = Vec::new();
+        for i in 0..48 {
+            let at = t + i * HOUR / 2;
+            let a = if fails(i) { failed(at) } else { answered(at) };
+            let (next, judged, _) = judge(&r, &slice(at, vec![a]));
+            assert_eq!(next.health, Health::Up, "round {i}");
+            r = next;
+            rounds.extend(judged);
+            if fails(0) {
+                let said = says(&r, &rounds);
+                assert!(said.contains(" failed since "), "round {i}: {said}");
+            }
+        }
+        (r, rounds)
+    };
+    let (r, rounds) = day(|i| i % 2 == 0);
+    assert_eq!(
+        says(&r, &rounds),
+        "it answers, but 24 of 48 checks failed since 2025-12-07 05:46 UTC"
+    );
+    assert_eq!(
+        says(&r, &rounds[..1]),
+        "it answers, but 1 of 1 check failed since 2025-12-07 05:46 UTC"
+    );
+    let (r, rounds) = day(|_| false);
+    assert_eq!(says(&r, &rounds), "it answers");
+
+    for status in [401, 402, 403, 451] {
+        let refusals: Vec<Attempt> = (0..20)
+            .map(|i| http(t + i * HOUR, status, false, false, 0))
+            .collect();
+        let (r, _) = steps(&up(), &refusals);
+        assert_eq!((r.state, r.health), (RelayState::Active, Health::Up));
+        let said = "it refuses this installation since 2025-12-07 05:46 UTC (HTTP 402)";
+        assert_eq!(says(&r, &[]), said, "{status}");
+    }
+    let timeouts: Vec<Attempt> = (0..20).map(|i| failed(t + i * HOUR)).collect();
+    let (r, _) = steps(&up(), &timeouts);
+    assert_eq!(r.health, Health::Down);
+    let first = round(t, Outcome::Failed);
+    let silent = "it does not answer since 2025-12-07 05:46 UTC";
+    assert_eq!(says(&r, &[first]), silent);
+
+    let of = |state| Relay {
+        state,
+        ..Relay::validated(T0)
+    };
+    for (state, said) in [
+        (RelayState::Active, "not known yet"),
+        (RelayState::Dormant, silent),
+        (RelayState::Alias, "it is a copy of wss://real.example"),
+        (RelayState::Blocked, "you blocked it"),
+    ] {
+        assert_eq!(says(&of(state), &[first]), said);
+    }
+    assert_eq!(says(&of(RelayState::Dormant), &[]), "it does not answer");
 }
 
 #[test]
@@ -734,7 +812,8 @@ fn refusal_run() {
     assert_eq!(words(&r, t + 7 * DAY), Some(Words::Refuses));
     assert_eq!(words(&u, t), None);
 
-    // One connection a day only when every refused round is HTTP 403, bot_protection only when each has cf-mitigated.
+    // One connection a day only when every refused round is a flat no (HTTP 401, 402, 403 or 451), bot_protection only
+    // when each is a 403 with cf-mitigated.
     let cases = [
         (
             vec![
@@ -774,11 +853,25 @@ fn refusal_run() {
             false,
         ),
         (vec![http(t, 503, true, true, 0)], Words::Refuses, false),
+        (
+            vec![http(t, 401, false, false, 0)],
+            Words::RefusesDaily,
+            true,
+        ),
+        (
+            vec![
+                http(t, 402, false, true, 0),
+                http(t + DAY, 403, false, true, 0),
+                http(t + 2 * DAY, 451, false, true, 0),
+            ],
+            Words::RefusesDaily,
+            true,
+        ),
     ];
-    for (attempts, expected, only_403) in cases {
+    for (attempts, expected, only_no) in cases {
         let (r, _) = steps(&u, &attempts);
         assert_eq!(words(&r, t + 7 * DAY), Some(expected), "{attempts:?}");
-        assert_eq!(expected.daily(), only_403, "{attempts:?}");
+        assert_eq!(expected.daily(), only_no, "{attempts:?}");
         assert!(expected.refuses(), "{attempts:?}");
     }
     // `CLOSED rate-limited:` or a rate `NOTICE` on the read is refused too.
@@ -1026,9 +1119,8 @@ fn table_outcome(a: &Attempt) -> Option<Outcome> {
         CheckStatus::Unknown => Some(Outcome::Unknown),
         CheckStatus::Fail => Some(
             match (a.open.reason, a.open.http_status, a.open.retry_after) {
-                (Some(Http), Some(403 | 429), _) | (Some(Http), Some(503), true) => {
-                    Outcome::Refused
-                }
+                (Some(Http), Some(401 | 402 | 403 | 429 | 451), _)
+                | (Some(Http), Some(503), true) => Outcome::Refused,
                 _ => Outcome::Failed,
             },
         ),

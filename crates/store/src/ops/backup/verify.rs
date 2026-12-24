@@ -1,22 +1,23 @@
 //! `bigbrotr backup verify` (docs/spec/deploy.md#backup-verify, docs/spec/cli.md#backup): under the job lock `backup`,
-//! one partition of a backup restored with its chain of pieces into the scratch database `<record>_verify`, counted,
-//! checked file by file and on a sample of ids and signatures, proven in `backup_proof`, and dropped; then the
-//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted, and its config files
-//! looked up at the target. The space it takes is one partition, never the whole backup, and it starts only with that
-//! room above the history guard.
+//! the partitions whose turn it is, one after the other: each restored with its chain of pieces into the scratch
+//! database `<record>_verify`, counted, checked file by file and on a sample of ids and signatures, proven in
+//! `backup_proof`, and dropped; then the PostgreSQL files of that backup loaded into the scratch schema
+//! `bigbrotr_verify` and counted, and its config files looked up at the target. The space it takes is one partition,
+//! never the whole backup, and a partition is restored only with that room above the history guard.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, pending};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::unix_ms;
 use futures_util::SinkExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{Manifest, PostgresFile, TableEntry};
+use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
 use super::target::{Target, failed, safe_segment};
-use super::{Lock, manifests, named};
+use super::{Lock, manifest_of, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
@@ -27,10 +28,40 @@ use crate::ops::scrub;
 use crate::ops::stop::Stop;
 use crate::ops::{Hooks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
+use crate::pg::rows::job::Cycle;
 use crate::{Error, Store, ch_error, interrupt, pg_error};
 
 /// The rows of `events` whose id and signature a step computes again (start value, docs/spec/deploy.md#backup-verify).
 pub const SAMPLE: u64 = 10_000;
+
+/// The days in which a daily run proves every partition of the newest backup once (start value,
+/// docs/spec/deploy.md#backup-verify): a run proves at least this part of them.
+pub const CYCLE_DAYS: usize = 30;
+
+/// The days after which a partition with no new passed proof is late (start value): a cycle, and three days for a run that
+/// waits and for the turns that new partitions take. Fewer than those of expiry, so the backup that proved it is there.
+const LATE_DAYS: i64 = 33;
+const DAY_MS: i64 = 86_400_000;
+
+/// What `BackupLate` and `doctor` say when the oldest proof of the newest backup is late. The count is of the last run:
+/// 0 when none was late then, or only a PostgreSQL file.
+pub fn late(cycle: &Cycle, now_ms: i64) -> Option<String> {
+    let days = now_ms.saturating_sub(cycle.oldest_ms) / DAY_MS;
+    (days >= LATE_DAYS).then(|| match cycle.late {
+        0 => format!(
+            "a partition or a PostgreSQL file of the backup has had no passed proof for {days} days"
+        ),
+        1 => format!("1 partition of the backup has had no passed proof for {days} days"),
+        n => format!(
+            "{} partitions of the backup have had no passed proof for {LATE_DAYS} days, the first of them for {days}",
+            thousands(n)
+        ),
+    })
+}
+
+/// The time in which a daily run starts the proof of partitions beyond its part (start value): those that are not
+/// `proven_lately`.
+pub const TIME: Duration = Duration::from_secs(3_600);
 
 /// The PostgreSQL schema that a step loads the files into, in the database of the store.
 pub const PG_SCRATCH: &str = "bigbrotr_verify";
@@ -40,6 +71,40 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 pub(crate) const NO_DROP_LIMIT: &str =
     "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
+/// How often ClickHouse asks an S3 target that does not answer, in place of its 1,000 times: half a minute at a refused
+/// connection, not 83 min (measured on 26.8.73.10). A target that comes back later is read by the next run.
+const S3_ATTEMPTS: u32 = 12;
+
+/// The codes of ClickHouse for a piece whose files are missing, cut or changed (each of the first group measured on
+/// 26.8.73.10 with a file of a piece damaged by hand).
+const DAMAGED: [u32; 24] = [
+    26,  // CANNOT_PARSE_QUOTED_STRING: the list of columns
+    27,  // CANNOT_PARSE_INPUT_ASSERTION_FAILED: a list of checksums
+    32,  // ATTEMPT_TO_READ_AFTER_EOF: a short file in a bucket
+    50,  // UNKNOWN_TYPE: the list of columns, the definition of the table
+    62,  // SYNTAX_ERROR: the definition of the table
+    69,  // ARGUMENT_OUT_OF_BOUND: the definition of the table
+    107, // FILE_DOESNT_EXIST: in a folder
+    115, // UNKNOWN_SETTING: the definition of the table
+    228, // BAD_SIZE_OF_FILE_IN_DATA_PART: a short file in a folder
+    376, // CANNOT_PARSE_UUID: the definition of the table, `.backup`
+    599, // BACKUP_NOT_FOUND: the `.backup` of the piece or of its base
+    601, // BACKUP_DAMAGED: what `.backup` says
+    // Those that ClickHouse gives for other bytes of the same files.
+    6,   // CANNOT_PARSE_TEXT
+    33,  // CANNOT_READ_ALL_DATA
+    40,  // CHECKSUM_DOESNT_MATCH
+    72,  // CANNOT_PARSE_NUMBER
+    117, // INCORRECT_DATA
+    226, // NO_FILE_IN_DATA_PART
+    246, // CORRUPTED_DATA
+    271, // CANNOT_DECOMPRESS
+    602, // NO_BASE_BACKUP
+    603, // WRONG_BASE_BACKUP
+    605, // BACKUP_ENTRY_NOT_FOUND
+    606, // BACKUP_IS_EMPTY
+];
+
 /// What a verify run needs besides the store and the target.
 #[derive(Clone, Debug)]
 pub struct Verify {
@@ -48,6 +113,8 @@ pub struct Verify {
     pub lock_wait: Duration,
     /// The rows of `events` sampled per partition.
     pub sample: u64,
+    /// `TIME`: a run with `Scope::Next` starts no partition beyond its part after it.
+    pub time: Duration,
     /// The daily step of maintain, which the busy message of another command names.
     pub daily: bool,
 }
@@ -55,7 +122,7 @@ pub struct Verify {
 /// Which partitions a run proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// The next one of the order of docs/spec/deploy.md#backup-verify.
+    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2): their part, then those not `proven_lately`.
     Next,
     /// Every partition of the backup, one at a time, in that order.
     All,
@@ -67,12 +134,14 @@ pub struct VerifyDoc {
     pub format: VerifyFormat,
     /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; only with `--all`, which runs long (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; what the run of one day does (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// The backup id.
     pub backup: String,
     pub partitions: Vec<PartitionProof>,
+    /// The partitions whose turn it was and that had no room on the disk.
+    pub no_room: Vec<NoRoom>,
     pub postgres: Vec<PostgresProof>,
     /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
     /// restores without them, the settings do not.
@@ -109,6 +178,14 @@ pub struct PartitionProof {
     pub detail: Option<String>,
 }
 
+/// A partition that a run did not restore: free space minus its bytes would be at or under the history guard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoRoom {
+    pub table: String,
+    pub partition: String,
+    pub bytes: u64,
+}
+
 /// The load of one PostgreSQL file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresProof {
@@ -121,8 +198,7 @@ pub struct PostgresProof {
     pub detail: Option<String>,
 }
 
-/// Why a verify step, or a piece read of `backup run` (`Room` only), did not start: nothing was restored. The text
-/// names no command; its caller does.
+/// Why the proof of a partition did not start: nothing was restored. The text names no command; its caller does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The governor gives bulk work no go-ahead.
@@ -156,7 +232,8 @@ impl fmt::Display for Wait {
     }
 }
 
-/// The end of a run: its document, or the wait of its first step. A wait after proofs ends the run with them.
+/// The end of a run: its document, or what it waits for with work left: every proof with `Scope::All`; else the first
+/// one, or with no go-ahead one of its part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
     Done(VerifyDoc),
@@ -190,10 +267,18 @@ pub enum Point {
     Proven(usize),
 }
 
-/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `order` puts the partitions
-/// with none first, then the oldest proof.
-pub fn stop() -> Stop {
-    Stop::safe("the proofs of the partitions done stay; run again, it proves the others first")
+/// The `stop` of `backup verify`, with what the run of one day does: each proof is a row of `backup_proof`, and `queues`
+/// puts the partitions with none first, then the oldest proof.
+pub fn stop(scope: Scope) -> Stop {
+    Stop::safe(match scope {
+        Scope::Next => {
+            "it proves the partitions whose turn it is today, then those with no passed proof on a backup of the last 30 \
+             days, for up to 1 h; the proofs done stay, and the next run goes on with the others"
+        }
+        Scope::All => {
+            "the proofs of the partitions done stay; run again, it proves the others first"
+        }
+    })
 }
 
 /// One run on the backup `id` (the newest with `None`) at `target`.
@@ -268,45 +353,86 @@ async fn act(
         stop: None,
         backup: m.id.clone(),
         partitions: Vec::new(),
+        no_room: Vec::new(),
         postgres: Vec::new(),
         config_missing: Vec::new(),
         cycle: 0,
         cycle_done: 0,
         cycle_total: 0,
     };
+    let mut waits = None;
     let work = async {
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
         target.write_collection(store.clickhouse()).await?;
         let scratch = Scratch::clean(store, lock.pg()).await?;
-        let order = order(m, &proofs(lock.pg()).await?);
-        let take = if scope == Scope::All { order.len() } else { 1 };
-        for (i, e) in order.into_iter().take(take).enumerate() {
-            if let Some(wait) = room(store, e, v.disk_free_min).await? {
-                cycle(lock.pg(), m, &mut doc).await?;
-                return Ok(Some(wait));
-            }
-            let proof = scratch
-                .prove(store, target, m, e, v.sample, &mut hooks)
+        let started = Instant::now();
+        let mut wait = None;
+        let before = proofs(lock.pg()).await?;
+        'queues: for (queue, least) in queues(&m.tables, &before, scope) {
+            let mut proven = 0;
+            for e in queue {
+                let last = before.get(&(e.table.clone(), e.partition.clone()));
+                let waits =
+                    last.is_some_and(|p| proven_lately(p, &m.id, unix_ms(SystemTime::now())));
+                if proven >= least && (started.elapsed() >= v.time || waits) {
+                    break;
+                }
+                let bulk = governor::go_ahead(store, v.disk_free_min).await;
+                if bulk != Bulk::MayStart {
+                    // Its part is done without the others.
+                    if proven < least {
+                        wait = Some(Wait::Governor(bulk));
+                        break 'queues;
+                    }
+                    break;
+                }
+                if let Some(room) = space(store, e.bytes, v.disk_free_min).await? {
+                    doc.no_room.push(NoRoom {
+                        table: e.table.clone(),
+                        partition: e.partition.clone(),
+                        bytes: e.bytes,
+                    });
+                    wait.get_or_insert(room);
+                    continue;
+                }
+                let proof = scratch
+                    .prove(store, target, m, e, v.sample, &mut hooks)
+                    .await?;
+                let cycle_now = next_cycle(lock.pg(), m).await?;
+                backup_proof::put(
+                    lock.pg(),
+                    &Proof {
+                        tbl: e.table.clone(),
+                        partition: e.partition.clone(),
+                        backup: m.id.clone(),
+                        piece: e.piece.clone(),
+                        cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
+                        proven_at: SystemTime::now(),
+                        result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
+                        detail: proof.detail.clone(),
+                    },
+                )
                 .await?;
-            let cycle_now = next_cycle(lock.pg(), m).await?;
-            backup_proof::put(
-                lock.pg(),
-                &Proof {
-                    tbl: e.table.clone(),
-                    partition: e.partition.clone(),
-                    backup: m.id.clone(),
-                    piece: e.piece.clone(),
-                    cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
-                    proven_at: SystemTime::now(),
-                    result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
-                    detail: proof.detail.clone(),
-                },
-            )
-            .await?;
-            doc.ok &= proof.ok;
-            doc.partitions.push(proof);
-            hooks.reached(|p| *p == Point::Proven(i + 1)).await;
+                doc.ok &= proof.ok;
+                doc.partitions.push(proof);
+                proven += 1;
+                hooks
+                    .reached(|p| *p == Point::Proven(doc.partitions.len()))
+                    .await;
+            }
+        }
+        waits = wait.as_ref().map(|wait| waits_for(wait, &doc.no_room));
+        // A partition with no room holds back no other one, and the document names it.
+        if matches!(wait, Some(Wait::Room { .. }))
+            && scope == Scope::Next
+            && !doc.partitions.is_empty()
+        {
+            wait = None;
+        }
+        if wait.is_some() {
+            cycle(lock.pg(), m, &mut doc).await?;
+            return Ok(wait);
         }
         doc.postgres = postgres(lock.pg(), target, m).await?;
         for rel in &m.config {
@@ -318,19 +444,39 @@ async fn act(
                 doc.config_missing.push(rel.clone());
             }
         }
+        if !doc.config_missing.is_empty() {
+            still_there(target, m).await?;
+        }
         doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
         cycle(lock.pg(), m, &mut doc).await?;
         Ok(None)
     };
     let result = interrupt::until(stop, Box::pin(work)).await;
     let result = result.unwrap_or_else(|| Err(stopped(&doc)));
-    let ended = lock.end(result.as_ref().err(), all.last()).await;
+    let ended = lock
+        .end(result.as_ref().err(), waits.as_deref(), &all)
+        .await;
     let wait = result?;
     ended?;
     Ok(match wait {
         Some(wait) => Ended::Waits { wait, done: doc },
         None => Ended::Done(doc),
     })
+}
+
+/// What `status backup` says of a run that left a partition whose turn it was: the first one with no room and how many
+/// more, or the governor.
+fn waits_for(wait: &Wait, no_room: &[NoRoom]) -> String {
+    match (wait, no_room) {
+        (Wait::Room { .. }, [first, more @ ..]) => {
+            let more = match more.len() {
+                0 => String::new(),
+                n => format!(" (and {n} more with no room)"),
+            };
+            format!("{}/{} {wait}{more}", first.table, first.partition)
+        }
+        _ => wait.to_string(),
+    }
 }
 
 /// What a stopped run had written: the proofs of its partitions.
@@ -347,20 +493,24 @@ fn stopped(doc: &VerifyDoc) -> Error {
     }
 }
 
-/// The last proof of each partition of a record table: its piece, its time and its cycle.
+/// The last proof of a partition of a record table, or of a PostgreSQL file: its piece, its time and its cycle. A time
+/// later than now is of a clock that was ahead, and reads as the oldest: its partition would else wait until that date.
 struct LastProof {
     piece: String,
     at: SystemTime,
     cycle: i32,
     ok: bool,
+    /// The newest backup on which a proof passed.
+    passed: Option<String>,
 }
 
-async fn proofs(
-    pg: &tokio_postgres::Client,
-) -> Result<BTreeMap<(String, String), LastProof>, Error> {
+type Proofs = BTreeMap<Name, LastProof>;
+
+async fn proofs(pg: &tokio_postgres::Client) -> Result<Proofs, Error> {
     let rows = pg
         .query(
-            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok' FROM backup_proof WHERE tbl NOT LIKE 'pg:%'",
+            "SELECT tbl, partition, piece, CASE WHEN proven_at <= now() THEN proven_at ELSE to_timestamp(0) END, cycle, \
+               result = 'ok', ok_backup FROM backup_proof",
             &[],
         )
         .await
@@ -375,66 +525,126 @@ async fn proofs(
                     at: r.get(3),
                     cycle: r.get(4),
                     ok: r.get(5),
+                    passed: r.get(6),
                 },
             )
         })
         .collect())
 }
 
-/// The order of docs/spec/deploy.md#backup-verify, step 2: the unproven partitions (no proof, or a proof of another
-/// piece than the manifest names) first, the newest piece first; then the partition whose last proof is oldest.
-fn order<'a>(
-    m: &'a Manifest,
-    proofs: &BTreeMap<(String, String), LastProof>,
-) -> Vec<&'a TableEntry> {
+/// The last proof `p` of a partition passed, on the backup `id` or on one of the last cycle: the partition waits for its
+/// turn, since each proof downloads it whole. An older one is of a time with no proofs or no backups: its turn alone
+/// would leave it late for up to a cycle more.
+fn proven_lately(p: &LastProof, id: &str, now_ms: i64) -> bool {
+    let cycle_ms = i64::try_from(CYCLE_DAYS).unwrap_or(i64::MAX) * DAY_MS;
+    p.ok && p.passed.as_deref().is_some_and(|passed| {
+        passed >= id || started_ms(passed).is_some_and(|at| now_ms.saturating_sub(at) < cycle_ms)
+    })
+}
+
+/// The partitions `tables` of a backup in the order in which a run proves them, each queue with the number that it
+/// proves at least (docs/spec/deploy.md#backup-verify, step 2). First those whose last proof failed and that got a new piece since: a
+/// queue of its own, so a partition that fails each day takes no turn from the others. Then the others, those with no
+/// proof first, the newest piece first, and then the oldest proof. `Scope::All` proves each one.
+fn queues<'a>(
+    tables: &'a [TableEntry],
+    proofs: &Proofs,
+    scope: Scope,
+) -> [(Vec<&'a TableEntry>, usize); 2] {
     let last = |e: &TableEntry| proofs.get(&(e.table.clone(), e.partition.clone()));
-    let (mut unproven, mut proven): (Vec<&TableEntry>, Vec<&TableEntry>) = m
-        .tables
-        .iter()
-        .partition(|e| last(e).is_none_or(|p| p.piece != e.piece));
+    let mut entries: Vec<&TableEntry> = tables.iter().collect();
     // A piece path ends in the id of the backup that wrote it; ids sort as times.
     let written = |e: &TableEntry| e.piece.rsplit('/').next().unwrap_or_default().to_owned();
-    unproven.sort_by(|a, b| {
+    entries.sort_by(|a, b| {
         (written(b), &b.table, &b.partition).cmp(&(written(a), &a.table, &a.partition))
     });
-    proven.sort_by_key(|e| last(e).map(|p| p.at));
-    unproven.extend(proven);
-    unproven
+    entries.sort_by_key(|e| last(e).map(|p| p.at));
+    let (again, others): (Vec<&TableEntry>, Vec<&TableEntry>) = entries
+        .into_iter()
+        .partition(|e| last(e).is_some_and(|p| !p.ok && p.piece != e.piece));
+    match scope {
+        Scope::Next => {
+            let part = others.len().div_ceil(CYCLE_DAYS);
+            [(again, 1), (others, part)]
+        }
+        Scope::All => {
+            let all = (again.len(), others.len());
+            [(again, all.0), (others, all.1)]
+        }
+    }
 }
 
 /// The cycle a new proof belongs to: the newest cycle of the proofs, or the next one once every partition of the
 /// backup has a proof of it.
 async fn next_cycle(pg: &tokio_postgres::Client, m: &Manifest) -> Result<u32, Error> {
-    let (current, done) = cycle_of(pg, m).await?;
-    let total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
-    Ok(if done >= total && done > 0 {
-        current + 1
-    } else {
-        current.max(1)
-    })
+    let now = cycle_of(pg, std::slice::from_ref(m)).await?;
+    Ok(now.map_or(1, |now| {
+        if now.done >= now.total && now.done > 0 {
+            now.cycle + 1
+        } else {
+            now.cycle.max(1)
+        }
+    }))
 }
 
-/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` it verified: a
-/// passed proof of the piece that `m` names. A failed partition holds the cycle open until a new base of it passes.
+/// The newest backup on which each partition and PostgreSQL file passed a proof.
+pub(super) async fn passed(pg: &tokio_postgres::Client) -> Result<BTreeMap<Name, String>, Error> {
+    let proofs = proofs(pg).await?.into_iter();
+    Ok(proofs
+        .filter_map(|(name, p)| Some((name, p.passed?)))
+        .collect())
+}
+
+/// What the proofs say of the newest backup of `all`, the complete ones, newest last; `None` with none.
 pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
-    m: &Manifest,
-) -> Result<(u32, u64), Error> {
-    let proofs = proofs(pg).await?;
-    let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
-    let done = m
-        .tables
-        .iter()
-        .filter(|e| {
-            proofs
-                .get(&(e.table.clone(), e.partition.clone()))
-                .is_some_and(|p| p.cycle == current && p.ok && p.piece == e.piece)
-        })
-        .count();
-    Ok((
-        u32::try_from(current).unwrap_or(0),
-        u64::try_from(done).unwrap_or(u64::MAX),
+    all: &[Manifest],
+) -> Result<Option<Cycle>, Error> {
+    Ok(standing(
+        all,
+        &proofs(pg).await?,
+        unix_ms(SystemTime::now()),
     ))
+}
+
+/// `cycle_of` on `proofs`. The cycle is the newest one of the proofs of record partitions (0 with none), and `done` the
+/// partitions with a passed proof of it, whichever backup it proved: a partition that changes each day would else hold
+/// the cycle open for ever. A failed partition holds it open until a new base of it passes. A proof on a backup older
+/// than each one of `all` counts for none: it can be of another target.
+fn standing(all: &[Manifest], proofs: &Proofs, now_ms: i64) -> Option<Cycle> {
+    let (oldest, m) = (all.first()?, all.last()?);
+    let mut named_since = BTreeMap::new();
+    for m in all {
+        for (name, _) in m.pieces() {
+            named_since.entry(name).or_insert(m.started_ms());
+        }
+    }
+    let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
+    let (mut done, mut unproven, mut late) = (0, 0, 0);
+    let mut oldest_ms = i64::MAX;
+    for (name, _) in m.pieces() {
+        let proof = proofs.get(&name);
+        let passed = proof
+            .and_then(|p| p.passed.as_deref())
+            .filter(|id| *id >= oldest.id.as_str())
+            .and_then(started_ms);
+        let failed = proof.filter(|p| !p.ok).map(|p| unix_ms(p.at));
+        let since = passed.or(named_since[&name].max(failed)).unwrap_or(now_ms);
+        oldest_ms = oldest_ms.min(since);
+        if !name.0.starts_with("pg:") {
+            late += u64::from(now_ms.saturating_sub(since) / DAY_MS >= LATE_DAYS);
+            done += u64::from(proof.is_some_and(|p| p.cycle == current && p.ok));
+            unproven += u64::from(passed.is_none());
+        }
+    }
+    Some(Cycle {
+        cycle: u32::try_from(current).unwrap_or(0),
+        done,
+        total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
+        unproven,
+        oldest_ms,
+        late,
+    })
 }
 
 async fn cycle(
@@ -442,31 +652,15 @@ async fn cycle(
     m: &Manifest,
     doc: &mut VerifyDoc,
 ) -> Result<(), Error> {
-    let (current, done) = cycle_of(pg, m).await?;
-    doc.cycle = current;
-    doc.cycle_done = done;
-    doc.cycle_total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
+    if let Some(now) = cycle_of(pg, std::slice::from_ref(m)).await? {
+        (doc.cycle, doc.cycle_done, doc.cycle_total) = (now.cycle, now.done, now.total);
+    }
     Ok(())
 }
 
-/// docs/spec/deploy.md#backup-verify, step 4: the governor's go-ahead, and free space minus the partition above the
-/// history guard. `None`: the step may start.
-async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
-    let bulk = governor::go_ahead(store, min).await;
-    if bulk != Bulk::MayStart {
-        return Ok(Some(Wait::Governor(bulk)));
-    }
-    space(store, e.bytes, min).await
-}
-
-/// The room of a restore of `needs` bytes on the disk of the record now: free space minus `needs` above the history
-/// guard of `min`. `None`: the restore may start. The piece read of `backup run` asks it before each restore
-/// (docs/spec/deploy.md#backup, "The rows of a piece").
-pub(crate) async fn space(
-    store: &Store,
-    needs: u64,
-    min: DiskFreeMin,
-) -> Result<Option<Wait>, Error> {
+/// The room of a restore of `needs` bytes on the disk of the record now (docs/spec/deploy.md#backup-verify, step 4):
+/// free space minus `needs` above the history guard of `min`. `None`: the restore may start.
+async fn space(store: &Store, needs: u64, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
     let volume = disk::volume(store).await?;
     Ok(room_on(volume, &disk::partitions(store).await?, needs, min))
 }
@@ -563,12 +757,13 @@ impl Scratch {
         let source = format!("`{}`.`{}`", m.database, e.table);
         let into = format!("`{}`.`{}`", self.database, e.table);
         let from = target.clickhouse(&e.piece);
+        let tries = format!("backup_restore_s3_retry_attempts = {S3_ATTEMPTS}");
         let ch = store.clickhouse();
         let restore = async {
             self.ids
                 .tag(
                     ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {tries}"
                     )),
                     "verify",
                 )
@@ -579,7 +774,9 @@ impl Scratch {
                 .await?;
             self.ids
                 .tag(
-                    ch.query(&format!("RESTORE TABLE {source} AS {into} FROM {from}")),
+                    ch.query(&format!(
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {tries}"
+                    )),
                     "verify",
                 )
                 .execute()
@@ -587,13 +784,22 @@ impl Scratch {
         };
         if let Err(err) = restore.await {
             self.drop_table(&e.table).await?;
-            // A cancel proves nothing about the piece: no failed proof, no mark of its chain.
+            // Only an answer about the data of the piece is a failed proof. A cancel and a target that does not answer
+            // prove nothing: the run ends, with no row and no mark, since the partitions after it would fare the same.
+            let name = format!("{}/{}", e.table, e.partition);
             if bulk::cancelled(&err) {
-                return Err(ch_error(format!(
-                    "restore the partition {}/{}",
-                    e.table, e.partition
-                ))(err));
+                return Err(ch_error(format!("restore the partition {name}"))(err));
             }
+            if !damaged(&err) {
+                return Err(Error::BackupFailed {
+                    detail: format!(
+                        "the restore of {name} failed, and not for its data: {err}; it is not proven, and no backup \
+                         chain is marked"
+                    ),
+                    fix: "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify".to_owned(),
+                });
+            }
+            still_there(target, m).await?;
             proof.detail = Some(format!("restore: {err}"));
             return Ok(proof);
         }
@@ -687,6 +893,41 @@ impl Scratch {
     }
 }
 
+/// ClickHouse says that the data of the piece is damaged (`DAMAGED`); any other error is of the way to it, or of
+/// ClickHouse itself. A file that a bucket does not hold has the code of every error of S3, and the parsers of `.backup`
+/// and of `serialization.json` have none of ClickHouse's.
+fn damaged(err: &clickhouse::error::Error) -> bool {
+    let clickhouse::error::Error::BadResponse(text) = err else {
+        return false;
+    };
+    let code = text
+        .strip_prefix("Code: ")
+        .and_then(|t| t.split('.').next()?.parse::<u32>().ok());
+    match code {
+        Some(499) => {
+            text.contains("The specified key does not exist") || text.contains("NO_SUCH_KEY")
+        }
+        Some(code) => DAMAGED.contains(&code),
+        None => text.contains("SAXParseException") || text.contains("JSON Exception"),
+    }
+}
+
+/// The target still holds the backup `m`. A missing file is damage only then: at a disk that is no longer mounted, or
+/// a bucket that was emptied, every file is missing.
+async fn still_there(target: &Target, m: &Manifest) -> Result<(), Error> {
+    if manifest_of(target, &m.id).await?.is_some() {
+        return Ok(());
+    }
+    Err(Error::BackupFailed {
+        detail: format!(
+            "backup {} is no longer at the target; the partition in hand is not proven, and no backup chain is marked",
+            m.id
+        ),
+        fix: "check that the disk or the bucket of BIGBROTR_BACKUP_URL is there: bigbrotr backup list names its backups"
+            .to_owned(),
+    })
+}
+
 /// docs/spec/deploy.md#backup-verify, step 3: the PostgreSQL files of `m`, each checked by its BLAKE3, loaded into the
 /// scratch schema made by the migrations of the backup's schema version, and counted, in one transaction that ends
 /// with a rollback: nothing of it stays. A failed file gets a failed proof `pg:<table>`; a passed one clears its mark.
@@ -697,10 +938,10 @@ async fn postgres(
 ) -> Result<Vec<PostgresProof>, Error> {
     let mut files = Vec::new();
     for f in &m.postgres {
-        files.push((
-            f,
-            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
-        ));
+        files.push((f, target.get(&m.path_of(f)).await?));
+    }
+    if files.iter().any(|(_, bytes)| bytes.is_none()) {
+        still_there(target, m).await?;
     }
     pg.batch_execute("BEGIN")
         .await
@@ -721,7 +962,7 @@ async fn postgres(
                 tbl: format!("pg:{}", f.table),
                 partition: String::new(),
                 backup: m.id.clone(),
-                piece: format!("backups/{}/{}", m.id, f.file),
+                piece: m.path_of(f),
                 cycle: 0,
                 proven_at: SystemTime::now(),
                 result: if ok { Outcome::Ok } else { Outcome::Fail },
@@ -907,8 +1148,17 @@ async fn referenced_first(
 
 #[cfg(test)]
 mod tests {
-    use super::{PG_SCRATCH, Wait, fits, room_on, scratch_schema};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    use super::super::manifest::started_ms;
+    use super::super::manifest::tests::manifest;
+    use super::{
+        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, damaged, fits, late, queues,
+        room_on, scratch_schema, standing,
+    };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
+    use crate::pg::rows::job::Cycle;
     use crate::testkit::TempDb;
 
     // Property (docs/spec/deploy.md#upgrade): in the scratch schema of the PostgreSQL proof only the trigger
@@ -961,6 +1211,200 @@ mod tests {
         pg.batch_execute("ROLLBACK").await.unwrap();
     }
 
+    // Property (docs/spec/deploy.md#backup-verify, step 2): with 200 partitions, a day that proves no more than its part
+    // proves each partition once in 30 days, whatever changes: 10 of them get a new piece each day, a new month comes
+    // each 30 days, and one fails its proof each day, on a new base each day, which takes no turn from the others and is
+    // proven again each day. Source of truth: the 30 days of the specification, and the days counted here over 200 days.
+    #[test]
+    fn a_turn_within_the_cycle() {
+        let entry = |n: usize, day: usize| TableEntry {
+            table: "events".to_owned(),
+            partition: format!("{n:03}"),
+            rows: 0,
+            bytes: 0,
+            piece: format!("pieces/events/{n:03}/{day:03}"),
+            chain: Vec::new(),
+        };
+        const BAD: usize = 17;
+        let mut tables: Vec<TableEntry> = (0..200).map(|n| entry(n, 0)).collect();
+        let mut proofs = BTreeMap::new();
+        let mut last = vec![0; tables.len()];
+        for day in 1..=200 {
+            for i in 0..10 {
+                let n = (day * 7 + i * 13) % tables.len();
+                tables[n] = entry(n, day);
+            }
+            tables[BAD] = entry(BAD, day);
+            if day % CYCLE_DAYS == 0 {
+                tables.push(entry(tables.len(), day));
+                last.push(day);
+            }
+            let mut turns = 0;
+            for (queue, least) in queues(&tables, &proofs, Scope::Next) {
+                for e in queue.into_iter().take(least) {
+                    turns += 1;
+                    let n: usize = e.partition.parse().unwrap();
+                    last[n] = day;
+                    let seconds = u64::try_from(day * 1_000 + turns).unwrap();
+                    let proof = LastProof {
+                        piece: e.piece.clone(),
+                        at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+                        cycle: 1,
+                        ok: n != BAD,
+                        passed: None,
+                    };
+                    proofs.insert((e.table.clone(), e.partition.clone()), proof);
+                }
+            }
+            assert!(turns <= tables.len().div_ceil(CYCLE_DAYS) + 1, "{turns}");
+            let late = last.iter().position(|d| day - d > CYCLE_DAYS);
+            assert_eq!(late, None, "day {day}");
+        }
+        assert_eq!(last[BAD], 200);
+    }
+
+    // Property (docs/spec/deploy.md#backup-verify, "How far it is"): the backup as a whole is as old as its oldest
+    // proof. A partition proven on a backup counts from it, also when its last proof failed; one with no passed proof
+    // counts from the first backup that names it, or from its failed proof when that is later, and then the backup is
+    // not proven. A proof on a backup before all those at the target, which can be of another target, counts for none.
+    // Hostile: with no backup there is nothing to say, and a proof of a partition that left the record says nothing.
+    // Source of truth: that section, and the days written here.
+    #[test]
+    fn as_old_as_the_oldest_proof() {
+        let id = |day: u32| format!("2027-03-{day:02}T0300Z");
+        let at = |day: u32| started_ms(&id(day)).unwrap();
+        let entry = |partition: &str| TableEntry {
+            table: "events".to_owned(),
+            partition: partition.to_owned(),
+            rows: 0,
+            bytes: 0,
+            piece: format!("pieces/events/{partition}/x"),
+            chain: Vec::new(),
+        };
+        let all = [
+            manifest(&id(5), None, vec![entry("a")]),
+            manifest(&id(8), None, vec![entry("a"), entry("b")]),
+            manifest(&id(20), None, vec![entry("a"), entry("b")]),
+        ];
+        let proof = |day: u32, ok: bool, passed: Option<u32>| LastProof {
+            piece: String::new(),
+            at: SystemTime::UNIX_EPOCH + Duration::from_millis(at(day).try_into().unwrap()),
+            cycle: 3,
+            ok,
+            passed: passed.map(id),
+        };
+        let of = |rows: Vec<(&str, LastProof)>| {
+            let proofs = rows
+                .into_iter()
+                .map(|(p, proof)| (("events".to_owned(), p.to_owned()), proof))
+                .collect();
+            let now = standing(&all, &proofs, at(5) + 40 * 86_400_000).unwrap();
+            assert_eq!(now.total, 2);
+            // 33 days before that time is the 12th.
+            assert_eq!(now.late > 0, now.oldest_ms <= at(12), "{now:?}");
+            (now.done, now.unproven, now.oldest_ms, now.proven_ms())
+        };
+        let (new, old) = (proof(20, true, Some(20)), proof(12, true, Some(12)));
+        assert_eq!(of(vec![]), (0, 2, at(5), None));
+        assert_eq!(
+            of(vec![("a", new), ("b", old)]),
+            (2, 0, at(12), Some(at(12)))
+        );
+        let (new, failed) = (proof(20, true, Some(20)), proof(20, false, Some(9)));
+        assert_eq!(
+            of(vec![("a", new), ("b", failed)]),
+            (1, 0, at(9), Some(at(9)))
+        );
+        let new = proof(20, true, Some(20));
+        assert_eq!(of(vec![("a", new)]), (1, 1, at(8), None));
+        let (new, failed) = (proof(20, true, Some(20)), proof(15, false, None));
+        assert_eq!(of(vec![("a", new), ("b", failed)]), (1, 1, at(15), None));
+        let (new, before) = (proof(20, true, Some(20)), proof(4, true, Some(4)));
+        assert_eq!(of(vec![("a", before), ("b", new)]), (2, 1, at(5), None));
+        let (gone, new) = (proof(6, false, None), || proof(20, true, Some(20)));
+        let rows = vec![("a", new()), ("b", new()), ("gone", gone)];
+        assert_eq!(of(rows), (2, 0, at(20), Some(at(20))));
+        assert_eq!(standing(&[], &BTreeMap::new(), 0), None);
+    }
+
+    // Property (docs/spec/flow.md#alerts, `BackupLate`): a proof is late from its 33rd whole day, by the clock of the
+    // read, with the count of the last run. Hostile: a clock that was ahead gives a negative age, which is not late.
+    // Source of truth: the 33 days of that rule.
+    #[test]
+    fn late_after_33_days() {
+        const DAY: i64 = 86_400_000;
+        let of = |age: i64, n: u64| {
+            let cycle = Cycle {
+                cycle: 1,
+                done: 0,
+                total: 9,
+                unproven: 0,
+                oldest_ms: 1_000 * DAY,
+                late: n,
+            };
+            late(&cycle, 1_000 * DAY + age)
+        };
+        assert_eq!((of(33 * DAY - 1, 0), of(-DAY, 0)), (None, None));
+        assert_eq!(
+            of(33 * DAY, 0).unwrap(),
+            "a partition or a PostgreSQL file of the backup has had no passed proof for 33 days"
+        );
+        assert_eq!(
+            of(33 * DAY, 1).unwrap(),
+            "1 partition of the backup has had no passed proof for 33 days"
+        );
+        assert_eq!(
+            of(40 * DAY, 3).unwrap(),
+            "3 partitions of the backup have had no passed proof for 33 days, the first of them for 40"
+        );
+    }
+
+    // Property (docs/spec/deploy.md#backup-verify, "A failed proof"): an error is of the data of the piece, or it is not.
+    // Source of truth: what ClickHouse 26.8.73.10 answered to a `RESTORE` after a file of the piece was damaged by hand,
+    // in a bucket and in a folder, and with the target away, its key refused, the file system closed to it, too little
+    // memory, a cancel. The error of a connection to ClickHouse itself is no answer.
+    #[test]
+    fn damaged_by_the_answer() {
+        use clickhouse::error::Error;
+        let said = |text: &str| damaged(&Error::BadResponse(text.to_owned()));
+        for text in [
+            "Code: 499. DB::Exception: The specified key does not exist: while reading key: x/s.bin, from bucket: b. (S3_ERROR)",
+            "Code: 32. DB::Exception: Attempt to read after EOF, left to copy 2008174 bytes. (ATTEMPT_TO_READ_AFTER_EOF)",
+            "Code: 599. DB::Exception: Backup S3('http://h/b/x/p1', 'k', '[HIDDEN]') not found. (BACKUP_NOT_FOUND)",
+            "Poco::Exception. Code: 1000, e.code() = 0, SAXParseException: Syntax error in line 1 column 0",
+            "Code: 601. DB::Exception: Backup S3('http://h/b/x/p1'): Metadata has no <contents>. (BACKUP_DAMAGED)",
+            "Code: 27. DB::Exception: Cannot parse input: expected 'checksums format version: ' before: 'garbage'.",
+            "Code: 62. DB::Exception: Syntax error (CREATE TABLE or ATTACH TABLE query): failed at position 1. (SYNTAX_ERROR)",
+            "Code: 107. DB::ErrnoException: Cannot open file /b/x/s.bin: , errno: 2, strerror: No such file or directory.",
+            "Code: 228. DB::Exception: store/x/s.bin has unexpected size: 1000 instead of 4016348.",
+            "Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote '`', got 'u': Part contains files: x",
+            "Code: 50. DB::Exception: Unknown data type family: Arrty. Maybe you meant: ['Array']: Part contains files: x",
+            "Code: 69. DB::Exception: Value 530 for element 'full' exceeds range of Enum8: While creating table x.events.",
+            "Code: 115. DB::Exception: Unknown setting 'storagp_policy': for storage ReplacingMergeTree: While creating table",
+            "Code: 376. DB::Exception: Cannot parse UUID from String: invalid format. (CANNOT_PARSE_UUID)",
+            "Poco::Exception. Code: 1000, e.code() = 0, JSON Exception: JSON parser error. (version 26.8.73.10)",
+        ] {
+            assert!(said(text), "{text}");
+        }
+        for text in [
+            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: Poco::Exception. Code: 1000, \
+             e.code() = 111, Connection refused. HTTP response code: 18446744073709551615, error type: NETWORK_CONNECTION.",
+            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: No response body.. HTTP \
+             response code: 403, error type: ACCESS_DENIED. Please check your AWS credentials and permissions. (S3_ERROR)",
+            "Code: 499. DB::Exception: Failed to check existence of key p/.backup in bucket b: Code: 198. \
+             DB::NetException: Not found address of host: h. (DNS_ERROR),. (S3_ERROR)",
+            "Code: 76. DB::ErrnoException: Cannot open file /b/x/s.bin: , errno: 13, strerror: Permission denied.",
+            "std::exception. Code: 1001, type: std::__1::filesystem::filesystem_error, e.what() = filesystem error",
+            "Code: 241. DB::Exception: (total) memory limit exceeded: would use 3.10 GiB. (MEMORY_LIMIT_EXCEEDED)",
+            "Code: 243. DB::Exception: Cannot reserve 85.00 GiB, not enough space. (NOT_ENOUGH_SPACE)",
+            "Code: 394. DB::Exception: Query was cancelled. (QUERY_WAS_CANCELLED)",
+            "",
+        ] {
+            assert!(!said(text), "{text}");
+        }
+        assert!(!damaged(&Error::TimedOut));
+    }
+
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
     // wraps around. Source of truth: the rule of the spec, with the bytes counted by hand.
@@ -982,8 +1426,8 @@ mod tests {
         );
     }
 
-    // Property (docs/spec/deploy.md#backup, "The rows of a piece"; the failing input of the review of PR #1778 at
-    // d003ffe6, at the size of docs/ARCHITECTURE.md: a month of `events` is about 85 GB): with `disk_free_min = auto`
+    // Property (docs/spec/deploy.md#backup-verify, step 4, at the size of docs/ARCHITECTURE.md: a month of `events` is
+    // about 85 GB): with `disk_free_min = auto`
     // the engine refuses at 102 GB, collection stops at 136 GB and history at 170 GB. With 160 GB free (live collection
     // runs, history is stopped) a restore of that month would leave 75 GB, under the engine refusal: it does not start.
     // Below 85 GB the month does not fit at all: it does not start either. It starts only with more than 255 GB free.

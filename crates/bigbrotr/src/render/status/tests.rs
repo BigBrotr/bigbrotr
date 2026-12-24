@@ -434,7 +434,7 @@ fn good_backup(first: bool) -> BackupDoc {
     doc.fix.clear();
     if first {
         (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
-        doc.cycle = None;
+        (doc.cycle, doc.last_proven_ms) = (None, None);
     }
     doc
 }
@@ -442,7 +442,22 @@ fn good_backup(first: bool) -> BackupDoc {
 /// The last backup was good, and none came after it.
 fn late_backup() -> BackupDoc {
     let mut doc = failed_backup();
-    doc.run.clone_from(&doc.verify_run);
+    let verify = doc.verify_run.as_mut().unwrap();
+    verify.waits = None;
+    doc.run = Some(verify.clone());
+    doc.fix.truncate(1);
+    doc
+}
+
+/// A partition that never had room for its proof, in a backup that is made each day.
+fn late_proof() -> BackupDoc {
+    let mut doc = good_backup(false);
+    (doc.last_proven_ms, doc.late_proof_ms) = (None, Some(NOW - 34 * 86_400_000));
+    doc.cycle.as_mut().unwrap().unproven = 1;
+    doc.verify_run = failed_backup().verify_run;
+    doc.fix = ["bigbrotr status disk", "bigbrotr backup verify"]
+        .map(str::to_owned)
+        .into();
     doc
 }
 
@@ -470,17 +485,20 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
     serde_json::from_value(json!({
         "format": "bigbrotr.status.backup/1", "ok": true, "as_of_ms": NOW, "target": "s3",
-        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "running": null,
+        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "last_proven_ms": 1_809_049_200_000_i64,
+        "late_proof_ms": null, "running": null,
         "run": {
             "state": "failed", "backup": "2027-05-12T0140Z", "started_ms": NOW - 7 * hour, "ended_ms": NOW - 7 * hour,
-            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays"
+            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays",
+            "waits": null
         },
         "verify_run": {
             "state": "done", "backup": "2027-05-11T0140Z", "started_ms": NOW - 30 * hour,
-            "ended_ms": NOW - 30 * hour, "error": null
+            "ended_ms": NOW - 30 * hour, "error": null,
+            "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
-        "cycle": { "cycle": 3, "done": 41, "total": 112 }, "last_failure_ms": null, "failures": 0, "failed": [],
-        "fix": ["bigbrotr backup run"]
+        "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
+        "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
     .unwrap()
 }
@@ -583,6 +601,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/backup-first", good_backup(true)),
         ("status/backup-none", no_backup()),
         ("status/backup-late", late_backup()),
+        ("status/backup-late-proof", late_proof()),
         ("status/backup-failed", failed_backup()),
         ("status/backup-largest", largest_backup()),
     ] {
@@ -740,9 +759,12 @@ fn largest_first_screen() -> StatusDoc {
     (r.history, r.history_done) = (u32s, u32s);
     collect.history.days_left = Some(u32s);
     collect.ingest.events_per_s = 1e13;
-    let c = &mut doc.roles.census.as_mut().unwrap().relays;
+    let census = doc.roles.census.as_mut().unwrap();
+    // A clock that starts at 1970.
+    census.clock_offset_s = Some(-1_815_125_760);
+    let c = &mut census.relays;
     let most = Some(u32s);
-    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
+    (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);
@@ -757,7 +779,7 @@ fn largest_first_screen() -> StatusDoc {
     memory.used_bytes = Some(memory.limit_bytes);
     let backup = doc.backup.as_mut().unwrap();
     backup.verify.last_failure_ms = Some(1);
-    (backup.verify.cycle_done, backup.verify.cycle_total) = (u32s, u32s);
+    (backup.verify.unproven, backup.verify.cycle_total) = (u32s, u32s);
     for d in [&mut doc.notify, &mut doc.heartbeat] {
         *d = Some(Delivery {
             on: true,
@@ -806,7 +828,7 @@ fn largest_census() -> CensusStatusDoc {
     (a.limited_rounds_24h, a.limited_relays_24h) = (LARGEST, LARGEST);
     (doc.dormant.addresses, doc.dormant.addresses_cdn) = (LARGEST, LARGEST);
     for n in &mut doc.networks {
-        (n.up, n.flaky, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST, LARGEST);
+        (n.up, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST);
         (n.refusing, n.dormant, n.open_p50_ms) = (LARGEST, LARGEST, Some(u32::MAX));
     }
     let day = &mut doc.last_24h;
@@ -1090,7 +1112,7 @@ fn the_next_two_jobs_of_maintain() {
             .to_owned()
     };
     let six = [
-        ("day_checks", 3),
+        ("statistics", 3),
         ("relay_map", 130),
         ("backup", 130),
         ("backup_verify", 160),
@@ -1101,6 +1123,52 @@ fn the_next_two_jobs_of_maintain() {
     let no_target = [six[0], ("scrub", -1), six[1], six[4]];
     assert_eq!(line(&no_target), "scrub due now · compaction in 2 h 40 min");
     assert!(line(&[]).ends_with("no job is planned"));
+}
+
+// Property: the build of the text index and its stop are facts of the line of maintain, and a ready index is none. Source
+// of truth: the line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn text_index_on_the_maintain_line() {
+    let with = |index: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["text_index"] = index;
+        status(&serde_json::from_value(doc).unwrap(), &TTY)
+    };
+    let of = |state: &str, progress: u8| {
+        with(json!({ "state": state, "progress": progress, "kinds": [[1, 1]], "stop": null }))
+    };
+    let stop = json!({ "reason": "memory", "step": "merge", "at_ms": 1_810_198_260_000_i64 });
+    let stopped =
+        with(json!({ "state": "disabled", "progress": 0, "kinds": [[1, 1]], "stop": stop }));
+    let line = "text index stopped: not enough memory for a merge";
+    assert!(stopped.contains(line), "{stopped}");
+    let building = of("building", 41);
+    assert!(building.contains("text index build (41 %)"), "{building}");
+    assert_eq!(
+        of("ready", 100),
+        status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
+    );
+}
+
+// Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
+// one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
+// clock").
+#[test]
+fn clock_stop_named() {
+    let clock = |offset_s: Option<i64>| {
+        let mut doc = first_screen();
+        doc.roles.census.as_mut().unwrap().clock_offset_s = offset_s;
+        let text = status(&doc, &TTY);
+        let line = text.lines().find_map(|l| l.split_once("clock "));
+        line.map(|(_, said)| said.to_owned())
+    };
+    let off = |n: &str| Some(format!("off by {n} s: nothing is signed"));
+    assert_eq!(clock(Some(61)), off("61"));
+    assert_eq!(clock(Some(-61)), off("-61"));
+    assert_eq!(clock(None).as_deref(), Some("offset unknown"));
+    for right in [60, 0, -60] {
+        assert_eq!(clock(Some(right)), None);
+    }
 }
 
 // Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it, and

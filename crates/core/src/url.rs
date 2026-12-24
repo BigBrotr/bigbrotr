@@ -10,6 +10,17 @@ use idna::uts46::AsciiDenyList;
 /// R1: the longest URL, in characters, before and after the rules.
 pub const MAX_CHARS: usize = 2048;
 
+/// What stands for a secret path (R11) of a relay URL that is shown or leaves the machine. No canonical URL ends so.
+pub const HIDDEN_PATH: &str = "/…";
+
+/// `url` with `HIDDEN_PATH` in place of its path.
+pub fn hide_path(url: &str) -> String {
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let path = url.get(host..).and_then(|rest| rest.find('/'));
+    let shown = path.and_then(|at| url.get(..host + at)).unwrap_or(url);
+    format!("{shown}{HIDDEN_PATH}")
+}
+
 /// A relay URL in canonical form. `canonical` is its only constructor, so every value passed the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelayUrl {
@@ -40,11 +51,9 @@ impl RelayUrl {
 
     /// The URL as a text that others read: `/…` stands for a secret path (docs/spec/api.md#access).
     pub fn shown(&self) -> String {
-        // the host has its port behind it
-        let end = self.url.get(self.host.1..).and_then(|rest| rest.find('/'));
-        match end.and_then(|at| self.url.get(..self.host.1 + at)) {
-            Some(before) if self.secret_path => format!("{before}/…"),
-            _ => self.url.clone(),
+        match self.secret_path {
+            true => hide_path(&self.url),
+            false => self.url.clone(),
         }
     }
 

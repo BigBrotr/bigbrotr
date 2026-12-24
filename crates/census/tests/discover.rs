@@ -27,7 +27,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::discover::{Entered, candidate};
+use bigbrotr_store::discover::{Entered, Events, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -109,10 +109,13 @@ impl Run {
         }
     }
 
-    /// Moves the clock to `ms` and sends a tick: the next pass is due from 10 minutes after the last one.
+    /// Moves the clock to `ms` and sends a tick: a pass is due 10 minutes after the first one, then an hour after
+    /// each.
     async fn tick_at(&self, ms: i64) {
         self.clock.set(ms);
-        self.ticks.send(SystemTime::now()).await.unwrap();
+        let sent = self.ticks.send(SystemTime::now());
+        let sent = tokio::time::timeout(DEADLINE, sent).await;
+        assert!(matches!(sent, Ok(Ok(()))), "the run takes no tick");
     }
 
     /// Returns once the pass of `ms` has written its position in `job` and has freed the lock of discovery.
@@ -280,12 +283,23 @@ async fn insert_day_position() {
     collected(&db, TODAY).await;
     let (old, link) = ("wss://old.example.com", "wss://link.example.com");
     let tags = format!("[['r', '{old}'], ['r', 'import:old']]");
-    event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
+    // Two copies of it, not merged yet: it is one event.
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
+    }
     event(&db, 0xa2, 1, TODAY, &format!("[['r', '{link}']]"), "").await;
 
     let report = written(&store, T0).await;
     assert_eq!(report.new, BTreeMap::from([(Network::Clearnet, 1)]));
     assert_eq!(report.rejected, BTreeMap::from([(Rejection::BadScheme, 1)]));
+    let read = &report.read[0];
+    assert_eq!(read.source, Events::RelayLists);
+    assert_eq!((read.events, read.urls, read.distinct), (1, 2, 2));
     let (first, mentioned) = row(&db, old).await.unwrap();
     let json: serde_json::Value = serde_json::from_str(&first).unwrap();
     assert_eq!(
@@ -484,6 +498,20 @@ async fn register(db: &TempDb, net: &Handle, i: usize, hosts: &mut Fixed) -> Rel
     url
 }
 
+/// The day counters of `url`: (`requests_day`, `refusals_day`); `None`: no row.
+async fn day(db: &TempDb, url: &RelayUrl) -> Option<(usize, Option<String>)> {
+    let row = db
+        .postgres()
+        .query_opt(
+            "SELECT s.requests_day::bigint, s.refusals_day::text FROM relay_status s JOIN relay r ON r.id = s.relay \
+             WHERE r.url = $1",
+            &[&url.as_str()],
+        )
+        .await
+        .unwrap()?;
+    Some((usize::try_from(row.get::<_, i64>(0)).unwrap(), row.get(1)))
+}
+
 /// The subscriptions of discovery that relay `i` got: a `REQ` of kinds 10002 and 30166.
 fn asked(net: &Handle, i: usize) -> usize {
     let kinds = [Kind(10_002), Kind(30_166)];
@@ -502,8 +530,9 @@ fn asked(net: &Handle, i: usize) -> usize {
 // the list with the most answered `read` checks, not a relay outside the list with more of them, and not the relays with
 // none. The URLs of a stored event, a live event and a kind 30166 become candidates, that of an event with a wrong
 // signature does not, and `events` stays empty. When a relay closes its subscription, the next relay of the order takes
-// its place, and the closed one gets no second `REQ` within the hour. Source of truth: docs/spec/census.md#sources (own
-// small subscription) and #scope; the `REQ`s that the replay relays counted and SQL.
+// its place, and the closed one gets no second `REQ` within the hour. The tick writes each `REQ` and the refusal of the
+// `CLOSED` into the day counters of the relay. Source of truth: docs/spec/census.md#sources (own small subscription)
+// and #scope; docs/spec/collect.md#limits (the refusal measure); the `REQ`s that the replay relays counted and SQL.
 #[tokio::test]
 async fn own_subscription() {
     let db = TempDb::new().await;
@@ -549,6 +578,17 @@ async fn own_subscription() {
     let run = Run::start(&db, hosts, options, every[..24].to_vec()).await;
     let opened = |of: std::ops::Range<usize>| of.map(|i| asked(&net, i)).sum::<usize>();
     until("20 subscriptions are open", async || opened(4..24) == 20).await;
+    // At one time of the clock: the counters start again at midnight.
+    until("each REQ is in the day of its relay", async || {
+        run.tick_at(T0).await;
+        for (i, relay) in every.iter().enumerate().take(24).skip(4) {
+            if day(&db, relay).await != Some((net.counters(i).reqs.len(), None)) {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
 
     let mut forged = list("wss://forged.example.com", 1);
     forged.sig[0] ^= 1;
@@ -566,7 +606,13 @@ async fn own_subscription() {
     assert_eq!(candidates(&db, "%").await, urls(&names));
     assert_eq!(opened(0..25), 20);
 
-    net.closed(9, "error: the subscription is over");
+    net.closed(9, "rate-limited: the subscription is over");
+    until("the refusal is in the day of relay 9", async || {
+        run.tick_at(ms).await;
+        let refused = day(&db, &every[9]).await.unwrap().1;
+        refused.as_deref() == Some(r#"{"rate-limited": 1}"#)
+    })
+    .await;
     until("relay 0 has the free place", async || {
         ms += 10 * MIN;
         run.tick_at(ms).await;

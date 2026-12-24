@@ -11,8 +11,8 @@
 //! census that starts again judges as one that never stopped.
 //!
 //! The run of refusals (docs/spec/census.md#refusals) is a counter that a table holds, `refused_since` of
-//! `relay_status`, as other surfaces read it; its two facts, whether each refusal was HTTP 403 and had `cf-mitigated`,
-//! come from the stored checks of the run. A round that is HTTP 403 in such a run of 7 days or more gives the host the
+//! `relay_status`, as other surfaces read it; its two facts, whether each refusal was a flat no and had `cf-mitigated`,
+//! come from the stored checks of the run. A flat no in such a run of 7 days or more gives the host the
 //! pause of the 403 rule, and the first round that is not ends it (`Rule403`).
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +38,7 @@ use futures_util::StreamExt;
 use crate::Error;
 use crate::canary::{Family, Tally};
 use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time};
+use crate::cycle::SLICE_MS;
 
 /// A check of the open round as the rule reads it: what `Store::census_rows` gives of its stored row.
 fn stored(c: &CheckRow) -> Option<CensusRow> {
@@ -132,9 +133,9 @@ pub fn judge(
 /// What a round of a relay does to the pause of its host by the 403 rule (docs/spec/census.md#refusals).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rule403 {
-    /// HTTP 403 in a run of 7 days or more that holds no other refusal: 24 h from that round.
+    /// A flat no (`Refusal::is_no`) in a run of 7 days or more that holds no other refusal: 24 h from that round.
     Pauses,
-    /// The first round that is no HTTP 403 after such a run.
+    /// The first round that is no flat no after such a run.
     Ends,
 }
 
@@ -212,6 +213,11 @@ impl Judge {
             .filter_map(|id| registry.get(id))
             .collect();
         self.load(store, &load, span.from_ms).await?;
+        // A state that begins later than this read was written while the clock was ahead: it is older than the round.
+        let ahead = span.to_ms.saturating_add(SLICE_MS);
+        for k in self.known.values_mut().filter(|k| k.since_ms > ahead) {
+            k.since_ms = span.from_ms;
+        }
         Ok(found)
     }
 
@@ -325,6 +331,7 @@ impl Judge {
             };
             let (after, rounds, judged) = judge(id, &k.relay, k.logged, &slice);
             if k.relay.health == Health::Up
+                && k.relay.failed_rounds == 0
                 && let Some(last) = rounds.last()
             {
                 out.tally.up += 1;
@@ -409,6 +416,11 @@ impl Judge {
             .map_or(Health::Unknown, |k| k.relay.health)
     }
 
+    /// Forgets the last round of each relay, so no 30166 rests on it.
+    pub(crate) fn forget(&mut self) {
+        self.known.values_mut().for_each(|k| k.last = None);
+    }
+
     /// The last round of `relay` that was judged: what its 30166 rests on (docs/spec/nip66.md#rules, G1). `None`: this
     /// census has judged none since it started, or since another writer changed the relay.
     pub fn last(&self, relay: RelayId) -> Option<Round> {
@@ -448,7 +460,7 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
             reason: entry.map(|c| c.reason.clone()).unwrap_or_default(),
             last_answered_ms,
             refused_since_ms,
-            refused_403_only: false,
+            refused_no_only: false,
             cf_mitigated: false,
             failed_rounds: 0,
             collect_failed_run: 0,
@@ -496,7 +508,7 @@ async fn refusals(
     for (id, run) in runs {
         if let Some(k) = loaded.get_mut(&id) {
             k.relay.refused_since_ms = run.relay.refused_since_ms;
-            k.relay.refused_403_only = run.relay.refused_403_only;
+            k.relay.refused_no_only = run.relay.refused_no_only;
             k.relay.cf_mitigated = run.relay.cf_mitigated;
         }
     }
@@ -590,8 +602,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                (T + 1, Health::Unknown, Health::Flaky),
-                (T + 2, Health::Flaky, Health::Up)
+                (T + 1, Health::Unknown, Health::Unknown),
+                (T + 2, Health::Unknown, Health::Up)
             ]
         );
     }

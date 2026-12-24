@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
     SessionsDoc,
 };
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
@@ -90,7 +90,7 @@ fn relay_references() -> Vec<Reference> {
         Reference::new("relay/list-largest", list, &largest_list, relays),
         Reference::new(
             "relay/list-empty",
-            format!("{list} --health flaky"),
+            format!("{list} --health unknown"),
             &empty_page(),
             relays,
         ),
@@ -266,6 +266,8 @@ fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
 fn down_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "down".into();
+    relay["down_since_ms"] = (READ_AT - 30 * MINUTE).into();
+    relay["seen_up_by"] = 3.into();
     relay["latest"]["open"]["status"] = "fail".into();
     relay["latest"]["open"]["reason"] = "timeout".into();
     relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
@@ -304,9 +306,10 @@ fn limited_relay() -> RelayShown {
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
     });
+    relay["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": READ_AT - 90 * MINUTE });
     relay["pace"] = json!({
-        "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
-        "host_active_relays": 40, "host_ceiling_per_h": 60
+        "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
+        "host_active_relays": 40, "host_ceiling_per_h": 10
     });
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
@@ -509,7 +512,7 @@ fn relay_item(
     });
     json!({
         "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
-        "down_since_ms": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
+        "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
         "removals": null, "history": null, "reach": null, "missing": {},
@@ -527,6 +530,14 @@ fn relay_page(v04: bool) -> RelaysDoc {
         .unwrap();
     let excerpt: Value = serde_json::from_str(line).unwrap();
     let seen = |n: u64, share: Option<f64>| v04.then_some((n, share));
+    let mut failing = relay_item(
+        "wss://relay.nostr.bg",
+        "up",
+        Some("paged"),
+        Some(402),
+        seen(2_901_330, Some(0.008)),
+    );
+    failing["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": 1_796_807_100_000_i64 });
     let items = vec![
         relay_item(
             "wss://relay.damus.io",
@@ -549,13 +560,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
             Some(188),
             seen(14_880_417, Some(0.044)),
         ),
-        relay_item(
-            "wss://relay.nostr.bg",
-            "flaky",
-            Some("paged"),
-            Some(402),
-            seen(2_901_330, Some(0.008)),
-        ),
+        failing,
         relay_item(
             "wss://relay.noswhere.com",
             "up",
@@ -908,9 +913,10 @@ fn relay_list_pipe_has_every_field() {
     }
 }
 
-/// Property: the state line of `relay show` has the mark of the relay and what the word means here: a relay that
-/// refuses this installation is no `down` one, and a dormant relay says since when. Source of truth: the states of
-/// docs/spec/cli.md#relay.
+/// Property: the state line of `relay show` has the mark of the relay and the sentence of what it is here: a relay with
+/// a failed check answers, a `down` one says since when it does not and who else sees it up, one that refuses this
+/// installation is no `down` one, and a dormant one says its reason. Source of truth: the sentences of
+/// docs/spec/census.md#sentence and #seen-by.
 #[test]
 fn state_line_of_a_relay() {
     let mut shown = shown(golden("relay"));
@@ -920,20 +926,47 @@ fn state_line_of_a_relay() {
         let end = text.find("\ndiscovered").unwrap();
         text[from..end].to_owned()
     };
-    shown.relay.health = Health::Down;
+    shown.relay.failing = Some(Failing {
+        failed: 2,
+        checks: 3,
+        since_ms: 1_796_807_100_000,
+    });
     assert_eq!(
         state(&shown),
-        "state       ○ active    unreachable from this installation"
+        "state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09\n                        \
+         09:05 UTC"
     );
+    shown.relay.failing = None;
+    shown.relay.health = Health::Down;
+    shown.relay.down_since_ms = Some(1_796_807_100_000);
+    for (monitors, says) in [
+        (0, "seen up by 0 other monitors in 24 h"),
+        (1, "seen up by 1 other monitor in 24 h"),
+        (3, "seen up by 3 other monitors in 24 h"),
+    ] {
+        shown.relay.seen_up_by = Some(monitors);
+        assert_eq!(
+            state(&shown),
+            format!(
+                "state       ○ active    it does not answer since 2026-12-09 09:05 UTC\n{:24}{says}",
+                ""
+            )
+        );
+    }
+    shown.relay.seen_up_by = None;
     shown.relay.refused.words = Some(Words::Refuses);
+    shown.relay.refused.since_ms = Some(1_790_899_200_000);
+    shown.relay.refused.answer =
+        Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
     assert_eq!(
         state(&shown),
-        "state       ◌ active    refuses this installation"
+        "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \
+         (HTTP 403)"
     );
     assert_eq!(
         state(&dormant_relay()),
-        "state       ○ dormant   refused-30d · refused since 2026-10-02\n\
-         \x20                       re-checked daily"
+        "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
+         \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
 }
 
@@ -1094,11 +1127,13 @@ fn pages_of_one_table() {
     let (list, mut listing) = (relay_page(false), Listing::new(&every));
     listing.more = true;
     let first = super::relay::relays(&list, &TTY, &mut listing);
-    assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
+    // A relay whose state needs a sentence has a second line.
+    let of_relays = list.items.len() + list.items.iter().filter(|r| r.failing.is_some()).count();
+    assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
     // The footer has four lines.
-    assert_eq!(last.lines().count(), list.items.len() + 4, "{last}");
+    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"
@@ -1289,8 +1324,9 @@ fn drop_plan_names_its_months() {
     );
 }
 
-/// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of
-/// truth: the header of each table, whose words start the columns.
+/// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
+/// a row, which starts after two spaces, is in no column. Source of truth: the header of each table, whose words start
+/// the columns.
 #[test]
 fn table_columns() {
     let cases = [
@@ -1307,7 +1343,8 @@ fn table_columns() {
             .filter(|(i, c)| *c != ' ' && header[..*i].ends_with("  "))
             .map(|(i, _)| header[..i].chars().count())
             .collect();
-        for row in lines[1..].iter().filter(|l| l.contains("  ")) {
+        let row = |l: &&&str| l.contains("  ") && !l.starts_with("  ");
+        for row in lines[1..].iter().filter(row) {
             let chars: Vec<char> = row.chars().collect();
             for at in &starts {
                 if *at < chars.len() {
@@ -1443,7 +1480,7 @@ fn restore_plan() -> PlanDoc {
 #[test]
 fn stop_line_of_each_long_command() {
     use bigbrotr_store::ops::Plan;
-    use bigbrotr_store::ops::backup::verify;
+    use bigbrotr_store::ops::backup::verify::{self, Scope};
     use bigbrotr_store::ops::stop::Stop;
 
     let writes_nothing = "it writes nothing";
@@ -1455,10 +1492,18 @@ fn stop_line_of_each_long_command() {
             "a restore starts again at zero: run it in tmux",
         ),
         (
-            Plan::Stop(verify::stop()),
+            Plan::Stop(verify::stop(Scope::All)),
             "safe",
             "safe",
             "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            Plan::Stop(verify::stop(Scope::Next)),
+            "safe",
+            "safe",
+            "it proves the partitions whose turn it is today, then those with no passed proof on a \
+             backup of the last 30 days, for up to 1 h; the \
+             proofs done stay, and the next run goes on with the others",
         ),
         (
             Plan::Stop(Stop::read_only()),

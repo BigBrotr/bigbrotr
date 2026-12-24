@@ -45,6 +45,10 @@ relays = "discovered"                # every active relay; the census adds new o
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
 # relays = []                        # push them here; empty: served only by the relay interface
 
+[search]
+# enabled = true                     # the text index of the search; false: no index, no search
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
@@ -61,7 +65,7 @@ memory = "11GB"                      # the whole installation; computed need for
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
 # geohash_precision = 4              # a cell of about 39 × 20 km
 # [resources]

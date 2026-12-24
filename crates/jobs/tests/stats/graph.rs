@@ -1,4 +1,4 @@
-//! The tables of the follow graph: `follow_span` with the two reads of its section, and `mutes`.
+//! The lists over time in `list_span`: the follows with the two reads of its section, and the mutes.
 
 use crate::rig::{D, DAY, Ev, Rig, T, hex32};
 
@@ -7,16 +7,25 @@ const DAY_10: i32 = D - 29;
 const T_10: u64 = T - 29 * DAY;
 const NONE: u64 = u64::MAX;
 
+/// The edges of the current lists of `kind`, as `bb.follows` and `bb.mutes` read them.
+pub(crate) fn open(kind: u16) -> String {
+    format!(
+        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM list_span FINAL \
+         WHERE kind = {kind} AND t_to = {NONE} AND target != toFixedString('', 32) ORDER BY src, dst"
+    )
+}
+
 /// The edges of the graph at the cut `cut` (docs/spec/statistics.md#rank).
 fn at_cut(cut: i32) -> String {
     format!(
         "WITH toUInt64(toUnixTimestamp(toDateTime(toDate({cut}) + 1, 'UTC'))) AS T, \
-         w AS (SELECT author, argMax((list, tags_known), (t_from, bitNot(list))) AS win FROM follow_span \
-               WHERE target = toFixedString(unhex(repeat('00', 32)), 32) AND t_from < T AND ins <= {cut} \
-               GROUP BY author) \
-         SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM follow_span \
-         WHERE target != toFixedString(unhex(repeat('00', 32)), 32) \
-           AND (author, list) IN (SELECT author, win.1 FROM w WHERE win.2 = 1) ORDER BY src, dst"
+         w AS (SELECT author, argMax((list, tags_known, t_from, t_to), (t_from, bitNot(list))) AS win \
+               FROM list_span FINAL \
+               WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < T AND ins <= {cut} GROUP BY author) \
+         SELECT lower(hex(f.author)) AS src, lower(hex(f.target)) AS dst \
+         FROM list_span AS f FINAL INNER JOIN w ON w.author = f.author \
+         WHERE f.kind = 3 AND f.target != toFixedString('', 32) AND w.win.2 = 1 \
+           AND if(w.win.4 > w.win.3, f.t_from <= w.win.3 AND w.win.3 < f.t_to, f.list = w.win.1) ORDER BY src, dst"
     )
 }
 
@@ -44,27 +53,26 @@ fn direct_at(cut: i32) -> String {
 /// The followers gained and lost by `key` in the window `[t0, t1)`, by the read of the section of the table.
 async fn gained_and_lost(rig: &Rig, key: &str, (t0, t1): (u64, u64)) -> String {
     let sql = format!(
-        "WITH unhex('{key}') AS p,
-         s AS (SELECT author, t_from, t_to FROM follow_span WHERE target = p AND t_from < t_to),
-         v AS (SELECT author, t_to FROM follow_span
-               WHERE target = toFixedString(unhex(repeat('00', 32)), 32) AND t_from < t_to)
+        "WITH s AS (SELECT author, t_from, t_to FROM list_span FINAL
+                    WHERE kind = 3 AND target = unhex('{key}') AND t_from < t_to),
+         v AS (SELECT author, t_to FROM list_span FINAL
+               WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < t_to)
          SELECT (SELECT count() FROM s WHERE t_from >= {t0} AND t_from < {t1}
-                   AND (author, t_from) IN (SELECT author, t_to FROM v)
-                   AND (author, t_from) NOT IN (SELECT author, t_to FROM s)) AS gained,
-                (SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1}
-                   AND (author, t_to) NOT IN (SELECT author, t_from FROM s)) AS lost"
+                   AND (author, t_from) IN (SELECT author, t_to FROM v)) AS gained,
+                (SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1}) AS lost"
     );
     rig.read(&sql).await.remove(0)
 }
 
-// Property: the graph at a past cut is the one that the installation knew then, and the newest one is `follows`. Author
-// A has three lists (B and C; then B and D, D twice, with a value that is no hex, itself and the zero key; then none), E
-// a second list that came two days after its `created_at`, F two lists of one second, of which the lowest id holds, G a
-// list at `meta`, whose follows are not known, and H a list dated in the future, which is in no row; B, C and D have no
-// list. An import with an earlier sighting takes no list out, a list stored at `meta` and at `full` has its follows, and
-// one that came after the last day of the job is not there yet. A follower is gained when the list before named the key
-// not, never by a first list, and lost by the next list, an empty one too. Source of truth: the edges and counts of
-// docs/spec/statistics.md#follow-span, the versions written here, and the direct query over `events` and `sightings`.
+// Property: the graph at a past cut is the one that the installation knew then, and the newest one is `bb.follows`.
+// Author A has three lists (B and C; then B and D, D twice, with a value that is no hex, itself and the zero key; then
+// none), E a second list that came two days after its `created_at`, F two lists of one second, of which the lowest id
+// holds, G a list at `meta`, whose follows are not known, and H a list dated in the future, which is in no row; B, C
+// and D have no list. An import with an earlier sighting takes no list out, a list stored at `meta` and at `full` has
+// its follows, and one that came after the last day of the job is not there yet. A follower is gained when the list
+// before named the key not, never by a first list, and lost by the next list, an empty one too. Source of truth: the
+// edges and counts of docs/spec/statistics.md#list-span, the versions written here, and the direct query over `events`
+// and `sightings`.
 #[tokio::test]
 async fn follow_span_equals_direct() {
     let rig = Rig::new().await;
@@ -108,8 +116,8 @@ async fn follow_span_equals_direct() {
     .await;
     rig.run(DAY_10 + 3).await;
 
-    let versions = "SELECT lower(hex(author)), t_from, t_to, lower(hex(list)), ins, tags_known FROM follow_span \
-                    WHERE target = toFixedString(unhex(repeat('00', 32)), 32) ORDER BY author, t_from, list";
+    let versions = "SELECT lower(hex(author)), t_from, t_to, lower(hex(list)), ins, tags_known FROM list_span FINAL \
+                    WHERE kind = 3 AND target = toFixedString('', 32) ORDER BY author, t_from, list";
     let row = |author: &str, from: u64, to: u64, n: u64, ins: i32, known: u8| {
         format!("{author} {from} {to} {} {ins} {known}", id(n))
     };
@@ -150,12 +158,7 @@ async fn follow_span_equals_direct() {
         assert_eq!(&rig.read(&at_cut(cut)).await, graph, "{cut}");
         assert_eq!(&rig.read(&direct_at(cut)).await, graph, "{cut}, direct");
     }
-    let newest = "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM follow_span \
-                  WHERE t_to = 18446744073709551615 AND target != toFixedString(unhex(repeat('00', 32)), 32) \
-                  ORDER BY src, dst";
-    let follows = "SELECT lower(hex(src)) AS s, lower(hex(dst)) AS d FROM follows ORDER BY s, d";
-    assert_eq!(rig.read(newest).await, graphs[3]);
-    assert_eq!(rig.read(follows).await, graphs[3]);
+    assert_eq!(rig.read(&open(3)).await, graphs[3]);
 
     let window = (T_10, T_10 + 4 * DAY);
     let mut moved = Vec::new();
@@ -169,10 +172,10 @@ async fn follow_span_equals_direct() {
     assert_eq!(gained_and_lost(&rig, &d, from).await, "1 0");
 }
 
-// Property: `mutes` holds the public `p` tags of the current kind 10000 of each author: each valid key once, none of an
-// older list, of another kind, of itself or of the zero key, and none that stands in the content, whose private part is
-// encrypted; an empty newest list has no row, and a list of a later day replaces the one before. Source of truth: the
-// edges written here (docs/spec/statistics.md#mutes).
+// Property: the open rows of kind 10000 are the public `p` tags of the current kind 10000 of each author: each valid
+// key once, none of an older list, of another kind, of itself or of the zero key, and none that stands in the content,
+// whose private part is encrypted; an empty newest list has no row, and a list of a later day replaces the one before.
+// Source of truth: the edges written here (docs/spec/statistics.md#mutes).
 #[tokio::test]
 async fn mutes_equals_direct() {
     let rig = Rig::new().await;
@@ -207,7 +210,7 @@ async fn mutes_equals_direct() {
     ))
     .await;
     rig.run(D).await;
-    let mutes = "SELECT lower(hex(src)) AS s, lower(hex(dst)) AS d FROM mutes ORDER BY s, d";
+    let mutes = &open(10_000);
     let edge = |from: &str, to: &str| format!("{from} {to}");
     let first = [edge(&a, &to(1)), edge(&a, &to(2)), edge(&c, &a)];
     assert_eq!(rig.read(mutes).await, first);

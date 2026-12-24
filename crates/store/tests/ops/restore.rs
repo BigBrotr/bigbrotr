@@ -342,12 +342,10 @@ async fn backup_of_other_schema_files_is_refused() {
             .get(0)
     };
     let (proofs_before, a_before) = (proofs().await, objects(&a).await);
-    let refused = |e: &Error| {
-        e.exit_code() == 2
-            && matches!(e, Error::RestoreRefused { reason, fix }
-                if reason.contains("other schema files")
-                    && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
-                    && fix.contains("no other build can"))
+    let says = |reason: &str, fix: &str| {
+        reason.contains("other schema files")
+            && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
+            && fix.contains("no other build can")
     };
     for case in ["another fingerprint", "no fingerprint"] {
         let mut m = written.clone();
@@ -374,7 +372,8 @@ async fn backup_of_other_schema_files_is_refused() {
         )
         .await
         .unwrap_err();
-        assert!(refused(&e), "{case}: restore: {e}");
+        let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: restore: {e}");
         assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
         assert!(!toml.exists(), "{case}: restore wrote the configuration");
 
@@ -382,13 +381,15 @@ async fn backup_of_other_schema_files_is_refused() {
             disk_free_min: DiskFreeMin::Bytes(1),
             lock_wait: Duration::from_secs(5),
             sample: SAMPLE,
+            time: Duration::ZERO,
             daily: false,
         };
         let e = verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v)
             .await
             .map(|_| ())
             .unwrap_err();
-        assert!(refused(&e), "{case}: backup verify: {e}");
+        let refused = matches!(&e, Error::BackupRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: backup verify: {e}");
         assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
         assert_eq!(proofs().await, proofs_before, "{case}");
     }
@@ -490,9 +491,11 @@ async fn backup_verify_restores_counts() {
     assert_eq!(doc.orphans_removed, 0);
     assert_eq!(doc.scrub.checked, 40);
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
-    let healthy = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
+    let every_day = doctor::Args {
+        full: true,
+        ..doctor::Args::waiting(Duration::ZERO)
+    };
+    let healthy = doctor::run_with(b.store(), every_day).await.unwrap();
     assert_eq!(healthy.parts, None);
     let report = OpsReport::Doctor(Box::new(healthy));
     assert_eq!(report.exit_code(), 0, "{report:?}");
@@ -882,10 +885,13 @@ async fn rows_written_during_the_backup() {
 
     // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
     // (docs/spec/deploy.md#restore, step 9).
+    // Every day: no day job has stored a check of the closed ones.
     let doctor = async || {
-        doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-            .await
-            .unwrap()
+        let args = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
+        doctor::run_with(b.store(), args).await.unwrap()
     };
     let after = doctor().await;
     let report = OpsReport::Doctor(Box::new(after.clone()));
@@ -1164,6 +1170,7 @@ async fn lost_config_file_stops_no_restore() {
         disk_free_min: DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     };
     let proof = async || {
@@ -1735,7 +1742,8 @@ async fn dry_run_writes_nothing() {
     let full = facts(Some(url.clone()), &out, &secrets, &user);
     let (code, plan) = command(a.store(), &dry, &full).await.unwrap_err();
     let confirm = format!("--confirm={}", backup.id);
-    let real = command(a.store(), &["restore", "pre-0.3.0", &confirm], &full).await;
+    let real = ["restore", "pre-0.3.0", &confirm, "--from", &url];
+    let real = command(a.store(), &real, &full).await;
     assert_eq!((code, plan), real.unwrap_err());
     assert_eq!(code, 2);
     clean(&target).await;
@@ -2004,7 +2012,10 @@ async fn locators_state_ends_by_whole_rebuild() {
         open
     };
     let warned = async || -> Vec<String> {
-        let args = doctor::Args::waiting(Duration::ZERO);
+        let args = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
         let doc = doctor::run_with(b.store(), args).await.unwrap();
         assert!(doc.ok, "{:?}", doc.findings);
         let mut named = Vec::new();
@@ -2302,10 +2313,23 @@ async fn rank_run_goes_on() {
 // `bigbrotr.toml.restored` with it off, below a line that names the restore, and every other byte as it was; the
 // document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup took
 // it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other tests
-// here. Source of truth: the text written here and docs/spec/deploy.md#restore.
+// here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
+// (`restore::no_send_until_on`), and those of another publication come back with their sends. Source of truth: the text and
+// the rows written here and docs/spec/deploy.md#restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_publication_off() {
     let a = seeded().await;
+    a.postgres()
+        .batch_execute(
+            "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+               SELECT p, convert_to(p, 'UTF8'), kind || ':', convert_to(p || kind, 'UTF8'), kind, 1, 'x' \
+               FROM (VALUES ('nip66', ARRAY[0, 10002, 10166, 30166]), ('nip85', ARRAY[0, 30382])) AS v(p, kinds), \
+                 unnest(kinds) AS kind; \
+             INSERT INTO own_event_send (event, relay_url, publication, created_at) \
+               SELECT id, 'wss://out.example.com', publication, created_at FROM own_events",
+        )
+        .await
+        .unwrap();
     let target = target(&a).await;
     let before = "[rank]\nseeds = [\"npub1x\"]\n[rank.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\n";
     let mut taken = plan(start());
@@ -2329,6 +2353,10 @@ async fn rank_publication_off() {
         ),
     );
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), after);
+    let sql = "SELECT string_agg(o.publication || ' ' || o.addr, ' ' ORDER BY o.addr) \
+           FROM own_events o JOIN own_event_send s ON s.event = o.id";
+    let row = b.postgres().query_one(sql, &[]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "nip85 0: nip85 30382:");
     let off: Vec<(&str, &str)> = doc
         .publication_off
         .iter()

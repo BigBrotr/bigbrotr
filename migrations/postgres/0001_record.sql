@@ -21,7 +21,7 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'flaky', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -134,8 +134,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
-  refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h
+  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, notice
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -183,6 +182,14 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
 );
 
+CREATE TABLE candidate_day (             -- the URLs found to be no relay: how many each UTC day, and why
+  day     date NOT NULL,                       -- of the last attempt
+  network text NOT NULL,
+  reason  text NOT NULL,                       -- candidate.last_reason of that attempt
+  urls    integer NOT NULL,                    -- the candidates that it made 'expired'
+  PRIMARY KEY (day, network, reason)
+);
+
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
   relay      integer REFERENCES relay(id),
   at         timestamptz NOT NULL,
@@ -214,7 +221,7 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
   name       text,                       -- 'sightings_without_event', 'events_without_sighting'
   value      bigint NOT NULL,            -- rows that break it; 0: it holds
   checked_at timestamptz NOT NULL,
-  ms         integer NOT NULL,           -- time the check took
+  ms         integer NOT NULL,           -- time of the pass that counted it, per day of the pass
   PRIMARY KEY (ins, name)
 );
 
@@ -252,6 +259,8 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
   detail    text,                        -- the failed step: restore, count, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
+  ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
+                                         -- piece that passed fails
   PRIMARY KEY (tbl, partition)
 );
 
@@ -266,13 +275,14 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  publication text NOT NULL CHECK (publication IN ('nip66', 'nip85')),  -- the publication that signed it: its relays and its rests (nip66.md#own-events)
   pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
   addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
   id         bytea NOT NULL UNIQUE,      -- event id
   kind       integer NOT NULL,
   created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
-  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
@@ -282,9 +292,15 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   sent_at     timestamptz,
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
-  next_try_at timestamptz,               -- retries at 1, 5 and 30 min
+  next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
+  publication text NOT NULL,             -- those of the event: the sends of a publication go newest first
+  created_at  bigint NOT NULL,
   PRIMARY KEY (event, relay_url)
 );
+
+-- The due sends in the order they go: a first push of NIP-85 leaves about 82,000 open for each relay.
+CREATE INDEX own_event_send_open ON own_event_send (relay_url, publication, created_at DESC, event)
+  WHERE sent_at IS NULL;
 
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request

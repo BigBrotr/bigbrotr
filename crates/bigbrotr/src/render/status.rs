@@ -17,8 +17,9 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SetupGap, StatusDoc, VerdictState,
+    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
 };
+use bigbrotr_core::sign::may_sign;
 
 use bigbrotr_store::applied::left;
 
@@ -29,11 +30,11 @@ use super::form::{
 use super::inert::inert_line;
 use super::mark::Mark;
 use super::screen::Screen;
-use crate::alerts;
+use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::{MIGRATE_LOG, PRUNE};
+use crate::status::{MIGRATE_LOG, PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -225,7 +226,7 @@ pub(super) fn state_mark(state: RoleState) -> Mark {
     }
 }
 
-/// The ticks of the role go on.
+/// The process of the role lives.
 pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }
@@ -465,16 +466,21 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         "last check {} ago",
         age_between(last, doc.as_of_ms)
     )];
+    let clock = match c.clock_offset_s {
+        Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
+        Some(_) => None,
+        None => Some("clock offset unknown".to_owned()),
+    };
+    let clock = clock.into_iter().collect();
     // Its counts are of the health of a relay, not of what collect does with it: beside the total of `collect` they
     // read as a second one.
     if !style.detail {
-        return vec![last];
+        return vec![last, clock];
     }
     let r = &c.relays;
     let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
     let health = [
         some("up", r.up),
-        some("flaky", r.flaky),
         some("down", r.down),
         some("unknown", r.unknown.filter(|n| *n > 0)),
         some("refuse", r.refusing),
@@ -482,12 +488,13 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     .into_iter()
     .flatten()
     .collect();
-    vec![last, health]
+    vec![last, health, clock]
 }
 
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
-/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced.
+/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
+/// and the share of the text index while it is built, or why it stopped.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -525,7 +532,14 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         let (month, keep) = (inert_line(&k.month), inert_line(&k.keep));
         vec![format!("keep removes {month} {when} (keep = {keep})")]
     });
-    std::iter::once(jobs).chain(keep).collect()
+    let index = m.text_index.as_ref().and_then(|index| match &index.stop {
+        Some(stop) => Some(vec![index_stopped(stop)]),
+        None if index.state == SearchSurface::Building => {
+            Some(vec![format!("text index build ({} %)", index.progress)])
+        }
+        None => None,
+    });
+    std::iter::once(jobs).chain(keep).chain(index).collect()
 }
 
 /// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
@@ -713,8 +727,26 @@ pub(super) fn days_words(days: u32) -> String {
     }
 }
 
-/// `s3 · last ok 3 h ago · verified 41 of 112 partitions`; a late one ends its line with `!`. No line without a target:
-/// `setup` says it.
+/// `1 of 112 partitions not proven`, while a partition of the newest backup has no passed proof.
+pub(in crate::render) fn not_proven(style: &Style, unproven: u64, total: u64) -> Option<String> {
+    let (n, all) = (count(style, unproven), count(style, total));
+    (unproven > 0).then(|| format!("{n} of {all} partitions not proven"))
+}
+
+/// `last proven 12 d ago`, or `not_proven`; `None` before a backup.
+pub(super) fn proven(
+    style: &Style,
+    last_ms: Option<i64>,
+    unproven: u64,
+    total: u64,
+    now_ms: i64,
+) -> Option<String> {
+    let last = last_ms.map(|at| format!("last proven {} ago", age_between(at, now_ms)));
+    not_proven(style, unproven, total).or(last)
+}
+
+/// `s3 · last ok 3 h ago · last proven 12 d ago`, with `!` after the one that `BackupLate` fires on: the last of its
+/// line, as every mark, so the other one goes to the next. No line without a target: `setup` says it.
 fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some((b, target)) = doc
         .backup
@@ -723,33 +755,34 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     else {
         return;
     };
-    let late = doc.alerts.iter().flatten().any(|a| a.name == "BackupLate");
-    let last = b.last_ok_ms.map_or_else(
+    let v = &b.verify;
+    let (unproven, total) = (v.unproven.into(), v.cycle_total.into());
+    let mut last = b.last_ok_ms.map_or_else(
         || "none yet".to_owned(),
         |t| format!("last ok {} ago", age_between(t, doc.as_of_ms)),
     );
-    let v = &b.verify;
-    let n = |v: u32| count(style, v.into());
-    let mut facts = vec![inert_line(target), last];
-    let mut cycle: Vec<String> = (v.cycle_total > 0)
-        .then(|| {
-            format!(
-                "verified {} of {} partitions",
-                n(v.cycle_done),
-                n(v.cycle_total)
-            )
-        })
-        .into_iter()
-        .collect();
-    if late {
-        facts[1] = format!("{} {}", facts[1], style.attention());
-    } else {
-        facts.append(&mut cycle);
+    let mut proven = proven(style, v.last_proven_ms, unproven, total, doc.as_of_ms);
+    let mut below = None;
+    if doc.alerts.iter().flatten().any(|a| a.name == "BackupLate") {
+        let is_made = b
+            .last_ok_ms
+            .is_some_and(|t| doc.as_of_ms.saturating_sub(t) <= BACKUP_LATE_MS);
+        if let Some(proven) = proven.as_mut().filter(|_| is_made) {
+            *proven = format!("{proven} {}", style.attention());
+        } else {
+            last = format!("{last} {}", style.attention());
+            below = proven.take();
+        }
     }
     let failure = v
         .last_failure_ms
         .map(|t| format!("{} the verify of {} UTC failed", style.fail(), minute(t)));
-    s.row("backup", &[facts, cycle, failure.into_iter().collect()]);
+    let facts = [inert_line(target), last].into_iter().chain(proven);
+    let below = below.into_iter().collect();
+    s.row(
+        "backup",
+        &[facts.collect(), below, failure.into_iter().collect()],
+    );
 }
 
 /// Collect above 90 % of its limit, with `!`; else no line. No role reads the memory of an engine.

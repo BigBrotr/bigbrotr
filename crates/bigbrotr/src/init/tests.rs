@@ -120,6 +120,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[5],
     files::TABLES[6],
     files::TABLES[7],
+    files::TABLES[8],
     files::ADVANCED[0],
     files::ADVANCED[1],
 ];
@@ -255,10 +256,11 @@ const RELAYS: [(&[&str], &str); 3] = [
     (&["--relay", "wss://relay.example.org"], "own.toml"),
 ];
 
-/// Property: each of the 96 combinations of the flags (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2) writes
-/// the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of `--provenance
-/// off`, which exits 3, and the command of its header writes the same file again. Source of truth: the golden copies of
-/// `tests/init/`, read line by line against docs/spec/config.md#questions and #init-files when they change.
+/// Property: each of the 288 combinations of the flags (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance with
+/// search 6) writes the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of
+/// `--provenance off` and a list of the search whose kinds have no stored content, which exit 3, and the command of its
+/// header writes the same file again. Source of truth: the golden copies of `tests/init/`, read line by line against
+/// docs/spec/config.md#questions and #init-files when they change.
 #[test]
 fn golden_files() {
     let seeds = fixture(3_000_000);
@@ -277,13 +279,20 @@ fn golden_files() {
         for store in ["full", "lean", "meta", "nothing"] {
             for kinds in [&[][..], &["--kinds", "0,3,10002,30000-30099"]] {
                 for encrypted in [&[][..], &["--encrypted", "full"]] {
-                    for provenance in [&[][..], &["--provenance", "off"]] {
+                    for (provenance, search) in [
+                        (&[][..], &[][..]),
+                        (&["--provenance", "off"], &[]),
+                        (&[], &["--search", "off"]),
+                        (&["--provenance", "off"], &["--search", "off"]),
+                        (&[], &["--search", "all"]),
+                        (&[], &["--search", "0,30000-30009"]),
+                    ] {
                         let store: &[&str] = if store == "full" {
                             &[]
                         } else {
                             &["--store", store]
                         };
-                        let flags = [relays, store, kinds, encrypted, provenance].concat();
+                        let flags = [relays, store, kinds, encrypted, provenance, search].concat();
                         let name = if flags.is_empty() {
                             "none".into()
                         } else {
@@ -306,11 +315,12 @@ fn golden_files() {
                             true,
                             &[],
                         );
-                        assert_eq!(
-                            check.exit(),
-                            if provenance.is_empty() { 0 } else { 3 },
-                            "{name}: {check:?}"
-                        );
+                        let is_list = search.iter().any(|s| s.starts_with('0'));
+                        let collects = *store != ["--store", "nothing"] || !encrypted.is_empty();
+                        let is_bare = is_list && !store.is_empty() && collects;
+                        let warns = !provenance.is_empty() || is_bare;
+                        let exit = if warns { 3 } else { 0 };
+                        assert_eq!(check.exit(), exit, "{name}: {check:?}");
 
                         let same = text
                             .lines()
@@ -322,7 +332,7 @@ fn golden_files() {
             }
         }
     }
-    assert_eq!(made.matches("## ").count(), 96);
+    assert_eq!(made.matches("## ").count(), 288);
     let path = std::env::temp_dir().join("bigbrotr-init-combinations.txt");
     if !wrong.is_empty() {
         fs::write(&path, &made).unwrap();
@@ -1303,10 +1313,73 @@ fn data_folder_in_env() {
     assert!(files().is_empty());
 }
 
+/// Property: with search on the need of question 4 is that of the text index where the relays need less; with `--search
+/// off` it is the need of the relays alone. On a machine or a disk that holds the answers but not their index `init` names
+/// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
+/// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
+/// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 5.3 M events a day are 50.1
+/// GB of text of every kind a month, above its first row, whose last row takes `memory = "10GB"`; the first 300 lines are
+/// 95.7 % of them, 47.9 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
+/// kinds: 673 GB of history and 120 GB for the search, 1.1 G events in 365 days.
+#[test]
+fn need_of_the_text_index() {
+    let (many, seeds) = (fixture(5_300_000), fixture(3_000_000));
+    let at = |seeds: &Seeds, flags: &[&str], available: u64, free: u64| {
+        empty("search-need");
+        let mut host = host(seeds);
+        host.memory.available = available;
+        host.disk.as_mut().unwrap().free = free;
+        let shown = yes(flags, &host);
+        let words = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (shown.doc.unwrap().answers.memory_bytes, words)
+    };
+    let of = |flags: &[&str], available: u64, free: u64| {
+        let all = [flags, &["--search", "all"]].concat();
+        let is_off = flags.contains(&"off");
+        at(&many, if is_off { flags } else { &all }, available, free)
+    };
+    let (large, wide) = (58 * GB, 3_600 * GB);
+    let list = ["--relays", "seeds:400"];
+
+    let (with, text) = of(&list, large, wide);
+    assert_eq!(with, 10 * GB);
+    let row = "memory 10GB, the computed need, that of the text index";
+    assert!(text.contains(row), "{text}");
+    let (without, text) = of(&[&list[..], &["--search", "off"]].concat(), large, wide);
+    assert!(without < 10 * GB, "{without}");
+    assert!(!text.contains("text index"), "{text}");
+
+    let (_, text) = of(&list, 9 * GB, wide);
+    let says =
+        "the text index can stop by itself; collection goes on. Narrower: --search off needs";
+    assert!(text.contains(says), "{text}");
+    assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
+    let (_, text) = of(&[], 9 * GB, wide);
+    let (_, narrower) = text
+        .split_once("Narrower: --relays seeds:300 needs")
+        .unwrap();
+    let (_, wider) = narrower.split_once(", or --relays seeds:").unwrap();
+    let (lines, rest) = wider.split_once(' ').unwrap();
+    assert!(lines.parse::<u32>().unwrap() > 300, "{text}");
+    assert!(rest.starts_with("--search off needs"), "{text}");
+    let (_, text) = of(&[&list[..], &["--memory", "100GB"]].concat(), large, wide);
+    assert!(text.contains("100 GB of memory does not fit"), "{text}");
+    assert!(!text.contains("Narrower"), "{text}");
+
+    let (_, text) = at(&seeds, &[], large, 800 * GB);
+    let says = "Narrower: --search off (about 673 GB), or --since 365d (about 621 GB).";
+    assert!(text.contains(says), "{text}");
+    let (_, text) = at(&seeds, &["--search", "off"], large, 500 * GB);
+    assert!(
+        text.contains("Narrower: --since 180d (about 260 GB)."),
+        "{text}"
+    );
+}
+
 /// Property: a disk that history fills in less than 3 months gets the commented `keep` line with the proposed size, and
 /// the summary names it; the line is a comment, so `keep` is not active, and with its `#` taken away the file passes. A
 /// larger disk gets the line of the default and nothing in the summary. Source of truth: the example of
-/// docs/spec/config.md#keep: 500 GB at 3 M events a day gives "390GB".
+/// docs/spec/config.md#keep: 500 GB at 3 M events a day with search on gives "360GB".
 #[test]
 fn keep_line() {
     let seeds = fixture(3_000_000);
@@ -1321,9 +1394,9 @@ fn keep_line() {
         (shown.text, toml.clone(), lines[0].to_owned())
     };
     let (summary, toml, line) = of(500 * GB);
-    assert!(line.starts_with("# keep = \"390GB\"  "), "{line}");
-    assert!(summary.contains("proposed: keep = \"390GB\""), "{summary}");
-    let used = toml.replace("# keep = \"390GB\"", "keep = \"390GB\"");
+    assert!(line.starts_with("# keep = \"360GB\"  "), "{line}");
+    assert!(summary.contains("proposed: keep = \"360GB\""), "{summary}");
+    let used = toml.replace("# keep = \"360GB\"", "keep = \"360GB\"");
     let checked = crate::config::check_text(used, host(&seeds).today, &seeds);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 

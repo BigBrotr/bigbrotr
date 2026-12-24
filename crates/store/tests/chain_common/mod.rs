@@ -17,7 +17,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_store::chain::{EPOCH_MIN, Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::{OpsCmd, OpsReport};
+use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod, SessionRow,
@@ -356,22 +356,20 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The invariants that `bigbrotr doctor` finds on `db`: the checks of lane store-ops, apart from the writer.
+/// The invariants that `bigbrotr doctor` finds on `db`, on every day: the checks of lane store-ops, apart from the writer.
+/// On the first day of 1970 no day is closed, so it reads them all as one range; `--full` reads one month at a time, which
+/// takes minutes on the 242 partitions of a hostile epoch.
 pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
-    match (OpsCmd::Doctor {
-        full: false,
-        strict: false,
-        report: false,
-        probe: false,
-        facts: Default::default(),
-    })
-    .run(db.store())
-    .await
-    .unwrap()
-    {
-        OpsReport::Doctor(d) => d.invariants.unwrap().list().to_vec(),
-        other => panic!("not a doctor document: {other:?}"),
-    }
+    let args = doctor::Args {
+        today: 0,
+        ..doctor::Args::waiting(Duration::from_secs(300))
+    };
+    let doc = doctor::run_with(db.store(), args).await.unwrap();
+    assert!(
+        doc.invariants_part.is_none() && doc.invariants_not_checked.is_none(),
+        "a day or a part of one was not read"
+    );
+    doc.invariants.unwrap().list().to_vec()
 }
 
 /// The invariants above that are not 0.

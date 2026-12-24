@@ -118,6 +118,8 @@ pub(crate) fn reference_registry() -> Registry {
         .relays
         .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Up));
     alerts.verdict.set(VerdictState::Ok);
+    // It has no series before the offset of the clock is known.
+    let _ = census.clock_offset_seconds.get_or_create(&[]);
     lag.set(crate::maintain::lag::STATS, Some(0));
     registry
 }
@@ -557,13 +559,12 @@ mod tests {
     // docs/spec/code.md#metrics, written here by hand.
     #[test]
     fn names_follow_the_part() {
-        const PARTS: [&str; 7] = [
+        const PARTS: [&str; 6] = [
             "bb_collect_",
             "bb_store_",
             "bb_net_",
             "bb_permits_",
             "bb_census_",
-            "bb_host_",
             "bb_jobs_",
         ];
         for name in descriptors(&registry().0) {

@@ -15,7 +15,7 @@ use crate::coordination::Coordination;
 use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
 use crate::pg::lock::{Key, holders_sql};
-use crate::{Error, pg_error};
+use crate::{Error, Store, pg_error};
 
 text_enum! {
     /// The roles with a row here: collect writes the `governor` row instead.
@@ -172,6 +172,17 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
     .collect()
 }
 
+impl Store {
+    /// `Coordination::role_statuses`, with the roles whose process lives. The sessions come last: a role that starts
+    /// between the two reads is alive with an old row, never dead with a new one.
+    pub async fn roles_alive(&self) -> Result<(Vec<RoleStatus>, Sessions), Error> {
+        self.postgres_run(Again::Always, |c| async move {
+            Ok((list(c).await?, sessions(c).await?))
+        })
+        .await
+    }
+}
+
 impl Coordination {
     /// Every row, in role order. One statement on this table alone: a lock on `batch`, which holds the chain, never
     /// holds this read as it holds `snapshot`, so collect can ask at each of its ticks.
@@ -179,16 +190,6 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = list(&c).await;
             (c, rows)
-        })
-        .await
-    }
-
-    /// `role_statuses`, with the roles whose process lives. The sessions come last: a role that starts between the two
-    /// reads is alive with an old row, never dead with a new one.
-    pub async fn roles_alive(&self) -> Result<(Vec<RoleStatus>, Sessions), Error> {
-        self.run(Again::Always, |c| async move {
-            let read = async { Ok((list(&c).await?, sessions(&c).await?)) }.await;
-            (c, read)
         })
         .await
     }

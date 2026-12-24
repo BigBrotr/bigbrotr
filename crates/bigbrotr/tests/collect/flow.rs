@@ -739,7 +739,7 @@ fn status(env: &[(&str, String)], args: &[&str]) -> String {
 }
 
 /// Collect with history on a `paged` relay that serves `corpus` and, with `hostile`, a second one of that kind, with
-/// `bandwidth` in its file and a tick of 1 s; waits until `status collect` ends with `want`. While it does,
+/// `bandwidth` in its file and a tick of 1 s; waits until `status collect -v` ends with `want`. While it does,
 /// `relays.history_done` of `status --json` is `done`, and so is the count by SQL.
 async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done: u64) {
     let db = TempDb::new().await;
@@ -771,7 +771,7 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
     let oldest = newest - 39 * 86_400;
     let c = Collect::spawn(&env, &[], Stdio::null());
     wait_until(want, &c, || async {
-        let text = status(&env, &["collect"]);
+        let text = status(&env, &["collect", "-v"]);
         let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
         let relays_of = &doc["roles"]["collect"]["relays"];
         let by_sql = covered(&db, &ids, oldest, newest).await;

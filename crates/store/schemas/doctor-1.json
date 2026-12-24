@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.doctor/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DoctorDoc",
   "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
@@ -83,10 +84,21 @@
       ]
     },
     "invariants_checked_to": {
-      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were\nread on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day\non the record (v0.3).",
+      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on\nthe record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the\nrecord (v0.3).",
       "type": [
         "string",
         "null"
+      ]
+    },
+    "invariants_not_checked": {
+      "description": "The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent\nwhen there is none, and with `--full` (v0.5).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotChecked"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "invariants_part": {
@@ -180,6 +192,8 @@
     "ok",
     "engines",
     "schema",
+    "data",
+    "invariants",
     "disk",
     "findings",
     "summary"
@@ -207,6 +221,7 @@
       },
       "required": [
         "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -301,7 +316,11 @@
       "required": [
         "exact",
         "events",
-        "sightings"
+        "sightings",
+        "relays_with_sightings",
+        "first_seen_min",
+        "first_seen_max",
+        "span_s"
       ]
     },
     "DiskFree": {
@@ -632,6 +651,22 @@
         "available_bytes"
       ]
     },
+    "NotChecked": {
+      "description": "Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    },
     "Parts": {
       "description": "The check of `part_snapshot` against the active parts.",
       "type": "object",
@@ -904,11 +939,28 @@
             "null"
           ],
           "format": "int64"
+        },
+        "last_proven_ms": {
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on\na later one. `null` while a partition has no passed proof.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "unproven": {
+          "description": "The partitions of the newest backup with no passed proof.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms",
+        "last_proven_ms",
+        "unproven"
       ]
     }
   }

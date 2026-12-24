@@ -11,8 +11,10 @@ pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::{Health, RoleState};
+use bigbrotr_core::doc::{RoleState, TextIndex, TextIndexStop};
+use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
+use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::governor::Live;
@@ -149,10 +151,13 @@ pub(crate) struct RoleRow {
     pub(crate) alive: bool,
     /// The role never gave a tick: it has no row.
     pub(crate) no_row: bool,
+    /// Its session is young and its tick old: a start that has given no tick. It proves nothing yet: a role can end at
+    /// each start, before its first tick.
+    pub(crate) starts: bool,
     /// What holds a role that does not tick, when it is known: a stage, by a row, or `PRUNE`, by its lock.
     pub(crate) held_by: Option<&'static str>,
-    /// `EngineDown` fires and the tick of the role reads ClickHouse: it can be late for as long as that lasts, and its
-    /// restart mends nothing.
+    /// `EngineDown` fires and the first tick of the role needs ClickHouse: it can be late for as long as that lasts, and
+    /// its restart mends nothing.
     pub(crate) engine_down: bool,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub(crate) stopped: bool,
@@ -192,13 +197,13 @@ impl RoleRow {
     }
 }
 
-/// One listed relay that is not `up` now, by its id alone: the value of a rule goes into the log of maintain, which
-/// names a relay by its id (docs/spec/security.md#logs).
+/// One listed relay with no answer since a failed round, by its id alone: the value of a rule goes into the log of
+/// maintain, which names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayDown {
     pub(crate) relay: u32,
-    /// `flaky` or `down`.
-    pub(crate) health: &'static str,
+    /// `failing` or `down`.
+    pub(crate) word: &'static str,
 }
 
 /// The backup facts of an installation with a backup target.
@@ -211,6 +216,8 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
+    /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
+    pub(crate) late_proof: Option<String>,
 }
 
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
@@ -254,9 +261,9 @@ pub(crate) struct Inputs {
     pub(crate) history_guard: Option<u64>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
-    /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
-    /// `None` and `ClockOffset` does not hold.
-    pub(crate) clock_offset_s: Option<f64>,
+    /// The offset of the host clock as the census measures it, seconds (docs/spec/census.md#clock); `None` while it is
+    /// not known.
+    pub(crate) clock_offset_s: Option<i64>,
     /// The seen-on-no-other share of each relay that collect asks (docs/spec/flow.md#seen-on-no-other); `None` while
     /// that share is not known.
     pub(crate) shares: BTreeMap<i32, Option<f64>>,
@@ -272,15 +279,17 @@ pub(crate) struct Inputs {
     pub(crate) commit_limit_ms: Option<u64>,
     /// `None`: no backup target, so the backup rules do not exist.
     pub(crate) backup: Option<Backup>,
-    /// With an explicit `[collect] relays` list, its relays that are `flaky` or `down`; empty without a list.
+    /// With an explicit `[collect] relays` list, its relays with no answer since a failed round; empty without a list.
     pub(crate) listed_down: Vec<RelayDown>,
     /// The addresses that the relay map gives themselves although they are aliases, by id: a cycle, or a chain that is
     /// too long.
     pub(crate) map_broken: Vec<u32>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
-    /// The events of maintain's last daily scrub sample whose id or signature does not verify; `None` before one.
+    /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
+    /// Why maintain stopped the text index; `None` while it runs, or with the key off.
+    pub(crate) index_stop: Option<TextIndexStop>,
 }
 
 impl Inputs {
@@ -297,8 +306,8 @@ pub(crate) struct Beside {
     pub(crate) engine_silent_ms: i64,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
-    /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
-    pub(crate) listed: Vec<(u32, Health)>,
+    /// With an explicit `[collect] relays` list: its relays with no answer since a failed round.
+    pub(crate) listed: Vec<RelayDown>,
     /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay can hold its
     /// last share until the next tick of collect.
     pub(crate) collected: BTreeSet<i32>,
@@ -484,16 +493,16 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
-        when: "the absolute offset of the host clock above 100 ms",
+        when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
-            let s = i.clock_offset_s.filter(|s| s.abs() > 0.1)?;
-            Some(format!("clock offset {:.0} ms", s * 1000.0))
+            let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
+            Some(format!("clock offset {s} s"))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         read: |i, _| i.clock_offset_s.is_some(),
-        says: "first-seen times can no longer be compared across relays",
+        says: "nothing is signed for the network, and each arrival time is wrong by the offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
     // The relay by its id alone: its URL holds bytes that a relay list chose, and no notification carries them
@@ -547,10 +556,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
-              target was set more than 26 h ago",
+              target was set more than 26 h ago; or a partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
             let b = i.backup.as_ref()?;
-            let hours = b.age_ms.filter(|a| *a > BACKUP_LATE_MS)? / 3_600_000;
+            let Some(age_ms) = b.age_ms.filter(|a| *a > BACKUP_LATE_MS) else {
+                return b.late_proof.clone();
+            };
+            let hours = age_ms / 3_600_000;
             Some(if b.none_done {
                 format!("no backup since the target was set {hours} h ago")
             } else {
@@ -561,8 +573,9 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         read: |i, _| i.backup.as_ref().is_none_or(|b| b.age_ms.is_some()),
-        says: "the backup schedule fails",
-        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
+        says: "the backup schedule fails, or the proof of a backup does not come",
+        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`; for a proof, `bigbrotr status backup` shows \
+              what it waits for",
     },
     // The file judges collect: it is never down where every kind is `skip`. A row that says `stopped` is a role that its
     // operator stopped.
@@ -579,7 +592,9 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, w| {
             let missed =
                 |r: &RoleRow| !r.restarts_known && says(w, &format!("{} {RESTARTED}", r.role));
-            !i.roles.iter().any(missed)
+            // A role that ends at each start is down through all of them, with one post.
+            let starts = |r: &RoleRow| r.starts && says(w, r.role);
+            !i.roles.iter().any(|r| missed(r) || starts(r))
         },
         says: "the role is down or restarts again and again",
         fix: "`docker compose ps`; `docker compose logs <role>`",
@@ -599,12 +614,12 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ListedRelayDown",
         severity: Severity::Warn,
-        when: "with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min",
+        when: "with an explicit `[collect] relays` list: a listed relay gives no answer for 5 min",
         condition: |i| {
             let down: Vec<String> = i
                 .listed_down
                 .iter()
-                .map(|r| format!("relay {} {}", r.relay, r.health))
+                .map(|r| format!("relay {} {}", r.relay, r.word))
                 .collect();
             (!down.is_empty()).then(|| down.join(", "))
         },
@@ -676,7 +691,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ScrubFailed",
         severity: Severity::Critical,
-        when: "the daily scrub sample of maintain found a stored event whose id or signature does not verify",
+        when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
             Some(format!("{n} events of the scrub sample do not verify"))
@@ -706,6 +721,20 @@ pub(crate) const RULES: &[Rule] = &[
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
         fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
+    },
+    Rule {
+        name: "TextIndexStopped",
+        severity: Severity::Warn,
+        when: "maintain stopped the text index, because an insert, a merge or its build failed on memory, and the key \
+               is still on",
+        condition: |i| i.index_stop.as_ref().map(status::index_stopped),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "search answers as off; collection and merges go on without the index",
+        fix: "`bigbrotr config env && docker compose up -d`, after enabled = false in [search], ends the alert; after \
+              enabled = true, with more memory in [resources], the same command builds the index again",
     },
     Rule {
         name: "PartsHigh",
@@ -791,6 +820,7 @@ fn role_rows(
             age_ms: last_sign(sessions, name, at_ms, now_ms),
             alive: sessions.contains_key(name),
             no_row: row.is_none(),
+            starts: starts(sessions, name, row.map(|r| unix_ms(r.at)), now_ms),
             held_by: None,
             engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
@@ -811,6 +841,13 @@ fn role_rows(
 fn last_sign(sessions: &Sessions, role: &str, at_ms: i64, now_ms: i64) -> i64 {
     let session = sessions.get(role).copied().flatten().map(unix_ms);
     now_ms.saturating_sub(session.map_or(at_ms, |s| s.max(at_ms)))
+}
+
+/// `RoleRow::starts` of `role`, whose last tick is `at_ms`.
+fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> bool {
+    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let recent = |at: i64| now_ms.saturating_sub(at) <= STALE_MS;
+    session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
@@ -839,6 +876,8 @@ pub(crate) fn roles(
             age_ms,
             alive,
             no_row: collect.is_none(),
+            // The session of a collect that waits for a prune is always young, and the wait is a sign of life.
+            starts: !prunes && starts(&rows.sessions, COLLECT, collect.map(|c| c.at_ms), now_ms),
             held_by: if prunes {
                 Some(PRUNE)
             } else {
@@ -944,10 +983,14 @@ pub(crate) fn role_fix(name: &str, value: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands of the fix of `rule` for its firing row: those of a role name the role that its value names first.
+/// The commands of the fix of `rule` for its firing row: those of a role name the role that its value names first, and
+/// a `BackupLate` of a proof has its own one, since a new backup does not prove one.
 pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
     match &row.value {
         Some(value) if [ROLE_DOWN, ROLE_LATE].contains(&rule.name) => role_fix(rule.name, value),
+        Some(_) if rule.name == "BackupLate" && says(row, "proof") => {
+            vec!["bigbrotr status backup".to_owned()]
+        }
         _ => rule.commands(),
     }
 }
@@ -1041,21 +1084,6 @@ pub(crate) fn inputs(
         .map(|r| (*r, share(r)))
         .filter(|(r, share)| !(enough && share.is_none() && barred.contains(r)))
         .collect();
-    let listed_down = beside
-        .listed
-        .iter()
-        .filter_map(|(relay, health)| {
-            let word = match health {
-                Health::Flaky => "flaky",
-                Health::Down => "down",
-                Health::Up | Health::Unknown => return None,
-            };
-            Some(RelayDown {
-                relay: *relay,
-                health: word,
-            })
-        })
-        .collect();
     let collect_doc = view.as_ref().and_then(|v| v.doc.roles.collect.as_ref());
     let paused = collect_doc.and_then(|c| match c.state {
         RoleState::Paused => Some(true),
@@ -1098,7 +1126,16 @@ pub(crate) fn inputs(
         collection_guard: guards.map(|g| (g.collection, g.collection + g.resume)),
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
-        clock_offset_s: None,
+        clock_offset_s: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Census)
+            .map(|row| {
+                let role = roles.iter().find(|r| r.role == role_name(Role::Census));
+                status::census(row, role, now_ms)
+            })
+            .filter(|c| c.state == RoleState::Running)
+            .and_then(|c| c.clock_offset_s),
         shares,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
@@ -1106,10 +1143,15 @@ pub(crate) fn inputs(
         chain: g.and_then(|g| g.chain),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
         backup: beside.backup.clone(),
-        listed_down,
+        listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
+        index_stop: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Maintain)
+            .and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
     })
 }
 

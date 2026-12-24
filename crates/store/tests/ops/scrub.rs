@@ -223,8 +223,8 @@ fn last_count(drawn: &[u8]) -> u64 {
     let text = String::from_utf8(drawn.to_vec()).unwrap();
     let last = text.rsplit('\r').next().unwrap();
     assert!(
-        last.ends_with('\n'),
-        "the last frame ends the line: {last:?}"
+        last.ends_with("\x1b[K\n\x1b[K"),
+        "the last frame ends its line and leaves the one under it empty: {last:?}"
     );
     let after = last.trim_start_matches(|c: char| c != '█' && c != '▁');
     let count = after

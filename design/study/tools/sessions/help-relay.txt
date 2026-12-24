@@ -17,7 +17,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
 {b}Options of list:{/}
       --scope <S>     collected, known [default: collected]
       --state <S>     active, dormant, alias, blocked
-      --health <H>    up, flaky, down, unknown
+      --health <H>    up, down, unknown
       --network <N>   clearnet, tor, i2p, loki
       --nip <N>       Only relays that support this NIP
       --sort <S>      events_30d, url, open_p50_ms, last_check_ms
@@ -25,7 +25,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
       --cursor <C>    The next page: the cursor printed under the last one
 
 {b}Examples:{/}
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check

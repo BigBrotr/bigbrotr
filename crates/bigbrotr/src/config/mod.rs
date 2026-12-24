@@ -24,6 +24,7 @@ pub(crate) mod size;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_net::dial::Guard;
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -45,7 +48,6 @@ use toml::de::{DeTable, DeValue};
 use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::key::{KeyFile, Needs};
-#[cfg(test)]
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
@@ -58,11 +60,11 @@ pub(crate) use derived::{
     MESSAGE_POOL, POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
-pub(crate) use estimate::{Cause, HistoryDownload};
+pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity, needs};
+pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
 pub(crate) use keys::Service;
-use kinds::{Kinds, Left, Rule};
+use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
@@ -124,6 +126,7 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+    pub(crate) search: Search,
     /// When the daily jobs of maintain start.
     pub(crate) quiet_hour: QuietHour,
 }
@@ -151,12 +154,22 @@ impl Default for Config {
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+            search: Search::default(),
             quiet_hour: QuietHour::default(),
         }
     }
 }
 
 impl Config {
+    /// The dial guard of the installation (`Identity::guard`), which reaches Tor relays through `tor`.
+    pub(crate) fn guard(&self, engines: Vec<IpAddr>, tor: Option<Proxy>) -> Guard {
+        let guard = self.identity.guard(engines);
+        match tor {
+            Some(proxy) => guard.with_tor(proxy),
+            None => guard,
+        }
+    }
+
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
@@ -261,6 +274,8 @@ pub(crate) struct Derived {
     /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run
     /// (docs/spec/config.md#shares).
     pub(crate) need: u64,
+    /// The text that the index of the search reads; `None` with search off, and where collect does not run.
+    pub(crate) text: Option<Result<Text, String>>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -291,7 +306,7 @@ impl Derived {
         live + history
     }
 
-    fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
+    pub(crate) fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let split = Split::of(memory, config.helpers());
         let collects = config.collects();
         let load = match &config.relays {
@@ -301,6 +316,9 @@ impl Derived {
         let load = if collects { load } else { load.unread() };
         // The relays that collect reads: none where it does not run.
         let reads = if collects { load.relays } else { 0 };
+        let text = (config.search.enabled && collects)
+            .then(|| estimate::text(config, &load, today, seeds));
+        let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
         Derived {
             memory,
             split,
@@ -330,10 +348,25 @@ impl Derived {
             census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
-            estimate: estimate::estimate(config, &load, today, seeds),
+            estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
+            text,
             seeds_date: seeds.date.clone(),
         }
+    }
+
+    /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.
+    pub(crate) fn text_per_event(&self) -> u64 {
+        match &self.text {
+            Some(Ok(text)) => text.per_event,
+            _ => 0,
+        }
+    }
+
+    /// The memory that holds the relays of the computed need and the text index (docs/spec/config.md#search-cost).
+    pub(crate) fn memory_need(&self) -> u64 {
+        let of_index = estimate::index_need(self.load.events_per_day, self.text_per_event());
+        self.need.max(of_index)
     }
 }
 
@@ -386,6 +419,8 @@ pub(crate) struct Checked {
     pub(crate) needs: Needs,
     /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
     pub(crate) service_key: Option<PubKey>,
+    /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
+    pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
@@ -401,6 +436,14 @@ impl Checked {
             Ok(mut keys) => {
                 let service = keys.take(KeyFile::Nip85);
                 self.service_key = service.map(|signer| signer.public_key());
+                let publish = self.valid.as_ref().map(|(config, _)| &config.publish);
+                self.publish_key = publish.filter(|p| p.enabled).and_then(|p| {
+                    let signer = keys.take(match p.key_file {
+                        Some(_) => KeyFile::Publish,
+                        None => KeyFile::Identity,
+                    });
+                    Some(signer?.public_key())
+                });
             }
             Err(errors) => {
                 self.errors.extend(errors);
@@ -692,6 +735,7 @@ impl File {
             notes: self.notes,
             needs: self.needs,
             service_key: None,
+            publish_key: None,
             valid,
         }
     }
@@ -1138,6 +1182,45 @@ impl File {
             );
         }
         Some(out)
+    }
+
+    /// `[search] kinds`: `"text"`, `"all"`, or a list of numbers and of ranges in quotes.
+    fn search_kinds(&mut self, item: &Item<'_>) -> Option<SearchKinds> {
+        const KEY: &str = "search.kinds";
+        const FORMS: &str = "write \"text\", \"all\", or a list of kinds and ranges such as [1, 30023, \"30000-30009\"]";
+        let at = item.span().start;
+        let list = match item.get_ref() {
+            DeValue::String(s) if s == "text" => return Some(SearchKinds::Text),
+            DeValue::String(s) if s == "all" => return Some(SearchKinds::All),
+            DeValue::Array(list) if !list.is_empty() => list,
+            DeValue::Array(_) => {
+                let message = "kinds = []: a search over no kind; write at least one kind, or enabled = false";
+                self.error_at(KEY, at, "type", message.to_owned());
+                return None;
+            }
+            _ => {
+                let message = format!("{}: {FORMS}", self.said(KEY, item));
+                self.error_at(KEY, at, "type", message);
+                return None;
+            }
+        };
+        let mut kinds = Vec::new();
+        for (i, entry) in list.iter().enumerate() {
+            let kind = match entry.get_ref() {
+                DeValue::String(s) => kind_left(s),
+                DeValue::Integer(_) => kind_left(&self.written(entry)),
+                _ => Err(FORMS.to_owned()),
+            };
+            match kind {
+                Ok(kind) => kinds.push(kind),
+                Err(why) => {
+                    let message = format!("kinds[{i}] = {}: {why}", self.written(entry));
+                    let at = entry.span().start;
+                    self.error_at(&format!("{KEY}[{i}]"), at, "kind", message);
+                }
+            }
+        }
+        (kinds.len() == list.len()).then_some(SearchKinds::List(kinds))
     }
 
     fn provenance(&mut self, item: &Item<'_>) -> Option<bool> {

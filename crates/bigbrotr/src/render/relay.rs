@@ -6,9 +6,10 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayItem, RelayState, RelaysDoc,
+    SessionsDoc,
 };
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
 use bigbrotr_store::lookup::Candidates;
 
 use super::form::{
@@ -33,13 +34,13 @@ const LABEL: usize = 12;
 const SEEN: usize = 5;
 const NO_OTHER: usize = 6;
 
-/// The mark of a relay: that of its health while it is active, and `◌` while it refuses this installation, which says
-/// nothing about its health; a relay that is not collected has the ring.
-fn mark(state: RelayState, health: Health, refuses: bool) -> Mark {
+/// The mark of a relay: that of its health while it is active, half when some of its checks failed, and `◌` while it
+/// refuses this installation, which says nothing about its health; a relay that is not collected has the ring.
+fn mark(state: RelayState, health: Health, refuses: bool, failing: Option<Failing>) -> Mark {
     match (state, health) {
         (RelayState::Active, _) if refuses => Mark::Dotted,
+        (RelayState::Active, Health::Up) if failing.is_some() => Mark::Half,
         (RelayState::Active, Health::Up) => Mark::Full,
-        (RelayState::Active, Health::Flaky) => Mark::Half,
         (RelayState::Active, Health::Unknown) => Mark::Dotted,
         _ => Mark::Ring,
     }
@@ -68,10 +69,11 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         .iter()
         .map(|r| {
             let state = word(&r.state);
-            vec![
+            let mut row = vec![
                 inert(&r.url),
                 if style.tty {
-                    format!("{} {state}", mark(r.state, r.health, false).show(style))
+                    let mark = mark(r.state, r.health, false, r.failing);
+                    format!("{} {state}", mark.show(style))
                 } else {
                     state
                 },
@@ -96,7 +98,12 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                         o.share.to_string()
                     }
                 }),
-            ]
+            ];
+            // What the words of the row do not say.
+            if style.tty && r.failing.is_some() {
+                row.push(sentence(&standing(r)));
+            }
+            row
         })
         .collect();
     let columns = Columns {
@@ -199,22 +206,21 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
                     or_dash(error, inert),
                 ];
             }
-            let since = |word: &str, at: Option<i64>| {
-                at.map(|ms| format!("{word} since {} UTC", minute(ms)))
-            };
+            let of = standing(r);
+            let says = of.refused.is_some() || of.failing.is_some() || r.health == Health::Down;
             // A socket that is connected again keeps its last error, which says nothing about now.
             let why = error.filter(|_| r.health == Health::Down || name != "connected");
-            let facts: Vec<String> = [
-                since("down", r.down_since_ms),
-                since("refused", refused),
-                why.map(inert_line),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
+            let why = why.filter(|_| of.refused.is_none()).map(inert_line);
+            let facts: Vec<String> = [says.then(|| inert_line(&sentence(&of))), why]
+                .into_iter()
+                .flatten()
+                .collect();
             let mut row = vec![
                 inert(&r.url),
-                format!("{} {state}", mark(r.state, r.health, false).show(style)),
+                format!(
+                    "{} {state}",
+                    mark(r.state, r.health, false, r.failing).show(style)
+                ),
                 health,
                 name,
                 attempts,
@@ -433,6 +439,23 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     s.end()
 }
 
+/// What a relay of the list is to this installation.
+fn standing(r: &RelayItem) -> Standing<'_> {
+    let live = r.live.as_ref();
+    let refused = live.and_then(|l| {
+        let said = l.last_error.as_deref().unwrap_or("no reason kept");
+        Some((l.refused_since_ms?, said))
+    });
+    Standing {
+        state: r.state,
+        health: r.health,
+        copy_of: None,
+        silent_since_ms: r.down_since_ms,
+        refused,
+        failing: r.failing,
+    }
+}
+
 /// Why a collect that reads this relay does not read it now, and the way forward.
 fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
     let Some(c) = collect else {
@@ -465,9 +488,10 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         }
         RelayState::Dormant => "gave no answer for days",
         RelayState::Active if refusing => "refuses this installation",
+        RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
         RelayState::Active => match doc.health {
+            Health::Up if doc.failing.is_some() => "is up, but not always",
             Health::Up => "is up",
-            Health::Flaky => "is up, but not always",
             Health::Down => "is down",
             Health::Unknown => "was not checked yet",
         },
@@ -490,9 +514,9 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     (format!("This relay {is}{read}. Nothing to do."), Vec::new())
 }
 
-/// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark. A relay whose run of refused rounds is 7 days or
-/// more shows "refuses this installation" in place of its health word; `down` reads "unreachable from this
-/// installation"; a `dormant` relay shows its reason (docs/spec/cli.md#relay).
+/// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay
+/// (`relay_state::sentence`); a `dormant` relay shows its reason too, and a `down` one who else sees it up
+/// (docs/spec/cli.md#relay).
 fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let mut facts = vec![doc.relay_id.to_string(), word(&doc.network)];
     if let Some(class) = &doc.class {
@@ -500,28 +524,31 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     }
     s.row("relay", &[vec![inert(&doc.url)], facts]);
     let refusing = doc.refused.words.is_some_and(Words::refuses);
-    let beside = match doc.state {
-        RelayState::Active => vec![match doc.health {
-            _ if refusing => refusal::REFUSES.to_owned(),
-            Health::Down => "unreachable from this installation".to_owned(),
-            h => format!("health {}", word(&h)),
-        }],
-        RelayState::Dormant => {
-            let mut facts = vec![inert_line(&doc.state_reason)];
-            if let (Some(t), "refused-30d") = (doc.refused.since_ms, doc.state_reason.as_str()) {
-                facts.push(format!("refused since {}", day(t)));
-            }
-            facts.push("re-checked daily".to_owned());
-            facts
-        }
-        RelayState::Alias => {
-            let of = |target: &String| format!("of {}", inert(target));
-            doc.alias_of.iter().map(of).collect()
-        }
-        RelayState::Blocked => Vec::new(),
+    let said = refusal::said(&doc.refused);
+    let of = Standing {
+        state: doc.state,
+        health: doc.health,
+        copy_of: doc.alias_of.as_deref(),
+        silent_since_ms: doc.down_since_ms,
+        refused: doc.refused.since_ms.map(|since| (since, said.as_str())),
+        failing: doc.failing,
     };
-    let mark = mark(doc.state, doc.health, refusing);
-    s.state("state", mark, &word(&doc.state), &[beside]);
+    let mut beside = vec![inert_line(&sentence(&of))];
+    if doc.state == RelayState::Dormant {
+        beside.push(inert_line(&doc.state_reason));
+        beside.push("re-checked daily".to_owned());
+    }
+    let seen = doc.seen_up_by.map(|n| {
+        let monitors = if n == 1 { "monitor" } else { "monitors" };
+        format!("seen up by {} other {monitors} in 24 h", thousands(n))
+    });
+    let mark = mark(doc.state, doc.health, refusing, doc.failing);
+    s.state(
+        "state",
+        mark,
+        &word(&doc.state),
+        &[beside, seen.into_iter().collect()],
+    );
 }
 
 /// What live asks of the relay, by the word of `live_filter` (docs/spec/collect.md#live-filter).

@@ -11,7 +11,7 @@ stored    about 857 M events {dim}·{/} 8.30 billion sightings
           on 1,688 relays {dim}·{/} today 1.2 M {dim}·{/} yesterday 3.0 M
 history   1,211 of 1,812 relays done {dim}·{/} about 9 days left
 disk      412 GB used {dim}·{/} 3.19 TB free {dim}·{/} about 6 years left
-backup    s3 {dim}·{/} last ok 3 h ago {dim}·{/} verified 41 of 112 partitions
+backup    s3 {dim}·{/} last ok 3 h ago {dim}·{/} last proven 12 d ago
 alerts    none {dim}·{/} ended in the last 24 h: none
 notify    on {dim}·{/} heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup

@@ -1,5 +1,6 @@
 //! The types that cross lanes, listed in docs/spec/code.md#workspace. No I/O, not async.
 
+pub mod asks;
 pub mod doc;
 mod event;
 pub mod kinds;
@@ -20,7 +21,7 @@ pub mod url;
 pub mod verify;
 
 pub use event::{Parsed, parse};
-pub use policy::KindPolicy;
+pub use policy::{KindPolicy, KindRuns};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 /// The one SHA-256 of the workspace, for a crate that hashes what it stores: the NIP-11 documents of the census.

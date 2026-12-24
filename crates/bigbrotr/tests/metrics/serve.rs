@@ -482,6 +482,7 @@ fn handles_reach_the_role() {
         let CensusMetrics {
             relays,
             last_round_timestamp_seconds,
+            clock_offset_seconds,
             canary_ok,
             discover_capped,
             discover_host_capped,
@@ -500,9 +501,10 @@ fn handles_reach_the_role() {
         heartbeat_sent.inc_by(39);
         lag.set(crate::maintain::lag::STATS, Some(40_500));
         relays
-            .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
+            .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Down))
             .set(33);
         last_round_timestamp_seconds.set(34);
+        clock_offset_seconds.get_or_create(&[]).set(-44);
         canary_ok.set(1);
         discover_capped.inc_by(41);
         discover_host_capped.inc_by(43);
@@ -544,9 +546,10 @@ fn handles_reach_the_role() {
             ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
             ("bb_collect_fallback_queue", 36.0),
             ("bb_collect_unserved_ids_total", 37.0),
-            ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
+            ("bb_census_relays{state=\"active\",health=\"down\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
+            ("bb_census_clock_offset_seconds", -44.0),
             ("bb_census_discover_capped_total", 41.0),
             ("bb_census_discover_host_capped_total", 43.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),

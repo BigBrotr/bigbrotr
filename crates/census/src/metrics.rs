@@ -38,7 +38,6 @@ impl RelaysLabel {
         };
         let health = match health {
             Health::Up => "up",
-            Health::Flaky => "flaky",
             Health::Down => "down",
             Health::Unknown => "unknown",
         };
@@ -59,6 +58,9 @@ pub struct CensusMetrics {
     pub last_round_timestamp_seconds: Gauge,
     /// 1 when the canary of the last finished round passed.
     pub canary_ok: Gauge,
+    /// How far the clock of this host was ahead at the end of the last finished round, in seconds; no series while it is
+    /// not known (docs/spec/census.md#clock).
+    pub clock_offset_seconds: Family<[(&'static str, &'static str); 0], Gauge>,
     /// The events with more URLs than discovery reads of one, each once a UTC day.
     pub discover_capped: Counter,
     /// The URLs over the cap of new candidates of their host, each once a UTC day.
@@ -72,7 +74,7 @@ const STATES: [RelayState; 4] = [
     RelayState::Alias,
     RelayState::Blocked,
 ];
-const HEALTHS: [Health; 4] = [Health::Up, Health::Flaky, Health::Down, Health::Unknown];
+const HEALTHS: [Health; 3] = [Health::Up, Health::Down, Health::Unknown];
 
 impl CensusMetrics {
     /// The registry counts of a read: each pair with relays gets its count, and the series of a pair with none goes,
@@ -98,11 +100,19 @@ impl CensusMetrics {
         }
     }
 
-    /// A round that ended at `finished_ms`, with its canary result.
-    pub fn round_closed(&self, finished_ms: i64, canary_ok: bool) {
+    /// A round that ended at `finished_ms`, with its canary result and the offset of the clock.
+    pub fn round_closed(&self, finished_ms: i64, canary_ok: bool, clock_offset_s: Option<i64>) {
         self.last_round_timestamp_seconds
             .set(finished_ms.div_euclid(1_000));
         self.canary_ok.set(i64::from(canary_ok));
+        match clock_offset_s {
+            Some(s) => {
+                self.clock_offset_seconds.get_or_create(&[]).set(s);
+            }
+            None => {
+                self.clock_offset_seconds.remove(&[]);
+            }
+        }
     }
 }
 
@@ -126,6 +136,12 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
         m.canary_ok.clone(),
     );
     r.register(
+        "clock_offset_seconds",
+        "How far the clock of this host is ahead of the hosts that answer the census, after each finished round; no \
+         series while fewer than 10 hosts say a time",
+        m.clock_offset_seconds.clone(),
+    );
+    r.register(
         "discover_capped",
         "Events that name more relay URLs than discovery reads of one event, each once per UTC day",
         m.discover_capped.clone(),
@@ -146,9 +162,9 @@ mod tests {
 
     use super::*;
 
-    // Property: a scrape lists the three v0.3 metrics of the census and the two counters of discovery (v0.5) with a HELP
-    // line each and no other, the relay counts with the words of the registry as label values, and the time of the last
-    // round in whole seconds.
+    // Property: a scrape lists the three v0.3 metrics of the census, the clock offset and the two counters of discovery
+    // (v0.5) with a HELP line each and no other, the relay counts with the words of the registry as label values, and
+    // the time of the last round in whole seconds. A clock offset that is not known has no series.
     // Source of truth: the census rows of docs/spec/flow.md#metrics (names, types, units); the state and health
     // words of docs/spec/data.md#postgresql (`relay`); the OpenMetrics text format, read here by hand.
     #[test]
@@ -158,7 +174,7 @@ mod tests {
         m.relays
             .get_or_create(&RelaysLabel::new(RelayState::Dormant, Health::Down))
             .set(16_880);
-        m.round_closed(1_796_854_699_999, true);
+        m.round_closed(1_796_854_699_999, true, Some(-2));
         m.discover_capped.inc();
         m.discover_host_capped.inc_by(3);
         let mut text = String::new();
@@ -170,6 +186,8 @@ mod tests {
             "bb_census_last_round_timestamp_seconds 1796854699",
             "# TYPE bb_census_canary_ok gauge",
             "bb_census_canary_ok 1",
+            "# TYPE bb_census_clock_offset_seconds gauge",
+            "bb_census_clock_offset_seconds -2",
             "# TYPE bb_census_discover_capped counter",
             "bb_census_discover_capped_total 1",
             "# TYPE bb_census_discover_host_capped counter",
@@ -181,12 +199,15 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("# HELP bb_census_"))
             .count();
-        assert_eq!(helps, 5, "{text}");
-        m.round_closed(1_796_854_999_999, false);
+        assert_eq!(helps, 6, "{text}");
+        m.round_closed(1_796_854_999_999, false, None);
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         assert!(text.lines().any(|l| l == "bb_census_canary_ok 0"), "{text}");
+        let offset = |l: &str| l.starts_with("bb_census_clock_offset_seconds");
+        assert!(!text.lines().any(offset), "{text}");
     }
+
     // Property: a read of the registry sets one series per pair with relays, with its count, and a pair that has no
     // relay at the next read has no series, also when two reads name the same pair twice (summed). Source of truth:
     // the HELP line ("a pair with no relay has no series"), the counts typed here.

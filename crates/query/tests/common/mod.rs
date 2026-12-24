@@ -3,12 +3,15 @@
 // Each test file compiles this module whole and uses a part of it.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+pub(crate) mod fixture;
+
 use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::{EventsDoc, Source};
+use bigbrotr_core::doc::{CountBasis, EventsDoc, Source};
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_query::plan::{self, Path, Table};
 use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
@@ -120,11 +123,28 @@ pub(crate) fn source() -> Source {
     }
 }
 
+/// The core as `reader_public` of the test database, for callers without a token.
+pub(crate) async fn anonymous(db: &TempDb) -> Query {
+    let discovered = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+    };
+    let user = db.reader_public().await;
+    // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
+    let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
+    run(db, &time).await;
+    let q = open_as(db, &user, discovered, KindPolicy::all(Level::Full)).await;
+    q.anonymous()
+}
+
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
-    let reader = db.reader().await;
+    open_as(db, &db.reader().await, collect, kinds).await
+}
+
+async fn open_as(db: &TempDb, user: &str, collect: Collect, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
-        db.store_as(&reader).await,
+        db.store_as(user).await,
         coordination,
         collect,
         kinds,
@@ -227,6 +247,12 @@ pub(crate) fn ids_of(page: &EventsDoc) -> Vec<String> {
 pub(crate) fn next_of(page: &EventsDoc) -> Option<Cursor> {
     let next = page.page.next.as_deref();
     next.map(|text| Cursor::parse(text).unwrap())
+}
+
+/// The path of `f` whose main table is `main`, with no set: it leaves the other conditions to the bodies.
+pub(crate) fn path_of(f: &Filter, main: Table) -> Option<Path> {
+    let mut paths = plan::paths(f).into_iter();
+    paths.find(|p| p.main == main && p.sets.is_empty())
 }
 
 /// The estimate of a `422 query-too-broad`, and its `fix`.
@@ -399,4 +425,39 @@ pub(crate) async fn relay_month() -> TempDb {
         .await;
     }
     db
+}
+
+/// The SQL condition of an author, in the one form that `counted` knows.
+pub(crate) fn by(author: &str) -> String {
+    format!("startsWith(unhex('{author}'), pubkey)")
+}
+
+/// The number of a count on `basis` of the events of the SQL condition `cond`, seen on the relay addresses `relays` if
+/// any: a locator holds 8 bytes of an author and of an id (docs/spec/api.md#counts), so it takes two authors with the
+/// same 8 as one, and two events of one second too, and leads to the sightings of each id with those 8.
+pub(crate) async fn counted(
+    db: &TempDb,
+    cond: &str,
+    relays: Option<&str>,
+    basis: CountBasis,
+) -> Option<u64> {
+    let by_prefix = cond.replace("'), pubkey)", "'), substring(pubkey, 1, 8))");
+    let seen = relays.map(|r| format!("id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+    let (key, cond) = match (basis, seen) {
+        (CountBasis::Locator, None) => (
+            "(created_at, kind, substring(pubkey, 1, 8), substring(id, 1, 8))",
+            by_prefix,
+        ),
+        (CountBasis::Locator, Some(seen)) => (
+            "id",
+            format!(
+                "{seen} AND (created_at, substring(id, 1, 8)) IN \
+                 (SELECT created_at, substring(id, 1, 8) FROM events FINAL WHERE {by_prefix})"
+            ),
+        ),
+        (_, None) => ("id", cond.to_owned()),
+        (_, Some(seen)) => ("id", format!("{cond} AND {seen}")),
+    };
+    let sql = format!("SELECT uniqExact({key}) FROM events FINAL WHERE {cond}");
+    Some(db.clickhouse().query(&sql).fetch_one().await.unwrap())
 }

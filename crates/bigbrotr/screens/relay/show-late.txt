@@ -4,7 +4,7 @@ long.
 fix: docker compose logs collect --tail 50
 relay       wss://relay.example.com
             204 · clearnet · class nip77
-state       ● active    health up
+state       ● active    it answers
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
             their sightings count here
@@ -23,5 +23,5 @@ checks      14:05 UTC · open 187 ms ok · v4
             read 243 ms ok
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
-rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
+rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 alerts      none

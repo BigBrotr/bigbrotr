@@ -154,7 +154,7 @@ def version_line(up=f"{q(6, 'd')} {q(3, 'h')}", when=NOW, cfg=None):
 
 
 SETUP = ("setup", None, [f'heartbeat <code>off</code>{SEP}how: <a href="{W.doc("setup")}">the setup page</a>'])
-HEALTH_LINE = SEP.join(f"{w} {n(S.HEALTH[w])}" for w in ("up", "flaky", "down")) + f"{SEP}refuse {n(S.REFUSING)}"
+HEALTH_LINE = SEP.join(f"{w} {n(S.HEALTH[w])}" for w in ("up", "down")) + f"{SEP}refuse {n(S.REFUSING)}"
 TODAY, YESTERDAY = 1_337_204, 3_002_118            # the new events of the two UTC days: 34.7 a second
 
 
@@ -477,7 +477,7 @@ def census_part(mode="ok"):
                       ("candidates waiting", n(0), "validated as they arrive"),
                       ("canary", NK, "the first probe runs with the first round"), ("NIP-66 publication", "<code>off</code>", None)])
         return part("census", "Census", body, mode, aside="<code>bigbrotr status census</code>", stale=False)
-    h = SEP.join(f"{a('/relays?health=' + w, W.lens('relay_health', w))} {n(S.HEALTH[w])}" for w in ("up", "flaky", "down")) \
+    h = SEP.join(f"{a('/relays?health=' + w, W.lens('relay_health', w))} {n(S.HEALTH[w])}" for w in ("up", "down")) \
         + f"{SEP}{W.lens('relay_health', 'unknown')} {n(S.HEALTH_UNKNOWN)}"
     rnd = ((f"{d('1757')} at {t('10:35:02')}", f"round {d('1758')} waits: its rows cannot be written while ClickHouse does not answer") if mode == "down" else
            (f"{d('1758')} at {t('10:40:02')}", f"a round every {q(5, 'min')}; <code>open</code> and <code>read</code> "
@@ -554,13 +554,13 @@ def maintain_part(mode="ok"):
     if mode == "first":
         body = facts([("scrub", NK, "no partition yet"), ("derived rebuilds", f"{n(0)} insert days marked", None),
                       ("statistics", "no complete insert day yet", f"the first closes at {W.at('2026-12-10 00:30Z')}"),
-                      ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
+                      ("clock offset", q(0, "s"), "<code>ClockOffset</code> above 60 s")])
     else:
         body = facts([
             ("scrub", f"day {n(22)} of {n(30)}{SEP}{n(0)} rows with a wrong id or signature", None),
             ("derived rebuilds", f"{n(0)} insert days marked", None),
             ("statistics", f"complete to {W.day(S.COMPLETE_TO)}", f"the day closes at {d('00:30Z')}"),
-            ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
+            ("clock offset", q(0, "s"), "<code>ClockOffset</code> above 60 s")])
     return part("maintain", "Maintain", body, mode, aside=f"<code>maintain</code> {W.lens('role_state', 'idle')}", stale=False)
 
 

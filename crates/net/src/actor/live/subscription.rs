@@ -356,7 +356,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             // A new request, which waits for its answer.
             let sub = c.live.sub.clone();
-            req(c, slot, &sub, filter.clone()).await?;
+            req(&self.ctx, c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
             c.live.asked_ms = self.ctx.shared.clock.unix_ms();
@@ -395,7 +395,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.gap_sub = sub_id(GAP, c.gap_reqs);
         c.gap_reqs = c.gap_reqs.saturating_add(1);
         let sub = c.gap_sub.clone();
-        req(c, slot, &sub, filter.clone()).await?;
+        req(&self.ctx, c, slot, &sub, filter.clone()).await?;
         c.gap_refused = false;
         // The live `REQ` goes out first (`want_live` above), so a subscription with no answer yet is older than this
         // request. One that the pause limit ended has its answer: its 60 s restart reads from its own start only.

@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
     CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
-    delivery, report_ends, request, stop_signal, write,
+    delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -1172,7 +1172,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 true => r.text.clone(),
                 false => std::mem::take(&mut r.text),
             };
-            match request(&mut socket, slot, text).await {
+            match self.ctx.request(&mut socket, slot, text).await {
                 Ok(()) => {}
                 Err(()) => {
                     // Its place returns before `redials` reads the table.

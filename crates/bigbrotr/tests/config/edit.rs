@@ -68,7 +68,9 @@ fn document(new: Checked, install: Install) -> ConfigCheckDoc {
     let around = Around {
         relays: None,
         keep: None,
+        publish: None,
         rank: None,
+        search: None,
     };
     let install = Some(install);
     let exposed = new

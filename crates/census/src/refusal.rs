@@ -18,18 +18,24 @@ pub struct Form {
     pub inert: fn(&str) -> String,
 }
 
-/// The words of a run of 7 days or more, which take the place of the health word.
-pub const REFUSES: &str = "refuses this installation";
+/// The words of a run of 7 days or more.
+const REFUSES: &str = "refuses this installation";
+
+/// What the relay said last in its run of refusals: `HTTP 403`.
+pub fn said(r: &Refused) -> String {
+    let status = r.answer.as_ref().and_then(|a| a.http_status);
+    status.map_or_else(
+        || "a rate-limited answer".to_owned(),
+        |status| format!("HTTP {status}"),
+    )
+}
 
 /// The refusal line; `None` with no run of refusals. While no pause runs the line names none: the next connection of
 /// a role is free to go.
 pub fn refused(r: &Refused, form: &Form) -> Option<String> {
     let words = r.words?;
     let answer = r.answer.as_ref();
-    let http = answer.and_then(|a| a.http_status).map_or_else(
-        || "a rate-limited answer".to_owned(),
-        |status| format!("HTTP {status}"),
-    );
+    let http = said(r);
     let retry = answer.and_then(|a| a.retry_after.as_deref());
     let since = r.since_ms.map(form.day).unwrap_or_default();
     let until = r.paused_until_ms.map(form.clock);
@@ -47,7 +53,7 @@ pub fn refused(r: &Refused, form: &Form) -> Option<String> {
             format!("{REFUSES} since {since} ({http}{retry}{until})")
         }
         Words::RefusesDaily => {
-            format!("{REFUSES} since {since} (HTTP 403; one connection a day)")
+            format!("{REFUSES} since {since} ({http}; one connection a day)")
         }
         Words::BotProtection => {
             let cf = answer
@@ -83,13 +89,20 @@ pub fn limited(l: &Limited, form: &Form) -> Option<String> {
     ))
 }
 
-/// The `pace` line: only when the host ceiling lengthened the interval of the census check.
+/// The `pace` line: only when the host lengthened the interval of the census check.
 pub fn pace(p: &Pace, form: &Form) -> Option<String> {
+    // The interval of a host is a multiple of 30 min, a step of the retry ladder one of 15 min.
+    let span = |s: u32| match (s / 3_600, s % 3_600) {
+        (0, _) => format!("{} min", s / 60),
+        (h, 0) => format!("{h} h"),
+        (h, _) => format!("{h}.5 h"),
+    };
     p.stretched.then(|| {
         format!(
-            "checked every {} min, not {}: host {} has {} active relays (host ceiling {} new connections an hour)",
-            p.interval_s / 60,
-            p.base_interval_s / 60,
+            "checked every {}, not every {}: host {} has {} active relays (the census opens at most {} new connections \
+             an hour to a host)",
+            span(p.interval_s),
+            span(p.base_interval_s),
             (form.inert)(&p.host),
             (form.count)(p.host_active_relays),
             p.host_ceiling_per_h
@@ -164,6 +177,10 @@ mod tests {
         assert_eq!(line(&run(Words::Paused, 429, Some("600"), None)), spec[0]);
         assert_eq!(line(&run(Words::Refuses, 429, Some("600"), None)), spec[1]);
         assert_eq!(line(&run(Words::RefusesDaily, 403, None, None)), spec[2]);
+        assert_eq!(
+            line(&run(Words::RefusesDaily, 402, None, None)),
+            spec[2].replace("403", "402")
+        );
         assert!(spec[3].contains("(blocked;"));
         assert_eq!(
             line(&run(Words::BotProtection, 403, None, Some("challenge"))),
@@ -198,7 +215,7 @@ mod tests {
 
     // Property: the `limited` and `pace` lines equal those of the specification byte for byte, with "round" for one
     // round and the reason word for an answer with no HTTP status; no limited round and an interval that the host
-    // ceiling did not lengthen have no line. Source of truth: the two lines of docs/spec/census.md#reading, read from
+    // did not lengthen have no line. Source of truth: the two lines of docs/spec/census.md#reading, read from
     // the file.
     #[test]
     fn limited_and_pace_lines() {
@@ -236,13 +253,13 @@ mod tests {
                 stretched,
                 host: "relay.example.com".into(),
                 host_active_relays: 40,
-                host_ceiling_per_h: 60,
+                host_ceiling_per_h: 10,
             });
             pace(&p.unwrap(), &FORM)
         };
         let spec = lines("pace");
         assert_eq!(spec.len(), 1, "{spec:?}");
-        assert_eq!(paced(3_600, true).as_deref(), Some(spec[0]));
+        assert_eq!(paced(27_000, true).as_deref(), Some(spec[0]));
         assert_eq!(paced(1_800, false), None);
     }
 }

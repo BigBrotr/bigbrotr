@@ -9,7 +9,8 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::RankSurface;
+use super::{RankSurface, SearchSurface};
+use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -254,6 +255,9 @@ pub struct CensusStatus {
     pub heartbeat_age_s: u64,
     /// Null before the first check.
     pub last_check_ms: Option<i64>,
+    /// How far the clock of the host is ahead of the hosts that answer the census, in seconds
+    /// (docs/spec/census.md#clock). Null while it is not known.
+    pub clock_offset_s: Option<i64>,
     pub relays: CensusRelays,
 }
 
@@ -263,7 +267,6 @@ pub struct CensusStatus {
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {
     pub up: Option<u32>,
-    pub flaky: Option<u32>,
     pub down: Option<u32>,
     pub unknown: Option<u32>,
     pub refusing: Option<u32>,
@@ -363,26 +366,41 @@ pub struct NextJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TextIndex {
     /// The word of `surfaces.search` of `bigbrotr.meta/1`.
-    pub state: String,
+    pub state: SearchSurface,
     /// The share built, 0 to 100.
     pub progress: u8,
+    /// The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.
+    pub kinds: KindRuns,
     pub stop: Option<TextIndexStop>,
 }
 
-/// The build stopped for memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TextIndexStop {
-    pub reason: String,
-    pub at_ms: i64,
-    pub clickhouse_share_bytes: u64,
-    pub largest_part: LargestPart,
+/// Why maintain stopped the text index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum StopReason {
+    #[serde(rename = "memory")]
+    Memory,
 }
 
+/// A write of the text index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum IndexStep {
+    #[serde(rename = "insert")]
+    Insert,
+    #[serde(rename = "merge")]
+    Merge,
+    /// The build over a partition that has no index yet.
+    #[serde(rename = "build")]
+    Build,
+}
+
+/// maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LargestPart {
-    pub partition: String,
-    pub rows: u64,
-    pub text_bytes: u64,
+pub struct TextIndexStop {
+    pub reason: StopReason,
+    /// The write that failed.
+    pub step: IndexStep,
+    /// The time of the failure.
+    pub at_ms: i64,
 }
 
 /// The last run of `rank_runs` (docs/spec/statistics.md#rank).
@@ -514,6 +532,11 @@ pub struct VerifyCycle {
     pub cycle_done: u32,
     pub cycle_total: u32,
     pub last_failure_ms: Option<i64>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. Null while a partition has no passed proof.
+    pub last_proven_ms: Option<i64>,
+    /// The partitions of the newest backup with no passed proof.
+    pub unproven: u32,
 }
 
 /// One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL

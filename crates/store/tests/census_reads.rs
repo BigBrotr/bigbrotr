@@ -117,7 +117,7 @@ fn change(
 // import pseudo relay and a tor relay, `census_relays` gives each `active` and `dormant` relay with a host, with its
 // host and `refused_since`, in id order; `state_log_heads` gives per relay its newest row, its newest answered round,
 // its newest change of state and whether it was ever `active` or `alias`, and an empty head for a relay with no row;
-// `due_candidates` gives the due `waiting` rows, the oldest first; `Coordination::host` sums the counts of the two
+// `due_candidates` gives the due `waiting` rows of the networks asked for, the oldest first; `Coordination::host` sums the counts of the two
 // relays of one host in the hour and the day of its time only. Source of truth: the seeded values by hand, and the
 // test's own SQL for the candidates and the host sums.
 #[tokio::test]
@@ -141,13 +141,13 @@ async fn registry_equals_sql() {
         None,
     )
     .await;
-    let flaky = relay(
+    let failed_one = relay(
         &db,
         "wss://a.example.com/2",
         Some(a),
         "clearnet",
         "active",
-        "flaky",
+        "down",
         t0 + 1,
         None,
     )
@@ -218,7 +218,7 @@ async fn registry_equals_sql() {
         None,
     )
     .await;
-    // A pause wrote the status rows of host b; `up` gets a row from a count; `flaky` and `tor` have none.
+    // A pause wrote the status rows of host b; `up` gets a row from a count; `failed_one` and `tor` have none.
     let refused = t(t0 + HOUR);
     db.postgres()
         .execute(
@@ -266,12 +266,12 @@ async fn registry_equals_sql() {
             None,
         ),
         (
-            flaky,
+            failed_one,
             "wss://a.example.com/2".to_owned(),
             a,
             n,
             RelayState::Active,
-            Health::Flaky,
+            Health::Down,
             t(t0 + 1),
             None,
             None,
@@ -313,7 +313,7 @@ async fn registry_equals_sql() {
     assert_eq!(got, want);
 
     // The log: `up` was validated, answered, then failed; `dormant` went down to dormant, then failed a round there;
-    // `alias` was made an alias; `blocked` only ever was blocked; `flaky` has no row.
+    // `alias` was made an alias; `blocked` only ever was blocked; `failed_one` has no row.
     log(&db, up, t0, None, "active", "unknown", None, "validated").await;
     log(
         &db,
@@ -332,7 +332,7 @@ async fn registry_equals_sql() {
         t0 + 2 * HOUR,
         Some("active"),
         "active",
-        "flaky",
+        "down",
         Some("failed"),
         "round",
     )
@@ -374,7 +374,7 @@ async fn registry_equals_sql() {
         &db, blocked, t0, None, "blocked", "unknown", None, "operator",
     )
     .await;
-    let ids: Vec<RelayId> = [blocked, flaky, up, dormant, alias, up]
+    let ids: Vec<RelayId> = [blocked, failed_one, up, dormant, alias, up]
         .iter()
         .map(|&r| RelayId(u32::try_from(r).unwrap()))
         .collect();
@@ -401,7 +401,7 @@ async fn registry_equals_sql() {
                 up,
                 t0 + 2 * HOUR,
                 RelayState::Active,
-                Health::Flaky,
+                Health::Down,
                 Some(Outcome::Failed),
                 "round",
             )),
@@ -409,7 +409,7 @@ async fn registry_equals_sql() {
             Some(validated),
             true,
         ),
-        head(flaky, None, None, None, false),
+        head(failed_one, None, None, None, false),
         head(
             dormant,
             Some(change(
@@ -477,8 +477,10 @@ async fn registry_equals_sql() {
     want.sort_by_key(|h| h.relay);
     assert_eq!(heads, want);
 
-    // Candidates: due, due later, due but expired, with no planned attempt, due at the same time (url order).
+    // Candidates: due on Tor, due, due later, due but expired, with no planned attempt, due at the same time (url order).
+    let tor = format!("ws://{}.onion", "a".repeat(56));
     for (url, next, status) in [
+        (tor.as_str(), Some(t0 - 9), "waiting"),
         ("wss://c1.example.com", Some(t0 - 2), "waiting"),
         ("wss://c2.example.com", Some(t0 + 1), "waiting"),
         ("wss://c3.example.com", Some(t0 - 3), "expired"),
@@ -489,8 +491,14 @@ async fn registry_equals_sql() {
         db.postgres()
             .execute(
                 "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, \
-                   next_attempt_at, status) VALUES ($1, 'clearnet', $2, 'event', $2, $3, $4)",
-                &[&url, &t(t0 - DAY), &next.map(t), &status],
+                   next_attempt_at, status) VALUES ($1, $5, $2, 'event', $2, $3, $4)",
+                &[
+                    &url,
+                    &t(t0 - DAY),
+                    &next.map(t),
+                    &status,
+                    &canonical(url).unwrap().network().as_str(),
+                ],
             )
             .await
             .unwrap();
@@ -498,7 +506,7 @@ async fn registry_equals_sql() {
     let sql: Vec<String> = db
         .postgres()
         .query(
-            "SELECT url FROM candidate WHERE status = 'waiting' AND next_attempt_at <= $1 \
+            "SELECT url FROM candidate WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = 'clearnet' \
              ORDER BY next_attempt_at, url LIMIT 2",
             &[&t(t0)],
         )
@@ -508,7 +516,7 @@ async fn registry_equals_sql() {
         .map(|r| r.get(0))
         .collect();
     let due: Vec<String> = census
-        .due_candidates(t(t0), 2)
+        .due_candidates(t(t0), &[Network::Clearnet], &[], 2)
         .await
         .unwrap()
         .iter()
@@ -516,11 +524,26 @@ async fn registry_equals_sql() {
         .collect();
     assert_eq!(due, sql);
     assert_eq!(due, ["wss://c0.example.com", "wss://c1.example.com"]);
-    assert_eq!(census.due_candidates(t(t0), 10).await.unwrap().len(), 3);
+    for (networks, due) in [
+        (&[Network::Clearnet, Network::Tor][..], 4),
+        (&[Network::Clearnet], 3),
+        (&[Network::Tor], 1),
+        (&[], 0),
+    ] {
+        let read = census.due_candidates(t(t0), networks, &[], 10).await;
+        let read = read.unwrap();
+        assert_eq!(read.len(), due, "{networks:?}");
+        assert!(read.iter().all(|c| networks.contains(&c.url.network())));
+    }
+    // Past the hosts that are named, whatever stands before the limit.
+    let without = ["c0.example.com".to_owned(), "example.com".to_owned()];
+    let read = census.due_candidates(t(t0), &[Network::Clearnet], &without, 1);
+    let read = read.await.unwrap();
+    assert_eq!(read[0].url.as_str(), "wss://c1.example.com");
 
-    // The host of `up` and `flaky`: counts in two hours and two days.
+    // The host of `up` and `failed_one`: counts in two hours and two days.
     let up_id = RelayId(u32::try_from(up).unwrap());
-    let flaky_id = RelayId(u32::try_from(flaky).unwrap());
+    let flaky_id = RelayId(u32::try_from(failed_one).unwrap());
     for (r, at) in [
         (flaky_id, t0 + 10 * 60_000),
         (flaky_id, t0 + 20 * 60_000),
@@ -545,9 +568,9 @@ async fn registry_equals_sql() {
         }
     };
     let a_id = u32::try_from(a).unwrap();
-    // `up` counted at t0 and in hour 1 of day 0, `flaky` twice in hour 0 and once in day 1. Each row keeps its newest
+    // `up` counted at t0 and in hour 1 of day 0, `failed_one` twice in hour 0 and once in day 1. Each row keeps its newest
     // hour and day only: in hour 0 neither row counts (both moved on), day 0 holds the 2 of `up`; hour 1 the 1 of
-    // `up`; day 1 the 1 of `flaky`.
+    // `up`; day 1 the 1 of `failed_one`.
     let cases = [
         (t0 + 30 * 60_000, (0, 2)),
         (t0 + HOUR + 2, (1, 2)),
@@ -1186,10 +1209,8 @@ async fn canary_and_rounds() {
 
 // Property: the version of the document of a relay is the one that its newest `nip11` row with a document names, also
 // after a failed check, and a relay with none has no version; a stored document has its body only when older rules made
-// its facts, of its newest row; the relays whose last check made the `nip11` check are those with a `nip11` row at
-// their last census `open` or after it: one that a pause skipped is none, collect's rows do not count, and rows before
-// the range neither. A list of more relays and documents than one statement takes gives the same answer. Source of
-// truth: docs/spec/census.md#check-result (`docs`), #cadence (row `nip11`); the rows written here by hand.
+// its facts, of its newest row. A list of more relays and documents than one statement takes gives the same answer.
+// Source of truth: docs/spec/census.md#check-result (`docs`); the rows written here by hand.
 #[tokio::test]
 async fn documents() {
     let db = TempDb::new().await;
@@ -1268,11 +1289,6 @@ async fn documents() {
         body: body.map(str::to_owned),
     };
     assert_eq!(stored, [of(1, 0, Some("body 1")), of(2, 1, None)]);
-
-    assert_eq!(
-        store.nip11_checked(t(MONTH)).await.unwrap(),
-        [RelayId(1), RelayId(4)]
-    );
 }
 
 // Property: a stored URL that the URL rules do not give back unchanged (written by a hand, or under older rules)
@@ -1332,8 +1348,9 @@ async fn refused_url_fails_only_its_relay() {
     assert_eq!(got.refused, [RelayId(id(bad))]);
 }
 
-// Property: the last `http`, `dns` and `ssl` check of each subject since a time, by its own key (relay, host, host and
-// port), its skips too, without an `unknown` check, a row of collect and an older one;
+// Property: the last `open`, `nip11`, `http`, `dns` and `ssl` check of each subject since a time, by its own key (relay,
+// host, host and port), its skips too, without an `unknown` check, a row of collect and an older one, and without an
+// `open` or a `nip11` that the pause of the host skipped;
 // and `Periodic::of` of a row says the same as the read. Of certificates and addresses only those stored come back, an
 // address by its edition, over more keys than one statement takes. Source of truth: the rows written here.
 #[tokio::test]
@@ -1371,7 +1388,12 @@ async fn periodic_checks_and_stored_content() {
         row("ssl", 1, 0, 443, MONTH + 3, 1, "fail", "tls"),
         row("ssl", 1, 0, 8443, MONTH + 4, 1, "ok", ""),
         row("ssl", 1, 0, 80, MONTH + 5, 1, "skip", "not-applicable"),
-        row("open", 1, 5, 0, MONTH + 6, 1, "ok", ""),
+        row("open", 1, 5, 0, MONTH + 6, 1, "fail", "timeout"),
+        row("open", 1, 5, 0, MONTH + 7, 1, "skip", "monitor"),
+        row("open", 1, 5, 0, MONTH + 8, 128, "ok", ""),
+        row("nip11", 1, 5, 0, MONTH + 6, 1, "skip", "not-applicable"),
+        row("nip11", 1, 5, 0, MONTH + 7, 1, "skip", "monitor"),
+        row("nip11", 1, 6, 0, MONTH + 7, 1, "skip", "monitor"),
     ];
     insert(
         "checks (type, host, relay, port, at, method, status, reason)",
@@ -1382,6 +1404,8 @@ async fn periodic_checks_and_stored_content() {
     assert_eq!(
         store.periodic_checks(t(MONTH)).await.unwrap(),
         [
+            (Periodic::Open(5), MONTH + 6),
+            (Periodic::Nip11(5), MONTH + 6),
             (Periodic::Http(5), MONTH + 10),
             (Periodic::Dns(1), MONTH + 1),
             (Periodic::Ssl(1, 80), MONTH + 5),
@@ -1412,7 +1436,16 @@ async fn periodic_checks_and_stored_content() {
         assert_eq!(made(kind, CheckStatus::Skip, monitor), Some(want));
         assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
     }
-    assert_eq!(made(CheckKind::Open, CheckStatus::Ok, None), None);
+    for (kind, want) in [
+        (CheckKind::Open, Periodic::Open(5)),
+        (CheckKind::Nip11, Periodic::Nip11(5)),
+    ] {
+        let failed = Some(CheckReason::Timeout);
+        assert_eq!(made(kind, CheckStatus::Fail, failed), Some(want));
+        assert_eq!(made(kind, CheckStatus::Skip, monitor), None);
+        assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
+    }
+    assert_eq!(made(CheckKind::Read, CheckStatus::Ok, None), None);
 
     insert(
         "certs (fingerprint, der)",

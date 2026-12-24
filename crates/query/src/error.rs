@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
     self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
 };
@@ -34,6 +35,8 @@ pub enum TooBroad {
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
+    /// The count has more groups than a document holds.
+    Groups,
     /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
     Time(Option<Estimate>),
     /// A read took more than the memory of one query of its ClickHouse user, after reads of this estimate; `None` for a
@@ -44,7 +47,7 @@ pub enum TooBroad {
 impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
-            TooBroad::NoPath => None,
+            TooBroad::NoPath | TooBroad::Groups => None,
             TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
             TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
@@ -73,6 +76,7 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
+            TooBroad::Groups => f.write_str("the count has more than 5000 groups"),
             TooBroad::Memory(_) => f.write_str(
                 "one read took more memory than ClickHouse gives one query of this user",
             ),
@@ -87,6 +91,20 @@ impl fmt::Display for TooBroad {
     }
 }
 
+/// Why no search can answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoSearch {
+    /// Search is off on this installation.
+    Off,
+    /// The query has no word.
+    NoToken,
+    /// The index holds none of the kinds of the filter; these it holds.
+    Kinds(KindRuns),
+}
+
+/// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
+const RETRY_BUILDING_S: u32 = 60;
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, one entry per refused field.
@@ -99,8 +117,10 @@ pub enum ReadError {
         available: Option<AvailableDays>,
         instead: Instead,
     },
-    /// `422 search-unavailable`: search is off on this installation.
-    SearchUnavailable,
+    /// `422 search-unavailable`.
+    SearchUnavailable(NoSearch),
+    /// `503 search-building`: maintain has built `progress` % of the text index.
+    SearchBuilding { progress: u8 },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
@@ -110,6 +130,8 @@ pub enum ReadError {
         budget: Option<Budget>,
         cause: TooBroad,
         fix: Vec<String>,
+        /// The oldest `since` with which the request would be inside the budget, when an estimate says one.
+        fits: Option<u64>,
     },
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
@@ -132,6 +154,14 @@ pub enum ReadError {
 }
 
 impl ReadError {
+    /// The refusal with the `since` that an estimate finds inside the budget.
+    pub(crate) fn with_fits(mut self, since: Option<u64>) -> ReadError {
+        if let ReadError::QueryTooBroad { fits, .. } = &mut self {
+            *fits = since;
+        }
+        self
+    }
+
     /// The document of the error, without `request_id`, which the HTTP adapter adds.
     pub fn problem(&self) -> ProblemDoc {
         match self {
@@ -158,19 +188,57 @@ impl ReadError {
                 };
                 ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
             }
-            ReadError::SearchUnavailable => ProblemDoc::new(
-                ProblemType::SearchUnavailable,
-                "Search is off on this installation".to_owned(),
-                "the text index comes with v0.9".to_owned(),
-                vec!["leave out search".to_owned()],
-            ),
+            ReadError::SearchUnavailable(why) => {
+                let (title, detail, fix) = match why {
+                    NoSearch::Off => (
+                        "Search is off on this installation",
+                        "search is off on this installation".to_owned(),
+                        "leave out search",
+                    ),
+                    NoSearch::NoToken => (
+                        "The search has no word",
+                        "the query gives no token: a token is a word of letters and digits, one Chinese or Japanese \
+                         character, or one emoji"
+                            .to_owned(),
+                        "add a word to search",
+                    ),
+                    NoSearch::Kinds(kinds) => (
+                        "Search does not read these kinds",
+                        format!("the index of the search holds none of the kinds of the filter; it holds {kinds}"),
+                        "ask for a kind that the index holds, or leave out search",
+                    ),
+                };
+                ProblemDoc::new(
+                    ProblemType::SearchUnavailable,
+                    title.to_owned(),
+                    detail,
+                    vec![fix.to_owned()],
+                )
+            }
+            ReadError::SearchBuilding { progress } => ProblemDoc {
+                progress: Some(*progress),
+                retry_after_s: Some(RETRY_BUILDING_S),
+                ..ProblemDoc::new(
+                    ProblemType::SearchBuilding,
+                    "The text index is not built yet".to_owned(),
+                    format!(
+                        "{progress} % of the text index is built, and a search needs all of it"
+                    ),
+                    vec!["ask again when bigbrotr status shows no text index build".to_owned()],
+                )
+            },
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 ProblemType::CursorFilterMismatch,
                 "The cursor belongs to another filter".to_owned(),
                 "the cursor was made for a page of another filter".to_owned(),
                 vec!["start again without a cursor".to_owned()],
             ),
-            ReadError::QueryTooBroad { budget, cause, fix } => {
+            ReadError::QueryTooBroad {
+                budget,
+                cause,
+                fix,
+                fits,
+            } => {
                 let limits = budget.map_or_else(
                     || {
                         "a scan has the limits of SQL: 600 s and the memory of one query in the profile bb_reader"
@@ -193,6 +261,10 @@ impl ReadError {
                         rows: e.rows,
                         plan: e.plan.as_str().to_owned(),
                     }),
+                    fits: Some(fits.map(|since| doc::Fits {
+                        since,
+                        estimate: true,
+                    })),
                     ..ProblemDoc::new(
                         ProblemType::QueryTooBroad,
                         "The filter needs more than one request budget".to_owned(),
@@ -285,11 +357,12 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { .. }
             | ReadError::CutNotKept { .. }
-            | ReadError::SearchUnavailable
+            | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }
+            | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
@@ -355,6 +428,16 @@ pub(crate) fn date(days: i32) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The first day of the month of `day`, both in days since 1970-01-01.
+pub(crate) fn first_of_month(day: u64) -> u64 {
+    let of_month: u64 = date(i32::try_from(day).unwrap_or(i32::MAX))
+        .rsplit('-')
+        .next()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(1);
+    day + 1 - of_month
 }
 
 #[cfg(test)]
@@ -428,6 +511,7 @@ mod tests {
             budget: Some(Budget::OPERATOR),
             cause: TooBroad::NoPath,
             fix: vec!["add authors".to_owned()],
+            fits: None,
         }
         .problem();
         for (doc, name) in [
@@ -563,6 +647,7 @@ mod tests {
                 budget: Some(Budget::OPERATOR),
                 cause,
                 fix: Vec::new(),
+                fits: None,
             }
             .problem();
             assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");

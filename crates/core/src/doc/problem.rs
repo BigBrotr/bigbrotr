@@ -132,6 +132,14 @@ pub struct ProblemDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Estimate")]
     pub estimate: Option<Estimate>,
+    /// `query-too-broad`: the oldest `since` that fits; `null` when no estimate says one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<Fits>")]
+    pub fits: Option<Option<Fits>>,
     /// `cut-not-kept`: the insert day that was asked for, `YYYY-MM-DD`.
     #[serde(
         default,
@@ -191,6 +199,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
+    /// `search-building`: the share of the text index that is built, 0 to 100.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u8")]
+    pub progress: Option<u8>,
     /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
     #[serde(
         default,
@@ -220,6 +236,7 @@ impl ProblemDoc {
             errors: Vec::new(),
             budget: None,
             estimate: None,
+            fits: None,
             as_of: None,
             available: None,
             recipe: None,
@@ -228,6 +245,7 @@ impl ProblemDoc {
             address: None,
             needs: None,
             quota: None,
+            progress: None,
             retry_after_s: None,
             fix,
             request_id: None,
@@ -407,6 +425,15 @@ impl ProblemField {
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time_ms: u64,
+}
+
+/// The same request with a later `since`, inside the budget as the estimate says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Fits {
+    /// Unix seconds.
+    pub since: u64,
+    /// Always true: the read itself can still take more.
+    pub estimate: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

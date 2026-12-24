@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.status/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDoc",
   "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
@@ -186,26 +187,26 @@
     "bigbrotr",
     "as_of_ms",
     "verdict",
+    "setup",
+    "config_hash",
+    "config_applied",
+    "generated_current",
+    "config_fix",
     "schema",
     "collects",
     "roles",
+    "seen",
+    "traffic",
     "lag",
     "disk",
     "memory",
+    "backup",
+    "notify",
+    "heartbeat",
     "alerts",
     "alerts_ended",
-    "backup",
-    "config_applied",
-    "config_fix",
-    "config_hash",
-    "generated_current",
-    "heartbeat",
-    "notify",
-    "pending",
-    "seen",
-    "setup",
-    "traffic",
     "warnings",
+    "pending",
     "wrong_values"
   ],
   "$defs": {
@@ -285,6 +286,8 @@
         }
       },
       "required": [
+        "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -310,14 +313,6 @@
           "minimum": 0
         },
         "down": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "flaky": {
           "type": [
             "integer",
             "null"
@@ -351,13 +346,12 @@
         }
       },
       "required": [
-        "addresses",
-        "addresses_cdn",
+        "up",
         "down",
-        "flaky",
-        "refusing",
         "unknown",
-        "up"
+        "refusing",
+        "addresses",
+        "addresses_cdn"
       ]
     },
     "CensusStatus": {
@@ -370,6 +364,14 @@
             "boolean",
             "null"
           ]
+        },
+        "clock_offset_s": {
+          "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds\n(docs/spec/census.md#clock). Null while it is not known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
         },
         "heartbeat_age_s": {
           "type": "integer",
@@ -397,11 +399,12 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
-        "relays",
-        "config_applied",
-        "last_check_ms"
+        "last_check_ms",
+        "clock_offset_s",
+        "relays"
       ]
     },
     "CollectRelays": {
@@ -513,15 +516,15 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
+        "held_by",
         "relays",
         "ingest",
         "governor",
         "history",
-        "bottleneck",
-        "config_applied",
-        "held_by"
+        "bottleneck"
       ]
     },
     "Delivery": {
@@ -546,7 +549,9 @@
         }
       },
       "required": [
-        "on"
+        "on",
+        "last_sent_ms",
+        "last_error"
       ]
     },
     "Disk": {
@@ -679,11 +684,11 @@
         }
       },
       "required": [
-        "wanted",
         "credit_share",
-        "delayed_inserts",
+        "parts_max",
         "merge_pool_share",
-        "parts_max"
+        "wanted",
+        "delayed_inserts"
       ]
     },
     "HeavyMigration": {
@@ -730,7 +735,8 @@
         "state",
         "partitions",
         "partitions_done",
-        "bytes"
+        "bytes",
+        "missing_free_bytes"
       ]
     },
     "HeavyState": {
@@ -778,6 +784,23 @@
       "required": [
         "days_left",
         "end"
+      ]
+    },
+    "IndexStep": {
+      "description": "A write of the text index.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "insert",
+            "merge"
+          ]
+        },
+        {
+          "description": "The build over a partition that has no index yet.",
+          "type": "string",
+          "const": "build"
+        }
       ]
     },
     "Ingest": {
@@ -836,6 +859,21 @@
         "keep"
       ]
     },
+    "KindRuns": {
+      "description": "A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "maxItems": 2,
+        "minItems": 2
+      }
+    },
     "Lag": {
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A\nstage with no sample is null.",
       "type": "object",
@@ -878,33 +916,10 @@
       },
       "required": [
         "admit_s",
+        "epoch_s",
         "chain_s",
         "derived_s",
-        "epoch_s",
         "live_p95_s"
-      ]
-    },
-    "LargestPart": {
-      "type": "object",
-      "properties": {
-        "partition": {
-          "type": "string"
-        },
-        "rows": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "text_bytes": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "partition",
-        "rows",
-        "text_bytes"
       ]
     },
     "MaintainStatus": {
@@ -983,14 +998,14 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "next",
-        "config_applied",
         "keep",
-        "migration",
+        "text_index",
         "rank",
-        "text_index"
+        "migration"
       ]
     },
     "Memory": {
@@ -1047,8 +1062,8 @@
         }
       },
       "required": [
-        "limit_bytes",
-        "used_bytes"
+        "used_bytes",
+        "limit_bytes"
       ]
     },
     "NextJob": {
@@ -1130,6 +1145,7 @@
         "as_of",
         "passes",
         "converged",
+        "in_force",
         "state"
       ]
     },
@@ -1200,6 +1216,27 @@
       },
       "required": [
         "postgres"
+      ]
+    },
+    "SearchSurface": {
+      "description": "`surfaces.search`: whether a search runs (docs/spec/config.md#search).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ready"
+          ]
+        },
+        {
+          "description": "`[search] enabled = false`, or maintain stopped the text index for memory.",
+          "type": "string",
+          "const": "disabled"
+        },
+        {
+          "description": "A part of the archive has no text index yet: no search runs.",
+          "type": "string",
+          "const": "building"
+        }
       ]
     },
     "Seen": {
@@ -1286,12 +1323,12 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "listen",
         "access_mode",
-        "requests",
-        "config_applied"
+        "requests"
       ]
     },
     "SetupGap": {
@@ -1355,10 +1392,21 @@
         "bigbrotr.status/1"
       ]
     },
+    "StopReason": {
+      "description": "Why maintain stopped the text index.",
+      "type": "string",
+      "enum": [
+        "memory"
+      ]
+    },
     "TextIndex": {
       "description": "The build of the text index (docs/spec/config.md#search-guard).",
       "type": "object",
       "properties": {
+        "kinds": {
+          "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
+          "$ref": "#/$defs/KindRuns"
+        },
         "progress": {
           "description": "The share built, 0 to 100.",
           "type": "integer",
@@ -1368,7 +1416,7 @@
         },
         "state": {
           "description": "The word of `surfaces.search` of `bigbrotr.meta/1`.",
-          "type": "string"
+          "$ref": "#/$defs/SearchSurface"
         },
         "stop": {
           "anyOf": [
@@ -1383,34 +1431,32 @@
       },
       "required": [
         "state",
-        "progress"
+        "progress",
+        "kinds",
+        "stop"
       ]
     },
     "TextIndexStop": {
-      "description": "The build stopped for memory.",
+      "description": "maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.",
       "type": "object",
       "properties": {
         "at_ms": {
+          "description": "The time of the failure.",
           "type": "integer",
           "format": "int64"
         },
-        "clickhouse_share_bytes": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "largest_part": {
-          "$ref": "#/$defs/LargestPart"
-        },
         "reason": {
-          "type": "string"
+          "$ref": "#/$defs/StopReason"
+        },
+        "step": {
+          "description": "The write that failed.",
+          "$ref": "#/$defs/IndexStep"
         }
       },
       "required": [
         "reason",
-        "at_ms",
-        "clickhouse_share_bytes",
-        "largest_part"
+        "step",
+        "at_ms"
       ]
     },
     "Traffic": {
@@ -1440,9 +1486,9 @@
         }
       },
       "required": [
+        "month_bytes",
         "cap_bytes",
-        "cap_reached_ms",
-        "month_bytes"
+        "cap_reached_ms"
       ]
     },
     "Verdict": {
@@ -1475,6 +1521,8 @@
       },
       "required": [
         "state",
+        "reason",
+        "value",
         "fix"
       ]
     },
@@ -1507,11 +1555,28 @@
             "null"
           ],
           "format": "int64"
+        },
+        "last_proven_ms": {
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on\na later one. Null while a partition has no passed proof.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "unproven": {
+          "description": "The partitions of the newest backup with no passed proof.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms",
+        "last_proven_ms",
+        "unproven"
       ]
     }
   }

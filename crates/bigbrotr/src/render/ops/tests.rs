@@ -49,7 +49,8 @@ fn healthy() -> Value {
         "disk": { "free_bytes": 3_190_000_000_000_u64, "free_ratio": 0.886, "refuse_bytes": 31_000_000_000_u64,
                   "collection_guard_bytes": 41_300_000_000_u64, "history_guard_bytes": 51_700_000_000_u64 },
         "backup": { "target": "s3", "last_ok_ms": 1_810_624_200_000_i64,
-                    "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
+                    "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
+                                "last_proven_ms": 1_809_587_400_000_i64, "unproven": 0 } },
         "setup": [], "findings": [],
         "summary": { "ok": 13, "warn": 0, "fail": 0 }
     })
@@ -133,7 +134,7 @@ fn not_applied() -> Value {
     let mut doc = healthy();
     doc["config"]["config_applied"] = false.into();
     doc["config"]["generated_current"] = false.into();
-    let left = "not applied: collect, census, serve, maintain · generated files stale";
+    let left = "not applied: collect, census, maintain · generated files stale";
     let fix = bigbrotr_store::ops::apply_steps();
     doc["findings"] =
         json!([{ "key": "config", "severity": "warning", "detail": left, "fix": fix }]);
@@ -160,6 +161,7 @@ fn largest_doctor() -> Value {
         problem(),
         json!({
             "events_kept_by_prune": MOST, "detached_parts": MOST,
+            "invariants_not_checked": { "from": "2027-05-15", "to": "2027-05-17" },
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
                         "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
             "data": { "exact": true, "events": MOST, "sightings": MOST, "relays_with_sightings": MOST,
@@ -169,7 +171,7 @@ fn largest_doctor() -> Value {
             "disk": { "free_bytes": MOST, "free_ratio": 0.999_999, "refuse_bytes": MOST,
                       "collection_guard_bytes": MOST, "history_guard_bytes": MOST },
             "backup": { "target": "file", "last_ok_ms": 1_810_624_200_000_i64,
-                        "verify": { "cycle_done": 4000, "cycle_total": 4000,
+                        "verify": { "cycle_done": 4000, "cycle_total": 4000, "last_proven_ms": null, "unproven": 4000,
                                     "last_failure_ms": 1_810_624_200_000_i64 } }
         }),
     );
@@ -280,7 +282,7 @@ fn largest_run() -> Value {
 fn verified() -> Value {
     json!({
         "format": "bigbrotr.backup.verify/1", "ok": true, "backup": "2027-05-16T0911Z",
-        "partitions": [ proof("events", "202611", 74_118_904, 10_000) ],
+        "partitions": [ proof("events", "202611", 74_118_904, 10_000) ], "no_room": [],
         "postgres": [ { "table": "relay", "rows": 21_604, "loaded": 21_604, "ok": true, "detail": null },
                       { "table": "cursor", "rows": 3_604, "loaded": 3_604, "ok": true, "detail": null } ],
         "config_missing": [], "cycle": 3, "cycle_done": 42, "cycle_total": 112
@@ -315,6 +317,7 @@ fn failed_proof() -> Value {
                 bad(proof("sightings", "202611", 640_118_904, 0), None,
                     "restore: the piece 2027-04-01T0910Z of sightings/202611 is not at the target"),
             ],
+            "no_room": [ { "table": "sightings", "partition": "202612", "bytes": 96_000_000_000_u64 } ],
             "postgres": postgres,
             "config_missing": ["config/bigbrotr.toml"], "cycle_done": 44
         }),
@@ -336,6 +339,7 @@ fn largest_proof() -> Value {
         failed_proof(),
         json!({
             "backup": "b".repeat(100), "partitions": [whole, bad], "postgres": [table, not_loaded],
+            "no_room": [ { "table": TABLE, "partition": "202611", "bytes": MOST } ],
             "config_missing": ["c".repeat(100)], "cycle": u32::MAX, "cycle_done": MOST, "cycle_total": MOST
         }),
     )
@@ -674,7 +678,7 @@ disk\tcollection_guard_bytes\t41300000000
 disk\trefuse_bytes\t31000000000
 ok\tbackup\ttarget\ts3
 backup\tlast_ok\t1810624200000
-backup\tverified\t41\t112
+backup\tlast_proven\t1809587400000
 ";
     assert_eq!(text, want);
     // `-q`: the answer and the findings, in both forms.
@@ -700,6 +704,45 @@ backup\tverified\t41\t112
     assert!(
         judged.contains("error:\tinvariants\tevents_without_sighting\t6\n"),
         "{judged}"
+    );
+}
+
+// Property: the closed insert days that no pass has checked are named beside the counts, with no mark, one day and a
+// range, for people and in a pipe; the answer then says no record whole, and with no stored day the screen says that the
+// open days alone were checked. Source of truth: docs/spec/cli.md#doctor ("not checked").
+#[test]
+fn doctor_names_the_days_not_checked() {
+    let of = |from: &str, to: &str| {
+        let days = json!({ "invariants_not_checked": { "from": from, "to": to } });
+        with(healthy(), days)
+    };
+    let one = of("2027-05-17", "2027-05-17");
+    let text = doctor(&read(one.clone()), &TTY);
+    assert!(
+        text.contains("not checked insert day 2027-05-17\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Not checked yet: insert day 2027-05-17.") && !text.contains("whole"),
+        "{text}"
+    );
+    let text = doctor(&read(of("2027-05-15", "2027-05-17")), &TTY);
+    assert!(
+        text.contains("not checked insert days 2027-05-15 to 2027-05-17\n"),
+        "{text}"
+    );
+    let pipe = doctor(&read(one.clone()), &PIPE);
+    let row = "\ninvariants\tnot_checked\t2027-05-17\t2027-05-17\n";
+    assert!(pipe.contains(row), "{pipe}");
+    let mut none_stored = one;
+    none_stored
+        .as_object_mut()
+        .unwrap()
+        .remove("invariants_checked_to");
+    let text = doctor(&read(none_stored), &TTY);
+    assert!(
+        text.contains("the open insert days checked now") && !text.contains("every insert day"),
+        "{text}"
     );
 }
 

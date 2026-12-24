@@ -162,7 +162,6 @@ fn relay_state(s: State) -> RelayState {
 fn health(h: Health) -> d::Health {
     match h {
         Health::Up => d::Health::Up,
-        Health::Flaky => d::Health::Flaky,
         Health::Down => d::Health::Down,
         Health::Unknown => d::Health::Unknown,
     }

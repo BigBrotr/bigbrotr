@@ -1719,8 +1719,15 @@ fn alerts_of_the_rows() {
     assert_eq!(late.verdict.state, VerdictState::Warn);
     assert_eq!(
         late.verdict.fix,
-        ["bigbrotr backup run", "bigbrotr backup list"]
+        [
+            "bigbrotr backup run",
+            "bigbrotr backup list",
+            "bigbrotr status backup"
+        ]
     );
+    let value = "1 partition of the backup has had no passed proof for 40 days";
+    let proof = of(vec![firing("BackupLate", NOW - hour, value)]);
+    assert_eq!(proof.verdict.fix, ["bigbrotr status backup"]);
     let text = text::status(&late, &PIPE);
     assert!(
         text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\n"),
@@ -1735,8 +1742,9 @@ fn alerts_of_the_rows() {
 // 3 ticks, but `stopped` after a clean stop; collect is `paused` while every live subscription is closed, and `stale`
 // wins over it; a stale role gives verdict `fail` with `RoleDown` and the command that starts it, before any alert. A
 // role with no row is absent. A census row with `fields` `{}`, or of another shape, gives `null` counts and the line
-// `no round has ended yet`. Source of truth: docs/spec/api.md#res-status (`roles`), docs/spec/flow.md#alerts
-// (`RoleDown`) and docs/spec/cli.md#status (the table).
+// `no round has ended yet`. An offset of the clock that is not known, as in the first rounds of a run, is named and is
+// no fault: the verdict stays `ok`. Source of truth: docs/spec/api.md#res-status (`roles`), docs/spec/flow.md#alerts
+// (`RoleDown`), docs/spec/cli.md#status (the table) and docs/spec/nip66.md#enable ("The clock").
 #[test]
 fn roles_of_the_rows() {
     let row = |role: Role, age_ms: i64, state: State, fields: Value| RoleStatus {
@@ -1754,14 +1762,14 @@ fn roles_of_the_rows() {
     let alone = of(Vec::new());
     assert_eq!((&alone.roles.census, &alone.roles.maintain), (&None, &None));
 
-    let counts = json!({
-        "last_check_ms": NOW - 720_000,
-        "relays": { "up": 5, "flaky": 1, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
+    let mut counts = json!({
+        "last_check_ms": NOW - 720_000, "clock_offset_s": 0,
+        "relays": { "up": 5, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
     });
     let next = json!({ "next": [ { "job": "backup", "at_ms": NOW + 7_800_000 } ], EVALUATED: NOW - 9_000 });
     let doc = of(vec![
-        row(Role::Census, 30_000, State::Running, counts),
-        row(Role::Maintain, 9_000, State::Idle, next),
+        row(Role::Census, 30_000, State::Running, counts.clone()),
+        row(Role::Maintain, 9_000, State::Idle, next.clone()),
     ]);
     let census = doc.roles.census.as_ref().unwrap();
     assert_eq!(
@@ -1773,11 +1781,22 @@ fn roles_of_the_rows() {
     assert_eq!(doc.verdict.state, VerdictState::Ok);
     let text = text::status(&doc, &PIPE);
     for line in [
-        "census\trunning\tlast check 12 min ago\tup 5\tflaky 1\tdown 2\trefuse 1\n",
+        "census\trunning\tlast check 12 min ago\tup 5\tdown 2\trefuse 1\n",
         "maintain\tidle\tnext: backup in 2 h 10 min\n",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
+    counts["clock_offset_s"] = Value::Null;
+    let doc = of(vec![
+        row(Role::Census, 30_000, State::Running, counts),
+        row(Role::Maintain, 9_000, State::Idle, next),
+    ]);
+    assert_eq!(doc.verdict.state, VerdictState::Ok);
+    let text = text::status(&doc, &PIPE);
+    assert!(
+        text.contains("\trefuse 1\tclock offset unknown\n"),
+        "{text}"
+    );
 
     for fields in [json!({}), json!({ "last_check_ms": "x", "relays": 7 })] {
         let doc = of(vec![row(Role::Census, 1_000, State::Running, fields)]);
@@ -2001,7 +2020,7 @@ fn a_prune_has_collect_wait() {
 }
 
 // status::a_held_engine_is_no_role_down. Property: a collect that lives and gave no tick for 20 min is `RoleDown`, but
-// while `EngineDown` fires, whose engine holds its tick, the verdict is that alert and collect is late; one with no
+// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late; one with no
 // session is down beside it too, and an alert that ended is no excuse. Source of truth: docs/spec/flow.md#late-role; the
 // ages and the row of the alert written here.
 #[test]
@@ -2446,6 +2465,7 @@ fn backup_of_the_rows() {
         ended: Some(at(NOW - 3_600_000)),
         state,
         error: error.map(str::to_owned),
+        waits: None,
     };
     let never = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
     assert_eq!(never.doc.backup, None);
@@ -2478,15 +2498,54 @@ fn backup_of_the_rows() {
             cycle: 3,
             done: 41,
             total: 112,
+            unproven: 0,
+            oldest_ms: NOW - 12 * 86_400_000,
+            late: 0,
         }),
         ..BackupStatus::default()
     };
     let v = of(Some(json!("s3")), whole.clone());
     assert_eq!(
         line(&v).as_deref(),
-        Some("backup\ts3\tlast ok 1 h ago\tverified 41 of 112 partitions")
+        Some("backup\ts3\tlast ok 1 h ago\tlast proven 12 d ago")
     );
     assert_eq!(v.backup_part().fix, Vec::<String>::new());
+
+    // A partition with no room: the last verify ended, with every other partition proven, and the backup is not proven.
+    // An alert of the proof marks the proof, and the backup made an hour ago is on time.
+    let mut left = whole.clone();
+    left.cycle = left.cycle.map(|c| job::Cycle { unproven: 1, ..c });
+    let waits = "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)";
+    left.runs[1].waits = Some(waits.to_owned());
+    let mut v = of(Some(json!("s3")), left);
+    let part = v.backup_part();
+    assert_eq!(
+        (part.last_proven_ms, &part.fix[..]),
+        (None, &["bigbrotr status disk".to_owned()][..])
+    );
+    let text = text::backup_part(&part, &PIPE);
+    for line in [
+        "proven\t1 of 112 partitions not proven\n".to_owned(),
+        format!("verify\tok ended 1 h ago\nwaits\t{waits}\n"),
+    ] {
+        assert!(text.contains(&line), "{line}: {text}");
+    }
+    v.doc.alerts = serde_json::from_value(json!([{
+        "name": "BackupLate", "severity": "warn", "since_ms": NOW, "value": "", "fix": [], "doc": ""
+    }]))
+    .unwrap();
+    assert_eq!(
+        line(&v).as_deref(),
+        Some("backup\ts3\tlast ok 1 h ago\t1 of 112 partitions not proven warning:")
+    );
+    assert_eq!(part.late_proof_ms, None);
+    // 33 days with no proof, the age of that alert: the part says so, and has the way to a proof.
+    let oldest_ms = NOW - 33 * 86_400_000;
+    let cycle = v.backup.cycle.take();
+    v.backup.cycle = cycle.map(|c| job::Cycle { oldest_ms, ..c });
+    let part = v.backup_part();
+    assert_eq!(part.late_proof_ms, Some(oldest_ms));
+    assert_eq!(part.fix, ["bigbrotr status disk", "bigbrotr backup verify"]);
 
     let mut failed = whole;
     failed.runs = vec![

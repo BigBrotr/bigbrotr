@@ -47,6 +47,8 @@ hyper = { version = "=1.13.1", default-features = false, features = ["client", "
 hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
 hyper-util = { version = "=0.1.22", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
+# NFKC of the search analyzer (DECISIONS.md); idna builds the crate too.
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 idna = "=1.1.0"
 # The address databases of the user (DECISIONS.md, "MMDB reader of the census"). The defaults are empty: a file is read
 # into memory, never mapped.
@@ -56,9 +58,9 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  
 prometheus-client = "=0.26.0"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.5"
-# The patterns of the test schema::no_trail, which it reads from docs/spec/README.md#no-trail: a dev-dependency of
-# store only (DECISIONS.md).
-regex = "=1.13.2"
+# The character classes of the search analyzer, those of RE2 in ClickHouse (DECISIONS.md). A test that reads large
+# texts adds the features of speed.
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-age", "unicode-gencat", "unicode-script"] }
 # Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
 # and HMAC of RustCrypto, and the XML of a list.
 rusty-s3 = "=0.12.0"
@@ -117,10 +119,10 @@ as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom
 await_holding_lock = "deny"
 large_futures = "warn"
 
-# Line tables, no other debug data: a panic still names its file and line, nobody runs a debugger here, and a first
-# build writes 7 GB, not 17 (2026-12-22).
+# No debug data: nobody runs a debugger here, a panic names its file and line without it, and the line tables alone were
+# 77 MB of the 100 MB of a test binary (2026-12-24). For a backtrace with lines: CARGO_PROFILE_DEV_DEBUG=line-tables-only.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 
 # Tests and debug builds: the dependencies optimized, the workspace crates not; debug assertions and overflow
 # checks stay on. The slowest tests spend their time in dependencies (the negentropy reconciliation, the proptest
@@ -137,3 +139,13 @@ panic = "abort"             # a stuck process is worse than a restart
 # uses the same CPU in the load test. The other crates, with the hot paths, stay whole. All crates in 4 units: no faster.
 [profile.release.package.bigbrotr]
 codegen-units = 4
+
+# The image of a merge train alone, which nobody installs: the same checks on the same code, with no link-time work.
+# 405 s, not 702 s, on hosted runners (2026-12-24). The push run of dev builds the real one.
+[profile.train]
+inherits = "release"
+codegen-units = 16
+lto = "off"
+
+[profile.train.package.bigbrotr]
+codegen-units = 16

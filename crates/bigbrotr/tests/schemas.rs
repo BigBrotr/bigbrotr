@@ -86,11 +86,12 @@ mod schema {
 
     use serde_json::Value;
 
-    use super::{checker, committed, schema_dirs, schema_json, workspace};
+    use super::{checker, committed, printed, schema_dirs, schema_json, workspace};
 
     /// Property: `schema json` with no name prints the name of every document, one per line and each once, and each
     /// of them is a name that `schema json` takes; a name that no document has, an earlier name among them, and the
-    /// words of a name one by one exit 2 with nothing on stdout. Source of truth: the names of the committed schemas,
+    /// words of a name one by one exit 2 with nothing on stdout. The schema of each has the format of the document as its
+    /// `$id`. Source of truth: the names of the committed schemas,
     /// docs/spec/api.md#documents (`backups` and `keys` in place of `backup.list` and `key.show`) and
     /// docs/spec/cli.md#short-commands ("no second spelling").
     #[test]
@@ -109,7 +110,9 @@ mod schema {
             assert!(once.contains(name), "{name} is not in {names:?}");
         }
         for name in names {
-            assert_eq!(schema_json(&[name]).status.code(), Some(0), "{name}");
+            let schema = printed(&format!("{name}-1.json"));
+            assert_eq!(schema["$id"], format!("bigbrotr.{name}/1"));
+            assert!(schema["$schema"].is_string(), "{name}");
         }
         for bad in [
             &["nosuch"][..],
@@ -380,8 +383,7 @@ mod schema {
     /// Property: `schema alerts` has one row for each alert and each warning of the specification that this build
     /// evaluates, with the severity, what it says and the fix of the row, a condition, and the page of the rule; a
     /// warning posts nothing; the text has the rows of the document. Source of truth: the two tables of
-    /// docs/spec/flow.md#alerts, read from the text, without the rules that their issues build: `DerivedLag` (v0.4),
-    /// `TextIndexStopped` (v0.9).
+    /// docs/spec/flow.md#alerts, read from the text, without the rule that its issue builds: `DerivedLag` (v0.4).
     #[test]
     fn alerts_lists_every_rule() {
         let doc = json(&["--json", "schema", "alerts"]);
@@ -391,7 +393,7 @@ mod schema {
             .into_iter()
             .filter(|row| row[0].starts_with('`'))
             .map(|row| (row[0].trim_matches('`').to_owned(), row))
-            .filter(|(name, _)| !["DerivedLag", "TextIndexStopped"].contains(&name.as_str()))
+            .filter(|(name, _)| name != "DerivedLag")
             .collect();
         let text = |rule: &Value, key: &str| rule[key].as_str().unwrap().to_owned();
         let names: BTreeSet<String> = rules.iter().map(|r| text(r, "name")).collect();

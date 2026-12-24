@@ -134,7 +134,7 @@ stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
 history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
-backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> verified 41 of 112 partitions
+backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> last proven 12 d ago
 alerts    none <span class="dim">·</span> ended in the last 24 h: none
 notify    on <span class="dim">·</span> heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -150,7 +150,7 @@ stored    about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
-backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -166,7 +166,7 @@ stored    about 857 M events | 8.30 billion sightings
           on 1,688 relays | today 1.2 M | yesterday 3.0 M
 history   1,211 of 1,812 relays done | about 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
-backup    s3 | last ok 3 h ago | verified 41 of 112 partitions
+backup    s3 | last ok 3 h ago | last proven 12 d ago
 alerts    none | ended in the last 24 h: none
 notify    on | heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div></details></div><div class="notes">
@@ -289,7 +289,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
@@ -302,7 +303,8 @@ next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  <span class="ok">●</span> up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  <span class="ok">●</span> up        paged 3,122 ms     186,450
 <span class="dim">…</span> 37 more
 41 matching <span class="dim">·</span> network tor
@@ -312,7 +314,8 @@ wss://relay.damus.io        active  ● up        nip77    88 ms  52,204,118
 wss://nos.lol               active  ● up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  ● up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  ● up        paged   132 ms  21,063,420
-wss://offchain.pub          active  ◐ flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  ◐ up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  ● up        paged    96 ms  11,730,180
 wss://nostr.mom             active  ● up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  ● up        nip77 1,940 ms   1,236,090
@@ -325,7 +328,8 @@ $ bigbrotr relay list --network tor --limit 4
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  ● up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  ● up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  ◐ flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  ◐ up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  ● up        paged 3,122 ms     186,450
 … 37 more
 41 matching · network tor
@@ -335,7 +339,8 @@ wss://relay.damus.io        active  * up        nip77    88 ms  52,204,118
 wss://nos.lol               active  * up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  * up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  * up        paged   132 ms  21,063,420
-wss://offchain.pub          active  ~ flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  ~ up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  * up        paged    96 ms  11,730,180
 wss://nostr.mom             active  * up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x...  active  * up        nip77 1,940 ms   1,236,090
@@ -348,12 +353,13 @@ $ bigbrotr relay list --network tor --limit 4
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x...  active  * up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3d...  active  * up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6...  active  ~ flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6...  active  ~ up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzz...  active  * up        paged 3,122 ms     186,450
 ... 37 more
 41 matching | network tor
 the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div></details></div><div class="notes">
-<p class="first">State and health are two columns, so a scan of the health column finds the flaky and down relays. <span class="tag mock">mockup</span></p>
+<p class="first">State and health are two columns, so a scan of the health column finds the relays that are down. <span class="tag mock">mockup</span></p>
 <ul>
 <li>78 columns: URL, state, health with its lens, relay class, the median open time of 24 h, the events of 30 days. Two spaces between columns; no rules, no boxes.</li>
 <li>The URL column holds 26 cells. A longer URL is cut at its end with <code>…</code>. For an onion address the start is the part that differs, so the cut keeps it. <code>-q</code> and <code>--json</code> give the full URLs.</li>
@@ -384,7 +390,7 @@ alerts      none
 health by day <span class="dim">·</span> one mark a day
   2027-05-12  <span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="warn">◐</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span>  2027-06-03
   <span class="dim">◌</span> 2027-05-20  unknown 02:00 → 06:00 UTC <span class="dim">·</span> the canary failed
-  <span class="warn">◐</span> 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  <span class="warn">◐</span> 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   <span class="dim">◌</span> 2027-06-03  unknown 02:40 → 03:25 UTC <span class="dim">·</span> the host restarted
 
 sessions <span class="dim">·</span> the last 4 of 1,204 <span class="dim">·</span> started on 2027-06-03 (UTC)
@@ -415,7 +421,7 @@ alerts      none
 health by day · one mark a day
   2027-05-12  ●●●●●●●●◌●●●●●●◐●●●●●●◌  2027-06-03
   ◌ 2027-05-20  unknown 02:00 → 06:00 UTC · the canary failed
-  ◐ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ◐ 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   ◌ 2027-06-03  unknown 02:40 → 03:25 UTC · the host restarted
 
 sessions · the last 4 of 1,204 · started on 2027-06-03 (UTC)
@@ -446,7 +452,7 @@ alerts      none
 health by day | one mark a day
   2027-05-12  ********?******~******?  2027-06-03
   ? 2027-05-20  unknown 02:00 -&gt; 06:00 UTC | the canary failed
-  ~ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ~ 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   ? 2027-06-03  unknown 02:40 -&gt; 03:25 UTC | the host restarted
 
 sessions | the last 4 of 1,204 | started on 2027-06-03 (UTC)
@@ -548,7 +554,7 @@ unknown  not asked: no ok session covers that time yet
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 <span class="dim">·</span> 2 keys set, every other one a default
+file        hash 33fbeee7 <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -564,15 +570,21 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event <span class="dim">·</span> history about 673 GB once
-            then about 44 GB a month <span class="dim">·</span> history guard in about 5 years
+            then about 44 GB a month <span class="dim">·</span> history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
@@ -582,7 +594,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -638,6 +650,9 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on <span class="dim">·</span> heartbeat on
@@ -652,7 +667,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 · 2 keys set, every other one a default
+file        hash 33fbeee7 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -668,15 +683,21 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event · history about 673 GB once
-            then about 44 GB a month · history guard in about 5 years
+            then about 44 GB a month · history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none · notify off · heartbeat off
@@ -686,7 +707,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -742,6 +763,9 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on · heartbeat on
@@ -756,7 +780,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 | 2 keys set, every other one a default
+file        hash 33fbeee7 | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -772,15 +796,21 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event | history about 673 GB once
-            then about 44 GB a month | history guard in about 5 years
+            then about 44 GB a month | history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none | notify off | heartbeat off
@@ -790,7 +820,7 @@ files       .env generated block matches
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -846,6 +876,9 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on | heartbeat on
@@ -921,9 +954,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -932,7 +966,9 @@ summary
   relays    discovered <span class="dim">·</span> 1,812 now
   store     full <span class="dim">·</span> provenance all <span class="dim">·</span> encrypted content not stored
   history   all <span class="dim">·</span> about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month <span class="dim">·</span> history 37 to 74 TB once (estimate)
@@ -941,7 +977,7 @@ summary
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 56c18184
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 319c7c37
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -988,9 +1024,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -999,7 +1036,9 @@ summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
@@ -1008,7 +1047,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 56c18184
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 319c7c37
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1055,9 +1094,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   -&gt; 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   -&gt; live first: 1,812 live sockets, then 400 for history
@@ -1066,7 +1106,9 @@ summary
   relays    discovered | 1,812 now
   store     full | provenance all | encrypted content not stored
   history   all | about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month | history 37 to 74 TB once (estimate)
@@ -1075,7 +1117,7 @@ summary
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 56c18184
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 319c7c37
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1195,7 +1237,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC
 <span class="p">$</span> bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1230,7 +1272,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
@@ -1248,7 +1290,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1283,7 +1325,7 @@ $ bigbrotr doctor
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
@@ -1301,7 +1343,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1336,7 +1378,7 @@ x invariants  checked to insert day 2027-05-17, and the open days now
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions</pre><!-- /term --></div></details></div><div class="notes">
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">One mark per area at the left edge, the summary line, then each finding in the message form. <span class="tag mock">mockup</span></p>
 <ul>
 <li>A finding is a problem (<code>✗</code>) or a warning (<code>!</code>). Exit 3 on a problem. A warning alone keeps exit 0; <code>--strict</code> counts it.</li>
@@ -1720,7 +1762,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
 <b>Options of list:</b>
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1728,7 +1770,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 <b>Examples:</b>
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help-relay:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
@@ -1750,7 +1792,7 @@ Commands:
 Options of list:
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1758,7 +1800,7 @@ Options of list:
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 Examples:
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help-relay:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
@@ -1780,7 +1822,7 @@ Commands:
 Options of list:
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1788,7 +1830,7 @@ Options of list:
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 Examples:
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div></details></div><div class="notes">
@@ -2300,7 +2342,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2328,7 +2370,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
@@ -2356,7 +2398,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used | 41 GB free of 466 GB x
           history stops below 52 GB | live below 41 GB | inserts below 31 GB
 backup    s3 | last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused | critical | since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow | warn | since 2027-07-06 11:20 UTC | 41 GB free, below 62 GB
@@ -2439,8 +2481,8 @@ ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1940
 ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4800
 <span class="p">$</span> bigbrotr relay list --state blocked --limit 1
 wss://spam.example.net	blocked	null	null	null	null	null
-<span class="p">$</span> bigbrotr relay list --health flaky -q | head -1
-wss://offchain.pub
+<span class="p">$</span> bigbrotr relay list --health down -q | head -1
+wss://relay.nostr.bg
 <span class="p">$</span> bigbrotr relay list --limit 1 --json | jq -c '{format, n: (.items | length), next}'
 {"format":"bigbrotr.relays/1","n":1,"next":"eyJrIjpbNTIyMDQxMTgsIndzczovL3JlbGF5LmRhbXVzLmlvIl0sImYiOiJhMGZmNWY3ZDQ2ODYwN2YzIn0"}
 <span class="p">$</span> bigbrotr relay show relay.damus.io --json | jq .
@@ -2502,11 +2544,11 @@ wss://offchain.pub
 
   <h3 id="marks">5.2 Marks: one meaning each, and an ASCII fallback</h3>
   <p>Thirteen marks, all one cell wide in the mono face and in common terminal fonts. The table is written by the generator from its declared set, the same set it checks every session against.</p>
-  <!-- gen:symbols --><table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th>Code point</th><th>Cells</th></tr></thead><tbody><tr><td class="mk"><span class="glyph">●</span></td><td data-label="ASCII"><code>*</code></td><td data-label="Meaning">Full lens: served, up, ok, running.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+25CF</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◐</span></td><td data-label="ASCII"><code>~</code></td><td data-label="Meaning">Half lens: partly: flaky, warn, interrupted; announced, an open session.</td><td data-label="Colour">yellow; none for announced and an open session</td><td data-label="Code point"><code>U+25D0</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">○</span></td><td data-label="ASCII"><code>o</code></td><td data-label="Meaning">Ring: looked and found nothing, or failed. Down, fail, refused_auth; absent, not found.</td><td data-label="Colour">red for down, fail and the refusals of a session; none for absent and not found; faint for skip and stopped</td><td data-label="Code point"><code>U+25CB</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◌</span></td><td data-label="ASCII"><code>?</code></td><td data-label="Meaning">Dotted lens: cannot say. Unknown, with its reason.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+25CC</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✓</span></td><td data-label="ASCII"><code>+</code></td><td data-label="Meaning">Done; a check passed.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+2713</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">!</span></td><td data-label="ASCII"><code>!</code></td><td data-label="Meaning">Warning: it goes on, but there is something to know.</td><td data-label="Colour">yellow</td><td data-label="Code point"><code>U+0021</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✗</span></td><td data-label="ASCII"><code>x</code></td><td data-label="Meaning">Error or refusal; a check found a problem.</td><td data-label="Colour">red</td><td data-label="Code point"><code>U+2717</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">…</span></td><td data-label="ASCII"><code>...</code></td><td data-label="Meaning">Cut here: the value goes on. Never inside an id, only at its end. Alone on a line: lines left out.</td><td data-label="Colour">none; faint alone on a line</td><td data-label="Code point"><code>U+2026</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">·</span></td><td data-label="ASCII"><code>|</code></td><td data-label="Meaning">Separates facts on one line.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+00B7</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">→</span></td><td data-label="ASCII"><code>-&gt;</code></td><td data-label="Meaning">From, to: a range, a change, a merge.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2192</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">—</span></td><td data-label="ASCII"><code>-</code></td><td data-label="Meaning">No value: not measured, or not applicable.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2014</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">█</span></td><td data-label="ASCII"><code>#</code></td><td data-label="Meaning">A filled cell of a progress bar.</td><td data-label="Colour">none; faint when the phase is done</td><td data-label="Code point"><code>U+2588</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">▁</span></td><td data-label="ASCII"><code>.</code></td><td data-label="Meaning">An empty cell of a progress bar. Never the hatch: the hatch means did not look.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+2581</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr></tbody></table><!-- /gen -->
+  <!-- gen:symbols --><table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th>Code point</th><th>Cells</th></tr></thead><tbody><tr><td class="mk"><span class="glyph">●</span></td><td data-label="ASCII"><code>*</code></td><td data-label="Meaning">Full lens: served, up, ok, running.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+25CF</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◐</span></td><td data-label="ASCII"><code>~</code></td><td data-label="Meaning">Half lens: partly: up with failed checks, warn, interrupted; announced, an open session.</td><td data-label="Colour">yellow; none for announced and an open session</td><td data-label="Code point"><code>U+25D0</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">○</span></td><td data-label="ASCII"><code>o</code></td><td data-label="Meaning">Ring: looked and found nothing, or failed. Down, fail, refused_auth; absent, not found.</td><td data-label="Colour">red for down, fail and the refusals of a session; none for absent and not found; faint for skip and stopped</td><td data-label="Code point"><code>U+25CB</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◌</span></td><td data-label="ASCII"><code>?</code></td><td data-label="Meaning">Dotted lens: cannot say. Unknown, with its reason.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+25CC</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✓</span></td><td data-label="ASCII"><code>+</code></td><td data-label="Meaning">Done; a check passed.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+2713</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">!</span></td><td data-label="ASCII"><code>!</code></td><td data-label="Meaning">Warning: it goes on, but there is something to know.</td><td data-label="Colour">yellow</td><td data-label="Code point"><code>U+0021</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✗</span></td><td data-label="ASCII"><code>x</code></td><td data-label="Meaning">Error or refusal; a check found a problem.</td><td data-label="Colour">red</td><td data-label="Code point"><code>U+2717</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">…</span></td><td data-label="ASCII"><code>...</code></td><td data-label="Meaning">Cut here: the value goes on. Never inside an id, only at its end. Alone on a line: lines left out.</td><td data-label="Colour">none; faint alone on a line</td><td data-label="Code point"><code>U+2026</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">·</span></td><td data-label="ASCII"><code>|</code></td><td data-label="Meaning">Separates facts on one line.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+00B7</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">→</span></td><td data-label="ASCII"><code>-&gt;</code></td><td data-label="Meaning">From, to: a range, a change, a merge.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2192</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">—</span></td><td data-label="ASCII"><code>-</code></td><td data-label="Meaning">No value: not measured, or not applicable.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2014</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">█</span></td><td data-label="ASCII"><code>#</code></td><td data-label="Meaning">A filled cell of a progress bar.</td><td data-label="Colour">none; faint when the phase is done</td><td data-label="Code point"><code>U+2588</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">▁</span></td><td data-label="ASCII"><code>.</code></td><td data-label="Meaning">An empty cell of a progress bar. Never the hatch: the hatch means did not look.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+2581</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr></tbody></table><!-- /gen -->
   <p class="cap">Most fallbacks are one cell, so columns stay aligned. Two are wider: <code>…</code> becomes <code>...</code> and takes the two characters before it, so a cut value keeps its width; <code>→</code> becomes <code>-&gt;</code> and takes one space from the gap that ends its cell. A mark with the East Asian width "ambiguous" is drawn two cells wide by a terminal set to treat ambiguous characters as wide (some CJK setups); there, <code>LC_ALL=C</code> gives the ASCII form. No box drawing, no emoji, no spinner, no banner.</p>
   <h4>The lens and the closed lists</h4>
   <p>The four lens marks say what BigBrotr saw. The word beside them is always the closed-list value, printed exactly as stored: <code>absent</code>, <code>not_asked</code>, <code>refused_size</code>. Only a heading sentence uses plain words ("absent at the last check on 12").</p>
-  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td data-label="half, yellow"><code>flaky</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code>, <code>inconsistent</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
+  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code>, <code>inconsistent</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
 
   <h3 id="width">5.3 Width: 80 columns always fit</h3>
   <div class="ex">
@@ -2519,7 +2561,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
@@ -2532,7 +2575,8 @@ next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  <span class="ok">●</span> up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  <span class="ok">●</span> up        paged 3,122 ms     186,450
 <span class="dim">…</span> 37 more
 41 matching <span class="dim">·</span> network tor
@@ -2636,7 +2680,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2664,7 +2708,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2692,7 +2736,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2720,7 +2764,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2748,7 +2792,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2776,7 +2820,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2799,7 +2843,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417  4.4 % (of 1,861 covering)
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420  0.6 % (of 1,861 covering)
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180  2.2 % (of 1,861 covering)
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510  0.3 % (of 1,861 covering)
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090  5.0 % (of 1,861 covering)

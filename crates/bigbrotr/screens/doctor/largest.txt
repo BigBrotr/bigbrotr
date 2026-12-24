@@ -26,6 +26,7 @@ $ bigbrotr doctor
               9,999,999,999,999 relays
               received 2020-01-01 00:00 → 2039-12-31 23:59 UTC, in 7305 d
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
+              not checked insert days 2027-05-15 to 2027-05-17
               sightings without event 9,999,999,999,999 (prune in progress)
               events without sighting 9,999,999,999,999 (prune in progress)
               sessions beyond data 9,999,999,999,999
@@ -41,5 +42,5 @@ $ bigbrotr doctor
               history stops at 10 TB · live stops at 10 TB
               inserts refused at 10 TB
 ✗ backup      file · last 2027-05-18 07:10 UTC
-              verified 4,000 of 4,000 partitions
+              4,000 of 4,000 partitions not proven
               last failed proof 2027-05-18 07:10 UTC

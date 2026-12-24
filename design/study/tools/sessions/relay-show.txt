@@ -20,7 +20,7 @@ alerts      none
 health by day {dim}·{/} one mark a day
   2027-05-12  {ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{warn}◐{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}  2027-06-03
   {dim}◌{/} 2027-05-20  unknown 02:00 → 06:00 UTC {dim}·{/} the canary failed
-  {warn}◐{/} 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  {warn}◐{/} 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   {dim}◌{/} 2027-06-03  unknown 02:40 → 03:25 UTC {dim}·{/} the host restarted
 
 sessions {dim}·{/} the last 4 of 1,204 {dim}·{/} started on 2027-06-03 (UTC)
