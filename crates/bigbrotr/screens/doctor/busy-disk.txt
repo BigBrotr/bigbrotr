@@ -6,7 +6,8 @@ No check found a problem: 15 passed, with 1 warning.
   A disk that stays this slow is as slow as an HDD, which is not supported.
   ways forward:
     bigbrotr doctor --probe
-                      measure again when the other programs are quiet
+                      measure again when the other programs are quiet, the
+                      engines of BigBrotr among them
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current

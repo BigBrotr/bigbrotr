@@ -55,6 +55,7 @@ impl Need {
             collect: 375,
             memory: 11 * GB,
             computed: 10_900_000_000,
+            with_index: 10_900_000_000,
         }
     }
 }
@@ -363,6 +364,21 @@ fn warns_for_each_part() {
         };
         keys(&small, &need)
     };
+    // A short list whose text index asks for more than its relays do (docs/spec/config.md#search-cost).
+    let of_index = Need {
+        memory: 8 * GB,
+        computed: 7 * GB,
+        with_index: 10 * GB,
+        ..Need::of_the_network()
+    };
+    let (probe, _) = fast.judge(Some(&of_index));
+    assert_eq!(probe.memory.unwrap().needed_bytes, Some(10 * GB));
+    let says = fast.memory_short(&of_index).unwrap().says;
+    assert_eq!(
+        says,
+        "the configured relays need 10.0 GB with the text index and memory = \"8GB\": the text index can stop by \
+         itself; collection goes on."
+    );
     assert!(of_memory(11 * GB, 11 * GB).is_empty());
     assert_eq!(of_memory(11 * GB, 11 * GB - 1), ["probe.memory"]);
     assert_eq!(of_memory(6 * GB, 64 * GB), ["probe.memory"]);

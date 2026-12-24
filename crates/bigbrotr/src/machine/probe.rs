@@ -68,9 +68,10 @@ pub(crate) struct Need {
     signatures_per_s: u64,
     /// The part of the processor that collect may use, in hundredths of a core.
     collect: u64,
-    /// `memory` of the file, and the computed need.
+    /// `memory` of the file, the computed need, and the need with the text index.
     memory: u64,
     computed: u64,
+    with_index: u64,
 }
 
 /// The writes and the time after which a probe ends.
@@ -136,6 +137,7 @@ impl Need {
             collect: Cpus::of(config.cores.of(cores)).collect,
             memory: derived.memory,
             computed: derived.need,
+            with_index: derived.memory_need(),
         }
     }
 
@@ -196,7 +198,7 @@ impl Measured {
         let memory = self.memory.map(|m| MemoryRoom {
             total_bytes: m.total,
             available_bytes: m.available,
-            needed_bytes: need.map(|n| n.computed),
+            needed_bytes: need.map(|n| n.with_index),
         });
         if memory.is_none() {
             not_measured.push("the memory: /proc/meminfo cannot be read".to_owned());
@@ -240,6 +242,16 @@ impl Measured {
                 ),
                 "bigbrotr config check: names the longest list that this memory carries",
             )
+        } else if need.with_index > need.memory {
+            (
+                format!(
+                    "the configured relays need {} GB with the text index and memory = \"{}\": the text index can \
+                     stop by itself; collection goes on.",
+                    gb1(need.with_index),
+                    size::text(need.memory)
+                ),
+                "a larger memory in bigbrotr.toml, or enabled = false in its [search]",
+            )
         } else {
             return None;
         };
@@ -278,7 +290,8 @@ fn slow_disk(folder: &str, disk: &DiskSpeed) -> Option<Short> {
                     "the disk of {folder} is slow now: {given} a second, and BigBrotr needs {needed}. {others}. A disk \
                      that stays this slow is as slow as an HDD, which is not supported."
                 ),
-                "bigbrotr doctor --probe: measure again when the other programs are quiet"
+                "bigbrotr doctor --probe: measure again when the other programs are quiet, the engines of BigBrotr \
+                 among them"
                     .to_owned(),
                 "To measure again: ./bigbrotr doctor --probe.",
             )

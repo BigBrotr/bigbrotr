@@ -635,7 +635,7 @@
           "minimum": 0
         },
         "needed_bytes": {
-          "description": "The computed need of the configured relays; `null` with no valid configuration file.",
+          "description": "The computed need of the configured relays with the text index; `null` with no valid configuration file.",
           "type": [
             "integer",
             "null"

@@ -57,7 +57,7 @@ pub struct MemoryRoom {
     pub total_bytes: u64,
     /// `MemAvailable` of the host.
     pub available_bytes: u64,
-    /// The computed need of the configured relays; `null` with no valid configuration file.
+    /// The computed need of the configured relays with the text index; `null` with no valid configuration file.
     pub needed_bytes: Option<u64>,
 }
 
