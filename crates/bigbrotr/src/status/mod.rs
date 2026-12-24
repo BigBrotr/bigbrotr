@@ -38,7 +38,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::config::{Config, Derived, Relays};
+use crate::config::{Config, Derived, FromKeys, Relays};
 use crate::date::unix_ms;
 use crate::login::User;
 use crate::render::status as text;
@@ -263,16 +263,16 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
     let ready = crate::postgres_url()
         .map_err(|failure| failure.print(out))
         .and_then(|pg| {
-            let (_, derived) = crate::checked_file(global, out, "the installation has no verdict")?;
-            Ok((pg, derived, crate::runtime(out)?))
+            let (_, keys) = crate::checked_file(global, out, "the installation has no verdict")?;
+            Ok((pg, keys, crate::runtime(out)?))
         });
-    let (pg, derived, runtime) = match ready {
+    let (pg, keys, runtime) = match ready {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     match runtime.block_on(installation(
         &pg,
-        &derived,
+        &keys,
         &global.config,
         crate::date::now_ms(),
     )) {
@@ -288,11 +288,11 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
 /// `ok` nor `warn` (docs/spec/flow.md#alerts).
 async fn installation(
     postgres_url: &str,
-    derived: &Derived,
+    keys: &FromKeys,
     path: &Path,
     now_ms: i64,
 ) -> Result<(), String> {
-    let view = view(postgres_url, &derived.limits(), path, now_ms)
+    let view = view(postgres_url, &keys.limits(), path, now_ms)
         .await
         .map_err(|why| {
             let problem = why.failure().problem;
@@ -352,7 +352,8 @@ impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
         let rows = |part| {
-            let limits = crate::checked_file(global, out, "status has no limits to compare with")?;
+            let limits =
+                crate::estimated_file(global, out, "status has no limits to compare with")?;
             Ok(Source::Rows {
                 part,
                 limits: Box::new(limits),
@@ -368,7 +369,7 @@ impl Source {
             Some(StatusPart::Backup) => rows(Part::Backup),
             Some(StatusPart::Census) => {
                 let (config, _) =
-                    crate::checked_file(global, out, "status census has no canary pool to show")?;
+                    crate::estimated_file(global, out, "status census has no canary pool to show")?;
                 let (clickhouse, _) = crate::engines(User::Reader, out)?;
                 Ok(Source::Census {
                     clickhouse,

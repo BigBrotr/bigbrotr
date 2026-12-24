@@ -17,4 +17,5 @@ services:
   collect: *role
   census: *role
   maintain: *role
+  serve: *role
   cli: *role

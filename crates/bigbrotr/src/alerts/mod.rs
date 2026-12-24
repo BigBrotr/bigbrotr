@@ -22,7 +22,7 @@ use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions};
 
-use crate::config::Derived;
+use crate::config::FromKeys;
 use crate::render::form::{age, disk_size, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
@@ -752,11 +752,11 @@ fn refused_hosts(relays: &[Listed], now_ms: i64) -> (u32, u32) {
 pub(crate) fn inputs(
     rows: &Rows,
     relays: &[Listed],
-    derived: &Derived,
+    keys: &FromKeys,
     beside: &Beside,
     now_ms: i64,
 ) -> Result<Inputs, Unread> {
-    let view = match status::build(rows, &derived.limits(), now_ms) {
+    let view = match status::build(rows, &keys.limits(), now_ms) {
         Ok(view) => Some(view),
         Err(Unread::NoRow) => None,
         Err(e) => return Err(e),
@@ -770,7 +770,7 @@ pub(crate) fn inputs(
         .map(|v| &v.governor)
         .filter(|g| is_fresh(g.at_ms));
     let guards = g.map(|g| g.guards());
-    let mut roles = roles(rows, derived.collects, part, now_ms);
+    let mut roles = roles(rows, keys.collects, part, now_ms);
     // maintain cannot count its own starts, and collect does: without them its verdict is `ok` while `status` says
     // `fail`, and its heartbeat goes on. What collect says of the age of its row is old once maintain ticks.
     if let Some(n) = collect.and_then(|c| c.maintain.restarts)
@@ -833,7 +833,7 @@ pub(crate) fn inputs(
         (live, others.iter().fold(live, |sum, n| sum + u64::from(*n)))
     });
     Ok(Inputs {
-        collects: derived.collects,
+        collects: keys.collects,
         fresh: g.is_some(),
         engine_silent_ms: beside.engine_silent_ms,
         live,

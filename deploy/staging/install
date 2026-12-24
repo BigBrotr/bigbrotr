@@ -99,7 +99,9 @@ if [ ! -e "$dir/.done" ]; then
   if [ -n "$old" ] && [ -e "$STAGING/$old/secrets/identity_key" ]; then
     cp -p "$STAGING/$old/secrets/"* "$dir/secrets/"
   fi
-  echo "COMPOSE_PROJECT_NAME=bigbrotr-staging" >> "$dir/.env"
+  # The last line of a key wins. The ports and the network of an installation of this host stay free.
+  printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging BIGBROTR_HTTP_PORT=27070 \
+    BIGBROTR_EDGE_SUBNET=172.31.254.0/28 >> "$dir/.env"
   sed -i 's|^\[resources\]$|&\nbandwidth = "20MB/s"|' "$dir/bigbrotr.toml"
   need=$(bigbrotr -c "$dir/bigbrotr.toml" config check --json | jq -er .collect.need_bytes) \
     || fail "config check of $dir gives no need_bytes"

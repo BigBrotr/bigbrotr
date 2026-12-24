@@ -63,7 +63,7 @@ fn file(
     global: &Global,
     out: &Out,
     command: &str,
-) -> Result<(config::Config, config::Derived), u8> {
+) -> Result<(config::Config, config::FromKeys), u8> {
     crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
@@ -242,7 +242,8 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     let (config, of_file) = if args.sessions || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
-        let read = file(global, out, "relay show").and_then(|(config, derived)| {
+        let file = crate::estimated_file(global, out, "relay show does not run");
+        let read = file.and_then(|(config, derived)| {
             let postgres_url = crate::postgres_url().map_err(|failure| failure.print(out))?;
             let of_file = OfFile {
                 cold_per_relay: derived.collect.cold_per_relay,
