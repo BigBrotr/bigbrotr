@@ -16,7 +16,7 @@ const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
 /// The longest `name` of a directory: it is the `discovered_source` of every relay that comes from it.
 const NAME_MAX: usize = 32;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Census {
     /// Empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
@@ -39,7 +39,7 @@ pub(crate) struct Directory {
     pub(crate) path: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Publish {
     pub(crate) enabled: bool,
     pub(crate) relays: Vec<RelayUrl>,
@@ -305,7 +305,6 @@ impl File {
             };
             for (key, relays) in [
                 ("collect.relays", listed),
-                ("census.canary", &config.census.canary),
                 ("census.publish.relays", &config.publish.relays),
                 ("rank.publish.relays", &config.rank.publish.relays),
             ] {
@@ -327,6 +326,17 @@ impl File {
                     self.errors.push(f);
                 }
             }
+        }
+        let mut canary = config.census.canary.iter();
+        if let Some(relay) = canary.find(|r| r.network() != Network::Clearnet) {
+            let key = "census.canary";
+            let message = format!(
+                "canary holds {}, and its relays say whether the network of this machine is down, so they are clearnet \
+                 relays; remove it: the census asks other Tor relays by itself when one is silent",
+                relay.shown()
+            );
+            let f = self.finding(key, self.at(key), "network", message);
+            self.errors.push(f);
         }
         let publish = &config.publish;
         let enabled = "census.publish.enabled";

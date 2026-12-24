@@ -337,6 +337,8 @@ pub struct RoundRow {
     /// The 2-character geohash of the vantage; empty when unknown or turned off.
     pub vantage: String,
     pub vantage_asn: Option<u32>,
+    /// How far the clock of the host was ahead at the end of the round, in seconds (docs/spec/census.md#clock).
+    pub clock_offset_s: Option<i64>,
 }
 
 /// One row of the ClickHouse copy of `relay_state_log` (docs/spec/data.md#relays). `None` is `''`.
@@ -886,6 +888,7 @@ struct RoundRecord {
     families: i8,
     vantage: String,
     vantage_asn: Option<u32>,
+    clock_offset_s: Option<i64>,
 }
 
 impl RoundRecord {
@@ -906,6 +909,7 @@ impl RoundRecord {
             },
             vantage: r.vantage,
             vantage_asn: r.vantage_asn,
+            clock_offset_s: r.clock_offset_s,
         }
     }
 }

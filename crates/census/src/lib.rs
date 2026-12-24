@@ -5,9 +5,11 @@
 //! of rounds is `cycle`; the checks of a round are `checks`, their rows `monitor`; the probe of this host's own network
 //! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; the alias test is `alias`, and its
 //! step 1 `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents`
-//! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the addresses up in the databases of the user; the
-//! document of `status census` is `status`, the lines of a relay that refuses `refusal`; the `bb_census_*` metrics are
-//! `metrics`; the NIP-66 events are built by `nip66`. `installation` is the value that keeps two installations apart.
+//! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the
+//! addresses up in the databases of the user; the document of `status census` is `status`, the lines of a relay that
+//! refuses `refusal`; the `bb_census_*` metrics are `metrics`; the NIP-66 events are built by `nip66`, and `own` signs
+//! and sends the own events, while `offset` finds the clock of this host right. `installation` is the value that keeps
+//! two installations apart.
 
 pub mod alias;
 pub mod canary;
@@ -24,18 +26,20 @@ pub mod metrics;
 pub mod monitor;
 pub mod nip11;
 pub mod nip66;
+mod offset;
+pub mod own;
 pub mod places;
 pub mod probe;
 pub mod refusal;
 pub mod status;
 pub mod validate;
 
-use bigbrotr_core::doc::{Document, schema_of};
+use bigbrotr_core::doc::{Document, ProblemDoc, ProblemType, schema_of};
 
 /// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
 pub enum CensusCmd {
-    /// Keep the relay registry: checks, health, discovery, NIP-66 (docs/spec/census.md)
+    /// Keep the relay registry: checks, health, discovery, NIP-66
     Census,
 }
 
@@ -67,6 +71,35 @@ pub enum Error {
     Store(bigbrotr_store::Error),
 }
 
+impl Error {
+    /// The problem that `bigbrotr census` prints for a run that ended by itself (docs/spec/api.md#errors).
+    pub fn problem(&self) -> ProblemDoc {
+        let (kind, title, fix) = match self {
+            Error::Store(e) => return e.problem(),
+            Error::LockLost => (
+                ProblemType::CensusLockLost,
+                "the census lost its lock",
+                vec!["docker compose ps census".into()],
+            ),
+            Error::SchemaLost => (
+                ProblemType::SchemaLost,
+                "the census lost its schema lock and ended with no clean stop",
+                vec!["docker compose ps census migrate".into()],
+            ),
+            Error::ChainEnded => (ProblemType::Internal, "the census chain ended", Vec::new()),
+        };
+        ProblemDoc::new(kind, title.into(), self.to_string(), fix)
+    }
+
+    /// The exit code of docs/spec/cli.md#exit-codes: that of the store for its errors, else 1.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Error::Store(e) => e.exit_code(),
+            Error::LockLost | Error::SchemaLost | Error::ChainEnded => 1,
+        }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -89,6 +122,55 @@ impl std::error::Error for Error {
         match self {
             Error::Store(e) => Some(e),
             Error::ChainEnded | Error::LockLost | Error::SchemaLost => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod errors {
+    use bigbrotr_store::Error as StoreError;
+
+    use super::*;
+
+    // Property: each error of the census has the type, title, status, fix and exit code of this table, an error of the
+    // store those of the store. Source of truth: this table, written by hand from docs/spec/api.md#errors
+    // (`census-lock-lost`, `schema-lost`, `internal`: exit 1; `schema-mismatch`: 3 for a schema that is behind).
+    #[test]
+    fn every_census_problem() {
+        let behind = StoreError::Behind {
+            details: vec!["postgres 0001".into()],
+        };
+        for (e, (kind, status, exit), title, fix) in [
+            (
+                Error::LockLost,
+                ("census-lock-lost", 503, 1),
+                "the census lost its lock",
+                Some("docker compose ps census"),
+            ),
+            (
+                Error::SchemaLost,
+                ("schema-lost", 503, 1),
+                "the census lost its schema lock and ended with no clean stop",
+                Some("docker compose ps census migrate"),
+            ),
+            (
+                Error::ChainEnded,
+                ("internal", 500, 1),
+                "the census chain ended",
+                None,
+            ),
+            (
+                Error::Store(behind),
+                ("schema-mismatch", 409, 3),
+                "the schema is older than this binary",
+                Some("bigbrotr migrate"),
+            ),
+        ] {
+            let p = e.problem();
+            assert_eq!(p.kind, format!("/docs/problems#{kind}"));
+            assert_eq!((p.status, e.exit_code()), (status, exit), "{kind}");
+            assert_eq!((p.title.as_str(), p.detail), (title, e.to_string()));
+            assert_eq!(p.fix, Vec::from_iter(fix), "{kind}");
         }
     }
 }

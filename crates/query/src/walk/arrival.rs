@@ -11,8 +11,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, Fetched, Group, Item, Loc, Member, Read, Reads, body_reads, one_of,
-    prefix, sightings, unhex, window,
+    Absent, BATCH, Body, FINAL, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads,
+    body_reads, one_of, prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -166,10 +166,10 @@ impl Conditions<'_> {
         )
     }
 
-    /// The oldest `n` of them, and the others of the last position.
-    fn oldest(&self, span: &Span, n: usize) -> String {
+    /// The oldest `n` of them, and the others of the last position, with the `settings` of a read in key order.
+    fn oldest(&self, span: &Span, n: usize, settings: &str) -> String {
         format!(
-            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES",
+            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {settings}",
             self.range(span)
         )
     }
@@ -297,8 +297,9 @@ impl Reads<'_> {
             // with an estimate of 0 no granule can hold a row of the slice
             let mut left = (estimate > 0).then_some(span);
             while let Some(part) = left {
-                let sql = c.oldest(&part, n) + self.in_order();
-                let rows: Vec<Arrival> = self.fetch(&sql, f).await?;
+                let rows: Vec<Arrival> = self
+                    .fetch(&c.oldest(&part, n, self.q.settings(IN_ORDER)), f)
+                    .await?;
                 let mut rest = rows.as_slice();
                 while !rest.is_empty() {
                     let now = &rest[..whole_groups(rest, batch)];
@@ -393,10 +394,12 @@ impl Reads<'_> {
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
+        let settings = self.q.settings(FINAL);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
-            let bodies = |n: usize| body_reads::<Body>(f, None, &locs[..n], &member, room);
+            let bodies =
+                |n: usize| body_reads::<Body>(f, None, &locs[..n], &member, (room, settings));
             let n = self
                 .fitting(f, &groups[..asked], |n| {
                     bodies(n).into_iter().chain(seen(n)).collect()

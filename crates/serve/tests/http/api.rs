@@ -600,8 +600,12 @@ async fn status_without_clickhouse() {
     let count = "/v1/events/count?kinds=1";
     assert_eq!(answer(addr, count).await.ok()["count"], 0);
     governor::upsert(db.postgres(), &tick()).await.unwrap();
-    let maintain = "INSERT INTO role_status VALUES ('maintain', now(), 'running', now(), '{}')";
-    db.postgres().batch_execute(maintain).await.unwrap();
+    // maintain has evaluated the rules at its tick
+    let roles = "INSERT INTO role_status \
+        SELECT role, now(), 'running', now(), \
+               jsonb_build_object('evaluated_ms', (extract(epoch FROM now()) * 1000)::bigint) \
+        FROM unnest(ARRAY['census', 'maintain']) AS role";
+    db.postgres().batch_execute(roles).await.unwrap();
 
     clickhouse.shutdown().await;
 
@@ -610,10 +614,13 @@ async fn status_without_clickhouse() {
     assert_eq!(gone.json()["type"], "/docs/problems#store-unavailable");
     let status = asked(addr, "/v1/status", OPS).await.ok();
     assert_eq!(status["format"], "bigbrotr.status/1");
-    assert_eq!(status["verdict"]["state"], "ok", "{status}");
+    // the file has kinds to collect, and no collect gave a tick
+    let verdict = ["state", "reason", "value"].map(|key| status["verdict"][key].as_str());
+    let down = ["fail", "RoleDown", "collect has no status row"].map(Some);
+    assert_eq!(verdict, down, "{status}");
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
     let meta = asked(addr, "/v1/meta", OPS).await.ok();
-    assert_eq!(meta["collection"]["roles"], json!(["collect"]));
+    assert_eq!(meta["collection"]["roles"], json!(["collect", "census"]));
     for part in ["collect", "record", "imports", "statistics"] {
         assert_eq!(meta[part], serde_json::Value::Null, "{part}: {meta}");
     }

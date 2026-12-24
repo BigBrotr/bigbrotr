@@ -170,7 +170,8 @@ async fn run(
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
     };
     let role = role_status::Role::Serve;
-    let heartbeat = Heartbeat::connect(pg, role, since, fields, WRITE_WAIT).await;
+    let heartbeat =
+        Heartbeat::connect(pg, role, since, start.loaded.clone(), fields, WRITE_WAIT).await;
     let heartbeat = heartbeat.map_err(|e| Failure::store(&e))?;
     let (clean, ended) = oneshot::channel();
     let heartbeat = tokio::spawn(heartbeat.run(Every::new(), ended));
@@ -224,11 +225,7 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
         read::about(&start.config),
         Frame {
             name: start.config.identity.name.clone(),
-            config_hash: config::role_hash(
-                &start.config,
-                Service::Serve,
-                &config::Given::default(),
-            ),
+            config_hash: start.loaded.clone(),
             user_agent: start.config.identity.user_agent(),
             screen: crate::render::status::lines,
         },
@@ -260,8 +257,7 @@ fn read_again(access: &Access, file: &Path) {
 /// The refusal of the second engine user, whose password comes from a file and not from the URL.
 fn public_user(e: &Error) -> Failure {
     let mut failure = Failure::store(e);
-    if matches!(e, Error::ClickHouse { source, .. } if crate::clickhouse_refused(&source.to_string()))
-    {
+    if e.refuses_login() {
         failure.problem.title = format!("ClickHouse refused the login of {PUBLIC_USER}");
         failure.problem.fix = vec![SETS_PASSWORDS.to_owned()];
     }
@@ -302,7 +298,7 @@ async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
         lock = loop {
             match schema(store, ROLE).await {
                 Ok(lock) => break lock,
-                Err(e) if crate::store_exit(&e) == 2 => return e,
+                Err(e) if e.exit_code() == 2 => return e,
                 Err(e) => {
                     tracing::warn!(error = %cause(&e), "serve has no schema lock; tried again at the next tick")
                 }
@@ -400,7 +396,7 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
         Ok(_) => Err("serve is not ready: the schema is older than this binary".into()),
         Err(e) => Err(format!(
             "serve is not ready: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )),
     }

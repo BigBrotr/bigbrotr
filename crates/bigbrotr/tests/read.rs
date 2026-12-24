@@ -31,6 +31,7 @@ mod restore;
 mod upgrade;
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
@@ -79,19 +80,25 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
 /// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once). While the shared server
 /// stalls, a read of 10 s says nothing of its answer when its time ended, so it is asked again.
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
-    let mut out = run(args, env, stdin);
+    bigbrotr_in(Path::new("."), args, env, stdin)
+}
+
+/// `bigbrotr` in the folder `dir`.
+fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    let mut out = run(dir, args, env, stdin);
     for _ in 0..30 {
         if !text(&out.stderr).contains("the time of the request ended") {
             break;
         }
-        out = run(args, env, stdin);
+        out = run(dir, args, env, stdin);
     }
     out
 }
 
-fn run(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+fn run(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
+        .current_dir(dir)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
         .env_remove("BIGBROTR_CONFIG")
@@ -220,7 +227,7 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show` and `status relay`, an unknown question of `stats`, also
+// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also
 // one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
 // exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
 // release" of docs/spec/api.md#res-stats.
@@ -241,7 +248,6 @@ async fn not_found_says_what() {
         (&["event", &id][..], "event"),
         (&["event", &coordinate], "coordinate"),
         (&["relay", "show", url], "relay"),
-        (&["status", "relay", url], "relay"),
         (&["stats", "nosuch"], "question"),
         (
             &["stats", "arrival-spread", "--since", "2026-11"],
@@ -331,7 +337,7 @@ async fn refusal_lines() {
         (
             "wss://p.example",
             format!(
-                "refused\tpaused (rate limit) until {} (HTTP 429 with Retry-After 600)",
+                "refused\twaiting (rate limit) until {} (HTTP 429 with Retry-After 600)",
                 record::time(now + 10 * MIN)
             ),
         ),

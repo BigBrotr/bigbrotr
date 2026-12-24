@@ -1,0 +1,7 @@
+$ bigbrotr relay list --candidates --limit 2
+URL                    NETWORK   SOURCE  STATUS   ATTEMPTS  NEXT ATTEMPT UTC
+wss://new.example.com  clearnet  event   waiting         0  2026-12-09 14:10
+wss://old.example.org  clearnet  nip66   expired         8  —
+  last attempt: dns
+1,184 candidates
+next: --cursor eyJrIjpbIm9sZC5leGFtcGxlLm9yZyJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9

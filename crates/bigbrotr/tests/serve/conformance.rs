@@ -468,6 +468,14 @@ async fn cli_equals_http() {
             assert_eq!(status, 200, "{path}: {body}");
             let [mut before, mut body, mut after] =
                 [&before, &body, &shown(&folder, args).1].map(|t| settled(t));
+            if schema == "relay" {
+                // the two keys of the command, which stand after those of the route
+                for said in [&mut before, &mut after] {
+                    let at = said.rfind(",\"now\":").unwrap();
+                    assert!(said[at..].contains(",\"collect\":"), "{said}");
+                    said.replace_range(at.., "}");
+                }
+            }
             if schema == "status" {
                 for name in OF_THE_FOLDER {
                     let (text, served) = blanked(&body, name);

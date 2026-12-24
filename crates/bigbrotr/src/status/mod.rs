@@ -19,21 +19,21 @@ pub(crate) mod parts;
 pub(crate) mod relays;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::Outward;
-use bigbrotr_core::doc::{ProblemType, Sought, StatusDoc, every_key_required};
+use bigbrotr_core::doc::{StatusDoc, every_key_required};
 use bigbrotr_core::pace::HOST_PER_HOUR;
-use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
-use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
+use bigbrotr_store::{Error, interrupt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -44,22 +44,13 @@ use crate::login::User;
 use crate::render::status as text;
 use parts::Parts;
 
-/// `bigbrotr.status.relay/1`: the status row of one relay, as `status relay <relay>` prints it.
+/// `now` of `relay show --json`: what collect does with one relay now, from its status row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct RelayDoc {
-    pub(crate) format: RelayFormat,
-    /// The row was read.
-    pub(crate) ok: bool,
-    /// The canonical URL (URL rules v1).
-    pub(crate) url: String,
-    /// The number of the relay.
-    pub(crate) relay: i32,
+#[schemars(transform = every_key_required)]
+pub(crate) struct RelayNow {
     /// The last write of the row, Unix ms.
     pub(crate) at_ms: i64,
-    /// The socket state: `probe`, `connected`, `backoff`, `refused` or `revisit`.
-    pub(crate) socket: String,
-    /// `nip77`, `paged` or `live`; null before a probe.
-    pub(crate) class: Option<String>,
+    /// The attempts to connect since the last connection.
     pub(crate) attempts: i32,
     /// The next attempt to connect, in Unix milliseconds; null when none waits.
     pub(crate) next_attempt_ms: Option<i64>,
@@ -95,6 +86,7 @@ pub(crate) struct RelayDoc {
     /// The share of the bodies that live made new in the last 24 h and that no other relay gave; `null`: collect does
     /// not ask the relay, or the sample holds fewer than 1,000 ids.
     pub(crate) seen_on_no_other: Option<f32>,
+    /// The host of the relay.
     pub(crate) host: HostDoc,
     /// The spot checks of the day by result (`passed`, `failed`, `not_checkable`); null with none.
     pub(crate) spot_checks_today: Option<BTreeMap<String, u64>>,
@@ -158,24 +150,12 @@ fn spot_checks(day: &serde_json::Value) -> BTreeMap<String, u64> {
     sums
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) enum RelayFormat {
-    #[serde(rename = "bigbrotr.status.relay/1")]
-    V1,
-}
-
-impl RelayDoc {
+impl RelayNow {
     /// `cold_per_relay`: the quota of the file (`Collect::cold_per_relay`).
-    pub(crate) fn of(url: &str, r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayDoc {
+    fn of(r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayNow {
         let t = &r.tick;
-        RelayDoc {
-            format: RelayFormat::V1,
-            ok: true,
-            url: url.to_owned(),
-            relay: t.relay,
+        RelayNow {
             at_ms: unix_ms(r.at),
-            socket: t.socket.as_str().to_owned(),
-            class: t.class.map(|c| c.as_str().to_owned()),
             attempts: t.attempts,
             next_attempt_ms: t.next_attempt.map(unix_ms),
             last_error: t.last_error.clone(),
@@ -207,56 +187,54 @@ pub(crate) enum Failed {
     Read(ReadError),
     /// The views gave no counts of the census.
     Counts(LookupError),
-    NoRelay(String),
-    /// A relay of the registry with no `relay_status` row of now: collect has not written it yet, or none is to run.
-    NoRelayRow {
-        url: String,
-        collects: bool,
-    },
 }
 
 fn instant(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// The view of the database of `postgres_url` at `now_ms`.
-pub(crate) async fn view(postgres_url: &str, limits: &Limits, now_ms: i64) -> Result<View, Failed> {
+/// The view of the database of `postgres_url` at `now_ms`, with the comparison of the file at `path` with the roles.
+pub(crate) async fn view(
+    postgres_url: &str,
+    limits: &Limits,
+    path: &Path,
+    now_ms: i64,
+) -> Result<View, Failed> {
     let mut c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
-    bigbrotr_query::status::view(&mut c, limits, now_ms)
+    let (view, rows) = bigbrotr_query::status::view(&mut c, limits, now_ms)
         .await
-        .map_err(Failed::Read)
+        .map_err(Failed::Read)?;
+    Ok(view.compare(crate::deploy::file(path), &rows))
 }
 
-/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer, and
-/// neither can one whose row an earlier file's collect left where none runs (`collects`).
-async fn relay(
+/// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
+/// while it has written no row for it.
+pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
     cold_per_relay: u64,
-    collects: bool,
-) -> Result<RelayDoc, Failed> {
-    let c = Coordination::connect(postgres_url)
-        .await
-        .map_err(Failed::Store)?;
-    let now_ms = crate::date::now_ms();
-    match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) if collects => {
-            let host = c.url_host(url, instant(now_ms)).await;
-            // `None` is a host with no relay: this one left the registry between the two reads.
-            let Some((counts, host)) = host.map_err(Failed::Store)? else {
-                return Err(Failed::NoRelay(url.as_str().to_owned()));
-            };
-            let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
-            Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
-        }
-        RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
-        RelayLookup::Row(_) | RelayLookup::NoRow => {
-            let url = url.as_str().to_owned();
-            Err(Failed::NoRelayRow { url, collects })
-        }
-    }
+    now_ms: i64,
+) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
+    let mut c = Coordination::connect(postgres_url).await?;
+    let rows = read(&mut c, instant(now_ms)).await?;
+    let collect = rows.governor.as_ref().and_then(|g| {
+        let part = collect_part(g).ok()??;
+        let roles = roles::roles(&rows, true, Some(&part), now_ms);
+        let role = roles.iter().find(|r| r.role == "collect");
+        Some(collect_now(&part, role, g.live, now_ms))
+    });
+    let RelayLookup::Row(row) = c.relay(url).await? else {
+        return Ok((collect, None));
+    };
+    // `None` is a host with no relay: this one left the registry between the two reads.
+    let host = c.url_host(url, instant(now_ms)).await?;
+    let now = host.map(|(counts, host)| {
+        let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
+        RelayNow::of(&row, cold_per_relay, host)
+    });
+    Ok((collect, now))
 }
 
 /// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
@@ -273,8 +251,11 @@ async fn out_of_live(
         .out_of_live(instant(now_ms))
         .await
         .map_err(Failed::Store)?;
-    let collect = v.doc.roles.collect.as_ref();
-    let collect = collect.map(|c| (c.state, c.heartbeat_age_s));
+    let collect = v.doc.roles.collect.as_ref().map(|c| CollectNow {
+        state: c.state,
+        heartbeat_age_s: c.heartbeat_age_s,
+        held_by: c.held_by.clone(),
+    });
     let collects = v.doc.collects;
     Ok(relays::document(&rows, only, collects, collect, now_ms))
 }
@@ -288,11 +269,8 @@ enum Source {
     Rows {
         part: Part,
         limits: Box<(Config, Derived)>,
-    },
-    Relay {
-        url: RelayUrl,
-        cold_per_relay: u64,
-        collects: bool,
+        /// The path of `-c`.
+        file: PathBuf,
     },
     /// The census counts, from both engines, with the canary pool of the file and what it turns on.
     Census {
@@ -321,7 +299,6 @@ enum Reading {
     Relays(Box<relays::RelaysDoc>),
     Disk(Box<parts::DiskDoc>),
     Backup(Box<backup::BackupDoc>),
-    Relay(Box<RelayDoc>),
     Census(Box<bigbrotr_census::status::CensusStatusDoc>),
 }
 
@@ -333,6 +310,7 @@ impl Source {
             Ok(Source::Rows {
                 part,
                 limits: Box::new(limits),
+                file: global.config.clone(),
             })
         };
         match part {
@@ -352,28 +330,14 @@ impl Source {
                     outward: crate::census::outward(&config),
                 })
             }
-            Some(StatusPart::Relay { relay }) => {
-                let url = crate::cli::relay_reference(&relay, out)?;
-                // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
-                let derived = crate::derived(
-                    global,
-                    out,
-                    "status relay has no cold quota to compare with",
-                )?;
-                Ok(Source::Relay {
-                    url,
-                    cold_per_relay: derived.collect.cold_per_relay,
-                    collects: derived.collects,
-                })
-            }
         }
     }
 
     async fn read(&mut self, postgres_url: &str) -> Result<Reading, Failed> {
         match self {
-            Source::Rows { part, limits } => {
+            Source::Rows { part, limits, file } => {
                 let (config, derived) = &**limits;
-                let v = view(postgres_url, &derived.limits(), crate::date::now_ms()).await?;
+                let v = view(postgres_url, &derived.limits(), file, crate::date::now_ms()).await?;
                 Ok(match part {
                     Part::First => Reading::First(Box::new(v.doc)),
                     Part::Collect => Reading::Collect(Box::new(v.collect_part())),
@@ -393,13 +357,6 @@ impl Source {
                     Part::Backup => Reading::Backup(Box::new(v.backup_part())),
                 })
             }
-            Source::Relay {
-                url,
-                cold_per_relay,
-                collects,
-            } => relay(postgres_url, url, *cold_per_relay, *collects)
-                .await
-                .map(|doc| Reading::Relay(Box::new(doc))),
             Source::Census {
                 clickhouse,
                 pools,
@@ -438,7 +395,6 @@ impl Reading {
             Reading::Relays(d) => give(d, |style| text::relays_part(d, style), out, again),
             Reading::Disk(d) => give(d, |style| text::disk(d, style), out, again),
             Reading::Backup(d) => give(d, |style| text::backup_part(d, style), out, again),
-            Reading::Relay(d) => give(d, |style| text::relay(d, style), out, again),
             Reading::Census(d) => give(
                 d,
                 |style| crate::render::census::status(d, style),
@@ -453,7 +409,7 @@ impl Reading {
 /// part of the census asks ClickHouse. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
 /// after one that did not prints its problem, and the next one is tried.
 pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
-    let ready = crate::postgres_url("status reads the status rows in PostgreSQL")
+    let ready = crate::postgres_url()
         .map_err(|failure| failure.print(out))
         .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
         .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
@@ -461,22 +417,28 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let mut printed = false;
-    loop {
-        match runtime.block_on(source.read(&pg)) {
-            Ok(reading) => match reading.print(out, args.watch) {
-                Ok(0) if args.watch => printed = true,
-                Ok(code) | Err(code) => return code,
-            },
-            Err(failed) => {
-                let code = failed.print(out);
-                if !printed {
-                    return code;
+    let screens = async {
+        let mut printed = false;
+        loop {
+            match source.read(&pg).await {
+                Ok(reading) => match reading.print(out, args.watch) {
+                    Ok(0) if args.watch => printed = true,
+                    Ok(code) | Err(code) => return code,
+                },
+                Err(failed) => {
+                    let code = failed.print(out);
+                    if !printed {
+                        return code;
+                    }
                 }
             }
+            tokio::time::sleep(WATCH).await;
         }
-        std::thread::sleep(WATCH);
-    }
+    };
+    let ended = runtime.block_on(interrupt::until(interrupt::ctrl_c(), screens));
+    // A name that the system resolver still looks up does not hold the end.
+    runtime.shutdown_background();
+    ended.unwrap_or(130)
 }
 
 impl Failed {
@@ -493,42 +455,6 @@ impl Failed {
                 failure.problem.detail = crate::render::inert(&failure.problem.detail);
                 failure.print(out)
             }
-            Failed::NoRelay(url) => Failure::not_found(
-                Sought::Relay,
-                "no relay has this URL".into(),
-                format!(
-                    "{}: no relay of the registry has this URL",
-                    crate::render::inert(url)
-                ),
-                vec!["bigbrotr relay list".into()],
-            )
-            .print(out),
-            Failed::NoRelayRow {
-                url,
-                collects: false,
-            } => Failure::unavailable(
-                ProblemType::NoStatus,
-                "no collect runs, so this relay has no status".into(),
-                format!(
-                    "{}: every kind of the configuration is skip; the census measures the relay",
-                    crate::render::inert(url)
-                ),
-                vec![format!(
-                    "bigbrotr relay show {}",
-                    shell_word(&crate::render::inert(url))
-                )],
-            )
-            .print(out),
-            Failed::NoRelayRow { url, .. } => Failure::unavailable(
-                ProblemType::NoStatus,
-                "collect has not written the status row of this relay yet".into(),
-                format!(
-                    "{}: the relay is in the registry, and collect has written no row for it yet",
-                    crate::render::inert(url)
-                ),
-                vec!["docker compose up -d collect".into()],
-            )
-            .print(out),
         }
     }
 }

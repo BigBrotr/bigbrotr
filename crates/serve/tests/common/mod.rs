@@ -83,6 +83,16 @@ async fn open_to_all(db: &TempDb, user: &str) -> App {
     App::public(access(), operator, visitor, installation).limited(HOUR)
 }
 
+/// The user of the requests without a token, `reader_public`, with its whole profile but for the time: that of a statement
+/// on the shared server is no property of an answer.
+pub(crate) async fn visitor(db: &TempDb) -> String {
+    let visitor = db.reader_public().await;
+    let time =
+        format!("ALTER USER {visitor} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
+    db.clickhouse().query(&time).execute().await.unwrap();
+    visitor
+}
+
 /// A serve in `private` mode whose `operator` reads.
 pub(crate) async fn private(db: &TempDb, operator: Query) -> Arc<App> {
     let installation = Box::pin(installation(&db.postgres_url())).await;

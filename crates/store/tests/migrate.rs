@@ -952,6 +952,12 @@ async fn waits_for_shared_holders() {
     let seen = holder.announced().await.unwrap().unwrap();
     assert_eq!(seen.version, extra[0].full_name());
     assert!(!has_table(&db, "probe").await);
+    // A reader sees both processes alive: the role that holds the lock, and the `migrate` that waits for it.
+    let alive = async || -> Vec<String> {
+        let (_, sessions) = db.store().roles_alive().await.unwrap();
+        sessions.into_keys().collect()
+    };
+    assert_eq!(alive().await, ["collect", "migrate"]);
     // A role that starts now takes no lock and waits for migrate.
     assert!(
         SchemaLock::shared(db.store(), "census")
@@ -961,6 +967,7 @@ async fn waits_for_shared_holders() {
     );
     holder.release().await.unwrap();
     let doc = timeout(HANG, run).await.unwrap().unwrap();
+    assert_eq!(alive().await, [""; 0]);
     assert_eq!(doc.applied.len(), 1);
     assert_eq!(doc.applied[0].name, "probe");
     assert!(has_table(&db, "probe").await);

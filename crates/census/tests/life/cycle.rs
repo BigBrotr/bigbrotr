@@ -4,6 +4,7 @@ use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Checks;
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
+use bigbrotr_census::nip66::Publish;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -282,6 +283,7 @@ async fn epoch_tokens() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     for k in 0..3 {
         w.clock.set(T0 + k * SLICE_MS);
@@ -537,7 +539,7 @@ async fn refusing_live_answers() {
 // Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
 // the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
 // connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
-// "paused (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
+// "waiting (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
 // with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
 // without `Retry-After`, with no socket to its host, is a failure: `down`, then `dormant` with `down-7d`. Source of
 // truth: docs/spec/census.md#exit-tests (`cycle::refused_never_judges`), #refusals (the table), #life-cycle; the rows
@@ -612,7 +614,7 @@ async fn refused_never_judges() {
         }
     };
     step(&mut w, 1..=6).await;
-    say(&w, "paused (rate limit)").await;
+    say(&w, "waiting (rate limit)").await;
     step(&mut w, 7..=8).await;
     say(&w, "refuses this installation since {since} (").await;
     // The reconnects of collect are rounds of the relay that is down: the third failed one in a row.
@@ -1173,6 +1175,7 @@ async fn outage_drill() {
         w.socket(r, "connected").await;
     }
     let all: Vec<&Relay> = relays.iter().collect();
+    w.publish = Some((7, Publish::default()));
     w.start().await;
     w.deliveries(&all, T0).await;
     w.judge(T0 + SLICE_MS).await;
@@ -1184,6 +1187,8 @@ async fn outage_drill() {
     assert_eq!(w.metrics.canary_ok.get(), 1);
 
     // The checks of the slice that begins with the outage are made already: they answered.
+    let signed = own_events(&w).await;
+    assert!(signed.iter().any(|e| e.starts_with("30166:")), "{signed:?}");
     net.cut_all().await;
     w.canaries.net.cut_all().await;
     for k in 2..10 {
@@ -1201,6 +1206,7 @@ async fn outage_drill() {
         w.judge(from + SLICE_MS).await;
         assert_eq!(w.metrics.canary_ok.get(), 0, "round {}", k + 1);
     }
+    assert_eq!(own_events(&w).await, signed, "a round of the outage signs");
     // The network comes back after the checks of the next round: they failed for the same reason.
     net.restore_all().await.unwrap();
     w.canaries.net.restore_all().await.unwrap();
@@ -1282,6 +1288,13 @@ async fn outage_drill() {
             .all(|l| !l.contains("ws://") && !l.contains(".test")),
         "{said:?}"
     );
+}
+
+/// `addr id` of each own event.
+async fn own_events(w: &World) -> Vec<String> {
+    let sql = "SELECT addr || ' ' || encode(id, 'hex') FROM own_events ORDER BY 1";
+    let rows = w.db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
 }
 
 // Property: a relay that is `up` and whose check failed in an outage of this host is not checked again while the probes

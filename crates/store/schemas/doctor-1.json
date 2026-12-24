@@ -17,6 +17,18 @@
         }
       ]
     },
+    "config": {
+      "title": "Config",
+      "description": "Absent when the working folder is not the install folder of the file of `-c` (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfigState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "data": {
       "title": "Data",
       "description": "`null` while a migration is pending: the record tables may not exist yet.",
@@ -92,6 +104,18 @@
         "null"
       ]
     },
+    "invariants_part": {
+      "title": "Invariants part",
+      "description": "The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks all. Absent when it checked all of them.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InvariantsPart"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "ok": {
       "title": "OK",
       "description": "No finding is a problem and, with `--strict`, none a warning.",
@@ -153,6 +177,17 @@
       "title": "Summary",
       "description": "The checks of this run: each engine, each schema and, when measured, each invariant.",
       "$ref": "#/$defs/Summary"
+    },
+    "wrong_folders": {
+      "title": "Wrong folders",
+      "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -197,16 +232,65 @@
         "verify"
       ]
     },
+    "ConfigState": {
+      "description": "The file of `-c` and whether the roles run it.",
+      "type": "object",
+      "properties": {
+        "config_applied": {
+          "title": "Config applied",
+          "description": "Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding `config` names the roles that have not.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "generated_current": {
+          "title": "Generated current",
+          "description": "No input of `config env` changed after its last run; null with an error in the file or in the folder.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hash": {
+          "title": "Hash",
+          "description": "The first 8 hex digits of the SHA-256 of its bytes.",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "description": "The path of the file, as `-c` names it.",
+          "type": "string"
+        },
+        "valid": {
+          "title": "Valid",
+          "description": "`config check` finds no error in it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "hash",
+        "valid",
+        "config_applied",
+        "generated_current"
+      ]
+    },
     "Data": {
-      "description": "Exact counts of the record.",
+      "description": "The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.",
       "type": "object",
       "properties": {
         "events": {
           "title": "Events",
-          "description": "The events of the record, each id once.",
+          "description": "The events of the record, each id once when `exact`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "exact": {
+          "title": "Exact",
+          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there more than once, and the keys after them are `null`.",
+          "type": "boolean"
         },
         "first_seen_max": {
           "title": "First seen max",
@@ -226,8 +310,11 @@
         },
         "relays_with_sightings": {
           "title": "Relays with sightings",
-          "description": "The relays with a sighting.",
-          "type": "integer",
+          "description": "The relays with a sighting; null when the counts are not exact.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -250,6 +337,7 @@
         }
       },
       "required": [
+        "exact",
         "events",
         "sightings",
         "relays_with_sightings",
@@ -444,6 +532,38 @@
         "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
+      ]
+    },
+    "InvariantsPart": {
+      "description": "The part of the open insert days that this run checked.",
+      "type": "object",
+      "properties": {
+        "epochs": {
+          "title": "Epochs",
+          "description": "The acknowledged epochs of the open insert days.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "epochs_checked": {
+          "title": "Epochs checked",
+          "description": "Those of them that were checked.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_checked": {
+          "title": "Events checked",
+          "description": "The events of these epochs whose body and sightings were looked up.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "epochs",
+        "epochs_checked",
+        "events_checked"
       ]
     },
     "Parts": {

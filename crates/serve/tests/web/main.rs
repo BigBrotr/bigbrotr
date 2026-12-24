@@ -16,6 +16,7 @@ mod home;
 mod installation;
 mod map;
 mod markup;
+mod public;
 #[allow(dead_code)]
 #[path = "../http/recorded.rs"]
 mod recorded;

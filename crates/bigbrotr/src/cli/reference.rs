@@ -1,9 +1,9 @@
 //! The relay that an argument names (docs/spec/cli.md#grammar): `relay_reference` is the one reader of the argument
-//! of every command that looks a relay up. `relay add` and `relay normalize` judge a URL, so they do not use it.
+//! of every command that looks a relay up. `relay add` and `relay normalize` judge a URL, so they take no number.
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::Sought;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, typed};
 use bigbrotr_store::coordination::Coordination;
 
 use super::{Failure, Out, fail};
@@ -26,9 +26,7 @@ pub(crate) fn relay_reference(input: &str, out: &Out) -> Result<RelayUrl, u8> {
         Ok(Named::Number(number)) => number,
         Err(failure) => return Err(failure.print(out)),
     };
-    let pg =
-        crate::postgres_url("the number of a relay is looked up in the registry in PostgreSQL")
-            .map_err(|failure| failure.print(out))?;
+    let pg = crate::postgres_url().map_err(|failure| failure.print(out))?;
     let runtime = crate::runtime(out)?;
     let found =
         runtime.block_on(async { Coordination::connect(&pg).await?.relay_url(number).await });
@@ -39,8 +37,7 @@ pub(crate) fn relay_reference(input: &str, out: &Out) -> Result<RelayUrl, u8> {
     }
 }
 
-/// What `input` is. A text with a scheme goes through the URL rules as it is, so `https://host` is refused by its
-/// rule and never read as a host.
+/// What `input` is.
 fn named(input: &str) -> Result<Named, Failure> {
     // The spaces that URL rule R1 removes.
     let text = input.trim_matches(|c: char| c <= ' ');
@@ -51,12 +48,7 @@ fn named(input: &str) -> Result<Named, Failure> {
             Err(_) => Err(no_number(text)),
         };
     }
-    let url = if has_scheme(text) {
-        canonical(text)
-    } else {
-        canonical(&format!("wss://{text}"))
-    };
-    url.map(Named::Url).map_err(|e| {
+    typed(text).map(Named::Url).map_err(|e| {
         fail::bad_url(
             &format!(
                 "{e}; a relay is named by its URL (wss://host), its host (host[:port][/path], read as wss://) or its \
@@ -64,16 +56,6 @@ fn named(input: &str) -> Result<Named, Failure> {
             ),
             "bigbrotr relay list --scope known",
         )
-    })
-}
-
-/// `text` starts with a scheme and `://` (RFC 3986 section 3.1). `://` further on is a part of a path or a query.
-fn has_scheme(text: &str) -> bool {
-    text.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
     })
 }
 

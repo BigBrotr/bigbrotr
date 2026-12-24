@@ -244,7 +244,7 @@ impl<'a, 't> Session<'a, 't> {
                     match self.ask("")?.as_str() {
                         "" if own.is_empty() => return Ok(Err("write one URL at least".into())),
                         "" => return Ok(Ok(Which::Own(own))),
-                        url => match bigbrotr_core::url::canonical(url) {
+                        url => match bigbrotr_core::url::typed(url) {
                             Ok(url) if own.contains(&url) => {}
                             Ok(url) => own.push(url),
                             // The rule, never the text: it can hold a password.
@@ -253,8 +253,8 @@ impl<'a, 't> Session<'a, 't> {
                     }
                 }
             }
-            text if text.contains("://") => {
-                let url = bigbrotr_core::url::canonical(text);
+            text if text.contains("://") || text.contains('.') => {
+                let url = bigbrotr_core::url::typed(text);
                 Ok(url
                     .map(|url| Which::Own(vec![url]))
                     .map_err(|why| format!("URL rules v1: {why}")))

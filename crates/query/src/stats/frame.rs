@@ -401,8 +401,8 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
         instead: match question {
             Question::Authors => Instead::Recipe(12),
             Question::Overlap => Instead::Recipe(13),
-            Question::Replication(_) => Instead::Methods("statistics.md#replication-month"),
-            _ => Instead::Methods("statistics.md#reads"),
+            Question::Replication(_) => Instead::Methods("/docs/methods#replication-month"),
+            _ => Instead::Methods("/docs/methods#reads"),
         },
     }
 }

@@ -37,6 +37,9 @@ impl Key {
     pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
     /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).
     pub(crate) const PRUNE_PAUSE: Key = Key::new("prune_pause", "hashtext('prune_pause')::bigint");
+    /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
+    /// process lives (`prune::Waiting`).
+    pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
     pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
 

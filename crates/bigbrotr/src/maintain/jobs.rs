@@ -28,13 +28,12 @@ use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsCmd, bulk, compact, doctor, 
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use crate::config::QuietHour;
 use crate::date::unix_ms;
 use crate::rebuild::slice_rows;
 
 const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
-/// The hour for heavy jobs, 03:00 UTC (start value).
-const HEAVY_FROM_MS: i64 = 180 * MINUTE_MS;
 /// The checks of the closed insert days: from 00:15 UTC, then every 5 min (docs/spec/statistics.md#day-job).
 const CHECKS_FROM_MS: i64 = 15 * MINUTE_MS;
 const CHECKS_EVERY_MS: i64 = 5 * MINUTE_MS;
@@ -91,7 +90,7 @@ enum Work {
 /// When a job is due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Every {
-    /// Once a day at the hour for heavy jobs; a day that maintain missed is due at once.
+    /// Once a day at `[resources] quiet_hour`; a day that maintain missed is due at once.
     Day,
     /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables start then only when they have work
     /// (`Jobs::wanted`).
@@ -208,8 +207,9 @@ impl Last {
 
 /// The time from which a job is due, Unix ms. A last run more than `AGAIN_MS` later than `now_ms`, or one to try again
 /// later than that, comes from a clock that was ahead: it counts as none, else the job would wait until that date. A
-/// smaller step of the clock moves a run by no more than itself, and repeats none.
-fn due(every: Every, last: Option<Last>, now_ms: i64) -> i64 {
+/// smaller step of the clock moves a run by no more than itself, and repeats none. `quiet_ms`: the quiet hour, after
+/// midnight UTC.
+fn due(every: Every, last: Option<Last>, now_ms: i64, quiet_ms: i64) -> i64 {
     let last = last.filter(|l| l.again_at_ms.unwrap_or(l.started_ms) <= now_ms + AGAIN_MS);
     if let Some(at_ms) = last.and_then(|l| l.again_at_ms) {
         return at_ms;
@@ -217,7 +217,7 @@ fn due(every: Every, last: Option<Last>, now_ms: i64) -> i64 {
     let midnight = now_ms - now_ms.rem_euclid(DAY_MS);
     match every {
         Every::Day => {
-            let today = midnight + HEAVY_FROM_MS;
+            let today = midnight + quiet_ms;
             let newest = if now_ms < today {
                 today - DAY_MS
             } else {
@@ -275,6 +275,7 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    quiet_ms: i64,
     /// The migrations of this binary, or in a test those and a heavy file after them.
     files: Files<'static>,
 }
@@ -338,7 +339,7 @@ impl Jobs {
         postgres_url: String,
         config: Checked,
         facts: Facts,
-        keep: Keep,
+        (keep, quiet_hour): (Keep, QuietHour),
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
@@ -353,6 +354,7 @@ impl Jobs {
                 config,
                 facts,
                 keep,
+                quiet_ms: quiet_hour.utc_ms(),
                 files: Files::BINARY,
             }),
             loaded: false,
@@ -426,7 +428,8 @@ impl Jobs {
     }
 
     fn due(&self, job: &Job, now_ms: i64) -> i64 {
-        due(job.every, self.last.get(job.name).copied(), now_ms)
+        let last = self.last.get(job.name).copied();
+        due(job.every, last, now_ms, self.with.quiet_ms)
     }
 
     /// The jobs that do not run now, with the time from which each is due, the first one first.
@@ -693,7 +696,7 @@ async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, 
         });
     }
     let ran = match last_run(&session, job, &with.keep).await? {
-        Some(last) if due(job.every, Some(last), started_ms) > started_ms => {
+        Some(last) if due(job.every, Some(last), started_ms, with.quiet_ms) > started_ms => {
             tracing::debug!(job = job.name, "another maintain ran the job");
             Ran {
                 started_ms: last.started_ms,
@@ -922,11 +925,9 @@ async fn day_checks(store: &Store, now: SystemTime, share: u64) -> Result<End, E
 /// seconds later: the round of the next day then finds the 24 h of the announcement over, whichever tick starts it.
 async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     let now_ms = unix_ms(now);
-    let late_ms = now_ms.rem_euclid(DAY_MS) - HEAVY_FROM_MS;
-    let at = match u64::try_from(late_ms) {
-        Ok(late) if late_ms < AGAIN_MS => now - Duration::from_millis(late),
-        _ => now,
-    };
+    let late_ms = (now_ms - with.quiet_ms).rem_euclid(DAY_MS);
+    let late = u64::try_from(late_ms).ok().filter(|_| late_ms < AGAIN_MS);
+    let at = now - Duration::from_millis(late.unwrap_or(0));
     let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
         return Ok(End::Again(TAKEN_MS));
     };

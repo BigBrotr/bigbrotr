@@ -83,9 +83,9 @@ pub use index::{
 };
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
-    CollectionScope, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface, PageLimits,
-    QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
-    StatisticsState, Surfaces,
+    CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface,
+    PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface,
+    Software, StatisticsState, Surfaces,
 };
 pub use page::{Page, StatsPage};
 pub use presence::{
@@ -138,10 +138,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob, RankRun,
-    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc,
-    StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 
 /// One document type of core.

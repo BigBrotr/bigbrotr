@@ -57,15 +57,26 @@
     },
     "config_applied": {
       "title": "Config applied",
-      "description": "The running roles use the configuration of `config_hash`.",
+      "description": "The files are applied to every role that is compared; null with none to compare.",
       "type": [
         "boolean",
         "null"
       ]
     },
+    "config_fix": {
+      "title": "Config fix",
+      "description": "The one way to apply the files; `[]`: nothing to do.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "config_hash": {
       "title": "Config hash",
-      "description": "The hash of the configuration that the running roles loaded; null when none runs.",
+      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three after it are null outside an install folder.",
       "type": [
         "string",
         "null"
@@ -108,7 +119,7 @@
     },
     "memory": {
       "title": "Memory",
-      "description": "The cgroup reading and the limit per service: the three services are always present, each with its limit.",
+      "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
     },
     "notify": {
@@ -123,6 +134,17 @@
         }
       ]
     },
+    "pending": {
+      "title": "Pending",
+      "description": "The conditions that hold and have not fired their rule yet. `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/Pending"
+      }
+    },
     "roles": {
       "title": "Roles",
       "description": "Keyed by role name; a role that does not run is absent.",
@@ -130,7 +152,7 @@
     },
     "schema": {
       "title": "Schema",
-      "description": "The last migration applied to each engine.",
+      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.",
       "$ref": "#/$defs/SchemaVersions"
     },
     "seen": {
@@ -183,6 +205,17 @@
       "items": {
         "$ref": "#/$defs/Alert"
       }
+    },
+    "wrong_values": {
+      "title": "Wrong values",
+      "description": "The values of the row of collect that no collect gives, each named with what is wrong: the document holds the nearest value that is possible. `[]`: none; null without a row of collect.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -194,6 +227,7 @@
     "config_hash",
     "config_applied",
     "generated_current",
+    "config_fix",
     "schema",
     "collects",
     "roles",
@@ -207,7 +241,9 @@
     "heartbeat",
     "alerts",
     "alerts_ended",
-    "warnings"
+    "warnings",
+    "pending",
+    "wrong_values"
   ],
   "$defs": {
     "AccessMode": {
@@ -396,6 +432,23 @@
       "description": "The status row of the census: its last check and the health of the active relays.",
       "type": "object",
       "properties": {
+        "clock_offset_s": {
+          "title": "Clock offset",
+          "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds. Null while it is not known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "config_applied": {
+          "title": "Config applied",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "title": "Heartbeat age",
           "description": "The seconds since the last sign of life of the role.",
@@ -425,15 +478,17 @@
         },
         "state": {
           "title": "State",
-          "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription closed. An open list.",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "last_check_ms",
+        "clock_offset_s",
         "relays"
       ]
     },
@@ -518,6 +573,14 @@
           "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history bandwidth, or `none`.",
           "type": "string"
         },
+        "config_applied": {
+          "title": "Config applied",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "governor": {
           "title": "Governor",
           "description": "The inputs and the output of the governor tick.",
@@ -529,6 +592,14 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "held_by": {
+          "title": "Held by",
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends; null while nothing is known to hold collect.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "history": {
           "title": "History",
@@ -553,14 +624,16 @@
         },
         "state": {
           "title": "State",
-          "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription closed. An open list.",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
+        "held_by",
         "relays",
         "ingest",
         "governor",
@@ -1019,6 +1092,14 @@
       "description": "The status row of maintain: its next jobs.",
       "type": "object",
       "properties": {
+        "config_applied": {
+          "title": "Config applied",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "title": "Heartbeat age",
           "description": "The seconds since the last sign of life of the role.",
@@ -1078,7 +1159,7 @@
         },
         "state": {
           "title": "State",
-          "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription closed. An open list.",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         },
         "text_index": {
@@ -1096,6 +1177,7 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "next",
@@ -1106,13 +1188,13 @@
       ]
     },
     "Memory": {
-      "description": "The cgroup reading and the limit per service: the three services are always present, each with its limit.",
+      "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "type": "object",
       "properties": {
         "clickhouse": {
           "title": "ClickHouse",
           "description": "The memory of ClickHouse.",
-          "$ref": "#/$defs/MemoryUse"
+          "$ref": "#/$defs/MemoryLimit"
         },
         "collect": {
           "title": "Collect",
@@ -1122,13 +1204,28 @@
         "postgres": {
           "title": "PostgreSQL",
           "description": "The memory of PostgreSQL.",
-          "$ref": "#/$defs/MemoryUse"
+          "$ref": "#/$defs/MemoryLimit"
         }
       },
       "required": [
         "collect",
         "clickhouse",
         "postgres"
+      ]
+    },
+    "MemoryLimit": {
+      "type": "object",
+      "properties": {
+        "limit_bytes": {
+          "title": "Limit",
+          "description": "The share of `memory` of the service.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "limit_bytes"
       ]
     },
     "MemoryUse": {
@@ -1175,6 +1272,34 @@
       "required": [
         "job",
         "at_ms"
+      ]
+    },
+    "Pending": {
+      "description": "A rule whose condition holds, and which fires when it has held for the hold time of the rule.",
+      "type": "object",
+      "properties": {
+        "fires_ms": {
+          "title": "Fires",
+          "description": "When the rule fires, if the condition holds until then.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "title": "Name",
+          "description": "The name of the rule.",
+          "type": "string"
+        },
+        "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "since_ms",
+        "fires_ms"
       ]
     },
     "RankRun": {
@@ -1253,13 +1378,14 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription closed. An open list.",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
       "type": "string",
       "enum": [
         "running",
         "idle",
         "paused",
         "stopped",
+        "late",
         "stale"
       ]
     },
@@ -1290,19 +1416,9 @@
       }
     },
     "SchemaVersions": {
-      "description": "The last migration applied to each engine.",
+      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.",
       "type": "object",
       "properties": {
-        "clickhouse": {
-          "title": "ClickHouse",
-          "description": "The number of the last migration of ClickHouse; null when it was not read.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
         "postgres": {
           "title": "PostgreSQL",
           "description": "The number of the last migration of PostgreSQL; null when it was not read.",
@@ -1315,7 +1431,6 @@
         }
       },
       "required": [
-        "clickhouse",
         "postgres"
       ]
     },
@@ -1383,6 +1498,14 @@
           "description": "Who may read: `private` asks for a token on every request, `public` lets anyone read what is not for operators. A closed list.",
           "$ref": "#/$defs/AccessMode"
         },
+        "config_applied": {
+          "title": "Config applied",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "title": "Heartbeat age",
           "description": "The seconds since the last sign of life of the role.",
@@ -1410,12 +1533,13 @@
         },
         "state": {
           "title": "State",
-          "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription closed. An open list.",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "listen",
@@ -1614,7 +1738,7 @@
         },
         "reason": {
           "title": "Reason",
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -1622,23 +1746,33 @@
         },
         "state": {
           "title": "State",
-          "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires. A closed list.",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
+        },
+        "value": {
+          "title": "Value",
+          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "state",
         "reason",
+        "value",
         "fix"
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires. A closed list.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",
         "warn",
-        "fail"
+        "fail",
+        "unknown"
       ]
     },
     "VerifyCycle": {

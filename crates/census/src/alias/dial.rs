@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::PoisonError;
 
 use bigbrotr_core::refusal::{Refusal, SPREAD_PERMILLE};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY};
 use bigbrotr_net::dial::{self, DialError, Dialed, Failed, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, HttpUrl, NIP11, Step};
@@ -26,6 +26,10 @@ use crate::monitor::{self, MESSAGE_MAX, Read, Reader, SUB};
 use crate::validate::{self, Budget, Outcome};
 
 impl<R: Resolve + Sync> Asks for Net<R> {
+    fn dials(&self, network: Network) -> bool {
+        self.guard.dials(network)
+    }
+
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
         validate::attempt(self, url, at_ms).await
     }
@@ -153,7 +157,11 @@ impl<R: Resolve + Sync> Net<R> {
         let mut held = None;
         let mut answers = [None, None];
         for (i, (read, reader)) in asked?.into_iter().zip(readers).enumerate() {
-            if let Some(refused) = monitor::read_refusal(&read, self.clock.unix_ms()) {
+            let at_ms = self.clock.unix_ms();
+            if let Some(refused) = monitor::read_refusal(&read, at_ms) {
+                if let Some(relay) = sides[i].relay {
+                    self.asks.refusal(relay, at_ms, refused.0);
+                }
                 held = Some(self.refused(urls[i], refused).await);
             } else if let Some(access) = access(&read) {
                 self.table.on_success(urls[i]);
@@ -210,12 +218,10 @@ impl<R: Resolve + Sync> Net<R> {
             ask(url, slot, filter.clone(), of_url),
             ask(reference, other, filter, of_reference)
         );
-        let at = system_time(self.clock.unix_ms());
+        let at_ms = self.clock.unix_ms();
         for (side, sent) in sides.into_iter().zip([a_sent, b_sent]) {
-            if let Some(relay) = side.relay.filter(|_| sent)
-                && let Err(e) = self.coordination.count_request(relay, at).await
-            {
-                tracing::warn!(relay = relay.0, error = %e, "a request is not counted");
+            if let Some(relay) = side.relay.filter(|_| sent) {
+                self.asks.request(relay, at_ms);
             }
         }
         Ok([a, b])

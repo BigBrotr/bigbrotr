@@ -1,0 +1,8 @@
+$ bigbrotr relay check wss://nos.lol
+wss://nos.lol · relay 17 · clearnet
+  live     ✓ REQ {"limit":0} → EOSE in 212 ms
+  nip-77   ✓ NEG-OPEN last 1 h, empty set → 3 rounds, 3,912 ids in 1.4 s
+           largest frame 125,184 B
+  history  ✓ REQ until now−1h limit 1 → 1 event (2026-12-09 21:14:07)
+  class    nip77 (was nip77) · access anon · page 500 · broad filters served
+           next probe 2026-12-16

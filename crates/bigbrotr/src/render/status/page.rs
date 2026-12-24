@@ -6,7 +6,8 @@ use bigbrotr_query::status::ScreenLine;
 use bigbrotr_serve::web::{Context, Reader, status};
 use serde_json::Value;
 
-use super::tests::{TTY, documents};
+use super::tests::documents;
+use crate::render::screens::TTY;
 use crate::render::status::{lines, status as text};
 
 #[path = "../../../../serve/tests/web/markup.rs"]

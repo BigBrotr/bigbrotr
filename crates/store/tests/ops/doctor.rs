@@ -187,9 +187,9 @@ async fn finds_seeded_faults() {
     let data = clean.data.unwrap();
     assert_eq!(
         (data.events, data.sightings, data.relays_with_sightings),
-        (20, 41, 2)
+        (20, 41, Some(2))
     );
-    assert_eq!(data.span_s, Some(0));
+    assert_eq!((data.exact, data.span_s), (true, Some(0)));
 
     for (fault, key) in FAULTS {
         let db = TempDb::new().await;
@@ -1921,8 +1921,9 @@ async fn parts_read_beside_merges_and_a_prune() {
 }
 
 // Property (restricted): a ClickHouse user that may not read `system.detached_parts` gets no document and the
-// engine's ACCESS_DENIED that names the table, never a 0 for a check it could not do. Source of truth: the grants of
-// the user `census` in the migrations, which name no system table.
+// engine's ACCESS_DENIED that names the table, never a 0 for a check it could not do, and exit 2: a retry fails again.
+// Source of truth: the grants of the user `census` in the migrations, which name no system table;
+// docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn detached_read_denied_is_an_error() {
     let db = TempDb::new().await;
@@ -1936,7 +1937,7 @@ async fn detached_read_denied_is_an_error() {
         text.contains("ACCESS_DENIED") && text.contains("system.detached_parts"),
         "{text}"
     );
-    assert_eq!(e.exit_code(), 1);
+    assert_eq!(e.exit_code(), 2);
 }
 
 // Property (race): while a prune action is `running` in `prune_log` (here one killed after its step 2: the sightings
@@ -1987,12 +1988,12 @@ async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
 
 /// A read of a record check in `system.query_log`: the count of the rows of its parts, a read of `check_day`, or a
 /// read of doctor.
-const CHECK_READ: &str = "(startsWith(query, 'SELECT bitShiftRight(reinterpretAsUInt64(id)') \
+const CHECK_READ: &str = "(startsWith(query, 'SELECT toUInt16(bitAnd(') \
      OR startsWith(query, 'SELECT count() FROM (SELECT') \
      OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
      OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
 /// The kind of a `CHECK_READ`: "parts", "day" or "doctor".
-const READ_KIND: &str = "multiIf(startsWith(query, 'SELECT bitShiftRight'), 'parts', \
+const READ_KIND: &str = "multiIf(startsWith(query, 'SELECT toUInt16'), 'parts', \
      startsWith(query, 'SELECT count() FROM (SELECT'), 'day', 'doctor')";
 
 // Property: each read of the two record checks, by `check_day` and by doctor on the open days, the count of the rows
@@ -2081,8 +2082,7 @@ async fn check_over_its_memory_fails_alone() {
     .unwrap_err();
     let text = e.to_string();
     assert!(
-        text.contains("read the sightings without event with a memory limit of 1 B")
-            && text.contains("MEMORY_LIMIT_EXCEEDED"),
+        text.contains("count the events") && text.contains("maximum: 1.00 B"),
         "{text}"
     );
 
@@ -2099,15 +2099,14 @@ async fn check_over_its_memory_fails_alone() {
     );
 }
 
-/// The keys `k` from 0 to `n`, on D at `created_at` 1700000000 + k / 100, with the id SHA-256(`tag` k) whose bytes from
-/// `at` are `fixed` (hex): a sighting from each of `relays` for k < `n`, a body for k > 0. So key 0 is a sighting
-/// without event and key `n` an event without sighting, and the other keys are no fault. The split reads the first 8
-/// bytes of an id as a little-endian `u64`: bytes 7 and 8 are its top 16 bits.
-async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (at, fixed): (usize, &str), tag: &str) {
-    // `h`: the SHA-256 of key `k`; the id is `h` with `fixed` from byte `at`.
+/// The keys `k` from 0 to `n`, on D at `created_at` 1700000000 + k / `per_s`, with the id SHA-256(`tag` k) whose first
+/// bytes are `first` (hex): a sighting from each of `relays` for k < `n`, a body for k > 0. So key 0 is a sighting
+/// without event and key `n` an event without sighting, and the other keys are no fault.
+async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &str), tag: &str) {
+    // `h`: the SHA-256 of key `k`.
     let id = format!(
-        "toFixedString(concat(substring(h, 1, {at}), unhex('{fixed}'), substring(h, {})), 32)",
-        at + fixed.len() / 2 + 1
+        "toFixedString(concat(unhex('{first}'), substring(h, {})), 32)",
+        first.len() / 2 + 1
     );
     let h = format!("SHA256(concat('{tag}', toString(k))) AS h");
     let per = relays.len();
@@ -2119,7 +2118,7 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (at, fixed): (usize, &st
     let ch = db.clickhouse();
     ch.query(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT 1, unhex(repeat('01', 32)), 1700000000 + intDiv(k, 100), {id}, unhex(repeat('00', 64)), [], '', \
+         SELECT 1, unhex(repeat('01', 32)), 1700000000 + intDiv(k, {per_s}), {id}, unhex(repeat('00', 64)), [], '', \
          0, 'meta', {D} FROM (SELECT number AS k, {h} FROM numbers(1, {n}))"
     ))
     .execute()
@@ -2127,7 +2126,7 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (at, fixed): (usize, &st
     .unwrap();
     ch.query(&format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-         SELECT 1700000000 + intDiv(k, 100), {id}, [{relays}][number % {per} + 1], 'req', 0, now64(3), {D}, 1 \
+         SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', 0, now64(3), {D}, 1 \
          FROM (SELECT number, intDiv(number, {per}) AS k, {h} FROM numbers({n} * {per}))"
     ))
     .execute()
@@ -2179,7 +2178,7 @@ async fn open_days_read_in_parts() {
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
     let share = SHARE_9GB / SCALE;
-    keyed(&db, 5_000_000 / SCALE, &relays, (0, ""), "open").await;
+    keyed(&db, 5_000_000 / SCALE, &relays, (100, ""), "open").await;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
     let text = json(&OpsReport::Doctor(Box::new(doc.clone())));
     assert!(
@@ -2190,8 +2189,9 @@ async fn open_days_read_in_parts() {
 
     assert_eq!(SHARE_9GB / 2, 2_124_280_069);
     let limit = share / 2;
-    // The count of each check, its parts, and the second read of the part of each fault.
-    let reads = check_memory(&db, 2 + 5 + 3 + 2).await;
+    // The counts of each check (3,125 s of keys: one bucket down to the seconds), its parts, and the second read of the
+    // part of each fault.
+    let reads = check_memory(&db, 2 * 4 + 5 + 3 + 2).await;
     for (kind, memory, setting) in &reads {
         assert!(*memory < limit, "{kind}: {memory} B");
         assert_eq!(*setting, limit.to_string(), "{kind}");
@@ -2212,7 +2212,7 @@ async fn epochs_between_the_parts_are_no_fault() {
     let events = synthetic(50);
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &events[..1]).await;
-    keyed(&db, 400_000, &relays, (0, ""), "race").await;
+    keyed(&db, 400_000, &relays, (100, ""), "race").await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let store = another_store(&db).await;
@@ -2261,7 +2261,7 @@ async fn epochs_between_the_parts_are_no_fault() {
                    AND (has(tables, concat(current_database, '.sightings')) AND query_kind = 'Insert' OR {CHECK_READ})"
             ),
             // The counts of the two checks, 4 parts of sightings and 2 of events, the second reads of the faults.
-            2 + 4 + 2 + 2,
+            2 * 4 + 4 + 2 + 2,
         )
         .await;
     let reads = log.iter().filter(|r| !r.0);
@@ -2274,34 +2274,42 @@ async fn epochs_between_the_parts_are_no_fault() {
     assert!(between > 0, "{log:?}");
 }
 
-// Property (hostile input, restricted): ids that share the bytes that the split reads first, which no real event id
-// does (it is a SHA-256), are split by smaller buckets: 300 k keys that share bytes 7 and 8 are read in parts at a
-// share of 400 MB, with the one fault of each check counted once and each read under its limit. 500 k keys that
-// share their first 8 bytes are one bucket that no smaller bucket splits: at a share of 100 MB their read needs more
-// than its limit of 50 MB (173 MB measured) and fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a
-// line that names the check and the limit, and `check_day` stores no row. Source of truth: the faults seeded here
-// with SQL, the engine's own error and `system.query_log`, and docs/spec/data.md#write-chain.
+// Property (hostile input, restricted): a relay gives many events of one second, whose time says nothing of the split,
+// and ids that share their first bytes, which no real event id does (it is a SHA-256): they are split by smaller
+// buckets of the ids. 300 k keys of one second that share 2 bytes are read in parts at a share of 400 MB, with the one
+// fault of each check counted once and each read under its limit. 500 k keys of one second that share their first 8
+// bytes are one bucket that no smaller bucket splits: at a share of 100 MB their read needs more than its limit of
+// 50 MB (173 MB measured) and fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a line that names the
+// check and the limit, and `check_day` stores no row. Source of truth: the faults seeded here with SQL, the engine's
+// own error and `system.query_log`, and docs/spec/data.md#write-chain.
 #[tokio::test]
-async fn shared_prefix_split_deeper() {
+async fn one_second_split_by_ids() {
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
-    keyed(&db, 300_000, &relays, (6, "abcd"), "two").await;
+    keyed(&db, 300_000, &relays, (1_000_000, "abcd"), "two").await;
     let share = 400_000_000;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
     assert_eq!(record_checks(&doc), (1, 1));
-    // Per check: the count of all ids, the count of the bucket of the prefix by smaller buckets, at least 2 parts
-    // (sightings: 600 k rows), and the second read of the fault.
-    let reads = check_memory(&db, 2 * (2 + 2 + 1)).await;
+    // Per check: 4 counts down to the second, 2 down to the bytes after the shared ones, at least 2 parts (sightings:
+    // 600 k rows), and the second read of the fault.
+    let reads = check_memory(&db, 2 * (4 + 2 + 2 + 1)).await;
     for (kind, memory, setting) in &reads {
         assert!(*memory < share / 2, "{kind}: {memory} B");
         assert_eq!(*setting, (share / 2).to_string(), "{kind}");
     }
     assert!(
-        reads.iter().filter(|r| r.0 == "parts").count() >= 4,
+        reads.iter().filter(|r| r.0 == "parts").count() >= 12,
         "{reads:?}"
     );
 
-    keyed(&db, 500_000, &relays[..1], (0, "0123456789abcdef"), "eight").await;
+    keyed(
+        &db,
+        500_000,
+        &relays[..1],
+        (1_000_000, "0123456789abcdef"),
+        "eight",
+    )
+    .await;
     let e = check_day(db.store(), D, SystemTime::now(), 100_000_000)
         .await
         .unwrap_err();
@@ -2315,10 +2323,325 @@ async fn shared_prefix_split_deeper() {
     assert_eq!(stored_rows(&db).await, Vec::new());
 }
 
+/// A record of D written by collect with no closed day stored: `epochs` acknowledged epochs 2 s apart, each with `per`
+/// events of 1,000 authors, the half of them of the minute before the epoch and the half of three years of history, and
+/// one sighting of each.
+/// Event k (from 0) is of epoch k / `per`; the id is SHA-256("open" k).
+async fn open_day(db: &TempDb, epochs: u64, per: u64) {
+    let rows = format!(
+        "SELECT number AS k, SHA256(concat('open', toString(k))) AS id, \
+           SHA256(concat('author', toString(k % 1000))) AS pubkey, {} + 2000 * intDiv(k, {per}) AS epoch, \
+           toUInt64({} + 2 * intDiv(k, {per}) - if(k % 2 = 0, k % 60, (k * 7919) % 94608000)) AS created_at \
+         FROM numbers({})",
+        epoch_at(0),
+        epoch_at(0) / 1000,
+        epochs * per
+    );
+    for sql in [
+        format!(
+            "INSERT INTO by_arrival SELECT epoch, left(id, 8), 1, created_at, left(pubkey, 4) FROM ({rows})"
+        ),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, pubkey, created_at, id, unhex(repeat('00', 64)), [], '', 0, 'meta', {D} FROM ({rows})"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli(epoch), {D}, 1 FROM ({rows})"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    db.postgres()
+        .execute(
+            "INSERT INTO batch SELECT $1 + 2000 * i, 'collect', now(), $2, $3, 1 \
+             FROM generate_series(0, $4::bigint - 1) AS i",
+            &[
+                &epoch_at(0),
+                &D,
+                &i64::try_from(2 * per).unwrap(),
+                &i64::try_from(epochs).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+}
+
+/// The number of epoch `i` of `open_day`.
+fn epoch_at(i: i64) -> i64 {
+    i64::from(D) * DAY_MS + 2_000 * i
+}
+
+/// Doctor on D with the bound `rows` on a read of the record.
+async fn bounded(db: &TempDb, rows: u64, full: bool) -> DoctorDoc {
+    run_with(
+        db.store(),
+        Args {
+            today: D,
+            full,
+            rows,
+            ..Args::waiting(NO_BOUND)
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Takes event `k` of `open_day` out of `table`, as a lost part does.
+async fn lose(db: &TempDb, table: &str, k: u64) {
+    db.clickhouse()
+        .query(&format!(
+            "DELETE FROM {table} WHERE id = SHA256(concat('open', '{k}'))"
+        ))
+        .with_setting("lightweight_deletes_sync", "2")
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The rows of `events`, `sightings` and `by_arrival` that the statements of doctor read in `db` since the last call:
+/// their sum, and whether each one ran in the CPU share of the reads with a bound of its own.
+async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
+    let log: Vec<(i64, u64, u8)> = db
+        .query_log(
+            &format!(
+                "SELECT toUnixTimestamp64Micro(event_time_microseconds), read_rows, \
+                   Settings['workload'] = 'reads_operator' AND Settings['max_rows_to_read'] != '' FROM system.query_log \
+                 WHERE current_database = ? AND type != 'QueryStart' AND query_kind = 'Select' \
+                   AND hasAny(tables, arrayMap(t -> concat(current_database, '.', t), ['events', 'sightings', 'by_arrival'])) \
+                   AND toUnixTimestamp64Micro(event_time_microseconds) > {since} ORDER BY 1"
+            ),
+            3 * 16,
+        )
+        .await;
+    *since = log.iter().map(|r| r.0).max().unwrap_or(*since);
+    (log.iter().map(|r| r.1).sum(), log.iter().all(|r| r.2 == 1))
+}
+
+// Property: on an open day with more rows than its bound, doctor reads a bounded number of rows and says which part it
+// checked: 16 epochs of the day and 32 events of each, the newest epoch always one of them. A day of four times the
+// rows costs at most the same again, and the counts of the record are then the rows of its parts. Each read has a
+// bound and is in the CPU share of the reads. A body that a checked epoch lost and a sighting that one lost count.
+// Source of truth: ClickHouse's own `system.query_log` (`read_rows`, `Settings`), the epochs and the two losses made
+// here with SQL, and docs/spec/cli.md#doctor-bound. The bound is 20,000 rows here, for days of 60,000 and 240,000
+// events.
+#[tokio::test]
+async fn open_day_is_bounded() {
+    const ROWS: u64 = 20_000;
+    let mut read = Vec::new();
+    for epochs in [1_000, 4_000] {
+        let db = TempDb::new().await;
+        open_day(&db, epochs, 60).await;
+        let mut since = 0;
+        let doc = bounded(&db, ROWS, false).await;
+        assert_eq!(record_checks(&doc), (0, 0));
+        let part = doc.invariants_part.unwrap();
+        assert_eq!(
+            (part.epochs, part.epochs_checked, part.events_checked),
+            (epochs, 16, 16 * 32)
+        );
+        let data = doc.data.unwrap();
+        assert_eq!(
+            (
+                data.exact,
+                data.events,
+                data.sightings,
+                data.relays_with_sightings
+            ),
+            (false, epochs * 60, epochs * 60, None)
+        );
+        let (rows, each) = rows_read(&db, &mut since).await;
+        assert!(
+            each,
+            "a read with no bound or out of the share of the reads"
+        );
+        read.push(rows);
+
+        // Both are in the middle of the newest epoch by `created_at`, which the sample checks: 32 of its 60 events.
+        let newest: Vec<u64> = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT number FROM numbers({}, 60) \
+                 ORDER BY {} - if(number % 2 = 0, number % 60, (number * 7919) % 94608000) LIMIT 2 OFFSET 29",
+                (epochs - 1) * 60,
+                epoch_at(0) / 1000 + i64::try_from(2 * (epochs - 1)).unwrap(),
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        lose(&db, "events", newest[0]).await;
+        lose(&db, "sightings", newest[1]).await;
+        let doc = bounded(&db, ROWS, false).await;
+        assert_eq!(record_checks(&doc), (1, 1));
+        assert!(!doc.ok);
+    }
+    // `max_rows_to_read` is 4 M for each of the 16 × 3 reads of a sample; what they take is far below.
+    assert!(read[1] < 2 * read[0] && read[1] < 4_000_000, "{read:?}");
+}
+
+// Property: a fault that the part of a run does not hold is no fault of that run, and `--full` finds it: the sighting of
+// one event of the second newest of 1,000 epochs is lost, and the steps of the sample leave that epoch out. A run
+// within its bound checks every event, so it finds the fault too and names no part. Source of truth: the loss made
+// here with SQL, and docs/spec/cli.md#doctor-bound.
+#[tokio::test]
+async fn finds_a_missing_sighting_with_full() {
+    let db = TempDb::new().await;
+    open_day(&db, 1_000, 60).await;
+    lose(&db, "sightings", 998 * 60 + 7).await;
+    let doc = bounded(&db, 20_000, false).await;
+    assert_eq!(record_checks(&doc), (0, 0));
+    assert_eq!(doc.invariants_part.map(|p| p.epochs), Some(1_000));
+    for (rows, full) in [(20_000, true), (4_000_000, false)] {
+        let doc = bounded(&db, rows, full).await;
+        assert_eq!(record_checks(&doc), (0, 1), "--full {full}");
+        assert_eq!(doc.invariants_part, None, "--full {full}");
+        let data = doc.data.unwrap();
+        assert_eq!(
+            (data.exact, data.events, data.sightings),
+            (true, 60_000, 59_999)
+        );
+    }
+}
+
+// Property: a sample counts only what the rule of the two checks counts. A body with no sighting is no fault on a day of
+// provenance `off`, nor when `prune_kept` names it; the epoch that a stopped collect cut after its bodies is a warning,
+// with the most sightings that its next start writes, and beside a live collect it is the epoch in flight, which is
+// nothing. Source of truth: the rows written here with SQL and docs/spec/data.md#write-chain.
+#[tokio::test]
+async fn a_sample_keeps_the_rule_of_the_checks() {
+    let db = TempDb::new().await;
+    open_day(&db, 1_000, 30).await;
+    let newest = 999 * 30;
+    lose(&db, "sightings", newest).await;
+    assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO prune_kept SELECT ins, created_at, id FROM events WHERE id = SHA256(concat('open', '{newest}'))"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
+    lose(&db, "sightings", newest + 1).await;
+    assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
+    config_start(&db, i64::from(D) * DAY_MS, "off").await;
+    assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
+
+    // The epoch after the newest: its bodies are the two that lost their sightings, and its row names 2 relays of each.
+    let db = TempDb::new().await;
+    open_day(&db, 1_000, 30).await;
+    let mut entries = Vec::new();
+    for k in [newest, newest + 1] {
+        lose(&db, "sightings", k).await;
+        let (created_at, keys): (u64, String) = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT created_at, hex(id) || hex(pubkey) FROM events WHERE id = SHA256(concat('open', '{k}'))"
+            ))
+            .fetch_one()
+            .await
+            .unwrap();
+        let mut key = [[0; 32]; 2];
+        hex::decode_to_slice(&keys, key.as_flattened_mut()).unwrap();
+        entries.extend([1, 2].map(|relay| Entry {
+            pubkey: key[1],
+            ..entry(created_at, key[0], RelayId(relay), epoch_at(1_000))
+        }));
+    }
+    db.clickhouse()
+        .query(&format!(
+            "ALTER TABLE by_arrival DELETE WHERE epoch = {} AND id8 IN \
+               (left(SHA256(concat('open', '{newest}')), 8), left(SHA256(concat('open', '{}')), 8))",
+            epoch_at(999),
+            newest + 1
+        ))
+        .with_setting("mutations_sync", "2")
+        .execute()
+        .await
+        .unwrap();
+    epoch_journal::write(
+        db.postgres(),
+        u64::try_from(epoch_at(1_000)).unwrap(),
+        u16::try_from(D).unwrap(),
+        &entries,
+        &[],
+    )
+    .await
+    .unwrap();
+    let doc = bounded(&db, 20_000, false).await;
+    assert_eq!((doc.ok, record_checks(&doc)), (true, (0, 0)));
+    assert_eq!(
+        cut_warnings(&OpsReport::Doctor(Box::new(doc))),
+        [format!(
+            "collect stopped in the middle of the write {}; its next start writes the at most 4 sightings that are missing",
+            epoch_at(1_000)
+        )]
+    );
+    let collect = another_store(&db).await;
+    let _live = collect.collect_lock().await.unwrap();
+    let doc = bounded(&db, 20_000, false).await;
+    assert_eq!(record_checks(&doc), (0, 0));
+    assert_eq!(
+        cut_warnings(&OpsReport::Doctor(Box::new(doc))),
+        Vec::<String>::new()
+    );
+}
+
+// Property: `--full` reads the keys of a part only while the governor of a live collect leaves room for bulk work:
+// beside a fresh `pause` it counts its parts and waits, and it reads them once the row says `may_start`. Source of
+// truth: the engine's clock at the change of the row, and `system.query_log`.
+#[tokio::test]
+async fn full_reads_in_the_room_of_the_governor() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    let collect = another_store(&db).await;
+    let _live = collect.collect_lock().await.unwrap();
+    let row = |bulk: &'static str| {
+        let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 2000, 'reading', $1, 'none', 0, 0, 0, 0, 0, 0, 0, '', \
+                     '{}') \
+                   ON CONFLICT (id) DO UPDATE SET at = excluded.at, bulk = excluded.bulk";
+        let pg = db.postgres();
+        async move { pg.execute(sql, &[&bulk]).await.unwrap() }
+    };
+    row("pause").await;
+    let store = another_store(&db).await;
+    let run = tokio::spawn(async move {
+        run_with(
+            &store,
+            Args {
+                today: D,
+                full: true,
+                ..Args::waiting(NO_BOUND)
+            },
+        )
+        .await
+    });
+    check_limits(&db, 1).await;
+    row("may_start").await;
+    let opened: i64 = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Micro(now64(6))")
+        .fetch_one()
+        .await
+        .unwrap();
+    let doc = within("doctor --full ends", run).await.unwrap().unwrap();
+    assert_eq!(record_checks(&doc), (0, 0));
+    let first: Vec<(i64, String)> = db
+        .query_log(
+            &format!(
+                "SELECT toUnixTimestamp64Micro(query_start_time_microseconds), {READ_KIND} AS kind FROM system.query_log \
+                 WHERE current_database = ? AND type = 'QueryFinish' AND {CHECK_READ} AND kind = 'doctor' ORDER BY 1"
+            ),
+            2,
+        )
+        .await;
+    assert!(first[0].0 >= opened - 1_000_000, "{first:?} {opened}");
+}
+
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
 fn cut_text(epoch: i64, k: u64) -> String {
     format!(
-        "collect stopped in epoch {epoch} after its bodies; its next start writes their {k} sightings"
+        "collect stopped in the middle of the write {epoch}; its next start writes the {k} sightings that are missing"
     )
 }
 

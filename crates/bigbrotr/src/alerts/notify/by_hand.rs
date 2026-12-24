@@ -97,7 +97,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
     // A file that maintain refuses still leaves the targets to try, under the name of the install folder.
     let checked = config::check(&global.config, today(), Seeds::load());
     let config = checked.valid.map(|(config, _)| config).unwrap_or_default();
-    let instance = crate::maintain::instance(&config, std::env::var("BIGBROTR_INSTANCE").ok());
+    let instance = crate::maintain::instance(&config, crate::env(crate::config::INSTANCE));
     let post = NotifyDoc::test(&instance, unix_ms(SystemTime::now()));
     let client = web().map_err(|why| {
         Failure::internal("the TLS of the alert targets does not start".into(), why)

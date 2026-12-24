@@ -14,7 +14,7 @@ wss://purplepag.es          active  {ok}●{/} up        nip77   118 ms     986,
 ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     932,310  1.4 % (of 1,861 covering)
 {dim}…{/} 2,094 more
 2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses {dim}·{/} known 24,118
-paused (rate limit) 12 {dim}·{/} refuse this installation 4
+waiting (rate limit) 12 {dim}·{/} refuse this installation 4
 seen 30d: events of the last 30 days seen by this installation on the relay.
 on no other: events of 2027-05 seen on this relay and on no other collected relay, as a share of its events
 that month; "of 1,861 covering" is relays_covered, the collected relays that covered the month.

@@ -35,8 +35,8 @@ async fn index(
         access_mode: about.access_mode,
         routes: routes.to_vec(),
         limits: caller.limits(),
-        bulk: ["bigbrotr export", "bigbrotr sql"]
-            .map(str::to_owned)
+        bulk: ["export", "sql"]
+            .map(|command| format!("bigbrotr {command}"))
             .into(),
         links: IndexLinks {
             self_: "/v1".to_owned(),

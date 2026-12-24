@@ -6,11 +6,12 @@
 
 mod common;
 
+use bigbrotr_core::doc::{GroupBy, Stored};
 use bigbrotr_query::{Filter, Path, Query, plan};
-use common::fixture::{A2, A3, A4, fixture};
+use common::fixture::{self, A2, A3, A4, TWIN1, TWIN2, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, by, counted, database, direct, filter,
-    ids_of, next_of, query, rebuild, rows, run,
+    A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database,
+    direct, filter, ids_of, merge, next_of, query, rebuild, rows, run, with_limit,
 };
 
 /// A row of numbers that looks random and is the same at each run (the multiplier of L'Ecuyer, 1999).
@@ -342,4 +343,175 @@ async fn page_ends_at_its_bytes() {
             assert_eq!(found, expected, "{path:?}, {json}");
         }
     }
+}
+
+// Property: a caller without a token, whose user takes no setting, gets the events, the versions and the counts of the
+// operator, on each path, by arrival, by id and by address, also while the engine still holds older versions of the
+// bodies; a relay with a secret path is one that the registry does not hold, for a page and for a count. Source of
+// truth: a direct query over `events FINAL`, and docs/spec/api.md#access.
+#[tokio::test]
+async fn same_without_a_token() {
+    let db = fixture().await;
+    arrive(&db, "1796100000000 + created_at % 7 * 2000", "1").await;
+    run(&db, &format!("SYSTEM STOP MERGES {}.events", db.name())).await;
+    let mut older = fixture::bodies();
+    older.retain(|e| e.level == "full");
+    for e in &mut older {
+        e.level = "lean";
+    }
+    run(&db, &insert_events(&older)).await;
+    let secret = "wss://r5.example.com/0123456789abcdef0123456789abcdef";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+             VALUES (5, '{secret}', 'clearnet', 5, now64(3), 'test')"
+        ),
+    )
+    .await;
+    let versions: u64 = db
+        .clickhouse()
+        .query("SELECT toUInt64(count() - uniqExact(id)) FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(versions >= 60, "{versions} older versions");
+
+    let (operator, visitor) = (query(&db).await, anonymous(&db).await);
+    let t = |name: &str, value: &str| {
+        format!("arrayExists(t -> length(t) >= 2 AND t[1] = '{name}' AND t[2] = '{value}', tags)")
+    };
+    let mut tables = Vec::new();
+    for (json, sql, relay) in [
+        ("{}".to_owned(), "1".to_owned(), None),
+        (r#"{"kinds": [1]}"#.to_owned(), "kind = 1".to_owned(), None),
+        (
+            format!(r#"{{"authors": ["{A2}"], "kinds": [1, 7]}}"#),
+            format!("{} AND kind IN (1, 7)", by(A2)),
+            None,
+        ),
+        (
+            r##"{"#t": ["nostr"], "#d": ["d0"]}"##.to_owned(),
+            format!("{} AND {}", t("t", "nostr"), t("d", "d0")),
+            None,
+        ),
+        (
+            r##"{"#t": ["nostr"], "relay": "wss://r1.example.com"}"##.to_owned(),
+            t("t", "nostr"),
+            Some("1, 3"),
+        ),
+    ] {
+        let seen =
+            relay.map(|r| format!(" AND id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+        let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
+        assert!(!expected.is_empty(), "{json}");
+        let f = filter(&with_limit(&json, 20));
+        for path in plan::paths(&f) {
+            tables.push(path.main.plan());
+            assert_eq!(
+                walked(&visitor, &f, &path).await,
+                expected,
+                "{path}, {json}"
+            );
+            let page = visitor
+                .events_by(&f, None, Some(path.clone()), ANSWER)
+                .await;
+            let same = operator
+                .events_by(&f, None, Some(path.clone()), ANSWER)
+                .await;
+            assert_eq!(page.unwrap().items, same.unwrap().items, "{path}, {json}");
+            let count = visitor.count_by(&f, Some(GroupBy::Month), Some(path.clone()), ANSWER);
+            let count = count.await.unwrap();
+            let expected = counted(&db, &sql, relay, count.basis).await;
+            assert_eq!(count.count, expected, "{path}, {json}");
+        }
+    }
+    tables.sort_by_key(|plan| plan.as_str());
+    tables.dedup();
+    assert!(tables.len() >= 5, "{tables:?}");
+
+    let all = direct(&db, "1").await;
+    for (json, n) in [
+        (format!(r#"{{"ids": ["{TWIN1}", "{TWIN2}", "{A1}"]}}"#), 2),
+        (
+            format!(r#"{{"coordinates": ["30023:{A4}:d1", "30023:{A1}:d9"]}}"#),
+            1,
+        ),
+        (
+            r#"{"sort": "arrived_ms", "limit": 500}"#.to_owned(),
+            all.len(),
+        ),
+        (
+            r##"{"sort": "arrived_ms", "#t": ["bitcoin"], "relay": "wss://r1.example.com"}"##
+                .to_owned(),
+            0,
+        ),
+    ] {
+        let f = filter(&json);
+        let page = visitor.events(&f, None, ANSWER).await.unwrap();
+        let same = operator.events(&f, None, ANSWER).await.unwrap();
+        assert_eq!(page.items, same.items, "{json}");
+        assert_eq!(page.not_found, same.not_found, "{json}");
+        let items = page.items.unwrap();
+        assert!(
+            items.len() == n || n == 0 && !items.is_empty(),
+            "{json}: {}",
+            items.len()
+        );
+        // the full body, not the lean one that came after it
+        let twin = items.iter().find(|i| i.event.id == TWIN1);
+        assert!(twin.is_none_or(|i| i.level == Stored::Full), "{json}");
+    }
+
+    let f = filter(&format!(r#"{{"relay": "{secret}"}}"#));
+    assert_eq!(
+        operator.count(&f, None, ANSWER).await.unwrap().count,
+        Some(0)
+    );
+    let unknown = filter(r#"{"relay": "wss://nowhere.example.com"}"#);
+    for f in [&f, &unknown] {
+        let page = visitor.events(f, None, ANSWER).await.unwrap_err();
+        let count = visitor
+            .count(f, Some(GroupBy::Kind), ANSWER)
+            .await
+            .unwrap_err();
+        assert_eq!(page.problem().status, 404);
+        assert_eq!(page.problem(), count.problem());
+    }
+    let arrival = filter(&format!(r#"{{"relay": "{secret}", "sort": "arrived_ms"}}"#));
+    let page = visitor.events(&arrival, None, ANSWER).await.unwrap_err();
+    assert_eq!(page.problem().status, 404);
+}
+
+// Property: the newest page of a caller without a token reads its rows and no whole kind, as that of the operator.
+// Source of truth: `system.query_log` of the engine for the rows, and a direct query over `events` for the page.
+#[tokio::test]
+async fn newest_page_without_a_token() {
+    let db = database().await;
+    let row = [
+        "1",
+        "SHA256(toString(number % 50))",
+        "1796000000 + number",
+        "[]",
+    ];
+    bodies(&db, "a", 300_000, row).await;
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_time"]).await;
+    let visitor = anonymous(&db).await;
+    let f = filter(r#"{"kinds": [1], "limit": 10}"#);
+    let page = visitor.events(&f, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&page), direct(&db, "kind = 1").await[..10]);
+    let user = db.reader_public().await;
+    let reads: Vec<(String, u64)> = db
+        .query_log(
+            &format!(
+                "SELECT query, read_rows FROM system.query_log WHERE current_database = ? AND user = '{user}' \
+                 AND type = 'QueryFinish' AND query LIKE '%by_time%' AND query NOT LIKE '%EXPLAIN%'"
+            ),
+            1,
+        )
+        .await;
+    assert!(!reads.is_empty());
+    let read: u64 = reads.iter().map(|(_, rows)| rows).sum();
+    assert!(read <= 40_000, "{read} rows: {reads:?}");
 }

@@ -1,0 +1,16 @@
+$ bigbrotr backup verify 2027-05-16T0911Z --all
+✗ backup 2027-05-16T0911Z cannot be restored as a whole
+fix: bigbrotr backup run
+events      202611, 202612 · 145,323,022 rows as written ✓
+            restored from 32 pieces · 52.80 GB
+            id and signature of 20,000 events checked
+            202701 · 80,410,769 of 80,410,771 rows ✗
+            count: 2 rows are missing
+sightings   202611 · not restored: 640,118,904 rows were written ✗
+            restore: the piece 2027-04-01T0910Z of sightings/202611 is not at
+            the target
+postgres    1 table · 21,604 rows as written ✓
+            cursor · none of 3,604 rows loaded
+            blake3: the file is not the one of the manifest ✗
+config      not at the target: config/bigbrotr.toml ✗
+proven      44 of 112 partitions in cycle 3

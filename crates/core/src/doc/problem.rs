@@ -111,6 +111,9 @@ problem_types! {
     StoreUnavailable = "store-unavailable", 503,
         "ClickHouse or PostgreSQL does not answer.",
         "Ask again in a minute; `/v1/status` and `bigbrotr doctor` say why.";
+    StoreRefused = "store-refused", 503,
+        "ClickHouse or PostgreSQL answered with an error of its own: over a limit that all reads share, a full disk, a missing table; `detail` says which.",
+        "Ask again later.";
     Usage = "usage", 400,
         "The command cannot run with these arguments.",
         "Read `--help` of the command.";
@@ -191,6 +194,9 @@ problem_types! {
         "Set `BIGBROTR_BACKUP_URL`.";
     BackupRefused = "backup-refused", 400,
         "The backup command refuses its input.",
+        "Change what `fix` names.";
+    RestoreRefused = "restore-refused", 400,
+        "The restore refuses its input.",
         "Change what `fix` names.";
     ExportRefused = "export-refused", 400,
         "The export refuses its input.",
@@ -319,6 +325,16 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub methods: Option<String>,
+    /// `store-unavailable`: the engine that does not answer, `clickhouse` or `postgres`; absent when the engine
+    /// refused the login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub engine: Option<String>,
+    /// `store-unavailable`: where the engine was looked for, as its URL gives it, with no user and no password; absent
+    /// when it was lost after the first connection, and in an answer of the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub address: Option<String>,
     /// `token-scope`: the scope that the resource needs.
     #[serde(
         default,
@@ -369,6 +385,8 @@ impl ProblemDoc {
             available: None,
             recipe: None,
             methods: None,
+            engine: None,
+            address: None,
             needs: None,
             quota: None,
             retry_after_s: None,
@@ -383,6 +401,22 @@ impl ProblemDoc {
             what: Some(what),
             ..ProblemDoc::new(ProblemType::NotFound, title, detail, fix)
         }
+    }
+
+    /// `cursor-filter-mismatch` of a list of the CLI: a `--cursor` that no page of this list printed.
+    pub fn cursor_of_another_list() -> ProblemDoc {
+        ProblemDoc::new(
+            ProblemType::CursorFilterMismatch,
+            "the cursor is not one of this list".into(),
+            "a cursor holds the filter of its list: give the filters of the page that printed it"
+                .into(),
+            vec!["run the command again without --cursor".into()],
+        )
+    }
+
+    /// Whether the problem has the type `kind`.
+    pub fn is(&self, kind: ProblemType) -> bool {
+        self.kind.strip_prefix("/docs/problems#") == Some(kind.name())
     }
 
     /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.

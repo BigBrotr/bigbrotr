@@ -1,15 +1,19 @@
-//! A TCP proxy to an engine that a test turns off (every connection cut, every new one closed) and on.
+//! A TCP proxy to an engine that a test turns off (every connection cut, every new one closed) and on, or that closes
+//! its next connections only, as an engine that is up again after them.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
+const OFF: usize = usize::MAX;
+
 pub(crate) struct Proxy {
     pub(crate) addr: SocketAddr,
-    up: Arc<AtomicBool>,
+    /// How many of the next connections it closes: `OFF` is all of them.
+    closes: Arc<AtomicUsize>,
     links: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
@@ -17,12 +21,22 @@ impl Proxy {
     pub(crate) async fn to(target: String) -> Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let up = Arc::new(AtomicBool::new(true));
+        let closes = Arc::new(AtomicUsize::new(0));
         let links = Arc::new(Mutex::new(Vec::new()));
-        let (on, all) = (Arc::clone(&up), Arc::clone(&links));
+        let (left, all) = (Arc::clone(&closes), Arc::clone(&links));
         tokio::spawn(async move {
             while let Ok((mut client, _)) = listener.accept().await {
-                if !on.load(Ordering::SeqCst) {
+                let next = |n: usize| {
+                    if n == OFF {
+                        Some(OFF)
+                    } else {
+                        n.checked_sub(1)
+                    }
+                };
+                if left
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, next)
+                    .is_ok()
+                {
                     continue;
                 }
                 let target = target.clone();
@@ -33,11 +47,20 @@ impl Proxy {
                 }));
             }
         });
-        Proxy { addr, up, links }
+        Proxy {
+            addr,
+            closes,
+            links,
+        }
+    }
+
+    /// Closes the next `n` new connections, then passes the others on.
+    pub(crate) fn close_next(&self, n: usize) {
+        self.closes.store(n, Ordering::SeqCst);
     }
 
     pub(crate) fn set(&self, up: bool) {
-        self.up.store(up, Ordering::SeqCst);
+        self.close_next(if up { 0 } else { OFF });
         if !up {
             for link in self.links.lock().unwrap().drain(..) {
                 link.abort();

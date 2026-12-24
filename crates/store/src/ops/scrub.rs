@@ -19,7 +19,7 @@ use crate::{Error, Store, ch_error};
 
 // docs/spec/api.md#documents.
 /// `bigbrotr.scrub/1`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScrubDoc {
     pub format: ScrubFormat,
     /// No bad row.
@@ -39,7 +39,7 @@ pub struct ScrubDoc {
     pub bad_ids: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ScrubFormat {
     #[serde(rename = "bigbrotr.scrub/1")]
     V1,

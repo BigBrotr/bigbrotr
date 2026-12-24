@@ -24,10 +24,16 @@ pub(crate) struct Screen<'a> {
 
 enum Said {
     Row(String, Vec<Vec<String>>),
+    /// A row with the mark of a check.
+    Checked(Option<String>, String, Vec<Vec<String>>),
     Name(String, Vec<String>),
     State(String, Mark, String, Vec<Vec<String>>),
     Fix(usize, Vec<String>),
     Text(String, String),
+    /// A label and a text that is never cut.
+    Whole(String, String),
+    /// The end of the answer.
+    Answered,
     Gap,
     Line(String),
 }
@@ -44,6 +50,40 @@ impl<'a> Screen<'a> {
     /// `label`, then the facts. On a terminal each group starts a line of its own.
     pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
         self.said.push(Said::Row(label.to_owned(), groups.to_vec()));
+    }
+
+    /// `row` with the mark of a check before the label; a line of facts has the columns of it.
+    pub(crate) fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
+        let mark = mark.map(str::to_owned);
+        self.said
+            .push(Said::Checked(mark, label.to_owned(), groups.to_vec()));
+    }
+
+    /// `label`, then a text that is never cut: a path or a URL.
+    pub(crate) fn whole(&mut self, label: &str, text: &str) {
+        self.said
+            .push(Said::Whole(label.to_owned(), text.to_owned()));
+    }
+
+    /// The first line of a screen of details (docs/spec/cli.md#first-screen, rule 5): what holds now in plain words,
+    /// then the ways forward.
+    pub(crate) fn answer<T: AsRef<str>>(&mut self, sentences: &str, fix: &[T]) {
+        let head = if self.style.tty { "" } else { "answer" };
+        self.text(head, sentences);
+        self.answered();
+        self.fix(0, fix);
+    }
+
+    /// What stands so far is the answer: `-q` keeps it.
+    pub(crate) fn answered(&mut self) {
+        self.said.push(Said::Answered);
+    }
+
+    /// The first line of a command that did something: its mark, then what is done, or what is not.
+    pub(crate) fn done(&mut self, good: bool, sentence: &str) {
+        let mark = if good { Mark::Done } else { Mark::Refused };
+        self.text(&format!("{} ", mark.show(self.style)), sentence);
+        self.answered();
     }
 
     /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
@@ -82,29 +122,36 @@ impl<'a> Screen<'a> {
         self.said.push(Said::Line(text.to_owned()));
     }
 
-    /// The text; with `-q` its first line alone.
+    /// The text; with `-q` its answer, or its first line, alone.
     pub(crate) fn end(self) -> String {
         let mut layout = Layout {
             style: self.style,
             at: self.at,
             out: String::new(),
         };
+        let mut answer = None;
         for said in &self.said {
             match said {
                 Said::Row(label, groups) => layout.row(label, groups),
+                Said::Checked(mark, label, groups) => {
+                    layout.checked(mark.as_deref(), label, groups);
+                }
                 Said::Name(name, facts) => layout.name(name, facts),
                 Said::State(label, mark, word, groups) => layout.state(label, *mark, word, groups),
                 Said::Fix(indent, commands) => layout.fix(*indent, commands),
                 Said::Text(head, sentence) => layout.text(head, sentence),
+                Said::Whole(label, text) => layout.whole(label, text),
+                Said::Answered => answer = Some(layout.out.len()),
                 Said::Gap => layout.gap(),
                 Said::Line(text) => layout.line(text),
             }
         }
         let mut out = layout.out;
+        let line = || out.find('\n').map(|end| end + 1);
         if self.style.quiet
-            && let Some(end) = out.find('\n')
+            && let Some(end) = answer.or_else(line)
         {
-            out.truncate(end + 1);
+            out.truncate(end);
         }
         out
     }
@@ -115,9 +162,10 @@ impl<'a> Screen<'a> {
         for said in self.said {
             let (label, state, groups) = match said {
                 Said::Row(label, groups) => (label, None, groups),
+                Said::Checked(mark, label, groups) => (label, mark, groups),
                 Said::Name(name, facts) => (name, None, vec![facts]),
                 Said::State(label, _, word, groups) => (label, Some(word), groups),
-                Said::Text(head, sentence) => (head, None, vec![vec![sentence]]),
+                Said::Text(head, text) | Said::Whole(head, text) => (head, None, vec![vec![text]]),
                 Said::Line(text) => (String::new(), None, vec![vec![text]]),
                 Said::Fix(_, commands) => {
                     if let Some(line) = lines.last_mut() {
@@ -125,7 +173,7 @@ impl<'a> Screen<'a> {
                     }
                     continue;
                 }
-                Said::Gap => continue,
+                Said::Gap | Said::Answered => continue,
             };
             lines.push(ScreenLine {
                 label,
@@ -147,12 +195,35 @@ struct Layout<'a> {
 
 impl Layout<'_> {
     fn row(&mut self, label: &str, groups: &[Vec<String>]) {
-        let head = if self.style.tty {
-            pad(label, self.at)
-        } else {
-            label.to_owned()
+        let head = self.label(label);
+        self.facts(head, self.at, groups);
+    }
+
+    fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
+        let head = match (mark, self.style.tty) {
+            (Some(mark), true) => pad(&format!("{mark} {label}"), self.at),
+            (None, true) => pad(&format!("  {label}"), self.at),
+            (Some(mark), false) => format!("{mark}\t{label}"),
+            (None, false) => label.to_owned(),
         };
         self.facts(head, self.at, groups);
+    }
+
+    fn whole(&mut self, label: &str, text: &str) {
+        let head = self.label(label);
+        self.text(&head, text);
+    }
+
+    /// A label in its column; a longer one has a line of its own.
+    fn label(&mut self, label: &str) -> String {
+        if !self.style.tty {
+            return label.to_owned();
+        }
+        if width(label) < self.at {
+            return pad(label, self.at);
+        }
+        self.line(&cut(label, WIDTH));
+        " ".repeat(self.at)
     }
 
     fn name(&mut self, name: &str, facts: &[String]) {
@@ -360,6 +431,7 @@ mod tests {
         tty: true,
         color: true,
         quiet: false,
+        detail: false,
         width: 80,
     };
 

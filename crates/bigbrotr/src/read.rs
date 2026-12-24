@@ -5,9 +5,9 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
-    Sought, Source,
+    Sought,
 };
-use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::nip19::{Bad, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
@@ -20,7 +20,6 @@ use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsC
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
-use crate::deploy::env::NPUB;
 use crate::login::User;
 use crate::render;
 
@@ -100,19 +99,9 @@ pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, R
 pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
-    let source = Source {
-        name: config.identity.name.clone(),
-        npub: npub(std::env::var(NPUB).ok().as_deref()),
-    };
+    let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await
-}
-
-/// The public part of the identity key as `config env` wrote it (docs/spec/config.md#identity); `None` with no key.
-fn npub(line: Option<&str>) -> Option<String> {
-    let npub = line?.trim();
-    let is_one = npub.starts_with("npub1") && matches!(decode(npub), Ok(Input::Author(_)));
-    is_one.then(|| npub.to_owned())
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.
@@ -235,13 +224,40 @@ fn author_reference(text: &str) -> Result<PubKey, Failure> {
         Ok(Input::Event(_) | Input::Address(_)) => {
             "the reference names an event: bigbrotr event takes it".to_owned()
         }
-        Err(bad) => format!("the reference is refused: {bad}"),
+        Err(bad) => refused_reference(text.trim(), bad, ["a pubkey", "npub1… or nprofile1…"]),
     };
     Err(Failure::usage(
         "the author reference is not valid".into(),
         reason,
         vec!["write the author as hex, npub1… or nprofile1…".into()],
     ))
+}
+
+/// Why `text` names nothing: what the object, `what` (`an id`, `a pubkey`), has as hex and as one of its `forms`, and
+/// how long `text` is, never `text` itself.
+pub(crate) fn refused_reference(text: &str, bad: Bad, [what, forms]: [&str; 2]) -> String {
+    let long = text.chars().count();
+    match bad {
+        Bad::Hex if text.contains(':') => {
+            "the pubkey of kind:pubkey:d has 64 lowercase hex characters".to_owned()
+        }
+        Bad::Hex if long == 64 => {
+            format!("{what} has lowercase hex characters, and this has uppercase ones")
+        }
+        Bad::Hex => format!("{what} has 64 hex characters, and this has {long}"),
+        Bad::MixedCase => "this mixes uppercase and lowercase letters".to_owned(),
+        Bad::Coordinate => {
+            "kind:pubkey:d has the kind of a replaceable event, with no d, or of an addressable one"
+                .to_owned()
+        }
+        Bad::SecretKey => {
+            "this is a secret key, which names nothing: never give it to a command as an argument"
+                .to_owned()
+        }
+        Bad::TooLong | Bad::Checksum | Bad::Prefix | Bad::Tlv | Bad::KeyRange => format!(
+            "{what} has 64 hex characters, or is a whole {forms}; this has {long} characters and is neither"
+        ),
+    }
 }
 
 fn range_in_order(range: &Range) -> Result<(), Failure> {
@@ -300,7 +316,7 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
         Question::Overlap => (ask, Instead::Recipe(13)),
         _ => (
             format!("{ask} --count-by seen_at_any_time --as-of {day}"),
-            Instead::Methods("statistics.md#replication-month"),
+            Instead::Methods("/docs/methods#replication-month"),
         ),
     };
     Err(Failure {

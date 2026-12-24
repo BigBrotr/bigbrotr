@@ -32,7 +32,8 @@ pub struct StatsRelayDoc {
     // docs/spec/api.md#cut.
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut.
     pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
-    /// The arrival delay of copies on this relay, measured from this host; null when it is not counted.
+    /// The arrival delay of copies on this relay, measured from this host and by its clock, also while that clock was
+    /// wrong; null when it is not counted.
     pub arrival_delay: Option<Vec<ArrivalDelay>>,
     /// The events that the relay stopped serving, by cause; null when they are not counted.
     pub removals: Option<Vec<Removals>>,

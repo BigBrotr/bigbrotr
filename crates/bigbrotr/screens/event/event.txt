@@ -1,0 +1,28 @@
+$ bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
+kind 1 · created 2027-05-14 08:58:21 UTC · level full
+id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
+verified ✓ id and signature · checked at admission
+author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
+content  first light from the relay in the attic. bigbrotr on an old laptop, 100
+         relays, 6GB
+tags     2 tags: t attic, client nostrudel
+
+on 3 of the author's 4 write relays
+  their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at
+of 100 collected relays, at 2027-05-14 09:41:12 UTC
+  ● served    4
+  ◐ announced 1
+  ○ absent    61 · at the last check
+  ◌ unknown   34 · not asked 29 · refused 3 · not provable 2
+  relay                     presence     method  first seen (UTC)
+  wss://relay.damus.io      ● served     live    2027-05-14 08:58:22.104
+  wss://nos.lol             ● served     live    2027-05-14 08:58:22.231
+  wss://relay.primal.net    ● served     live    2027-05-14 08:58:22.617
+  wss://nostr.mom           ● served     live    2027-05-14 08:58:25.080
+  wss://relay.snort.social  ◐ announced  neg     2027-05-14 09:31:07.112
+absent    an ok history session covered 08:58:21 without it, or a later audit
+          found it gone; each as of its session's end
+          --relays --presence absent lists them with proofs and dates
+unknown   not asked: no ok session covers that time yet
+          refused: the relay refused that window
+          not provable: a session exists but cannot prove absence

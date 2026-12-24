@@ -5,8 +5,8 @@
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
 
 mod add;
-mod alias;
-mod discover;
+pub(crate) mod alias;
+pub(crate) mod discover;
 mod normalize;
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use alias::{AliasDoc, command as alias};
@@ -45,6 +45,7 @@ use crate::read::with_core;
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
+use crate::status::{self, CollectNow, RelayNow};
 
 /// What the file of `-c` says of collect: whether it runs, and on which relays.
 pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
@@ -209,11 +210,23 @@ fn network(n: Network) -> d::Network {
     }
 }
 
+/// `bigbrotr.relay/1` as `relay show` prints it: the resource of the API, and what collect does with the relay now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RelayShown {
+    #[serde(flatten)]
+    pub(crate) relay: d::RelayDoc,
+    /// What collect does with the relay now; null for a relay that is not collected, and while collect has written no row for it.
+    pub(crate) now: Option<RelayNow>,
+    /// The state of collect: `live` and `now` are of its last tick. Null for a relay that is not collected, and while no
+    /// collect has given a tick.
+    pub(crate) collect: Option<CollectNow>,
+}
+
 /// What `relay show` read: the relay document, or a page of its sessions, of its checks or of its NIP-11 versions.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Shown {
-    Relay(Box<d::RelayDoc>),
+    Relay(Box<RelayShown>),
     Sessions(Box<d::SessionsDoc>),
     Checks(Box<d::ChecksDoc>),
     Nip11(Box<d::Nip11VersionsDoc>),
@@ -226,12 +239,20 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    // The file says which relays collect reads: only the relay document has that field.
-    let config = if args.sessions || args.checks || args.nip11 {
-        config::Config::default()
+    // The file says which relays collect reads and the quota of one: only the relay document has them.
+    let (config, of_file) = if args.sessions || args.checks || args.nip11 {
+        (config::Config::default(), None)
     } else {
-        match file(global, out, "relay show") {
-            Ok((config, _)) => config,
+        let read = file(global, out, "relay show").and_then(|(config, derived)| {
+            let postgres_url = crate::postgres_url().map_err(|failure| failure.print(out))?;
+            let of_file = OfFile {
+                cold_per_relay: derived.collect.cold_per_relay,
+                postgres_url,
+            };
+            Ok((config, Some(of_file)))
+        });
+        match read {
+            Ok(read) => read,
             Err(code) => return code,
         }
     };
@@ -239,7 +260,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         // The relay document is a list of one page: clap takes the page flags with the flag of a page only.
         out.pages(
             &args.page,
-            async |cursor| shown(&core, &url, args, cursor).await,
+            async |cursor| shown(&core, &url, args, of_file.as_ref(), cursor).await,
             Shown::next,
             Shown::text,
         )
@@ -267,14 +288,40 @@ impl Shown {
     }
 }
 
-/// The document of `relay show` with `args`; `cursor` is the place of the page.
+/// What the relay document takes from the file of `-c`, and the address of its status row.
+pub(crate) struct OfFile {
+    cold_per_relay: u64,
+    postgres_url: String,
+}
+
+/// The document of `relay show` with `args`; `file` is for the relay document, `cursor` the place of the page.
 pub(crate) async fn shown(
     core: &Query,
     url: &RelayUrl,
     args: &RelayShowArgs,
+    file: Option<&OfFile>,
     cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
     let (limit, budget) = (limit(&args.page), Budget::OPERATOR);
+    if let Some(file) = file {
+        let relay = match core.relay(url, budget).await {
+            Err(ReadError::NoRelay { .. }) => return Err(no_relay(&file.postgres_url, url).await),
+            relay => relay.map_err(|e| unread(&e))?,
+        };
+        let (collect, now) = if relay.live.is_some() {
+            let now_ms = crate::date::now_ms();
+            status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
+                .await
+                .map_err(|e| Failure::store(&e))?
+        } else {
+            (None, None)
+        };
+        return Ok(Shown::Relay(Box::new(RelayShown {
+            relay,
+            now,
+            collect,
+        })));
+    }
     let shown = if args.sessions {
         let filter = SessionFilter::default();
         core.sessions(url, &filter, limit, cursor, budget)
@@ -299,14 +346,10 @@ pub(crate) async fn shown(
         core.checks(url, &filter, limit, cursor, budget)
             .await
             .map(|p| Shown::Checks(Box::new(p)))
-    } else if args.nip11 {
+    } else {
         core.nip11(url, limit, cursor, budget)
             .await
             .map(|p| Shown::Nip11(Box::new(p)))
-    } else {
-        core.relay(url, budget)
-            .await
-            .map(|r| Shown::Relay(Box::new(r)))
     };
     shown.map_err(|e| unread(&e))
 }
@@ -321,6 +364,28 @@ fn unread(e: &ReadError) -> Failure {
     match e {
         ReadError::NoRelay { url } => refused(&LookupError::NoRelay, Some(url)),
         e => Failure::read(e),
+    }
+}
+
+/// The failure for a URL of no relay: one that waits for its validation is a relay only after it, so to add it again
+/// changes nothing.
+async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
+    let waits = async {
+        let c = Coordination::connect(postgres_url).await?;
+        c.waits_for_validation(url).await
+    };
+    match waits.await {
+        Ok(false) => refused(&LookupError::NoRelay, Some(url)),
+        Ok(true) => Failure::not_found(
+            Sought::Relay,
+            "not found: the census has not checked this URL yet".into(),
+            format!(
+                "{} waits for its first check, and collect reads a relay after it",
+                inert_line(url.as_str())
+            ),
+            vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))],
+        ),
+        Err(e) => Failure::store(&e),
     }
 }
 
@@ -350,8 +415,7 @@ where
     F: FnOnce(Coordination) -> Fut,
     Fut: std::future::Future<Output = Result<T, Error>>,
 {
-    let pg = crate::postgres_url("the registry of the relays is in PostgreSQL")
-        .map_err(|failure| failure.print(out))?;
+    let pg = crate::postgres_url().map_err(|failure| failure.print(out))?;
     let runtime = crate::runtime(out)?;
     runtime
         .block_on(async { work(Coordination::connect(&pg).await?).await })

@@ -15,8 +15,9 @@ use serde::Serialize;
 use crate::cli::{Failure, Out, RelayDiscoverArgs, Style};
 use crate::date::{Date, now_ms};
 use crate::login::User;
-use crate::render::form::{count, word};
+use crate::render::form::{count, counted, word};
 use crate::render::inert::inert;
+use crate::render::screen::{Screen, WIDTH, words};
 
 /// The hosts over their cap in the document, those with the most URLs first.
 const HOSTS: usize = 100;
@@ -211,13 +212,31 @@ pub(crate) fn document(report: Report, written: bool) -> DiscoverDoc {
 /// The table of docs/spec/census.md#sources.
 pub(crate) fn text(doc: &DiscoverDoc, style: &Style) -> String {
     let n = |n: u64| count(style, n);
-    let mut s = match &doc.days {
-        Some(days) => format!(
-            "discovery pass over rows inserted {} → {} UTC\n",
-            days.first, days.last
-        ),
-        None => "discovery pass: no insert day is left to read\n".to_owned(),
+    let new = doc.new.iter().map(|u| u.urls).sum();
+    let urls = match new {
+        0 => "No new relay URL".to_owned(),
+        k => counted(style, k, "new relay URL", "new relay URLs"),
     };
+    let next = match (doc.written, new) {
+        (false, _) => "Nothing was written: dry run.",
+        (true, 0) => "Nothing to do.",
+        (true, _) => "The census checks each one next. Nothing to do.",
+    };
+    let mut answer = Screen::new(style, 0);
+    answer.answer::<&str>(
+        &match &doc.days {
+            Some(days) => format!(
+                "{urls} in the events that arrived {} → {} UTC. {next}",
+                days.first, days.last
+            ),
+            None => format!("No event arrived since the last pass. {next}"),
+        },
+        &[],
+    );
+    let mut s = answer.end();
+    if style.quiet {
+        return s;
+    }
     let row = |label: &str, cells: [&str; 3]| {
         format!(
             "  {label:<20}{:>11}{:>13}{:>11}",
@@ -267,10 +286,14 @@ pub(crate) fn text(doc: &DiscoverDoc, style: &Style) -> String {
             .take(HOSTS_SHOWN)
             .map(|h| format!("{} {}", inert(&h.host), n(h.urls)))
             .collect();
-        s += &format!("    {}\n", hosts.join(" · "));
+        let hosts = hosts.join(" · ");
+        let lines = match style.tty {
+            true => words(&hosts, WIDTH - 4),
+            false => vec![hosts],
+        };
+        s += &format!("    {}\n", lines.join("\n    "));
     }
     s += &row("already known", ["", "", &n(doc.known)]);
-    let new = doc.new.iter().map(|u| u.urls).sum();
     s += &row("new candidates", ["", "", &n(new)]);
     let networks: Vec<String> = doc
         .new
@@ -278,8 +301,84 @@ pub(crate) fn text(doc: &DiscoverDoc, style: &Style) -> String {
         .map(|u| format!("{} {}", u.network, n(u.urls)))
         .collect();
     s += &format!("    {}\n", networks.join(" · "));
-    if !doc.written {
-        s += "dry run: nothing written.\n";
-    }
     s
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::render::screens::Reference;
+
+    /// The dry run of a day of docs/spec/census.md#sources, and a pass with the largest numbers.
+    pub(crate) fn references() -> Vec<Reference> {
+        let doc = |written, times: u64| {
+            let of = |source, events: u64, urls: u64, distinct: u64| SourceRead {
+                source,
+                events: events * times,
+                urls: urls * times,
+                distinct: distinct * times,
+            };
+            let rejected = [
+                (Rejection::PrivateOrReservedAddress, 612),
+                (Rejection::BadHost, 401),
+                (Rejection::BadScheme, 203),
+                (Rejection::Userinfo, 97),
+                (Rejection::InvalidOverlayName, 75),
+            ];
+            let hosts = [
+                ("bots.example.com", 1_020),
+                ("relay.example.net", 88),
+                ("many.example.org", 32),
+            ];
+            let new = [("clearnet", 503), ("tor", 19), ("i2p", 3), ("loki", 0)];
+            DiscoverDoc {
+                format: DiscoverFormat::V1,
+                written,
+                days: Some(Days {
+                    first: "2026-12-08".into(),
+                    last: "2026-12-09".into(),
+                }),
+                sources: vec![
+                    of(SourceName::Nip65, 41_207, 388_912, 9_114),
+                    of(SourceName::Contacts, 2_016, 21_544, 1_903),
+                    of(SourceName::Nip66, 34_880, 34_880, 1_977),
+                    of(SourceName::Links, 611_402, 73_018, 3_446),
+                ],
+                accepted: 12_742 * times,
+                rejected: rejected
+                    .map(|(reason, urls)| Rejected {
+                        reason,
+                        urls: urls * times,
+                    })
+                    .into(),
+                capped_events: 2 * times,
+                capped_urls: 1_140 * times,
+                capped_hosts: hosts
+                    .map(|(host, urls)| CappedHost {
+                        host: host.into(),
+                        urls: urls * times,
+                    })
+                    .into(),
+                known: 11_077 * times,
+                new: new
+                    .map(|(network, urls)| NewUrls {
+                        network: network.into(),
+                        urls: urls * times,
+                    })
+                    .into(),
+            }
+        };
+        let typed = "bigbrotr relay discover";
+        let dry = format!("{typed} --dry-run --since 24h");
+        vec![
+            Reference::fixed("relay/discover", dry, {
+                let doc = doc(false, 1);
+                move |style| text(&doc, style)
+            }),
+            Reference::fixed("relay/discover-largest", typed.to_owned(), {
+                let doc = doc(true, 1_000);
+                move |style| text(&doc, style)
+            }),
+        ]
+    }
 }

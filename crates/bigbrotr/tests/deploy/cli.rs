@@ -192,9 +192,12 @@ fn restore_sets_each_user_from_its_file() {
     }
     // The S3 key, which the `cli` of the specification reads from the install folder, as each password.
     secret(&dir, "backup_credentials", &format!("{KEY} {SECRET}\n"));
-    // The file that backup run copies into the backup and restore writes back as bigbrotr.toml.restored.
     let toml = read("config/tracer.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
+    // The copies that `config env` makes: backup run puts them into the backup, and restore writes them back.
+    std::fs::create_dir_all(dir.join("deploy/config")).unwrap();
+    std::fs::write(dir.join("deploy/config/bigbrotr.toml"), &toml).unwrap();
+    std::fs::write(dir.join("deploy/config/env"), "BIGBROTR_DATA=./data\n").unwrap();
 
     let mut cli = release_cli(&dir);
     // The binary of this build over the entry point of the release image.
@@ -224,15 +227,12 @@ fn restore_sets_each_user_from_its_file() {
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
     }));
-    // The data of each engine on a tmpfs, so a new container is an empty engine; the S3 server on the Compose network,
-    // so it keeps its data and its address while the engines are made again. Nothing is published. The ClickHouse tmpfs
-    // has a size of its own: by default a tmpfs is half the RAM of the host (8 GB on a hosted runner of 16 GB), and
-    // backup run restores a piece only above the history guard of the default disk_free_min, 10 GB × 5/3 (#1834). A size
-    // is a limit, not memory that the tmpfs takes.
+    // compose.yaml keeps the data of each engine in memory, so a new container is an empty engine; the S3 server on the
+    // Compose network, so it keeps its data and its address while the engines are made again. Nothing is published.
     project.set_overrides(&format!(
         "services:
-  clickhouse: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/clickhouse:size=64g]}}
-  postgres: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/postgresql]}}
+  clickhouse: {{ports: !override []}}
+  postgres: {{ports: !override []}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
 "
@@ -276,6 +276,13 @@ fn restore_sets_each_user_from_its_file() {
     // The old host: the schema and its users through the cli, one row of the record, a backup.
     let (code, text) = ended(&bb(&dir, &["migrate"]).output().unwrap());
     assert_eq!(code, Some(0), "migrate in the cli: {text}");
+    // A file of the host that the service does not see (docs/spec/cli.md#rules).
+    let import = ["key", "import", "identity", "/nonexistent"];
+    let (code, text) = ended(&bb(&dir, &import).output().unwrap());
+    assert_eq!(code, Some(2), "{text}");
+    let why =
+        "sees only the install folder: copy the file into it, or give it on standard input (-)";
+    assert!(text.contains(why), "{text}");
     project.query(
         "INSERT INTO bigbrotr.config_log (at, config_hash, provenance, levels) \
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",

@@ -65,12 +65,11 @@ pub(crate) struct ProxyPlan {
     pub(crate) trusted_proxies: usize,
 }
 
-/// The line `events`, in its lines on a terminal: the command stands whole. No key changes what is served of a marked
-/// event (docs/spec/config.md#marked).
-pub(crate) const MARKED: [&str; 3] = [
+/// The line `events`, in its lines on a terminal. No key changes what is served of a marked event
+/// (docs/spec/config.md#marked).
+pub(crate) const MARKED: [&str; 2] = [
     "marked deleted, vanished or expired: served as they are",
-    "stored, with their marks. To take their content out:",
-    "bigbrotr prune --marked --to lean",
+    "stored, with their marks",
 ];
 
 impl ExposedDoc {

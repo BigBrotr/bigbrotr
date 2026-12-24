@@ -9,17 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
 use crate::doc::ConfigCheckDoc;
+use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
 pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "publish.rs"]
+mod publish;
 #[path = "rank.rs"]
 mod rank;
 #[path = "serve.rs"]
@@ -82,12 +85,13 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
     (doc.exit(), shown)
 }
 
-/// The text of `doc` for people, on a terminal or in a pipe.
+/// The text of `doc` for people with every value (`-v`), on a terminal or in a pipe.
 fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
     let style = Style {
         tty,
         color: false,
         quiet: false,
+        detail: true,
         width: 80,
     };
     crate::render::config_check(doc, &style)
@@ -121,14 +125,16 @@ fn dir() -> PathBuf {
 }
 
 /// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
-fn machine(name: &str, available: u64, limit: Option<&str>) -> PathBuf {
+/// A machine with `total` kB of RAM, half of it free, and the limit of the cgroup of this process.
+fn machine(name: &str, total: u64, limit: Option<&str>) -> PathBuf {
     let root = dir().join(format!("machine-{name}"));
     let write = |path: &str, text: String| {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
-    let info = format!("MemTotal: 2000000000 kB\nMemAvailable: {available} kB\n");
+    let free = total / 2;
+    let info = format!("MemTotal: {total} kB\nMemAvailable: {free} kB\n");
     write("proc/meminfo", info);
     write("proc/self/cgroup", "0::/\n".into());
     if let Some(limit) = limit {
@@ -303,6 +309,82 @@ fn new_connections_pace_is_checked() {
         assert_eq!(errors[0]["key"], "resources.new_connections_per_second");
         assert_eq!(errors[0]["rule"], "type");
         assert_eq!(errors[0]["line"], 5);
+    }
+}
+
+// Property: `[resources] cores` and `quiet_hour` have their defaults, take each form that docs/spec/config.md#resources
+// names, and refuse every other text or number with one `type` error on the key and its line (exit 2). Source of truth:
+// the row of each key there, #cores and #quiet-hour.
+#[test]
+fn cores_and_quiet_hour_are_checked() {
+    let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
+    let value = |doc: &Value, key: &str| {
+        let values = doc["values"].as_array().unwrap();
+        let row = values.iter().find(|v| v["key"] == key).unwrap();
+        (row["value"].clone(), row["origin"].clone())
+    };
+    let (code, doc) = check(&named("machine-default", head), &[]);
+    assert_eq!(code, 0, "{doc}");
+    for (key, default) in [
+        ("resources.cores", "auto"),
+        ("resources.quiet_hour", "03:00"),
+    ] {
+        assert_eq!(value(&doc, key), (json!(default), json!("default")));
+    }
+    for (n, (key, written, read)) in [
+        ("cores", "1", json!(1)),
+        ("cores", "1024", json!(1024)),
+        ("cores", "\"auto\"", json!("auto")),
+        ("quiet_hour", "\"00:00\"", json!("00:00")),
+        ("quiet_hour", "\"23:59-14:00\"", json!("23:59-14:00")),
+        ("quiet_hour", "\"03:00+05:45\"", json!("03:00+05:45")),
+        ("quiet_hour", "\"03:00+0900\"", json!("03:00+09:00")),
+        ("quiet_hour", "\"03:00+00:00\"", json!("03:00")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-{n}"), &text), &[]);
+        assert_eq!(code, 0, "{text}: {doc}");
+        let line = json!("bigbrotr.toml:5");
+        assert_eq!(
+            value(&doc, &format!("resources.{key}")),
+            (read, line),
+            "{text}"
+        );
+    }
+    for (n, (key, written)) in [
+        ("cores", "0"),
+        ("cores", "-1"),
+        ("cores", "1025"),
+        ("cores", "2.5"),
+        ("cores", "\"4\""),
+        ("quiet_hour", "3"),
+        ("quiet_hour", "\"\""),
+        ("quiet_hour", "\"24:00\""),
+        ("quiet_hour", "\"03:60\""),
+        ("quiet_hour", "\"3:00\""),
+        ("quiet_hour", "\"03:00 UTC\""),
+        ("quiet_hour", "\"03:00+15:00\""),
+        ("quiet_hour", "\"03:00+é\""),
+        ("quiet_hour", "\"03:00 Europe/Rome\""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-wrong-{n}"), &text), &[]);
+        assert_eq!(code, 2, "{text}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{text}: {doc}");
+        let error = (&errors[0]["key"], &errors[0]["rule"], &errors[0]["line"]);
+        let want = (
+            &json!(format!("resources.{key}")),
+            &json!("type"),
+            &json!(5),
+        );
+        assert_eq!(error, want, "{text}");
     }
 }
 
@@ -511,6 +593,7 @@ fn example_file_passes_with_origins() {
         ("rank.seeds", "default".to_owned()),
         ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
+        ("resources.cores", "default".to_owned()),
         (
             "resources.connections",
             "computed: listed relays, bandwidth".to_owned(),
@@ -522,6 +605,7 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.quiet_hour", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -926,8 +1010,8 @@ fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
     &row(doc, key)["value"]
 }
 
-/// Property: `since` takes "all", "none", a past date and a duration in its long form, resolved to a date; a short
-/// form exits 2 and proposes the long form; a future date exits 2. Source of truth: the grammar of
+/// Property: `since` takes "all", "none", a past date and a duration in its long or its short form, resolved to a date;
+/// another word exits 2 with the forms, a future date exits 2. Source of truth: the grammar of
 /// docs/spec/config.md#time-window and its table ("since in the future: error"); dates far from today, so the day the
 /// test runs does not change the verdict.
 #[test]
@@ -937,7 +1021,9 @@ fn time_window_grammar() {
         ("none", Some("none")),
         ("2025-01-01", Some("2025-01-01")),
         ("180 days", None),
+        ("180d", None),
         ("1 month", None),
+        ("12m", None),
         ("2 years", None),
     ] {
         let (code, doc) = check(&with("since", &format!("since = \"{written}\"\n"), ""), &[]);
@@ -953,9 +1039,7 @@ fn time_window_grammar() {
         }
     }
     for (written, rule, proposal) in [
-        ("7d", "short-duration", "\"7 days\""),
-        ("12m", "short-duration", "\"12 months\""),
-        ("2 day", "time-window", "\"2 days\""),
+        ("7 weeks", "time-window", "\"180 days\""),
         ("2025-01", "time-window", "\"2025-01-01\""),
         ("2999-01-01", "since-future", "today is"),
         ("yesterday", "time-window", "\"180 days\""),
@@ -1329,7 +1413,7 @@ fn live_first_under_memory() {
 }
 
 /// Property: `[identity] name` and `licence` are keys of this release: each prints with its line, and an empty or
-/// absent one has no row; the row of a name carries no "not applied in this build", because the posts of maintain hold
+/// absent one has no row; the row of a name carries no "not applied yet", because the posts of maintain hold
 /// it; a name has at most 64 characters on one line; a licence is an identifier of the SPDX list, in its letters;
 /// `contact` and `nip05` are refused with the release that reads them. Source of truth: the table, the `instance` field
 /// and the Release line of docs/spec/config.md#identity; the identifiers it gives as examples, and four that
@@ -1389,12 +1473,12 @@ fn identity_keys_of_v04() {
             want_licence.map(|v| (Value::from(v), at(7))),
             "{name}"
         );
-        // `export` writes a folder, and its manifest has no licence yet
+        // `export` puts the licence into its manifest and its README
         let mut rows = doc["values"].as_array().unwrap().iter();
         assert_eq!(
             rows.find(|v| v["key"] == "identity.licence")
-                .map(|v| v["not_applied"].as_str().unwrap()),
-            want_licence.map(|_| "the export of this build names no licence (#2397)"),
+                .map(|v| &v["not_applied"]),
+            want_licence.map(|_| &Value::Null),
             "{name}"
         );
     }
@@ -1465,41 +1549,14 @@ fn identity_keys_of_v04() {
     }
 }
 
-/// The example of docs/spec/config.md#config-check without its first line, the command. The version is the one of this
-/// binary, and `hash` the one of the file.
-fn example_of_this_build(hash: &str) -> String {
-    let example = block(&spec("config.md"), "config-check", "```");
-    let version = env!("CARGO_PKG_VERSION");
-    let minor = version.rsplit_once('.').unwrap().0;
-    let lines = example.split_once('\n').unwrap().1;
-    format!("{}\n", lines.trim_end())
-        .replace("hash 5e1d07c2", &format!("hash {hash}"))
-        .replace("bigbrotr/0.6.0", &format!("bigbrotr/{version}"))
-        .replace("docs/0.6/", &format!("docs/{minor}/"))
-}
-
-/// The default file of docs/spec/config.md#example-default.
-fn default_file() -> String {
-    block(&spec("config.md"), "example-default", "```toml")
-}
-
-/// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
-/// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
-/// of docs/spec/config.md#config-check, read from the spec text; the hash is the SHA-256 of the file, computed here.
-#[test]
-fn default_example() {
-    use sha2::{Digest, Sha256};
-    let text = default_file();
-    let path = named("default", &text);
-    let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 0, "{doc}");
-    assert_eq!(doc["warnings"], serde_json::json!([]));
+/// `config check` of the default file in the install folder of docs/spec/config.md#config-check, whose registry has the
+/// relays of the seed list.
+fn installed() -> ConfigCheckDoc {
+    let path = named("default", &default_file());
     let (mut doc, _) = on_terminal(&path, &[]);
-    // As in the installation of the example, whose registry has the relays of the seed list.
     doc.registry_relays = Some(1812);
-    let (config, derived) = crate::config::check(&path, today(), Some(Ok(fixture(3_000_000))))
-        .valid
-        .unwrap();
+    let seeds = Some(Ok(fixture(3_000_000)));
+    let (config, derived) = crate::config::check(&path, today(), seeds).valid.unwrap();
     doc.estimate = Some(crate::doc::EstimateDoc::of(
         &config,
         &derived,
@@ -1512,16 +1569,112 @@ fn default_example() {
         free_bytes: Some(3_600_000_000_000),
         not_mounted: Vec::new(),
     });
-    let digest = Sha256::digest(text.as_bytes());
-    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
+    doc
+}
+
+/// The screens of `config check`: the default file, one with warnings, one that is refused, and no file.
+pub(crate) fn references() -> Vec<Reference> {
+    let costly = "[collect]\nrelays = \"discovered\"\nprovenance = \"off\"\n[collect.kinds]\n\"30078\" = \"skip\"\n\
+                  [resources]\nmemory = \"11GB\"\n";
+    let of = |name: &str, text: &str, kinds: &[u16]| on_terminal(&named(name, text), kinds).0;
+    let missing = Path::new("/etc/bigbrotr/bigbrotr.toml");
+    [
+        ("config/check", "", installed()),
+        ("config/check-detail", " -v", installed()),
+        (
+            "config/check-kinds",
+            " --kinds 1,4,20001",
+            of("screen-kinds", &default_file(), &[1, 4, 20001]),
+        ),
+        (
+            "config/check-warnings",
+            "",
+            of("screen-costly", costly, &[]),
+        ),
+        (
+            "config/check-refused",
+            "",
+            of("screen-refused", REFUSED, &[]),
+        ),
+        ("config/check-missing", "", on_terminal(missing, &[]).0),
+    ]
+    .into_iter()
+    .map(|(name, flags, doc)| screen(name, flags, doc))
+    .collect()
+}
+
+/// The screen `name` of `config check` with `flags`, which prints `doc`.
+pub(crate) fn screen(name: &'static str, flags: &str, doc: ConfigCheckDoc) -> Reference {
+    let typed = format!("bigbrotr config check{flags}");
+    Reference::fixed(name, typed, move |style| {
+        // The screens of every command are of the release 0.5.0.
+        let version = env!("CARGO_PKG_VERSION");
+        let minor = version.rsplit_once('.').unwrap().0;
+        crate::render::config_check(&doc, style)
+            .replace(&format!("bigbrotr/{version}"), "bigbrotr/0.5.0")
+            .replace(&format!("docs/{minor}/"), "docs/0.5/")
+    })
+}
+
+/// The default file of docs/spec/config.md#example-default.
+fn default_file() -> String {
+    block(&spec("config.md"), "example-default", "```toml")
+}
+
+/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` it has the values
+/// that the file sets, with it every value. `-q` prints nothing. Source of truth: the default file
+/// of docs/spec/config.md#example-default, which sets `relays` and `memory`, and docs/spec/config.md#config-check.
+#[test]
+fn default_example() {
+    let (code, doc) = check(&named("default", &default_file()), &["--strict"]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(doc["warnings"], serde_json::json!([]));
+    let keys = |style: Style| {
+        let text = crate::render::config_check(&installed(), &style);
+        let has = |key: &&str| {
+            text.contains(&format!("\n  {key} ")) || text.contains(&format!(".{key}\t"))
+        };
+        let keys = ["relays", "memory", "networks", "provenance", "bandwidth"];
+        (
+            text.clone(),
+            keys.into_iter().filter(has).collect::<Vec<_>>(),
+        )
+    };
+    let style = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+        detail: false,
+        width: 80,
+    };
+    let (text, short) = keys(style);
+    assert!(
+        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. Nothing to do.\n"),
+        "{text}"
+    );
+    assert_eq!(short, ["relays", "memory"], "{text}");
+    for tty in [true, false] {
+        let (text, whole) = keys(Style {
+            tty,
+            detail: true,
+            ..style
+        });
+        assert_eq!(whole.len(), 5, "{text}");
+    }
+    assert_eq!(
+        keys(Style {
+            quiet: true,
+            ..style
+        })
+        .0,
+        ""
+    );
 }
 
 /// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
 /// end, on a terminal, in a pipe and in `estimate.history_download` of `--json`; a low `bandwidth` is named as the
 /// cause, no history has no line, and a seed list with no NIP-77 share says that it has none. Source of truth: the
-/// example of docs/spec/config.md#config-check, read from the spec text; the numbers have their own test
-/// (`estimate::history_download`).
+/// words of docs/spec/config.md#config-check; the numbers have their own test (`estimate::history_download`).
 #[test]
 fn history_download_line() {
     let traffic = |text: &str| -> Vec<String> {
@@ -1530,12 +1683,11 @@ fn history_download_line() {
         lines.take_while(rest).map(str::to_owned).collect()
     };
     let default = named("download", &default_file());
-    let example = traffic(&block(&spec("config.md"), "config-check", "```"));
+    let whole = traffic(&on_terminal(&default, &[]).1);
     assert!(
-        example.len() == 4 && example[2].contains(" TB once, about "),
-        "{example:?}"
+        whole.len() == 4 && whole[2].contains(" TB once, about 20 to 33 days"),
+        "{whole:?}"
     );
-    assert_eq!(traffic(&on_terminal(&default, &[]).1), example);
     let (_, doc) = check(&default, &[]);
     let download = &doc["estimate"]["history_download"];
     assert_eq!(download["cause"], "largest-hosts");
@@ -1825,6 +1977,7 @@ fn keep_values() {
         ("3 months", "3 months"),
         ("1 year", "1 year"),
         ("1 years", "1 year"),
+        ("18m", "18 months"),
         ("390GB", "390GB"),
         ("0.5TB", "500GB"),
     ] {
@@ -1852,7 +2005,7 @@ fn keep_values() {
             "the 3 newest months are never removed",
         ),
         (
-            "\"2mo\"",
+            "\"2m\"",
             "keep-floor",
             "the 3 newest months are never removed",
         ),
@@ -1865,16 +2018,6 @@ fn keep_values() {
             "\"90d\"",
             "time-window",
             "keep removes whole months; write months or years",
-        ),
-        (
-            "\"18m\"",
-            "short-duration",
-            "write the long form, \"18 months\"",
-        ),
-        (
-            "\"18  months\"",
-            "time-window",
-            "write the long form, \"18 months\"",
         ),
         (
             "18",
@@ -2117,21 +2260,17 @@ fn keep_lines() {
     assert_eq!(announced, 0);
 }
 
-/// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is
-/// none; the limit of the container counts when it is the smaller, and `max` is no limit; without `/proc/meminfo`
+/// Property: a `memory` above the RAM of the machine is a warning with both values, at it and below it there is none;
+/// neither the free part of the RAM nor the limit of the container of this command counts; without `/proc/meminfo`
 /// there is a note. Source of truth: docs/spec/config.md#detection; the files of the machine are written by hand.
 #[test]
 fn memory_above_ram() {
     // 20,000,000,000 B = 19,531,250 kB.
     let cases = [
-        (
-            "available",
-            machine("available", 19_531_250, None),
-            Some("20.0 GB"),
-        ),
+        ("total", machine("total", 19_531_250, None), Some("20.0 GB")),
         (
             "limit",
-            machine("limit", 58_000_000, Some("20000000000")),
+            machine("limit", 19_531_250, Some("300000000")),
             Some("20.0 GB"),
         ),
         (
@@ -2181,7 +2320,7 @@ fn memory_above_ram() {
         let warning = &doc["warnings"][0];
         assert_eq!(
             (&warning["rule"], &warning["line"]),
-            (&"available-memory".into(), &4.into())
+            (&"machine-memory".into(), &4.into())
         );
         let message = warning["message"].as_str().unwrap();
         assert!(
@@ -2267,7 +2406,8 @@ fn text_fits_80_columns() {
         assert_eq!(doc.exit(), 2);
         assert!(tty.replace("\n  ", "").contains(word), "{tty}");
         let (_, pipe) = self::shown(path, &[]);
-        assert!(pipe.lines().next().unwrap().contains(word), "{pipe}");
+        let error = pipe.lines().find(|l| l.starts_with("error: ")).unwrap();
+        assert!(error.contains(word), "{pipe}");
     }
 }
 
@@ -2316,25 +2456,30 @@ fn names_in_any_script_break_between_words() {
     }
 }
 
-/// Property: a refused file prints its findings and their count and nothing that the file would have decided, exit 2.
-/// Source of truth: the first example of docs/spec/config.md#errors, whose file is written here so that each key sits
-/// on the line and column of its message; the messages of this build differ in words, so the places, the rules and the
-/// last lines are compared.
+/// A file with five errors.
+const REFUSED: &str = "[collect]\nrelays = [\"wss://relay.example.com\", \"wss://user:pw@relay.example.com\"]\nrelay = 1\n\
+                       since = \"7 weeks\"\n[resources]\nmemory = \"32G\"\nbandwidth = 60\n";
+
+/// Property: a refused file prints the count of its findings and them, and nothing that the file would have decided,
+/// exit 2. Source of truth: docs/spec/config.md#errors, and the lines and columns of the file written here.
 #[test]
 fn refused_file_prints_only_errors() {
-    let path = named(
-        "refused",
-        "[collect]\nrelays = [\"wss://relay.example.com\", \"wss://user:pw@relay.example.com\"]\nrelay = 1\n\
-         since = \"2999-01-01\"\n[resources]\nmemory = \"32G\"\nbandwidth = 60\n",
-    );
+    let path = named("refused", REFUSED);
     let (doc, tty) = on_terminal(&path, &[]);
     assert_eq!(doc.exit(), 2);
     let (_, pipe) = shown(&path, &[]);
-    for (text, file) in [
-        (&tty, "bigbrotr.toml".to_owned()),
-        (&pipe, path.display().to_string()),
+    for (text, head, file) in [
+        (&tty, "", "bigbrotr.toml".to_owned()),
+        (&pipe, "answer\t", path.display().to_string()),
     ] {
-        let places: Vec<&str> = text
+        let (count, findings) = text.split_at(text.find("error: ").unwrap());
+        assert_eq!(
+            count.trim_end().replace('\n', " "),
+            format!(
+                "{head}5 errors, 0 warnings in {file}. Checks across keys did not run. Nothing was started."
+            )
+        );
+        let places: Vec<&str> = findings
             .lines()
             .filter(|l| !l.starts_with(' '))
             .map(|l| {
@@ -2343,14 +2488,7 @@ fn refused_file_prints_only_errors() {
             })
             .collect();
         let want = ["2:38", "3:1", "4:9", "6:10", "7:13"].map(|at| format!("{file}:{at}"));
-        assert_eq!(places[..5], want, "{text}");
-        let count = text[text.find("5 errors").unwrap()..].replace('\n', " ");
-        assert_eq!(
-            count.trim_end(),
-            format!(
-                "5 errors, 0 warnings in {file}. Checks across keys did not run. Nothing was started."
-            )
-        );
+        assert_eq!(places, want, "{text}");
         assert!(!text.contains("user") && !text.contains("pw@"), "{text}");
     }
     assert!(!doc_json(&doc).contains("pw@"));
@@ -2359,11 +2497,10 @@ fn refused_file_prints_only_errors() {
     let small = named("refused-share", "[resources]\nmemory = \"6GB\"\n");
     let (_, tty) = on_terminal(&small, &[]);
     assert!(
-        tty.starts_with("error: bigbrotr.toml:2:10: memory = \"6GB\" gives"),
-        "{tty}"
-    );
-    assert!(
-        tty.ends_with("\n1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n"),
+        tty.starts_with(
+            "1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n\
+             error: bigbrotr.toml:2:10: memory = \"6GB\" gives"
+        ),
         "{tty}"
     );
 
@@ -2387,13 +2524,13 @@ fn refused_file_prints_only_errors() {
         } else {
             " Checks across keys did not run."
         };
-        let last = format!(
-            "{count} in {}.{skipped} Nothing was started.",
+        let first = format!(
+            "answer\t{count} in {}.{skipped} Nothing was started.",
             path.display()
         );
         assert_eq!(
-            (code, text.lines().last()),
-            (2, Some(last.as_str())),
+            (code, text.lines().next()),
+            (2, Some(first.as_str())),
             "{text}"
         );
     }
@@ -2405,22 +2542,12 @@ fn doc_json(doc: &ConfigCheckDoc) -> String {
 
 /// Property: a path with no file is one error, exit 2, with the two ways to name a file and no count, on a terminal and
 /// in a pipe, also when a secret file is broken; a folder at the path is an error that says why it cannot be read.
-/// Source of truth: the example of docs/spec/config.md#config-check, read from the spec text.
+/// Source of truth: docs/spec/config.md#config-check.
 #[test]
 fn missing_file_is_one_error() {
-    let text = spec("config.md");
-    let part = text
-        .split("A file that is not there is one error")
-        .nth(1)
-        .unwrap();
-    let example = part.split("```\n").nth(1).unwrap();
-    let want: String = example
-        .lines()
-        .skip(1)
-        .take_while(|l| !l.starts_with('$'))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(want.lines().count(), 3, "{want}");
+    let want = "error: no configuration file at /etc/bigbrotr/bigbrotr.toml\n  \
+                in an install folder: ./bigbrotr config check\n  \
+                another file:         bigbrotr config check <FILE>\n";
     let missing = Path::new("/etc/bigbrotr/bigbrotr.toml");
     assert!(!missing.exists(), "this host has an installation");
     let (doc, tty) = on_terminal(missing, &[]);
@@ -2428,7 +2555,7 @@ fn missing_file_is_one_error() {
     assert_eq!(tty, want);
     let env: &[(&str, &Path)] = &[("BIGBROTR_NOTIFY_URL_FILE", Path::new("/dev/null"))];
     let (code, pipe) = run(missing, &[], false, &Host { env, ..PLAIN });
-    assert_eq!((code, pipe), (2, want));
+    assert_eq!((code, pipe.as_str()), (2, want));
 
     let folder = named("folder", "").parent().unwrap().to_owned();
     let (code, doc) = check(&folder, &[]);
@@ -2489,17 +2616,20 @@ fn values_print_as_written() {
     );
 }
 
-/// Property: `--kinds 1,4,20001` prints the example of the specification, line by line; `--kind 1` is a usage error.
-/// Source of truth: the example of docs/spec/config.md#kinds, read from the spec text, on the default file.
+/// Property: `--kinds 1,4,20001` explains each kind of the list and prints no value; `--kind 1` is a usage error.
+/// Source of truth: the defaults of docs/spec/config.md#kinds, by hand, on the default file.
 #[test]
 fn kinds_flag() {
-    let example = block(&spec("config.md"), "kinds", "```");
-    let (command, want) = example.split_once('\n').unwrap();
-    assert_eq!(command, "$ bigbrotr config check --kinds 1,4,20001");
     let path = named("kinds-flag", &default_file());
-    let (doc, text) = on_terminal(&path, &[1, 4, 20001]);
-    let hash = doc.hash.as_deref().unwrap();
-    assert_eq!(text, want.replace("5e1d07c2", hash));
+    let (_, text) = shown(&path, &["--kinds", "1,4,20001"]);
+    for row in [
+        "\n1\tfull\tdefault = \"full\"\tdefault\tregular\n",
+        "\n4\tlean\tencrypted = \"lean\"\tdefault\tregular\n",
+        "\n20001\tskip\tephemeral: skip unless named\tdefault\tephemeral\n",
+    ] {
+        assert!(text.contains(row), "{row}: {text}");
+    }
+    assert!(!text.contains("collect.networks"), "{text}");
     let (code, doc) = check(&path, &["--kinds", "1,4,20001"]);
     assert_eq!((code, doc["kinds"].as_array().unwrap().len()), (0, 3));
     let (code, usage) = run(&path, &["--kind", "1"], false, &PLAIN);
@@ -2507,12 +2637,13 @@ fn kinds_flag() {
     assert!(usage.contains("--kinds"), "{usage}");
 }
 
-/// Property: the `setup` line names only the open gaps and is not there when all are closed; `relays_see` is the
+/// Property: the `setup` line names only the open gaps and the page that closes them, and is not there when all are
+/// closed; `relays_see` is the
 /// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
 /// "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
 /// of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
-fn setup_line_names_the_open_gaps() {
+fn setup_line_names_the_page() {
     let file_text = default_file();
     let path = named("setup-gaps", &file_text);
     let (code, doc) = check(&path, &["--strict"]);
@@ -2550,9 +2681,10 @@ fn setup_line_names_the_open_gaps() {
     let (setup, shown) = run(false);
     assert_eq!(setup, serde_json::json!(["heartbeat off"]));
     let line = shown.lines().find(|l| l.starts_with("setup")).unwrap();
-    assert!(
-        line.starts_with("setup\theartbeat off · how: https://bigbrotr.com/docs/"),
-        "{line}"
+    let version = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+    assert_eq!(
+        line,
+        format!("setup\theartbeat off · how: https://bigbrotr.com/docs/{version}/setup")
     );
     let alerts = |shown: &str| {
         let line = shown.lines().find_map(|l| l.strip_prefix("alerts\t"));
@@ -2595,6 +2727,13 @@ fn errors_v03() {
             "unknown-key",
             3,
             "relay",
+        ),
+        (
+            "write it in [census]",
+            collect("geohash_precision = 4\n"),
+            "unknown-key",
+            3,
+            "geohash_precision",
         ),
         (
             "wrong type",
@@ -2646,9 +2785,9 @@ fn errors_v03() {
             "collect.since",
         ),
         (
-            "short duration",
-            collect("since = \"7d\"\n"),
-            "short-duration",
+            "unknown duration",
+            collect("since = \"7 weeks\"\n"),
+            "time-window",
             3,
             "collect.since",
         ),

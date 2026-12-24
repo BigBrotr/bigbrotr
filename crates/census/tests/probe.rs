@@ -36,9 +36,9 @@ mod probe {
     use crate::clock::{Going, STILL, Virtual};
 
     /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
-    const T0: i64 = 1_796_853_600_000;
-    const HOUR: i64 = 3_600_000;
-    const HALF: i64 = HOUR / 2;
+    pub(super) const T0: i64 = 1_796_853_600_000;
+    pub(super) const HOUR: i64 = 3_600_000;
+    pub(super) const HALF: i64 = HOUR / 2;
     const DAY: i64 = 24 * HOUR;
     const SLOT: i64 = 6 * HOUR;
 
@@ -46,7 +46,7 @@ mod probe {
 
     /// The resolver of a test: each host name to its loopback address.
     #[derive(Clone, Default)]
-    struct Hosts(HashMap<String, IpAddr>);
+    pub(super) struct Hosts(HashMap<String, IpAddr>);
 
     impl Resolve for Hosts {
         async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
@@ -60,21 +60,21 @@ mod probe {
     }
 
     /// A census with a probe key on the relays of one replay server, whose rounds a test makes.
-    struct World {
-        db: TempDb,
+    pub(super) struct World {
+        pub(super) db: TempDb,
         clock: Manual,
-        store: Store,
+        pub(super) store: Store,
         held: Held,
         net: Net<Hosts>,
         relays: Handle,
-        ids: Vec<RelayId>,
+        pub(super) ids: Vec<RelayId>,
         round: Cell<u32>,
     }
 
     impl World {
         /// One `active` `up` relay for each mode, with its NIP-11 document. A round with no probe key, which ends at
         /// `T0`, has stored the documents.
-        async fn new(relays: Vec<(Option<Hostile>, Option<Value>)>) -> World {
+        pub(super) async fn new(relays: Vec<(Option<Hostile>, Option<Value>)>) -> World {
             Box::pin(World::build(relays)).await
         }
 
@@ -137,13 +137,13 @@ mod probe {
         }
 
         /// A census that starts now: what it knows of the probes before is in the store.
-        fn checks(&self) -> Checks<'_, Hosts> {
+        pub(super) fn checks(&self) -> Checks<'_, Hosts> {
             Checks::new(&self.net, STILL, None)
         }
 
         /// The rounds of `each` from `from` to `to`, stored as the loop of rounds stores them. Returns the rows of the
         /// write probe.
-        async fn play(
+        pub(super) async fn play(
             &self,
             checks: &mut Checks<'_, Hosts>,
             from: i64,
@@ -177,6 +177,7 @@ mod probe {
                     families: None,
                     vantage: String::new(),
                     vantage_asn: None,
+                    clock_offset_s: None,
                 };
                 round.send(row, |_| Health::Unknown).await.unwrap();
                 let mut epoch = sent.try_recv().unwrap();
@@ -544,6 +545,51 @@ mod probe {
         assert!((DAY..DAY + SLOT).contains(&(at[1] - at[0])), "{at:?}");
     }
 
+    // Property: while the clock of this host is 61 s ahead of the hosts that it asks, no `EVENT` and no `AUTH` goes out:
+    // each slot of a relay has one `write` row, `skip` `monitor`, that names no event, and no event of before is read
+    // back. At 60 s the next slot of each relay has its write again. Source of truth: docs/spec/nip66.md#enable ("The
+    // clock"), docs/spec/census.md#write-probe ("Limits", "Slots": one in 6 h); what the replay relays received.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_write_when_clock_off() {
+        const RELAYS: usize = 12;
+        let document = || Some(json!({"supported_nips": [1, 40]}));
+        let w = World::new((0..RELAYS).map(|_| (None, document())).collect()).await;
+        let behind = |off_s: i64| {
+            for i in 0..RELAYS {
+                let clock = w.clock.clone();
+                let says = move || (clock.now() / 1_000 - off_s).cast_unsigned();
+                w.relays.set_date(i, Some(Arc::new(says)));
+            }
+        };
+        let mut checks = w.checks();
+        let mut from = T0;
+        // Each relay gives its document once an hour, so the clock is known 2 h after a change.
+        for (off_s, status, reason) in [
+            (61, CheckStatus::Skip, Some(CheckReason::Monitor)),
+            (60, CheckStatus::Ok, None),
+        ] {
+            behind(off_s);
+            w.play(&mut checks, from, from + 2 * HOUR, HALF).await;
+            let before: Vec<usize> = (0..RELAYS).map(|i| w.events(i).len()).collect();
+            from += 2 * HOUR;
+            let rows = w.play(&mut checks, from, from + SLOT, HALF).await;
+            from += SLOT;
+            let signs = status == CheckStatus::Ok;
+            for (i, before) in before.into_iter().enumerate() {
+                let rows = w.of(&rows, i);
+                let written: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.kind == CheckKind::Write)
+                    .map(|r| (r.status, r.reason, r.probe_event.is_some()))
+                    .collect();
+                assert_eq!(written, [(status, reason, signs)], "{off_s} s, relay {i}");
+                assert_eq!(rows.len() > 1, signs, "{off_s} s, relay {i}: {rows:?}");
+                let events = usize::from(signs);
+                assert_eq!(w.events(i).len(), before + events, "{off_s} s, relay {i}");
+            }
+        }
+    }
+
     /// The hours between the `write` rows of `relay` in `rows`, in whole hours.
     fn gaps(w: &World, rows: &[CheckRow], relay: usize) -> Vec<i64> {
         let at = writes(&w.of(rows, relay));
@@ -607,5 +653,100 @@ mod probe {
         assert_eq!(gaps(&w, &rows, 0), [30, 30, 30]);
         assert_eq!(gaps(&w, &rows, 1), [6; 15]);
         assert_eq!(gaps(&w, &rows, 2), [6; 15]);
+    }
+}
+
+/// What a 30166 says of a relay whose probe was refused: the rows that the rounds stored go through `published_facts`
+/// into the builder.
+mod nip66 {
+    use std::collections::HashSet;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use bigbrotr_census::nip66::{Observed, Publish, build};
+    use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+    use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
+    use bigbrotr_core::sign::Template;
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_replay::Hostile;
+    use bigbrotr_store::writer::CheckKind;
+
+    use super::probe::{HALF, HOUR, T0, World};
+    use crate::clock::STILL;
+
+    /// The event of `relay` after its newest check, with the reason of its refused `write`.
+    async fn event(w: &World, relay: usize) -> (Template, Option<CheckReason>) {
+        let id = w.ids[relay];
+        let sql = "SELECT url, host FROM relay WHERE id = $1";
+        let row = w.db.postgres().query_one(sql, &[&id.0.cast_signed()]).await;
+        let row = row.unwrap();
+        let (url, host) = (canonical(row.get(0)).unwrap(), row.get::<_, i32>(1));
+        let host = host.cast_unsigned();
+        let from: SystemTime = UNIX_EPOCH + Duration::from_millis((T0 - HOUR).cast_unsigned());
+        let facts = w.store.published_facts(&[(id, host)], from, &[]).await;
+        let facts = facts.unwrap();
+        let of = |kind| facts.checks.iter().rev().find(move |c| c.kind == kind);
+        let read = of(CheckKind::Read).unwrap();
+        assert_eq!(read.status, CheckStatus::Ok);
+        let write = of(CheckKind::Write).unwrap();
+        assert_eq!(write.status, CheckStatus::Fail);
+        let observed = Observed {
+            id,
+            host,
+            url: &url,
+            state: RelayState::Active,
+            health: Health::Up,
+            last: Some(Round {
+                at_ms: read.at_ms,
+                outcome: Outcome::Answered,
+                evidence_ms: read.at_ms,
+            }),
+            interval: Duration::from_secs(1_800),
+            socket: None,
+            collect_runs: false,
+            published_at: None,
+            checks: &facts.checks,
+            unknown_rounds: &HashSet::new(),
+            docs: &facts.docs,
+            certs: &facts.certs,
+            asn: &[],
+            geo: &[],
+        };
+        let publish = Publish::default();
+        let report = build(&publish, STILL, &observed).unwrap();
+        (report.event, write.reason)
+    }
+
+    fn requirements(event: &Template) -> Vec<&str> {
+        let tags = event.tags.iter().filter(|t| t[0] == "R");
+        tags.map(|t| t[1].as_str()).collect()
+    }
+
+    // Property: a relay whose reads are open and whose writes answer `auth-required:` has no `R auth` value, true or
+    // false, with a NIP-11 document that says `auth_required: true`; nor has one that sends an `AUTH` challenge and an
+    // empty `EOSE` to an anonymous read. Source of truth: docs/spec/nip66.md#layer-1 and the replay mode `WriteAuth`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn r_auth_write_only() {
+        let relays = [false, true].map(|challenge| Hostile::WriteAuth { challenge });
+        let w = World::new(relays.map(|mode| (Some(mode), None)).to_vec()).await;
+        w.play(&mut w.checks(), T0, T0 + 6 * HOUR, HALF).await;
+        for relay in 0..2 {
+            let (event, refused) = event(&w, relay).await;
+            assert_eq!(refused, Some(CheckReason::AuthRequired), "{relay}");
+            let r = requirements(&event);
+            assert!(!r.contains(&"auth") && !r.contains(&"!auth"), "{r:?}");
+        }
+    }
+
+    // Property: a relay that refuses the kind of the probe and takes kind 1 has `!writes` from its NIP-11 document,
+    // `restricted_writes: false`, and never `writes` from the refusal. Source of truth: docs/spec/nip66.md#layer-1 and
+    // the replay mode `KindAllowList`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn r_writes_kind_refusal() {
+        let w = World::new(vec![(Some(Hostile::KindAllowList), None)]).await;
+        w.play(&mut w.checks(), T0, T0 + 6 * HOUR, HALF).await;
+        let (event, refused) = event(&w, 0).await;
+        assert_eq!(refused, Some(CheckReason::Blocked));
+        let r = requirements(&event);
+        assert!(r.contains(&"!writes") && !r.contains(&"writes"), "{r:?}");
     }
 }

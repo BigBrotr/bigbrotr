@@ -19,9 +19,9 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::sign::{Signer, Template};
-use bigbrotr_core::url::Network;
+use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
+use bigbrotr_net::addr;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::publish::{self, Ack, Answer, Opened, Outgoing};
 use bigbrotr_net::read_back::{Again, Ask, Found, ReadBack};
@@ -32,6 +32,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, ProbeSlot};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
+use tokio::sync::SemaphorePermit;
 
 use crate::checks::{HOST_GAP, Net, PARALLEL, Turn, system_time};
 use crate::installation::Installation;
@@ -194,21 +195,23 @@ impl Past {
     }
 
     /// The step of `relay` in the round that goes on from `begins` to `finished`, and its time. `from_ms`: a slot
-    /// before it has no write.
+    /// before it has no write. `signs`: whether the probe key may sign (`may_sign`); while it may not, the read-backs
+    /// wait and hold up no slot.
     fn due(
         &self,
         of: Installation,
         relay: RelayId,
         from_ms: i64,
         (begins, finished): (i64, i64),
+        signs: bool,
     ) -> Option<(i64, Step)> {
         if begins < self.quiet_until_ms {
             return None;
         }
-        if let Some(slot) = self.unread {
+        if let Some(slot) = self.unread.filter(|_| signs) {
             return Some((begins, Step::Stored(slot)));
         }
-        if let Some(event) = self.h {
+        if let Some(event) = self.h.filter(|_| signs) {
             let at = event.at_ms.saturating_add(H_READ_MS);
             if at < finished {
                 return Some((at.max(begins), Step::Retained));
@@ -278,6 +281,9 @@ struct State {
     relays: HashMap<RelayId, Past>,
 }
 
+/// A connection of a step: its start, itself, and its place on Tor.
+type Placed<'n> = (i64, Result<Opened, Answer>, Option<SemaphorePermit<'n>>);
+
 /// What a step works with: the dialer, the probe key, the clock and the end of the round.
 struct Work<'w, R> {
     net: &'w Net<R>,
@@ -302,8 +308,8 @@ impl Probes {
     }
 
     /// The rows of the probes of the round `[started, finished)` on `relays`, those that the run measures: none with no
-    /// probe key. Only an `active` clearnet relay with health `up` or `flaky` that does not refuse this installation is
-    /// probed. The probe is no evidence of the round: a read of the store that fails leaves the round without it.
+    /// probe key. Only an `active` relay with health `up` or `flaky` that does not refuse this installation is
+    /// probed, on a network that the guard of the run dials. The probe is no evidence of the round: a read of the store that fails leaves the round without it.
     pub(crate) async fn round<R: Resolve + Sync>(
         &self,
         net: &Net<R>,
@@ -319,12 +325,13 @@ impl Probes {
         let read = async {
             let from_ms = self.before(store, started).await?;
             let begins = clock.now_ms().max(started);
+            let signs = may_sign(net.clock_offset_s());
             let mut due: Vec<(i64, Step, CensusRelay)> = relays
                 .into_iter()
-                .filter(probed)
+                .filter(|r| net.guard.dials(r.network) && probed(r))
                 .filter_map(|r| {
                     let past = self.past(r.id, |p| p.clone());
-                    let (at, step) = past.due(self.of, r.id, from_ms, (begins, finished))?;
+                    let (at, step) = past.due(self.of, r.id, from_ms, (begins, finished), signs)?;
                     Some((at, step, r))
                 })
                 .collect();
@@ -391,7 +398,20 @@ impl Probes {
     }
 
     /// The rows of one step. A step that has to wait gives none, and the next round takes it again.
+    ///
+    /// While the clock of this host is wrong the probe key signs nothing: a slot has a `write` row that says so, and a
+    /// read-back waits, as the AUTH that it may need states the time too and the refusal of it would be no fact of the
+    /// relay (docs/spec/nip66.md#enable, "The clock").
     async fn step<R: Resolve + Sync>(&self, w: Work<'_, R>, step: Step) -> Vec<CheckRow> {
+        if !may_sign(w.net.clock_offset_s()) {
+            let Step::Write(slot) = step else {
+                return Vec::new();
+            };
+            let mut row = w.row(CheckKind::Write, w.clock.now_ms(), slot, None);
+            (row.status, row.reason) = (CheckStatus::Skip, Some(CheckReason::Monitor));
+            self.past(w.relay.id, |p| p.take(&fact(&row)));
+            return vec![row];
+        }
         match step {
             Step::Stored(slot) => self.stored(&w, slot).await.into_iter().collect(),
             Step::Retained => self.retained(&w, ProbeSlot::H).await.into_iter().collect(),
@@ -417,9 +437,9 @@ impl Probes {
     async fn write<R: Resolve + Sync>(&self, w: &Work<'_, R>, slot: ProbeSlot) -> Option<CheckRow> {
         // An `EVENT` is no request of docs/spec/collect.md#limits: its turn asks for no room.
         let turn = w.net.host_turn(&w.relay.url, HOST_GAP).await;
-        let (at_ms, opened) = w.open(turn).await?;
+        let (at_ms, opened, _place) = w.open(turn).await?;
         let event = event(w.signer, slot, at_ms, w.declared.expiration);
-        let mut row = w.row(CheckKind::Write, at_ms, slot, event.id);
+        let mut row = w.row(CheckKind::Write, at_ms, slot, Some(event.id));
         match opened {
             Err(why) => w.dependency(&mut row, why).await,
             Ok(opened) => {
@@ -430,7 +450,7 @@ impl Probes {
                 let (ack, ms) = opened.send(&outgoing, Some(w.signer), url, table).await;
                 row.ms = ms;
                 if let Some(refusal) = written(&mut row, ack, w.declared.min_pow) {
-                    w.refused(at_ms, refusal, false).await;
+                    w.refused(at_ms, refusal).await;
                 }
             }
         }
@@ -449,7 +469,7 @@ impl Probes {
     ) -> Option<CheckRow> {
         let e = self.past(w.relay.id, |p| *p.taken(slot))?;
         let (at_ms, read) = self.read_back(w, slot, &e, Again::Id).await?;
-        let mut row = w.row(CheckKind::Stored, at_ms, slot, EventId(e.id));
+        let mut row = w.row(CheckKind::Stored, at_ms, slot, Some(EventId(e.id)));
         if let Some(back) = w.answered(&mut row, read).await {
             (row.status, row.reason) = match back {
                 Found::Event => (CheckStatus::Ok, None),
@@ -471,12 +491,12 @@ impl Probes {
         let e = self.past(w.relay.id, |p| *p.taken(slot))?;
         let now_ms = w.clock.now_ms();
         let row = if w.declared.expired(slot, &e, now_ms) {
-            let mut row = w.row(CheckKind::Retained, now_ms, slot, EventId(e.id));
+            let mut row = w.row(CheckKind::Retained, now_ms, slot, Some(EventId(e.id)));
             (row.status, row.reason) = EXPIRED;
             row
         } else {
             let (at_ms, read) = self.read_back(w, slot, &e, Again::Address).await?;
-            let mut row = w.row(CheckKind::Retained, at_ms, slot, EventId(e.id));
+            let mut row = w.row(CheckKind::Retained, at_ms, slot, Some(EventId(e.id)));
             if let Some(back) = w.answered(&mut row, read).await {
                 (row.status, row.reason) = match back {
                     Found::Event => {
@@ -507,7 +527,7 @@ impl Probes {
         again: Again,
     ) -> Option<(i64, Result<ReadBack, Answer>)> {
         let turn = w.net.turn(&w.relay.url).await;
-        let (at_ms, opened) = w.open(turn).await?;
+        let (at_ms, opened, _place) = w.open(turn).await?;
         let opened = match opened {
             Ok(opened) => opened,
             Err(why) => return Some((at_ms, Err(why))),
@@ -523,7 +543,9 @@ impl Probes {
         let back = opened
             .read_back(&ask, w.signer, &w.relay.url, &w.net.table)
             .await;
-        w.net.requests(w.relay.id, at_ms, back.requests).await;
+        for _ in 0..back.requests {
+            w.net.asks.request(w.relay.id, at_ms);
+        }
         match back.found {
             Found::Paused(_) => None,
             _ => Some((at_ms, Ok(back))),
@@ -532,9 +554,11 @@ impl Probes {
 }
 
 impl<R: Resolve + Sync> Work<'_, R> {
-    /// One connection to the relay in `turn`, which the shared budget counts, and its start. `None`: it has to wait: the
-    /// round ended, the host is paused, or the relay or the host has no connection left in the hour.
-    async fn open(&self, turn: Turn) -> Option<(i64, Result<Opened, Answer>)> {
+    /// The start of one connection to the relay in `turn`, which the shared budget counts, the connection, and its place
+    /// on Tor, to hold as long as it. `None`: it has to wait: the round ended, the host is paused, or the relay or the
+    /// host has no connection left in the hour.
+    async fn open(&self, turn: Turn) -> Option<Placed<'_>> {
+        let place = self.net.tor_place(self.relay.network).await;
         let at_ms = self.clock.now_ms();
         if at_ms >= self.finished {
             return None;
@@ -544,6 +568,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
         let opened = turn
             .open(publish::open(
                 &self.relay.url,
+                addr::Kind::Other,
                 &net.guard,
                 &net.resolver,
                 &net.table,
@@ -551,15 +576,22 @@ impl<R: Resolve + Sync> Work<'_, R> {
             .await?;
         match opened {
             Err(Answer::Paused(_)) => None,
-            opened => Some((at_ms, opened)),
+            opened => Some((at_ms, opened, place)),
         }
     }
 
-    fn row(&self, kind: CheckKind, at_ms: i64, slot: ProbeSlot, event: EventId) -> CheckRow {
+    /// `event`: the one that the check is about; `None`: none was made.
+    fn row(
+        &self,
+        kind: CheckKind,
+        at_ms: i64,
+        slot: ProbeSlot,
+        event: Option<EventId>,
+    ) -> CheckRow {
         let (host, relay) = (self.relay.host, self.relay.id.0);
         CheckRow {
             method: METHOD,
-            probe_event: Some(event.0),
+            probe_event: event.map(|e| e.0),
             probe_slot: Some(slot),
             ..CheckRow::new(kind, host, relay, at_ms, CheckStatus::Ok)
         }
@@ -569,18 +601,14 @@ impl<R: Resolve + Sync> Work<'_, R> {
     async fn dependency(&self, row: &mut CheckRow, why: Answer) {
         (row.status, row.reason) = (CheckStatus::Skip, Some(CheckReason::Dependency));
         if let Answer::Refused(refusal, _) = why {
-            // The relay is `up` or `flaky`: it answered in its last rounds.
-            let after_success = matches!(refusal, Refusal::Http(_));
-            self.refused(row.at_ms, refusal, after_success).await;
+            self.refused(row.at_ms, refusal).await;
         }
     }
 
     /// The pause that `refusal` set in the table of the process is for both roles.
-    async fn refused(&self, at_ms: i64, refusal: Refusal, after_success: bool) {
+    async fn refused(&self, at_ms: i64, refusal: Refusal) {
         if let Some(pause) = self.net.table.paused(&self.relay.url) {
-            self.net
-                .refusal(self.relay.id, at_ms, pause, refusal, after_success)
-                .await;
+            self.net.refusal(self.relay.id, at_ms, pause, refusal).await;
         }
     }
 
@@ -606,8 +634,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
 
 /// The relays that a probe may write to.
 fn probed(r: &CensusRelay) -> bool {
-    r.network == Network::Clearnet
-        && r.state == RelayState::Active
+    r.state == RelayState::Active
         && matches!(r.health, Health::Up | Health::Flaky)
         && r.refused_since.is_none()
 }

@@ -9,7 +9,7 @@ use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, StatusDoc, VerdictState,
+    RoleState, StatusDoc, VerdictState,
 };
 use bigbrotr_query::status::ScreenLine;
 use serde::Serialize;
@@ -251,11 +251,12 @@ fn time_of(words: &str, at_ms: i64) -> Html {
     Html::of(&TimeOf { words, at })
 }
 
-/// The state of a role beside its lens: a role that was stopped is off, one that went away is down.
+/// The state of a role beside its lens: a role that was stopped is off, one that went away is down; one that is late
+/// lives.
 fn role_state(state: RoleState) -> Html {
     let lens = match state {
         RoleState::Running | RoleState::Idle => Lens::Ok,
-        RoleState::Paused => Lens::Part,
+        RoleState::Paused | RoleState::Late => Lens::Part,
         RoleState::Stopped => Lens::Off,
         RoleState::Stale => Lens::Down,
     };
@@ -269,6 +270,7 @@ fn shown_state(shown: &str) -> Html {
         RoleState::Idle,
         RoleState::Paused,
         RoleState::Stopped,
+        RoleState::Late,
         RoleState::Stale,
     ];
     let state = known.into_iter().find(|state| word(state) == shown);
@@ -428,7 +430,7 @@ impl StatusPage<'_> {
             ("live", r.live, "an open live subscription"),
             ("connecting", r.connecting, ""),
             ("in backoff", r.backoff, backoff),
-            ("paused (rate limit)", r.paused, paused),
+            ("waiting (rate limit)", r.paused, paused),
             (
                 "refuse this installation",
                 r.refusing,
@@ -459,12 +461,12 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn memory(&self) -> [(&'static str, &MemoryUse); 3] {
+    /// The engines, whose use of the memory no status row holds, with their shares.
+    fn engines(&self) -> [(&'static str, u64); 2] {
         let m = &self.doc.memory;
         [
-            ("collect", &m.collect),
-            ("clickhouse", &m.clickhouse),
-            ("postgres", &m.postgres),
+            ("clickhouse", m.clickhouse.limit_bytes),
+            ("postgres", m.postgres.limit_bytes),
         ]
     }
 

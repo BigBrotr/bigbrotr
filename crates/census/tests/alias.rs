@@ -19,7 +19,7 @@ use bigbrotr_census::checks::Net;
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -521,6 +521,10 @@ impl<'a> Recorded<'a> {
 }
 
 impl Asks for Recorded<'_> {
+    fn dials(&self, _: Network) -> bool {
+        true
+    }
+
     async fn attempt(&self, url: &RelayUrl, _: i64) -> Outcome {
         self.note("attempt", &[url]);
         self.attempts.next(url.as_str()).unwrap_or(Outcome::Passed)
@@ -761,11 +765,42 @@ enum Unknown {
     Answer,
 }
 
-/// The WebSocket connections open at once on the listeners that share it, and the most of them.
+/// The connections of the census to the listeners that share it.
 #[derive(Default)]
 struct Sockets {
+    /// The WebSocket connections that the threads of the listeners serve. A thread sees the end of one after the census
+    /// closed it and has gone on, so this can be over what the census holds.
     open: AtomicUsize,
+    /// The ports of the listeners.
+    ports: Mutex<HashSet<u16>>,
+    /// The most that the census held open at an upgrade (`held`).
     most: AtomicUsize,
+}
+
+impl Sockets {
+    /// The connections that the census holds open to the listeners now, a `GET` too, by its own ends in the table of the
+    /// kernel: an end leaves the states read here in the call that closes it. The kernel gives its table in parts, so
+    /// one listing can hold an end that closed before another one of it opened: only those that two listings in a row
+    /// both have were open together, between the two. The whole address counts: a relay of a test beside this one can
+    /// have the same port on another loopback address.
+    fn held(&self) -> usize {
+        let ip = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+        let ports = self.ports.lock().unwrap().clone();
+        let gates: HashSet<String> = ports.iter().map(|p| format!("{ip:08X}:{p:04X}")).collect();
+        let listing = || -> HashSet<String> {
+            let tcp = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+            let ends = tcp.lines().filter_map(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                let (local, peer, state) = (fields.next()?, fields.next()?, fields.next()?);
+                // ESTABLISHED, and CLOSE_WAIT: the listener closed first and the census did not close yet.
+                (matches!(state, "01" | "08") && gates.contains(peer))
+                    .then(|| format!("{local} {peer}"))
+            });
+            ends.collect()
+        };
+        let before = listing();
+        before.intersection(&listing()).count()
+    }
 }
 
 /// A host whose known paths `/`, `/a` and `/b` answer a `REQ` with `EOSE`, but `/b` its second upgrade and each after
@@ -785,6 +820,7 @@ impl Gate {
     fn counted(unknown: Unknown, sockets: &Arc<Sockets>) -> (u16, Arc<Gate>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        sockets.ports.lock().unwrap().insert(port);
         let gate = Arc::new(Gate {
             unknown,
             paths: Mutex::default(),
@@ -828,8 +864,10 @@ impl Gate {
             }
         });
         let Ok(mut ws) = up else { return };
-        let now = self.sockets.open.fetch_add(1, Ordering::SeqCst) + 1;
-        self.sockets.most.fetch_max(now, Ordering::SeqCst);
+        self.sockets.open.fetch_add(1, Ordering::SeqCst);
+        // Before the answer: until then the census closes neither this connection nor the other one of its comparison.
+        let held = self.sockets.held();
+        self.sockets.most.fetch_max(held, Ordering::SeqCst);
         self.answers(&mut ws, silent);
         self.sockets.open.fetch_sub(1, Ordering::SeqCst);
     }
@@ -1571,6 +1609,10 @@ struct Listeners<'a> {
 }
 
 impl Asks for Listeners<'_> {
+    fn dials(&self, _: Network) -> bool {
+        true
+    }
+
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
         self.net.attempt(&self.of[url.as_str()], at_ms).await
     }
@@ -1689,8 +1731,8 @@ impl Resolve for SecondLate {
 
 // Property (race): comparisons of 12 hosts on one address, whose 4 census sockets are fewer than the two of each
 // comparison ask for together, all end in one pass, and never more than 4 sockets are open at once. Source of truth:
-// docs/spec/census.md#pace, rule 3 (4 sockets of the census per address); the rows read with SQL and the connections
-// that the listener of each host counted.
+// docs/spec/census.md#pace, rule 3 (4 sockets of the census per address); the rows read with SQL and the open
+// connections in the table of the kernel, read at each upgrade.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn comparisons_share_an_address() {
     let c = Census::new().await;
@@ -1950,9 +1992,10 @@ async fn document_rule_of_a_retest() {
 
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
-// another document and the same events, is an `active` relay with an inconclusive test. Source of truth:
-// docs/spec/census.md#document-rule ("Why": haven gives another document on each real path) and
-// docs/spec/code.md#replay-paths; the rows read with SQL.
+// another document and the same events, is an `active` relay with an inconclusive test. Each `REQ` of a comparison to
+// the root is in its day counters; a candidate has none. Source of truth: docs/spec/census.md#document-rule ("Why":
+// haven gives another document on each real path) and docs/spec/code.md#replay-paths; docs/spec/collect.md#limits (the
+// refusal measure); the rows read with SQL and the `REQ`s that the replay relays counted.
 #[tokio::test]
 async fn document_rule_replay() {
     let c = Census::new().await;
@@ -1970,7 +2013,25 @@ async fn document_rule_replay() {
     let paths = ["/x", "/inbox", "/inbox/x"].map(|p| format!("{root}{p}"));
     c.candidates(&paths.each_ref().map(String::as_str)).await;
     // One test an hour has its room on the host (docs/spec/census.md#alias-retest).
-    for hour in 0..4 {
+    c.validate(&tester, T0).await;
+    dialer.write_asks().await;
+    // A comparison sends one `REQ` with `until` to each of its two sides, and only the root is in the registry.
+    let of_comparisons: usize = (0..2)
+        .flat_map(|i| net.counters(i).reqs)
+        .filter(|r| r.filters.iter().any(|f| f.until.is_some()))
+        .count();
+    let requests: i32 =
+        c.db.postgres()
+            .query_one(
+                "SELECT requests_day FROM relay_status WHERE relay = $1",
+                &[&of.0.cast_signed()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert!(of_comparisons > 0);
+    assert_eq!(2 * usize::try_from(requests).unwrap(), of_comparisons);
+    for hour in 1..4 {
         c.validate(&tester, T0 + hour * HOUR).await;
     }
 

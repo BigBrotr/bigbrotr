@@ -133,8 +133,9 @@
 {%- endif %}
 {%- if let Some((tick, _)) = collect %}
 {% call part("memory", "Memory", "", tick) %}
-<dl class="facts">{%- for (service, m) in self.memory() -%}
-<dt><code>{{ service }}</code></dt><dd class="w">{{ self.bytes(m.used_bytes) }} of {{ self.size(m.limit_bytes) }}</dd>
+<dl class="facts"><dt><code>collect</code></dt><dd class="w">{{ self.bytes(doc.memory.collect.used_bytes) }} of {{ self.size(doc.memory.collect.limit_bytes) }}</dd>
+{%- for (engine, share) in self.engines() -%}
+<dt><code>{{ engine }}</code></dt><dd class="w">{{ self.size(share) }}<span class="note">its share of <code>memory</code></span></dd>
 {%- endfor -%}
 </dl>
 {% endcall %}

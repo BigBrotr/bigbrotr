@@ -1,0 +1,372 @@
+//! Every command that a text of this program tells the person to run is one that runs: of this binary, by its own
+//! command tree, or of Docker Compose.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use clap::CommandFactory;
+use clap::error::ErrorKind;
+
+use super::Cli;
+use crate::alerts;
+use crate::status::roles;
+
+/// What a placeholder of a command can stand for.
+const VALUES: [&str; 14] = [
+    "collect",
+    "postgres",
+    "0.5.0",
+    "wss://relay.example.org",
+    "2025-01",
+    "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
+    "id_index",
+    "identity",
+    "--yes",
+    "--before 2025-01",
+    "4,30023",
+    " --to lean",
+    " --out /mnt/x",
+    "",
+];
+
+/// The subcommands of Compose that the texts name, with the options that take no value and those that take one
+/// (docs.docker.com/reference/cli/docker/compose).
+const COMPOSE: [(&str, &[&str], &[&str]); 10] = [
+    (
+        "up",
+        &["-d", "--wait", "--force-recreate", "--no-recreate"],
+        &[],
+    ),
+    ("ps", &["-a"], &["--status"]),
+    ("logs", &["-f"], &["--tail", "--since"]),
+    ("restart", &[], &[]),
+    ("start", &[], &[]),
+    ("stop", &[], &[]),
+    ("kill", &[], &["-s"]),
+    ("pull", &[], &[]),
+    ("down", &[], &[]),
+    ("exec", &["-T"], &[]),
+];
+
+/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml).
+const SERVICES: [&str; 9] = [
+    "clickhouse",
+    "postgres",
+    "migrate",
+    "collect",
+    "census",
+    "serve",
+    "maintain",
+    "prometheus",
+    "caddy",
+];
+
+/// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
+/// that each names.
+const SENTENCES: [(&str, &str); 15] = [
+    ("bigbrotr has another version", "bigbrotr"),
+    (
+        "bigbrotr init {}{DOT}this folder becomes an installation",
+        "bigbrotr init",
+    ),
+    ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
+    (
+        "bigbrotr config check -v has them all",
+        "bigbrotr config check -v",
+    ),
+    (
+        "bigbrotr prune [OPTIONS] <--before",
+        "bigbrotr prune --before <YYYY-MM>",
+    ),
+    (
+        "bigbrotr init --secrets writes a missing one",
+        "bigbrotr init --secrets",
+    ),
+    (
+        "bigbrotr event <ref> --json prints the stored row",
+        "bigbrotr event <ref> --json",
+    ),
+    (
+        "bigbrotr relay list prints the collected relays",
+        "bigbrotr relay list",
+    ),
+    (
+        "bigbrotr relay list shows the relays of the registry",
+        "bigbrotr relay list",
+    ),
+    // The suggestion for a word that is no command of its group.
+    ("bigbrotr {} takes {}", "bigbrotr schema"),
+    ("bigbrotr init writes it", "bigbrotr init"),
+    (
+        "bigbrotr prune --before YYYY-MM frees space",
+        "bigbrotr prune --before <YYYY-MM>",
+    ),
+    (
+        "bigbrotr migrate --dry-run prints each pending migration with its full name and type",
+        "bigbrotr migrate --dry-run",
+    ),
+    (
+        "bigbrotr backup list names the complete backups",
+        "bigbrotr backup list",
+    ),
+    ("bigbrotr backup run makes one", "bigbrotr backup run"),
+];
+
+/// The words of `command` as a shell gives them: spaces apart, with single and double quotes.
+fn words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => (quote, any) = (Some(c), true),
+            (None, c) if c.is_whitespace() => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Why `command`, with no placeholder left, does not run.
+fn refused(command: &str) -> Option<String> {
+    let words = words(command);
+    let of: Vec<&str> = words.iter().map(String::as_str).collect();
+    match of.as_slice() {
+        ["bigbrotr" | "./bigbrotr", ..] => match Cli::command().try_get_matches_from(&words) {
+            Err(e) => match e.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+                    None
+                }
+                _ => Some(e.to_string()),
+            },
+            Ok(_) => None,
+        },
+        ["docker", "compose", sub, args @ ..] => {
+            let Some((_, flags, valued)) = COMPOSE.iter().find(|(name, ..)| name == sub) else {
+                return Some(format!("{sub} is no subcommand of Compose"));
+            };
+            let mut args = args.iter();
+            while let Some(arg) = args.next() {
+                if valued.contains(arg) {
+                    if args.next().is_none() {
+                        return Some(format!("{arg} has no value"));
+                    }
+                } else if SERVICES.contains(arg) {
+                    // After the service of `exec`: the command in the container.
+                    if *sub == "exec" {
+                        break;
+                    }
+                } else if !flags.contains(arg) {
+                    return Some(format!("{arg} is no option and no service"));
+                }
+            }
+            None
+        }
+        _ => Some("no command of this binary and none of Compose".to_owned()),
+    }
+}
+
+/// `command` with `first` for its first placeholder and `others` for each other one: those of `format!`, and the `<url>`
+/// that a person fills in.
+fn filled(command: &str, first: &str, others: &str) -> String {
+    let (mut out, mut rest, mut value) = (String::new(), command, first);
+    while let Some(at) = rest.find(['{', '<']) {
+        let end = if rest[at..].starts_with('{') {
+            '}'
+        } else {
+            '>'
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        value = others;
+        rest = rest[at..].split_once(end).map_or("", |(_, rest)| rest);
+    }
+    out + rest
+}
+
+/// Why no value makes `text` a command that runs, for each command that it chains with `&&`, without the file that its
+/// output goes to; `unbuilt`: the commands whose arguments this build reads and whose work it does not have.
+fn wrong(text: &str, unbuilt: &[String]) -> Option<String> {
+    text.split(" && ").find_map(|command| {
+        let command = command.split(" > ").next().unwrap_or(command);
+        let away = |name: &String| {
+            command
+                .strip_prefix("bigbrotr ")
+                .is_some_and(|c| c.starts_with(name.as_str()))
+        };
+        if unbuilt.iter().any(away) {
+            return Some("this build does not run it".to_owned());
+        }
+        let mut why = None;
+        for first in VALUES {
+            for others in VALUES {
+                why = Some(refused(&filled(command, first, others))?);
+                if !command.contains(['{', '<']) {
+                    return why;
+                }
+            }
+        }
+        why
+    })
+}
+
+/// The Rust files under `dir` that hold no test alone.
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() && name != "tests" {
+            sources(&path, out);
+        } else if name.ends_with(".rs") && !["tests.rs", "testkit.rs", "fixes.rs"].contains(&name) {
+            out.push(path);
+        }
+    }
+}
+
+/// The string literals of `source` up to its test module, with their escapes read; no comment.
+fn literals(source: &str) -> Vec<String> {
+    let source = ["mod", "pub(crate) mod", "pub(super) mod"]
+        .iter()
+        .fold(source, |s, tests| {
+            let head = format!("#[cfg(test)]\n{tests} tests");
+            s.split(head.as_str()).next().unwrap()
+        });
+    let (mut found, mut rest) = (Vec::new(), source);
+    while let Some(at) = rest.find(['"', '/', '\'']) {
+        let here = &rest[at..];
+        rest = if here.starts_with("//") {
+            here.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(rest) = here.strip_prefix("'\"'") {
+            rest
+        } else if let Some(body) = here.strip_prefix('"') {
+            let (mut text, mut chars) = (String::new(), body.char_indices());
+            let mut end = here.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '"' => {
+                        end = i + 2;
+                        break;
+                    }
+                    '\\' => match chars.next() {
+                        Some((_, '\n')) => {
+                            let next = chars.clone().find(|(_, c)| !c.is_whitespace());
+                            while next.is_some_and(|(n, _)| {
+                                chars.clone().next().is_some_and(|(i, _)| i < n)
+                            }) {
+                                chars.next();
+                            }
+                        }
+                        Some((_, 'n')) => text.push('\n'),
+                        Some((_, c)) => text.push(c),
+                        None => {}
+                    },
+                    c => text.push(c),
+                }
+            }
+            found.push(text);
+            &here[end..]
+        } else {
+            &here[1..]
+        };
+    }
+    found
+}
+
+// fixes::exist_where_printed. Property: each command that a rule, a refusal or a check gives as its way forward parses
+// as a command of this binary or of Compose, and is one that this build runs: none is a typing error, a command that
+// went or a service that is not there. The commands of the texts are read from the sources of the crates of the
+// program: each literal that starts with one, up to a `:`, `;`, `(` or `,` after it. The fix of a role that is down or
+// late names that role and holds no placeholder, and that of an engine that is down asks no engine. Source of truth:
+// the command tree of clap, the options of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
+#[test]
+fn exist_where_printed() {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap() {
+        let path = entry.unwrap().path();
+        // `replay` is the relay of the tests and the load test: it prints nothing to a person who runs BigBrotr.
+        if path.join("src").is_dir() && !path.ends_with("replay") {
+            sources(&path.join("src"), &mut files);
+        }
+    }
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|f| (f.display().to_string(), std::fs::read_to_string(f).unwrap()))
+        .collect();
+    let unbuilt: Vec<String> = texts
+        .iter()
+        .flat_map(|(_, text)| text.split("Failure::unbuilt(\"").skip(1))
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(name, _)| name.to_owned())
+        .filter(|name| name != "x")
+        .collect();
+    assert!(unbuilt.len() > 4, "{unbuilt:?}");
+
+    let mut bad = Vec::new();
+    let mut check = |of: &str, command: &str| {
+        if let Some(why) = wrong(command, &unbuilt) {
+            bad.push(format!("{of}: {command}: {}", why.lines().next().unwrap()));
+        }
+    };
+    for rule in alerts::RULES {
+        // The one tool of the host that a rule names.
+        for command in rule
+            .commands()
+            .iter()
+            .filter(|c| *c != "timedatectl status")
+        {
+            check(rule.name, command);
+            if rule.name == "EngineDown" {
+                assert!(command.starts_with("docker compose "), "{command}");
+            }
+        }
+    }
+    for role in ["collect", "census", "maintain"] {
+        for (rule, value) in [
+            ("RoleDown", format!("{role} status row 40 s old")),
+            ("RoleDown", format!("{role} restarted 4 times in 10 min")),
+            ("RoleDown", format!("{role} {}", roles::NO_ROW)),
+            ("RoleDown", format!("{role}{}700 s", roles::LATE)),
+            ("RoleLate", format!("{role}{}40 s, census", roles::LATE)),
+        ] {
+            let fix = roles::role_fix(alerts::said(), rule, &value);
+            assert!(fix.iter().any(|c| c.contains(role)), "{value}: {fix:?}");
+            for command in fix {
+                assert!(!command.contains('<'), "{value}: {command}");
+                check(rule, &command);
+            }
+        }
+    }
+    let mut read = 0;
+    for (file, text) in &texts {
+        for literal in literals(text) {
+            if !["bigbrotr ", "./bigbrotr ", "docker compose "]
+                .iter()
+                .any(|p| literal.starts_with(p))
+            {
+                continue;
+            }
+            read += 1;
+            let sentence = SENTENCES.iter().find(|(s, _)| literal.starts_with(s));
+            let command = sentence.map_or_else(
+                || literal.split([':', ';', '(', ',', '\n']).next().unwrap(),
+                |s| s.1,
+            );
+            // `status` names its parts in one word: `status collect|history|…`.
+            let command = command.split('|').next().unwrap().trim_end();
+            // A title names the command that this build does not run.
+            if command != "bigbrotr {command}" {
+                check(file, command);
+            }
+        }
+    }
+    assert!(read > 100, "{read} literals: the sources are not read");
+    assert!(bad.is_empty(), "{bad:#?}");
+}

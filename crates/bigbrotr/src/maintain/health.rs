@@ -10,7 +10,7 @@ use crate::host::cause;
 use crate::render::form::thousands;
 
 /// The key in `fields` of the status row: the end of the last tick that both engines answered, Unix ms.
-pub(super) const ANSWERED: &str = "answered_ms";
+pub(crate) const ANSWERED: &str = "answered_ms";
 /// The oldest end of such a tick that is still ready, as an age in ms.
 const READY_MS: i64 = 30_000;
 
@@ -18,13 +18,13 @@ const READY_MS: i64 = 30_000;
 /// check connects anew, so an engine that went away shows at once.
 pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
     let read = async {
-        Store::connect(ch, pg).await?;
-        Coordination::connect(pg).await?.role_statuses().await
+        Store::connect_once(ch, pg).await?;
+        Coordination::connect_once(pg).await?.role_statuses().await
     };
     let rows = read.await.map_err(|e| {
         format!(
             "maintain is not ready: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )
     })?;

@@ -12,6 +12,7 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
@@ -21,6 +22,7 @@ use crate::render::{self, mark::Mark};
 
 pub(crate) mod args;
 mod fail;
+pub(crate) mod help;
 pub(crate) mod read;
 mod reference;
 
@@ -29,13 +31,14 @@ pub(crate) use args::{
     RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell,
     TokenCmd, UpgradeArgs,
 };
-pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
+pub(crate) use fail::{
+    Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
+};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 
-/// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
-#[command(name = "bigbrotr", version = bigbrotr_net::VERSION)]
+#[command(name = "bigbrotr", version = bigbrotr_net::VERSION, about = help::ABOUT)]
 pub(crate) struct Cli {
     #[command(flatten)]
     pub(crate) global: Global,
@@ -50,6 +53,7 @@ pub(crate) struct Global {
         short,
         long,
         global = true,
+        value_name = "FILE",
         env = "BIGBROTR_CONFIG",
         default_value = "/etc/bigbrotr/bigbrotr.toml"
     )]
@@ -60,21 +64,19 @@ pub(crate) struct Global {
     /// Print only the result; on stderr only errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub(crate) quiet: bool,
-    /// More detail on stderr: each -v adds one log level
+    /// More detail on stderr; -vv adds the engine queries
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
-    /// Color of the symbols on a terminal; NO_COLOR is respected
-    #[arg(long, global = true, value_enum, default_value_t = Color::Auto)]
+    /// auto, always or never; NO_COLOR is respected
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "WHEN",
+        hide_possible_values = true,
+        default_value_t = Color::Auto
+    )]
     pub(crate) color: Color,
-    /// Progress and symbols: plain prints ASCII only
-    #[arg(long, global = true, value_enum, default_value_t = Progress::Auto)]
-    pub(crate) progress: Progress,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Progress {
-    Auto,
-    Plain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -92,25 +94,25 @@ pub(crate) enum Command {
     Census(CensusCmd),
     #[command(flatten)]
     Jobs(JobsCmd),
-    /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
+    /// Read the relays and write the record
     Collect,
-    /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
+    /// Compaction, backups, verify, alerts, statistics, repairs
     Maintain,
     #[command(flatten)]
     Serve(ServeCmd),
-    /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
+    /// Ask four questions, then write the install folder
     Init(InitArgs),
-    /// Rebuild one derived table from the record now
+    /// Rebuild one derived table from the record
     Rebuild(RebuildArgs),
-    /// check | env
+    /// The configuration file and what the engines read from it
     #[command(subcommand)]
     Config(ConfigCmd),
-    /// Move this installation to the next release (docs/spec/cli.md#upgrade)
+    /// Show the next release, or move this installation to it
     Upgrade(UpgradeArgs),
-    /// show | new | import
+    /// The keys of this installation
     #[command(subcommand)]
     Key(KeyCmd),
-    /// test
+    /// The notifications of maintain
     #[command(subcommand)]
     Notify(NotifyCmd),
     /// Print the login link of the pages; it holds a secret
@@ -122,9 +124,10 @@ pub(crate) enum Command {
     /// new | list | remove
     #[command(subcommand)]
     Token(TokenCmd),
-    /// Print shell completions
+    /// Print shell completions (bash, zsh, fish)
     #[command(after_help = "Install:
-  bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
+  bash  bigbrotr completions bash \\
+          > ~/.local/share/bash-completion/completions/bigbrotr
   zsh   bigbrotr completions zsh > ~/.zfunc/_bigbrotr
         in ~/.zshrc, before compinit: fpath+=~/.zfunc
   fish  bigbrotr completions fish > ~/.config/fish/completions/bigbrotr.fish")]
@@ -133,31 +136,33 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         shell: Shell,
     },
-    /// The verdict and what each role is doing now
+    /// Now: what each role does, and whether something is wrong
     Status(StatusArgs),
-    /// What this installation is and has: its name, its version, its configuration, the span of its record
+    /// What this installation is and has: version, access, record
     Meta,
-    /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
+    /// Exit 0 when a role is ready: the Compose healthcheck
     Health {
         /// The role to check
         #[arg(value_enum)]
         role: Role,
     },
-    /// list | show | add | alias | block | unblock | normalize | check | sync
+    /// The relays: the registry, one relay, and what to collect
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// One event with its provenance (hex, note, nevent, naddr, kind:pubkey:d)
+    /// One event with its provenance (hex, note, nevent, naddr)
     Event(EventArgs),
     /// An author's summary (hex, npub, nprofile)
+    #[command(hide = true)]
     Author(AuthorArgs),
     /// What was collected per relay and month, and what is unknown
+    #[command(hide = true)]
     Coverage(CoverageArgs),
     /// Run a NIP-01 filter through the query core
     Query(QueryArgs),
-    /// events | replication | authors | delay | deletions | overlap | relay
-    #[command(subcommand)]
+    /// The statistics, by the question
+    #[command(subcommand, hide = true)]
     Stats(StatsCmd),
-    /// json | metrics | docs | config | alerts | openapi
+    /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),
 }
@@ -205,6 +210,7 @@ impl Role {
 
 /// `status` (docs/spec/cli.md#status): the first screen, or the detail of one part of it.
 #[derive(clap::Args, Debug)]
+#[command(subcommand_value_name = "PART", subcommand_help_heading = "Parts")]
 pub(crate) struct StatusArgs {
     /// Redraw every 2 s
     #[arg(long, global = true)]
@@ -216,22 +222,17 @@ pub(crate) struct StatusArgs {
 /// The parts of `status` (docs/spec/cli.md#status, "Parts").
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatusPart {
-    /// Each stage of the flow, the bottleneck, and the memory of each service
+    /// Whether collect keeps up, and what limits it
     Collect,
-    /// How far history is, and what holds its credit
+    /// How far history is, and why it is slow
     History,
-    /// The relays without a live socket, the paused hosts and the relays in backoff, each with its reason
+    /// The relays that are not read live now, each with its reason
     Relays,
-    /// What collect does now with one relay
-    Relay {
-        /// A URL, a host (read as wss://) or a relay number
-        relay: String,
-    },
-    /// The census loop, the relays by state and health, the vantage and the canary
+    /// How many relays are up, and what the census does
     Census,
-    /// The free space, what stops at which free space, and ways forward
+    /// The free space, what stops when it is low, and how to get more
     Disk,
-    /// The target, the last backup and its error, the verify cycle, and the commands to go on
+    /// The last good backup, and what went wrong with a failed one
     Backup,
 }
 
@@ -253,29 +254,30 @@ pub(crate) enum RelayCmd {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
     },
+    /// Test one relay now: its class, nip77, paged or live
+    Check {
+        /// A URL, a host (read as wss://) or a relay number
+        relay: String,
+        /// Store the checks as a round
+        #[arg(long, hide = true)]
+        store: bool,
+    },
+    /// Queue one history window of one relay as a job that collect runs
+    #[command(hide = true)]
+    Sync(RelaySyncArgs),
     /// Print the canonical form of URLs under URL rules v1; writes nothing
     Normalize {
         /// The relay URLs
         #[arg(required = true)]
         urls: Vec<String>,
     },
-    /// Test one relay now: its class, nip77, paged or live (docs/spec/collect.md#class)
-    Check {
-        /// A URL, a host (read as wss://) or a relay number
-        relay: String,
-        /// Store the checks as a round (docs/spec/census.md#checks)
-        #[arg(long)]
-        store: bool,
-    },
-    /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
-    Sync(RelaySyncArgs),
-    /// Find the relay URLs of the stored events and add the new ones as candidates (docs/spec/census.md#sources)
+    /// Find the relay URLs of the stored events and add the new ones as candidates
     Discover(RelayDiscoverArgs),
 }
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ConfigCmd {
-    /// Validate the file and print its effects (docs/spec/config.md#config-check)
+    /// The file: what is wrong in it, then each value and its effects
     Check {
         /// The file to check; default: the one of -c
         file: Option<PathBuf>,
@@ -286,7 +288,7 @@ pub(crate) enum ConfigCmd {
         #[arg(long, value_name = "LIST", value_delimiter = ',')]
         kinds: Vec<u16>,
     },
-    /// Write deploy/ and the marked block of .env from bigbrotr.toml (docs/spec/cli.md#short-commands)
+    /// Write deploy/ and the marked block of .env from bigbrotr.toml
     Env,
 }
 
@@ -294,15 +296,15 @@ pub(crate) enum ConfigCmd {
 pub(crate) enum SchemaCmd {
     /// Print the JSON Schema of a document, or the name of every document
     Json {
-        /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
+        /// The document, as status or config.check; default: print every name
         name: Option<String>,
         /// The words after the first one of a name written with spaces, for the refusal that gives the name with dots.
         #[arg(hide = true)]
         rest: Vec<String>,
     },
-    /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
+    /// Print the reference of the metrics, as Markdown
     Metrics,
-    /// Print the reference of the bb.* views from their comments, as Markdown: the text of SCHEMA.md
+    /// Print the reference of the bb.* views, as Markdown
     Docs,
     /// Print every key of bigbrotr.toml: type, unit, default, first release, the services it restarts; as Markdown
     Config,
@@ -318,6 +320,8 @@ pub(crate) struct Style {
     pub(crate) tty: bool,
     pub(crate) color: bool,
     pub(crate) quiet: bool,
+    /// `-v`: the parts of a screen that name what is inside the program (docs/spec/cli.md#first-screen, rule 5).
+    pub(crate) detail: bool,
     /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
     pub(crate) width: usize,
 }
@@ -376,6 +380,7 @@ impl Out {
             tty: false,
             color: false,
             quiet: true,
+            detail: false,
             width: 80,
         };
         Out {
@@ -411,18 +416,20 @@ impl Out {
         let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
             json: global.json,
-            ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
+            ascii: ascii_terminal(&env),
             clears: out_tty && !dumb,
             style: Style {
                 tty: out_tty,
                 color: colored(out_tty),
                 quiet: global.quiet,
+                detail: global.verbose > 0,
                 width,
             },
             stderr_style: Style {
                 tty: err_tty,
                 color: colored(err_tty),
                 quiet: global.quiet,
+                detail: global.verbose > 0,
                 width,
             },
             kept: None,
@@ -625,6 +632,17 @@ fn closed(e: &std::io::Error) -> u8 {
     u8::from(e.kind() != std::io::ErrorKind::BrokenPipe)
 }
 
+/// The help or the version, printed before a command is known.
+pub(crate) fn own_text(text: &str) -> u8 {
+    let env = |name: &str| std::env::var(name).ok();
+    let done = if ascii_terminal(&env) {
+        write(&render::ascii(text))
+    } else {
+        write(text)
+    };
+    done.map_or_else(|e| closed(&e), |()| 0)
+}
+
 /// The longest answer read: every name that a question asks for (a month, a host, a URL) is shorter.
 const ANSWER_BYTES: u64 = 1024;
 
@@ -658,24 +676,6 @@ pub(crate) fn json_line<T: Serialize>(doc: &T) -> serde_json::Result<String> {
     serde_json::to_string(doc).map(|json| format!("{}\n", render::inert::inert_json(&json)))
 }
 
-/// The encoding of the terminal is UTF-8: the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty
-/// names it (POSIX locale precedence). With none set the answer is yes: the `cli` service of Compose gets no locale
-/// from the host, and the terminals that run it are UTF-8; `TERM=dumb` and `--progress plain` still give ASCII.
-pub(crate) fn utf8_locale(env: &impl Fn(&str) -> Option<String>) -> bool {
-    ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|name| env(name).filter(|v| !v.is_empty()))
-        .is_none_or(|v| {
-            let v = v.to_ascii_lowercase();
-            v.contains("utf-8") || v.contains("utf8")
-        })
-}
-
-/// `TERM=dumb`: a terminal that shows neither the symbols nor a color sequence.
-pub(crate) fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
-    env("TERM").as_deref() == Some("dumb")
-}
-
 /// The columns of a terminal of `size` columns: `COLUMNS` when it is a number, else the size, else 80. A narrower one
 /// counts as 80, the width that every screen is laid out for.
 pub(crate) fn terminal_width(env: &impl Fn(&str) -> Option<String>, size: Option<u16>) -> usize {
@@ -690,6 +690,9 @@ pub(crate) fn terminal_width(env: &impl Fn(&str) -> Option<String>, size: Option
 pub(crate) fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
+
+#[cfg(test)]
+mod fixes;
 
 #[cfg(test)]
 mod tests {

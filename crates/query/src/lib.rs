@@ -353,6 +353,11 @@ impl Query {
         query.with_setting("log_comment", log)
     }
 
+    /// The `SETTINGS` clause `of` a statement; none for a user whose profile holds the limits, for it refuses a setting.
+    fn settings(&self, of: &'static str) -> &'static str {
+        if self.limits_in_profile { "" } else { of }
+    }
+
     /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no stored event.
     async fn missed(&self, before: &Look) -> Result<(), ReadError> {
         Ok(before.proves_miss(&self.look(before.locator).await?)?)

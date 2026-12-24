@@ -12,46 +12,41 @@ pub(crate) mod rules_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use bigbrotr_core::doc::Health;
+use bigbrotr_core::doc::{Health, RoleState};
+use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
+use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions};
 
 use crate::config::Derived;
-use crate::date::unix_ms;
-use crate::render::form::size;
+use crate::render::form::{age, size};
+use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
+use bigbrotr_query::status::roles::{
+    ENGINE_DOWN, Life, MAINTAIN, RESTARTED, RESTARTS_MS, role_name, role_rows,
+};
+pub(crate) use bigbrotr_query::status::roles::{
+    LATE_MS, RESTARTS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
+};
 pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate};
 pub(crate) use reference::{AlertRule, AlertRulesDoc};
 
-/// The page of the alerts in the documentation of this release.
-const PAGE: &str = concat!(
-    bigbrotr_net::site!(),
-    "/docs/",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    "/alerts"
-);
-
 /// A day in ms: the day counters of `relay_status` and the time left to the history guard count in it.
 const DAY_MS: i64 = 86_400_000;
-/// `RoleDown`: more starts of one role than this in `RESTARTS_MS` (start values).
-const RESTARTS: usize = 3;
-const RESTARTS_MS: i64 = 600_000;
-/// The word of a `RoleDown` value that restarts fired: the stored row of an earlier maintain tells its cause by it.
-const RESTARTED: &str = "restarted";
+/// `EngineDown`: ClickHouse has not answered for this long (start value); a normal restart ends before it.
+const ENGINE_MS: i64 = 60_000;
+/// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
+const NOTHING_LIVE: &str = "NothingLive";
 /// The first words of a `DiskLow` value that the growth fired, for the same reason.
 const GROWTH: &str = "history guard in";
-/// The name of maintain in the rows of the roles.
-const MAINTAIN: &str = "maintain";
 /// `BackupLate`: the last good backup is older than this (start value).
-const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
+pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
 
@@ -89,29 +84,6 @@ impl Rule {
     }
 }
 
-/// The role of a status row as `RoleDown` reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RoleRow {
-    pub(crate) role: &'static str,
-    /// The age of its heartbeat, ms; `None`: a collect that never wrote its part of the `governor` row.
-    pub(crate) age_ms: Option<i64>,
-    /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
-    pub(crate) stopped: bool,
-    /// The start of this run of the role, Unix ms: a new value is a start.
-    pub(crate) since_ms: i64,
-    /// The starts of the role in the last 10 min, as `Starts` counted them; those of maintain as collect did.
-    pub(crate) restarts: usize,
-    /// `restarts` misses no start: the counter ran for the last 10 min, or the role started before them.
-    pub(crate) restarts_known: bool,
-}
-
-impl RoleRow {
-    /// The role did not tick for 3 ticks, and did not stop cleanly.
-    fn silent(&self) -> bool {
-        !self.stopped && self.age_ms.is_none_or(|age| age > STALE_MS)
-    }
-}
-
 /// One listed relay that is not `up` now, by its id alone: the value of a rule goes into the log of maintain, which
 /// names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +114,11 @@ pub(crate) struct Inputs {
     pub(crate) collects: bool,
     /// The `governor` row is not stale.
     pub(crate) fresh: bool,
+    /// The time since the first of the last ticks of maintain that ClickHouse did not answer, ms; 0 when it answers.
+    pub(crate) engine_silent_ms: i64,
+    /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, and while
+    /// the collection guard holds the subscriptions closed.
+    pub(crate) live: Option<(u64, u64)>,
     /// `lag.live_p95_s` of the part of collect.
     pub(crate) live_lag_p95_s: Option<f64>,
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
@@ -164,9 +141,9 @@ pub(crate) struct Inputs {
     pub(crate) history_guard: Option<u64>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
-    /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
-    /// `None` and `ClockOffset` does not hold.
-    pub(crate) clock_offset_s: Option<f64>,
+    /// The offset of the host clock as the census measures it, seconds (docs/spec/census.md#clock); `None` while it is
+    /// not known.
+    pub(crate) clock_offset_s: Option<i64>,
     /// The seen-on-no-other share of each relay that collect asks (docs/spec/flow.md#seen-on-no-other); `None` while
     /// that share is not known.
     pub(crate) shares: BTreeMap<i32, Option<f64>>,
@@ -194,15 +171,17 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// Whether the row of a role other than maintain is old enough for `RoleDown`.
+    /// Whether a role other than maintain is late or down by its row.
     pub(crate) fn silent(&self) -> bool {
-        self.roles.iter().any(|r| r.role != MAINTAIN && r.silent())
+        let silent = |r: &RoleRow| r.role != MAINTAIN && r.life() != Life::Well;
+        self.roles.iter().any(silent)
     }
 }
 
 /// What maintain reads beside the status rows, for the rules of v0.3.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Beside {
+    pub(crate) engine_silent_ms: i64,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
@@ -251,8 +230,42 @@ fn with_target(i: &Inputs) -> bool {
 /// How many addresses `RelayMapCycle` names.
 const NAMED: usize = 20;
 
-/// The rules of v0.2, `CommitSlow`, the rules of v0.3, and `RelayMapCycle`. The conditions are start values.
+/// The rules, those of a dead engine and of no live relay first: they are the cause of others. The conditions are start
+/// values.
 pub(crate) const RULES: &[Rule] = &[
+    Rule {
+        name: ENGINE_DOWN,
+        severity: Severity::Critical,
+        when: "ClickHouse has not answered a tick of maintain for 60 s",
+        condition: |i| {
+            let silent = i.engine_silent_ms;
+            (silent > ENGINE_MS).then(|| {
+                let silent = age(u64::try_from(silent).unwrap_or(0));
+                format!("clickhouse has not answered for {silent}")
+            })
+        },
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "ClickHouse does not answer: nothing is archived until it does",
+        fix: "`docker compose ps clickhouse`; `docker compose logs clickhouse --tail 50`",
+    },
+    Rule {
+        name: NOTHING_LIVE,
+        severity: Severity::Critical,
+        when: "collect asks relays and none has a live subscription for 10 min",
+        condition: |i| {
+            let (_, asked) = i.live.filter(|(live, asked)| *live == 0 && *asked > 0)?;
+            Some(format!("0 of {asked} relays live"))
+        },
+        hold_s: 10 * 60,
+        at_once: None,
+        exists: with_collect,
+        read: |i, _| i.live.is_some(),
+        says: "no relay has a live subscription: what the relays send now is not read",
+        fix: "check the network and the DNS of this host first; `bigbrotr status relays` gives the reason of each relay",
+    },
     Rule {
         name: "LiveLagHigh",
         severity: Severity::Warn,
@@ -272,7 +285,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "HistoryCreditZero",
         severity: Severity::Warn,
         when: "the history credit is 0 for 30 min",
-        condition: |i| (i.credit? == 0).then(|| "credit 0".to_owned()),
+        condition: |i| (i.credit? == 0).then(|| "history speed 0 %".to_owned()),
         hold_s: 30 * 60,
         at_once: None,
         exists: with_collect,
@@ -294,7 +307,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
-        fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before` or more disk",
+        fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
     },
     Rule {
         name: "RepeatedBodies",
@@ -309,7 +322,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: with_collect,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status collect` (dedupe line); report it with `bigbrotr doctor --report`",
+        fix: "`bigbrotr status collect -v` (dedupe line); report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "DiskLow",
@@ -335,16 +348,16 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
-        when: "the absolute offset of the host clock above 100 ms",
+        when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
-            let s = i.clock_offset_s.filter(|s| s.abs() > 0.1)?;
-            Some(format!("clock offset {:.0} ms", s * 1000.0))
+            let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
+            Some(format!("clock offset {s} s"))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         read: |i, _| i.clock_offset_s.is_some(),
-        says: "first-seen times can no longer be compared across relays",
+        says: "nothing is signed for the network, and each arrival time is wrong by the offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
     // The relay by its id alone: its URL holds bytes that a relay list chose, and no notification carries them
@@ -375,7 +388,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
-        fix: "`bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so",
+        fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url>` if the person decides so",
     },
     Rule {
         name: "RefusedHigh",
@@ -415,12 +428,13 @@ pub(crate) const RULES: &[Rule] = &[
         says: "the backup schedule fails",
         fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
     },
-    // collect is judged by the file: down with no row where some kind is stored, and never where none is. Another role
-    // that never ran has no row; a row that says `stopped` is a role that its operator stopped.
+    // The file judges collect: it is never down where every kind is `skip`. A row that says `stopped` is a role that its
+    // operator stopped.
     Rule {
-        name: "RoleDown",
+        name: ROLE_DOWN,
         severity: Severity::Critical,
-        when: "the status row of a role is older than 3 ticks (30 s) and does not say `stopped`, or a role \
+        when: "the last sign of life of a role that did not stop cleanly is older than 3 ticks (30 s), or its process \
+              lives and gave no tick for 10 min, or it has no status row 2 min after the start of collect, or it \
               restarted more than 3 times in 10 min",
         condition: |i| roles_down(&i.roles),
         hold_s: 0,
@@ -429,10 +443,24 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, w| {
             let missed =
                 |r: &RoleRow| !r.restarts_known && says(w, &format!("{} {RESTARTED}", r.role));
-            !i.roles.iter().any(missed)
+            // A role that ends at each start is down through all of them, with one post.
+            let starts = |r: &RoleRow| r.starts && says(w, r.role);
+            !i.roles.iter().any(|r| missed(r) || starts(r))
         },
         says: "the role is down or restarts again and again",
         fix: "`docker compose ps`; `docker compose logs <role>`",
+    },
+    Rule {
+        name: ROLE_LATE,
+        severity: Severity::Warn,
+        when: "the process of a role lives, and its last tick is more than 30 s old, for 1 min",
+        condition: |i| roles_late(&i.roles),
+        hold_s: 60,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "the role runs, and its ticks wait: an engine or the disk is slow",
+        fix: "`bigbrotr status collect` names the slow stage; `docker compose logs <role>`",
     },
     Rule {
         name: "ListedRelayDown",
@@ -524,7 +552,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.scrub_failed.is_some(),
         says: "record rows are damaged: the disk, memory or a bug",
-        fix: "delete nothing; `bigbrotr scrub` over every row, then open an issue with its `--json` output",
+        fix: "delete nothing; `bigbrotr scrub --json` over every row, then open an issue with its output",
     },
     // 5 s is the floor of the limit (docs/spec/flow.md#commit-limit): above it, the p99 of the last commits has
     // raised it.
@@ -543,7 +571,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.fresh,
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
-        fix: "`bigbrotr status collect` (chain line); check the disk and the load of PostgreSQL",
+        fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
     },
     Rule {
         name: "PartsHigh",
@@ -558,7 +586,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.parts.is_some(),
         says: "merges fall behind the inserts: the parts of one partition pile up",
-        fix: "`bigbrotr status collect` (engine line); `bigbrotr status history`",
+        fix: "`bigbrotr status collect -v` (engine line); `bigbrotr status history`",
     },
     Rule {
         name: "ChainSlow",
@@ -573,7 +601,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.chain.is_some(),
         says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
-        fix: "`bigbrotr status collect` (chain line); with parts high, `bigbrotr status history`",
+        fix: "`bigbrotr status collect -v` (chain line); with parts high, `bigbrotr status history`",
     },
 ];
 
@@ -599,7 +627,7 @@ pub(crate) fn rule(name: &str) -> Option<&'static Rule> {
 /// The link to the section of the rule `name` on the alerts page: the name in lower case with a hyphen before each
 /// inner capital (`DiskLow` → `…/alerts#disk-low`).
 pub(crate) fn anchor(name: &str) -> String {
-    let mut s = format!("{PAGE}#");
+    let mut s = here("alerts") + "#";
     for (i, c) in name.chars().enumerate() {
         if c.is_ascii_uppercase() && i > 0 {
             s.push('-');
@@ -609,58 +637,20 @@ pub(crate) fn anchor(name: &str) -> String {
     s
 }
 
-/// The name of a role of `role_status`.
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Census => "census",
-        Role::Serve => "serve",
-        Role::Maintain => MAINTAIN,
-    }
-}
-
-/// The `role_status` rows as `RoleDown` reads them at `now_ms`.
-pub(crate) fn role_rows(rows: &[RoleStatus], now_ms: i64) -> Vec<RoleRow> {
-    rows.iter()
-        .map(|r| RoleRow {
-            role: role_name(r.role),
-            age_ms: Some(now_ms.saturating_sub(unix_ms(r.at))),
-            stopped: r.state == State::Stopped,
-            since_ms: unix_ms(r.since),
-            restarts: 0,
-            restarts_known: now_ms - unix_ms(r.since) > RESTARTS_MS,
-        })
-        .collect()
-}
-
-/// The condition of `RoleDown`: the roles that are down or restart again and again.
-fn roles_down(roles: &[RoleRow]) -> Option<String> {
-    let down: Vec<String> = roles
-        .iter()
-        .filter_map(|r| {
-            if r.restarts > RESTARTS {
-                Some(format!(
-                    "{} {RESTARTED} {} times in 10 min",
-                    r.role, r.restarts
-                ))
-            } else if r.silent() {
-                Some(match r.age_ms {
-                    Some(age) => format!("{} status row {} s old", r.role, age / 1000),
-                    None => format!("{} has no status row", r.role),
-                })
-            } else {
-                None
-            }
-        })
-        .collect();
-    (!down.is_empty()).then(|| down.join(", "))
-}
-
-/// What collect says of maintain at `now_ms`, from the `role_status` rows `rows`: it evaluates `RoleDown` for maintain
-/// alone (docs/spec/flow.md#alerts). `starts` is what its ticks before saw.
-pub(crate) fn maintain_seen(rows: &[RoleStatus], starts: &mut Starts, now_ms: i64) -> MaintainSeen {
-    let mut roles = role_rows(rows, now_ms);
+/// What collect says of maintain at `now_ms`, from the `role_status` rows and the sessions: it evaluates `RoleDown` for
+/// maintain alone (docs/spec/flow.md#alerts). `starts`: what its ticks before saw; the first of them is the start that
+/// a maintain with no row counts from.
+pub(crate) fn maintain_seen(
+    rows: &[RoleStatus],
+    sessions: &Sessions,
+    starts: &mut Starts,
+    now_ms: i64,
+) -> MaintainSeen {
+    let started_ms = starts.first(now_ms);
+    let mut roles = role_rows(rows, sessions, Some(started_ms), now_ms);
     roles.retain(|r| r.role == MAINTAIN);
-    starts.count(&mut roles, now_ms);
+    let has_row = |r: &&mut RoleRow| !r.no_row;
+    starts.count(roles.iter_mut().filter(has_row), now_ms);
     MaintainSeen {
         down: roles_down(&roles),
         // A count that can miss a start says nothing but that it is past the limit.
@@ -669,6 +659,12 @@ pub(crate) fn maintain_seen(rows: &[RoleStatus], starts: &mut Starts, now_ms: i6
             .filter(|r| r.restarts_known || r.restarts > RESTARTS)
             .map(|r| r.restarts),
     }
+}
+
+/// The commands of the fix of `rule` for its firing row.
+pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
+    let said = said().iter().find(|r| r.name == rule.name);
+    said.map(|r| r.fix_of(row)).unwrap_or_default()
 }
 
 /// The hosts refused more than once on the UTC day of `now_ms`, and the hosts with a status row of that day: the day
@@ -723,18 +719,7 @@ pub(crate) fn inputs(
         .map(|v| &v.governor)
         .filter(|g| is_fresh(g.at_ms));
     let guards = g.map(|g| g.guards());
-    let mut roles: Vec<RoleRow> = Vec::new();
-    if derived.collects {
-        roles.push(RoleRow {
-            role: "collect",
-            age_ms: part.map(|c| now_ms.saturating_sub(c.at_ms)),
-            stopped: false,
-            since_ms: part.map_or(now_ms, |c| c.since_ms),
-            restarts: 0,
-            restarts_known: part.is_none_or(|c| now_ms - c.since_ms > RESTARTS_MS),
-        });
-    }
-    roles.extend(role_rows(&rows.roles, now_ms));
+    let mut roles = roles(rows, derived.collects, part, now_ms);
     // maintain cannot count its own starts, and collect does: without them its verdict is `ok` while `status` says
     // `fail`, and its heartbeat goes on. What collect says of the age of its row is old once maintain ticks.
     if let Some(n) = collect.and_then(|c| c.maintain.restarts)
@@ -786,9 +771,27 @@ pub(crate) fn inputs(
             })
         })
         .collect();
+    let open = rows
+        .governor
+        .as_ref()
+        .is_some_and(|g| g.live != Live::Closed);
+    let live = collect.filter(|_| open).map(|c| {
+        let r = &c.relays;
+        let others = [
+            r.beyond_live_budget,
+            r.connecting,
+            r.backoff,
+            r.paused,
+            r.refusing,
+        ];
+        let live = u64::from(r.live);
+        (live, others.iter().fold(live, |sum, n| sum + u64::from(*n)))
+    });
     Ok(Inputs {
         collects: derived.collects,
         fresh: g.is_some(),
+        engine_silent_ms: beside.engine_silent_ms,
+        live,
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
@@ -802,7 +805,16 @@ pub(crate) fn inputs(
         disk_alert: guards.map(|g| g.alert),
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
-        clock_offset_s: None,
+        clock_offset_s: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Census)
+            .map(|row| {
+                let role = roles.iter().find(|r| r.role == role_name(Role::Census));
+                status::census(row, role, now_ms)
+            })
+            .filter(|c| c.state == RoleState::Running)
+            .and_then(|c| c.clock_offset_s),
         shares,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,

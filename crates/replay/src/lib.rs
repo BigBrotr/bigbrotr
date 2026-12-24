@@ -256,6 +256,9 @@ pub struct Server;
 /// HTTP 404, an upgrade too (docs/spec/code.md#replay-paths).
 pub type Paths = Vec<(At, usize)>;
 
+/// The Unix seconds that a relay says at each answer (`Handle::set_date`).
+pub type Says = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 /// The paths of a shared listener that one relay takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum At {
@@ -433,6 +436,7 @@ impl Server {
                 path,
                 second: ports.get(1).map(|l| l.socket.local_addr()).transpose()?,
                 nip11: None,
+                date: None,
                 nip11_gets: 0,
                 class: classes
                     .get(i)
@@ -522,6 +526,11 @@ impl Handle {
     /// start value, answers 404. A hostile mode may add its fields or change the answer (`Hostile`).
     pub fn set_nip11(&self, relay: usize, doc: Option<Value>) {
         lock(&self.shared.relays[relay]).nip11 = doc;
+    }
+
+    /// The time that the relay says in the `Date` of each NIP-11 answer from now on; `None`, the start value: no `Date`.
+    pub fn set_date(&self, relay: usize, says: Option<Says>) {
+        lock(&self.shared.relays[relay]).date = says;
     }
 
     /// Stores the event on the relay, if new, and sends it to every open subscription of the relay that matches. A
@@ -962,6 +971,7 @@ struct Relay {
     /// The second listener of `Hostile::TwoPorts`.
     second: Option<SocketAddr>,
     nip11: Option<Value>,
+    date: Option<Says>,
     /// The NIP-11 GETs that got a document.
     nip11_gets: u64,
     class: Class,
@@ -1228,7 +1238,7 @@ impl Relay {
         ) {
             Some(doc) => {
                 self.nip11_gets += 1;
-                http::document(&doc)
+                http::document(&doc, self.date.as_ref().map(|says| says()))
             }
             None => http::not_found(),
         }

@@ -20,6 +20,13 @@ pub(super) fn instant(at: u64) -> String {
     format!("{}T{h:02}:{m:02}:{s:02}Z", date(at / DAY_S))
 }
 
+/// `YYYY-MM` of a second of `created_at`; every second above the year 9999 is in its last month.
+pub(super) fn month_at(at: u64) -> String {
+    let mut month = date(at.min(YEAR_10000 - 1) / DAY_S);
+    month.truncate("YYYY-MM".len());
+    month
+}
+
 /// The day number of `YYYY-MM-DD`.
 pub(super) fn day(text: &str) -> Option<u64> {
     let (year_month, d) = text.rsplit_once('-')?;

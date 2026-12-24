@@ -179,7 +179,6 @@ impl<'a> AuthorPage<'a> {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Events),
                 json: vec![json.clone()],
-                cli: Some(format!("bigbrotr author {}", person.npub)),
                 share: Some(Share {
                     path: person.path(),
                     description: "What this installation saw of the events of one key.".to_owned(),

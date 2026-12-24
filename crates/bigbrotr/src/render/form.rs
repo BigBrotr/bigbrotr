@@ -7,6 +7,7 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::SetupGap;
 pub(crate) use bigbrotr_core::doc::thousands;
+pub(crate) use bigbrotr_core::time::age;
 use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
@@ -269,11 +270,6 @@ pub(crate) fn second(ms: i64) -> String {
     format!("{} {}", day(ms), clock(ms))
 }
 
-/// `2027-05-14 08:58:22 UTC`: an instant of this installation.
-pub(crate) fn instant_s(ms: i64) -> String {
-    format!("{} UTC", second(ms))
-}
-
 /// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
 pub(crate) fn milli(ms: i64) -> String {
     format!("{}.{:03}", second(ms), ms.rem_euclid(1000))
@@ -305,23 +301,6 @@ pub(crate) fn span(ms: u64) -> String {
     } else {
         let h = (s + 1800) / 3600;
         (h / 24, h % 24, "d", "h")
-    };
-    if part == 0 {
-        format!("{whole} {big}")
-    } else {
-        format!("{whole} {big} {part} {small}")
-    }
-}
-
-/// An age or a wait in whole minutes from 1 min on, never rounded up: `41 s`, `31 min`, `2 h 10 min`, `31 h`,
-/// `6 d 3 h`.
-pub(crate) fn age(ms: u64) -> String {
-    let s = ms / 1000;
-    let (whole, part, big, small) = match s {
-        0..60 => return format!("{s} s"),
-        60..3_600 => return format!("{} min", s / 60),
-        3_600..172_800 => (s / 3_600, s % 3_600 / 60, "h", "min"),
-        _ => (s / 86_400, s % 86_400 / 3_600, "d", "h"),
     };
     if part == 0 {
         format!("{whole} {big}")
@@ -588,6 +567,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         for (n, want) in [
@@ -654,6 +634,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            detail: false,
             width: 80,
         };
         let long = "x".repeat(201);

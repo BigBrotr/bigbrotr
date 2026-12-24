@@ -135,7 +135,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
-  refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -153,7 +152,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
-  seen_on_no_other real                  -- share of the bodies that live made new and that no other relay gave, last 24 h
+  seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
+  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap'))  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
@@ -265,13 +265,14 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  publication text NOT NULL CHECK (publication IN ('nip66', 'nip85')),  -- the publication that signed it: its relays and its rests (nip66.md#own-events)
   pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
   addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
   id         bytea NOT NULL UNIQUE,      -- event id
   kind       integer NOT NULL,
   created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
-  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
@@ -281,9 +282,15 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   sent_at     timestamptz,
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
-  next_try_at timestamptz,               -- retries at 1, 5 and 30 min
+  next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
+  publication text NOT NULL,             -- those of the event: the sends of a publication go newest first
+  created_at  bigint NOT NULL,
   PRIMARY KEY (event, relay_url)
 );
+
+-- The due sends in the order they go: a first push of NIP-85 leaves about 82,000 open for each relay.
+CREATE INDEX own_event_send_open ON own_event_send (relay_url, publication, created_at DESC, event)
+  WHERE sent_at IS NULL;
 
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request
@@ -349,7 +356,7 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
-  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them
+  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
 );
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small

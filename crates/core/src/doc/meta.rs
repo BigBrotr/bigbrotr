@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AccessMode, Network, Provenance, SchemaVersions, Source, every_key_required};
+use super::{AccessMode, Network, Provenance, Source, every_key_required};
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
 
@@ -17,7 +17,7 @@ format_word!(MetaFormat, "bigbrotr.meta/1");
 pub struct MetaDoc {
     pub format: MetaFormat,
     pub software: Software,
-    pub schema: SchemaVersions,
+    pub schema: EngineSchemas,
     pub access_mode: AccessMode,
     pub source: Source,
     /// The periods of the configuration of collect, the oldest first; empty before its first start.
@@ -46,6 +46,16 @@ pub struct Software {
     pub version: String,
     /// The first 7 digits of the commit of a build that is not a release; null for a release.
     pub commit: Option<String>,
+}
+
+/// The last migration of each engine that this binary has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct EngineSchemas {
+    /// The number of the last migration of ClickHouse.
+    pub clickhouse: Option<u32>,
+    /// The number of the last migration of PostgreSQL.
+    pub postgres: Option<u32>,
 }
 
 /// One period of the configuration of collect. The `config_hash` of a cut is that of the period that holds its `as_of`.

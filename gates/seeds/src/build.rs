@@ -561,8 +561,8 @@ async fn bytes(ch: &Client) -> Result<Bytes, String> {
     Ok(measured)
 }
 
-/// The scratch database of this process: `t_<unix>_<hex>`, the form that the prune of `tools/gate` drops after
-/// 24 h, so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
+/// The scratch database of this process: `t_<unix>_<hex>`, the form that the tests remove after 30 minutes
+/// (`leftovers` of `testkit`), so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
 pub(crate) fn scratch_db() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| format!("t_{}_{:x}", file::now_s(), std::process::id()))

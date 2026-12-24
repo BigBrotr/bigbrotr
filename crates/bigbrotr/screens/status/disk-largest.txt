@@ -1,0 +1,36 @@
+$ bigbrotr status disk
+The disk is almost full. Nothing was deleted, and nothing stored was lost. Make
+room: the ways are below. Collect does not run: nothing new is stored.
+fix: docker compose up -d collect
+disk      41 GB free of 466 GB ✗
+          read 20950 d 8 h ago
+collect   ○ stale     last tick 115740740 d 17 h ago
+used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
+growth    clickhouse +1.4 GB/day over 7 days · about 11,758,980 years left
+guard     disk_free_min = auto: 1.2 × the largest record partition
+          (events/202705, 26 GB), 10 GB at least = 31 GB
+
+  when free space is   what stops                           then
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
+
+whole months that prune --before can drop at once
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  9,999,999,999,996 moreevents 70 GB · sightings 16 GB
+
+ways forward
+    free space on this file system, or grow it
+                      nothing resumes until collect runs again
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env && docker compose up -d
+    move the data to a bigger disk
+                      https://bigbrotr.com/docs/0.5/disk#move

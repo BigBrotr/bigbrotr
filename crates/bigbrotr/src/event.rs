@@ -275,3 +275,47 @@ fn refused(e: &ReadError, input: &Input) -> Failure {
         e => Failure::read(e),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::Class;
+    use crate::event_reference;
+
+    // Property: a text that names no event is refused with what an id is and how long the text was, and the refusal holds
+    // no byte of it. Source of truth: docs/spec/cli.md#grammar (the forms of a reference) and docs/spec/security.md#output;
+    // each text here has a word that no message has.
+    #[test]
+    fn reference_text_never_echoes() {
+        let refused = |text: &str| {
+            let failure = event_reference(text).unwrap_err();
+            assert_eq!(failure.class, Class::Usage);
+            let problem = failure.problem;
+            format!(
+                "{}\n{}\n{}",
+                problem.title,
+                problem.detail,
+                problem.fix.join("\n")
+            )
+        };
+        assert!(refused("abc").contains("\nan id has 64 hex characters, and this has 3\n"));
+        assert!(refused("zq7").contains("; this has 3 characters and is neither\n"));
+        let upper = format!("ZQ7{}", "A".repeat(61));
+        for text in [
+            "zq7".to_owned(),
+            upper,
+            "ABCDEF01".repeat(8),
+            format!("note1zq7{}", "q".repeat(50)),
+            "Note1Zq7".to_owned(),
+            format!("nsec1zq7{}", "q".repeat(50)),
+            "zq7:zq7:zq7".to_owned(),
+            "30023:zq7:zq7".to_owned(),
+            "zq7".repeat(1000),
+        ] {
+            let said = refused(&text).to_lowercase();
+            assert!(
+                !said.contains("zq7") && !said.contains("abcdef01"),
+                "{said}"
+            );
+        }
+    }
+}

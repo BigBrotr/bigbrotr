@@ -6,7 +6,6 @@ use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_query::{By, CoverageFilter};
 
@@ -368,7 +367,6 @@ impl CoveragePage {
                 as_of_ms: Some(as_of_ms),
                 place: Some(Place::Coverage),
                 json: json.into_iter().flatten().collect(),
-                cli: Some(cli(address)),
                 share: Some(Share {
                     path: address.to(PATH, &["cursor", "limit"], &[]),
                     description: "How much of the history of each collected relay was asked for, \
@@ -423,17 +421,6 @@ fn sql(item: &RelayCoverage) -> Option<String> {
             item.method.as_str()
         )
     })
-}
-
-/// The command that prints the lists has a flag for each parameter.
-fn cli(address: &Address) -> String {
-    let by = (!address.has("by") && address.0.is_empty()).then(|| " --by month".to_owned());
-    let flags = address
-        .0
-        .iter()
-        .map(|(name, value)| format!(" --{name} {}", shell_word(value)));
-    let flags: String = by.into_iter().chain(flags).collect();
-    format!("bigbrotr coverage{flags}")
 }
 
 fn title(json: Option<&String>, complete_to: Option<&str>) -> Html {

@@ -11,7 +11,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::{Map, json};
+use serde_json::json;
 
 /// A time of the test, so that no case reads the clock.
 fn now() -> SystemTime {
@@ -54,14 +54,17 @@ fn row() -> Governor {
     }
 }
 
+/// A tick of `role`, at which maintain has evaluated the rules.
 async fn role(c: &Coordination, role: Role, ago_s: u64) {
     let at = now() - Duration::from_secs(ago_s);
+    let evaluated_ms = bigbrotr_core::unix_ms(at);
+    let fields = json!({ "evaluated_ms": evaluated_ms });
     c.upsert_role_status(&RoleStatus {
         role,
         at,
         state: State::Running,
         since: at,
-        fields: Map::new(),
+        fields: fields.as_object().unwrap().clone(),
     })
     .await
     .unwrap();
@@ -84,7 +87,12 @@ async fn status_without_clickhouse() {
 
     governor::upsert(db.postgres(), &row()).await.unwrap();
     let alone = Query::status(&mut c, &LIMITS, now()).await.unwrap();
-    assert_eq!(alone.verdict.state, VerdictState::Ok);
+    // no maintain has evaluated a rule, so nothing says that all is well
+    assert_eq!(alone.verdict.state, VerdictState::Unknown);
+    assert_eq!(
+        alone.verdict.value.as_deref(),
+        Some("maintain does not run")
+    );
     assert!(alone.roles.census.is_none() && alone.roles.maintain.is_none());
 
     role(&c, Role::Census, 30).await;

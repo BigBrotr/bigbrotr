@@ -1,0 +1,15 @@
+$ bigbrotr status history
+History waits: the database cannot keep up with the writes, mostly because of a
+slow disk or too little memory.
+fix: bigbrotr config check
+history   1,211 of 1,812 relays done
+          since all · open months 2026-11 → 2027-05
+speed     0 % for 41 min
+  parts       412 in sightings/202705 (half speed above 300, none above 600) !
+  merges      94 % of their threads busy (half speed above 90 %) !
+  writes      0.72 s of each 2 s, 36 % (half speed above 50 %) ✓
+  slowed      0 writes in the last tick (half speed above 0) ✓
+  to fetch    38,104 known ids (no new NIP-77 list above 2,308,752) ✓
+  disk        3.1 TB free (history stops below 52 GB) ✓
+  old months  41 MB not yet written (history waits at 512 MB) ✓
+  memory      2.10 GB (history waits at 2.17 GB) ✓

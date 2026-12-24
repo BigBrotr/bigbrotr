@@ -48,10 +48,14 @@ struct Beat {
     task: JoinHandle<()>,
 }
 
+/// The hash of what the census of these tests runs.
+const LOADED_HASH: &str = "5e1d07c2";
+
 impl Beat {
     async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
         let fields = move || fields.borrow().clone();
-        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), fields, wait);
+        let loaded = LOADED_HASH.into();
+        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), loaded, fields, wait);
         let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
@@ -284,9 +288,15 @@ async fn stopped_is_the_last_write() {
     assert_eq!(
         seen,
         [
-            write("running", "{}"),
-            write("running", "{\"last_check_ms\": 7}"),
-            write("stopped", "{\"last_check_ms\": 7}"),
+            write("running", "{\"config_loaded\": \"5e1d07c2\"}"),
+            write(
+                "running",
+                "{\"config_loaded\": \"5e1d07c2\", \"last_check_ms\": 7}",
+            ),
+            write(
+                "stopped",
+                "{\"config_loaded\": \"5e1d07c2\", \"last_check_ms\": 7}",
+            ),
         ]
     );
     assert_eq!(row(&db).await.unwrap().0, "stopped");

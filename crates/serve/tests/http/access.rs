@@ -30,7 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{
     Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
-    send_from, start,
+    send_from, start, visitor,
 };
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R, Ses};
@@ -455,13 +455,7 @@ async fn paid_relays() -> TempDb {
 
 /// Serves `api` over `db` in `public` mode: `reader` for a token, `reader_public` for a request without one.
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
-    let visitor = db.reader_public().await;
-    // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
-    run(
-        db,
-        &format!("ALTER USER {visitor} SETTINGS PROFILE 'bb_public', max_execution_time = 3600"),
-    )
-    .await;
+    let visitor = visitor(db).await;
     let (operator, anonymous) = (
         query(db, &db.reader().await).await,
         query(db, &visitor).await,

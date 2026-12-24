@@ -6,6 +6,7 @@
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Error;
+use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::Clock;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -26,17 +27,19 @@ pub(crate) struct Heartbeat<F> {
     last: Coordination,
     role: Role,
     since: SystemTime,
+    loaded: String,
     fields: F,
     wait: Duration,
 }
 
 impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
-    /// The heartbeat of the run of `role` that started at `since`, with the `fields` of each moment and `wait` as the
-    /// longest wait for one write (`WRITE_WAIT`).
+    /// The heartbeat of the run of `role` that started at `since` with the hash `loaded` (`config::Start`), with the
+    /// `fields` of each moment and `wait` as the longest wait for one write (`WRITE_WAIT`).
     pub(crate) async fn connect(
         postgres_url: &str,
         role: Role,
         since: SystemTime,
+        loaded: String,
         fields: F,
         wait: Duration,
     ) -> Result<Heartbeat<F>, Error> {
@@ -45,6 +48,7 @@ impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
             last: Coordination::connect(postgres_url).await?,
             role,
             since,
+            loaded,
             fields,
             wait,
         })
@@ -70,12 +74,14 @@ impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
 
     /// One write of the row. One that fails is said in the log: the next tick writes again.
     async fn write(&self, on: &Coordination, at: SystemTime, state: State) {
+        let mut fields = (self.fields)();
+        fields.insert(LOADED.into(), self.loaded.clone().into());
         let row = RoleStatus {
             role: self.role,
             at,
             state,
             since: self.since,
-            fields: (self.fields)(),
+            fields,
         };
         let why = match tokio::time::timeout(self.wait, on.upsert_role_status(&row)).await {
             Ok(Ok(())) => return,

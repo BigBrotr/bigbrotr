@@ -5,7 +5,7 @@ use bigbrotr_store::ops::Plan;
 use bigbrotr_store::ops::restore::PlanDoc;
 use bigbrotr_store::ops::stop::{Stop, StopState};
 
-use super::form::{bytes, thousands, word};
+use super::form::{bytes, counted, word};
 use super::inert::inert_cut;
 use crate::cli::Style;
 
@@ -37,8 +37,8 @@ pub(crate) fn restore(doc: &PlanDoc, style: &Style) -> String {
             .as_deref()
             .map_or_else(String::new, |t| format!("{}, ", inert_cut(t, TAG_CHARS)));
         format!(
-            "Restore backup {id} ({tag}{} partitions, {})\ninto clickhouse {ch} and postgres {pg}\nBoth are empty {}\n",
-            thousands(doc.partitions),
+            "Restore backup {id} ({tag}{}, {})\ninto clickhouse {ch} and postgres {pg}\nBoth are empty {}\n",
+            counted(style, doc.partitions, "partition", "partitions"),
             bytes(doc.bytes),
             style.ok()
         )

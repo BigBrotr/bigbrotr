@@ -46,8 +46,8 @@ const BATCH: usize = 500;
 pub(crate) const TERMS: u16 = 502;
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
-/// profile `bb_public` has them for the user who may set none (`Reads::in_order`).
-const IN_ORDER: &str = " SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
+/// profile `bb_public` has them for the user who may set none (`Query::settings`).
+const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The most bytes of the events of a page, as JSON (start value, docs/spec/api.md#pagination): serve holds a page until
 /// its client has read it.
 const PAGE_BYTES: u64 = 1 << 20;
@@ -59,6 +59,9 @@ const READ: &str = "read";
 /// The most bytes of one form field of the engine (`http_max_field_value_size`, its default): the text of a statement
 /// with parameters, and each parameter (docs/spec/api.md#query-core).
 const FIELD_BYTES: usize = 131_072;
+/// `FINAL` merges only inside a partition, as every view of a body does.
+const FINAL: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
+
 /// A row of `events` with its sort key.
 pub(crate) trait Item: clickhouse::RowOwned + clickhouse::RowRead {
     /// The columns of the row, read from `events AS e`.
@@ -633,8 +636,9 @@ impl Source {
         sql
     }
 
-    /// The newest `n` rows of that range, and the others of the last group of a prefix.
-    fn newest(&self, slice: &Slice, start: &Start, n: usize) -> String {
+    /// The newest `n` rows of that range, and the others of the last group of a prefix, with the `settings` of a read
+    /// in key order.
+    fn newest(&self, slice: &Slice, start: &Start, n: usize, settings: &str) -> String {
         let id = self.main.id;
         let position = match self.main.pk {
             Some(pk) => {
@@ -642,6 +646,7 @@ impl Source {
             }
             None => format!("created_at, lower(hex({id})) AS idp"),
         };
+        let settings = if self.main.in_order { settings } else { "" };
         // Rows with whole ids have no ties, and with the word the engine reads far behind the last row of the page.
         let ties = if self.main.bytes < 32 {
             "WITH TIES"
@@ -649,7 +654,7 @@ impl Source {
             ""
         };
         format!(
-            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties}",
+            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
         )
     }
@@ -1067,10 +1072,9 @@ impl<'q> Reads<'q> {
             let mut more = estimate > 0;
             while more {
                 let n_rows = n + usize::from(way.source.main.reads_again(&start));
-                let mut sql = way.source.newest(&slice, &start, n_rows);
-                if way.source.main.in_order {
-                    sql.push_str(self.in_order());
-                }
+                let sql = way
+                    .source
+                    .newest(&slice, &start, n_rows, self.q.settings(IN_ORDER));
                 let batch = match way.path.main {
                     Table::Sightings => Batch::Seen(self.fetch(&sql, f).await?),
                     _ => Batch::Locs(self.fetch(&sql, f).await?),
@@ -1251,7 +1255,9 @@ impl<'q> Reads<'q> {
         match batch {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
-                let bodies = |n: usize| body_reads::<T>(f, after, &locs[..n], &member, room);
+                let settings = self.q.settings(FINAL);
+                let bodies =
+                    |n: usize| body_reads::<T>(f, after, &locs[..n], &member, (room, settings));
                 let n = self
                     .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
@@ -1275,6 +1281,7 @@ impl<'q> Reads<'q> {
                 {
                     self.q.missed(before).await?;
                 }
+                let settings = self.q.settings(FINAL);
                 let bodies = |n: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
                     let locs: Vec<Loc> = locs
@@ -1282,7 +1289,7 @@ impl<'q> Reads<'q> {
                         .filter(|l| of.contains(l.idp.as_str()))
                         .cloned()
                         .collect();
-                    body_reads::<T>(f, after, &locs, &Member::Ids(&ids[..n]), room)
+                    body_reads::<T>(f, after, &locs, &Member::Ids(&ids[..n]), (room, settings))
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
                 let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
@@ -1408,8 +1415,9 @@ impl<'q> Reads<'q> {
                 "SELECT e.kind AS kind, lower(hex(e.pubkey)) AS pk, e.created_at AS created_at, \
                  lower(hex(e.id)) AS id, e.ins AS ins, \
                  arrayFirst(t -> t[1] = 'd', e.tags)[2] AS d \
-                 FROM bigbrotr.events AS e FINAL WHERE {}",
-                ranges.join(" OR ")
+                 FROM bigbrotr.events AS e FINAL WHERE {} {}",
+                ranges.join(" OR "),
+                self.q.settings(FINAL)
             );
             self.estimate(&sql, f).await?;
             versions.extend(self.fetch::<Version>(&sql, f).await?);
@@ -1461,7 +1469,7 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let room = self.room();
-        let reads = body_reads::<T>(f, page, locs, member, room);
+        let reads = body_reads::<T>(f, page, locs, member, (room, self.q.settings(FINAL)));
         for sql in &reads {
             self.estimate(sql, f).await?;
         }
@@ -1532,15 +1540,6 @@ impl<'q> Reads<'q> {
         let sql = sightings(&self.relay, &keys(&rows));
         let seen: HashSet<String> = self.fetch::<String>(&sql, f).await?.into_iter().collect();
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
-    }
-
-    /// The settings of a read in key order, after its `LIMIT`.
-    fn in_order(&self) -> &'static str {
-        if self.q.limits_in_profile {
-            ""
-        } else {
-            IN_ORDER
-        }
     }
 
     /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its
@@ -1693,13 +1692,13 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it.
+/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`.
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
     locs: &[Loc],
     member: &Member<'_>,
-    room: u64,
+    (room, settings): (u64, &str),
 ) -> Vec<String> {
     let cut = if T::IS_CUT {
         format!(
@@ -1742,7 +1741,7 @@ fn body_reads<T: Item>(
         };
         format!(
             "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{cut} \
-             ORDER BY created_at DESC, id",
+             ORDER BY created_at DESC, id {settings}",
             T::COLUMNS,
             terms.join(" OR "),
             exact(f, page)
