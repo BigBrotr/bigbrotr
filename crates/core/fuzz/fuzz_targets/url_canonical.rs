@@ -1,16 +1,18 @@
 //! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u), also for an address typed without
-//! its scheme; no userinfo, query or fragment is accepted; no special address is accepted; `hide_path` leaves no byte
-//! of the path.
+//! its scheme, and says itself that it is a relay; no userinfo, query or fragment is accepted; no special address is
+//! accepted; `hide_path` leaves no byte of the path.
 #![no_main]
 
-use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path, of_relay_path, reference};
+use bigbrotr_core::url::{
+    HIDDEN_PATH, blocked, canonical, hide_path, names_relay, of_relay_path, reference,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(input) = std::str::from_utf8(data) else {
         return;
     };
-    let _ = of_relay_path(input);
+    let _ = (of_relay_path(input), names_relay(input));
     if let Ok(u) = reference(input) {
         assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
     }
@@ -18,6 +20,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
+    assert!(names_relay(u.as_str()), "{u}");
     let (scheme, rest) = u.as_str().split_once("://").expect("a scheme");
     let authority = rest.split('/').next().unwrap_or_default();
     assert!(!authority.contains('@'), "userinfo: {u}");

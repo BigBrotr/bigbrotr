@@ -96,6 +96,7 @@ pub struct Behind(pub Result<CountCoverage, Option<MissingWord>>);
 impl Behind {
     /// The words of it in every text: `stored here so far; 1 of 427 relays read for this month`. `complete_to`: the last
     /// day of a number from a statistics table.
+    // Not a parser: `complete_to` is a day that this program wrote, and it stands in the text as it is.
     pub fn said(&self, complete_to: Option<&str>) -> String {
         let stored = match complete_to {
             Some(day) => format!("stored here up to {day}"),

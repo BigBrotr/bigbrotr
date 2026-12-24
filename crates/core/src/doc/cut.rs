@@ -220,6 +220,7 @@ impl Cut {
     /// The same line for a count of the events of `filter`, in words, as of `at`: `insert day <as_of>` from the
     /// statistics, else the second of the newest event that it can hold, `2026-12-09 10:42:17 UTC`. The record grows, so
     /// `command` gives the same number again only from the statistics.
+    // Not a parser: it puts the words of the core in a line, and reads nothing out of them.
     pub fn cite_count(
         &self,
         filter: &str,
