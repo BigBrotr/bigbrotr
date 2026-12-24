@@ -1,0 +1,17 @@
+# date: 2027-01-20
+# staging: /data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809
+# criteria: open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified event in the last 7 days · read without AUTH or payment · not an alias · one URL per host
+# window: 2027-01-19T12:00Z/2027-01-19T18:00Z
+# network_rate: 1940000
+# relays_per_event: 9.69
+# nip77_share: 0.41 0.72
+# bytes: encrypted 0.099 120 0
+# bytes: app 0.026 2070 1480
+# bytes: social 0.764 220 0
+# bytes: other 0.111 390 60
+# bytes: total 1 478
+# text: 143 42
+# text_all: 311 121
+wss://a.example  # 0.178 1.00
+wss://b.example/nostr  # 0.301 1.20
+ws://c.example:8080  # 1.000 1.56

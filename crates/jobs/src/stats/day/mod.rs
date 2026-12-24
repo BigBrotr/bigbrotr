@@ -183,7 +183,16 @@ async fn days(
             slices = if steps {
                 pass(job, session, days, limits.k).await?
             } else {
-                pass::fill(job, session, &[pass::FAULTS], days, 0..=u64::MAX, limits.k).await?
+                pass::fill(
+                    job,
+                    session,
+                    &[pass::FAULTS],
+                    &[],
+                    days,
+                    0..=u64::MAX,
+                    limits.k,
+                )
+                .await?
             };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;

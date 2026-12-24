@@ -837,7 +837,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index /roles/maintain/waits_for_space",
     ),
     (
         "bigbrotr.status/1",

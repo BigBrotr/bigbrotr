@@ -983,7 +983,7 @@ pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Durati
 /// The sizes of the `store` part of the row, under its keys (docs/spec/flow.md#status).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Sizes {
-    /// The active parts of every table, record and derived: both fill the disk that the guards watch.
+    /// `disk::table_bytes`: the active parts of the record and of what is derived from it.
     tables_bytes: u64,
     /// The disk of the storage policies with the lowest free space.
     volume_bytes: u64,
@@ -1075,7 +1075,7 @@ impl Sizes {
     /// The sizes of one reading at `at`, so `"auto"` follows a partition that grows.
     fn of(min: DiskFreeMin, volume: Volume, partitions: &[PartitionSize], at: SystemTime) -> Sizes {
         Sizes {
-            tables_bytes: partitions.iter().map(|p| p.bytes).sum(),
+            tables_bytes: disk::table_bytes(partitions),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
             largest_partition: min.follows(partitions).map(|p| Largest {
