@@ -8,7 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AnalyticsError, Items, MonthRow, NoHolderLeftMeaning, NoParams, NotRecorded, PageItem, sum,
+    AnalyticsError, Items, MISSES_NONE, MonthRow, NoHolderLeftMeaning, NoParams, NotRecorded,
+    PageItem, sum,
 };
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
@@ -60,6 +61,8 @@ pub struct NoHolderLeftFields {
     pub caused: u64,
     /// A holder had no `ok` audit after its first sighting there: unknown.
     pub not_audited: u64,
+    /// Empty: each column has its number.
+    pub missing: Missing,
 }
 
 /// The events of one month and kind: `none_left`, `caused` and `not_audited` are apart, so their sum is at most
@@ -86,13 +89,18 @@ impl TryFrom<NoHolderLeftFields> for NoHolderLeft {
     type Error = AnalyticsError;
 
     fn try_from(f: NoHolderLeftFields) -> Result<NoHolderLeft, AnalyticsError> {
-        if sum(&[f.none_left, f.caused, f.not_audited]).is_none_or(|s| s > f.events) {
-            return Err(AnalyticsError {
+        let rule = if sum(&[f.none_left, f.caused, f.not_audited]).is_none_or(|s| s > f.events) {
+            Some("none_left + caused + not_audited is at most events")
+        } else {
+            (!f.missing.0.is_empty()).then_some(MISSES_NONE)
+        };
+        match rule {
+            Some(rule) => Err(AnalyticsError {
                 row: format!("{} kind {}", f.month, f.kind),
-                rule: "none_left + caused + not_audited is at most events",
-            });
+                rule,
+            }),
+            None => Ok(NoHolderLeft(f)),
         }
-        Ok(NoHolderLeft(f))
     }
 }
 

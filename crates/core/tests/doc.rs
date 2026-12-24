@@ -4353,6 +4353,17 @@ fn v08_rows_fit_together() {
             json!(5_418_127),
         ),
         ("stats.no_holder_left", "/items/3/caused", json!(u64::MAX)),
+        // A word for a column that has its number.
+        (
+            "stats.no_holder_left",
+            "/items/3/missing",
+            json!({ "caused": "not_measured" }),
+        ),
+        (
+            "stats.arrival_spread",
+            "/items/1/missing",
+            json!({ "events": "not_recorded" }),
+        ),
         // Missing events past `expected`, `removed` past `audited`, `audited` past `expected`, a share that the counts
         // do not give.
         (

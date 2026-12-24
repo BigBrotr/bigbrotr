@@ -96,6 +96,7 @@ pub async fn no_holder_left(
                 none_left: h.none_left,
                 caused: h.caused,
                 not_audited: h.not_audited,
+                missing: Missing::default(),
             })
             .map(NoHolderLeftItem::Counted)
         }

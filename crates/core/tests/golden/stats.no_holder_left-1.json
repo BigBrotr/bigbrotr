@@ -27,7 +27,8 @@
       "events": 8810204,
       "none_left": 388,
       "caused": 19802,
-      "not_audited": 5904113
+      "not_audited": 5904113,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -36,7 +37,8 @@
       "events": 9104331,
       "none_left": 412,
       "caused": 20410,
-      "not_audited": 6120044
+      "not_audited": 6120044,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -45,7 +47,8 @@
       "events": 15220456,
       "none_left": 1033,
       "caused": 2210,
-      "not_audited": 9800120
+      "not_audited": 9800120,
+      "missing": {}
     }
   ],
   "missing": {},

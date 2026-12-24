@@ -224,6 +224,7 @@ async fn arrival_spread_percentiles() {
                 "p95_ms": bounds(spreads[rank(0.95) - 1]),
                 "max_ms": bounds(*spreads.last().unwrap()),
                 "buckets": buckets,
+                "missing": {},
             });
             assert_eq!(item, &expected);
         }

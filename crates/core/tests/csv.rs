@@ -5,8 +5,9 @@
 
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc,
-    StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc,
+    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, DeletionComplianceDoc, DeletionsDoc,
+    NoHolderLeftDoc, OverlapDoc, RelayReachDoc, RelaysDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -148,6 +149,15 @@ fn equals_json() {
     check::<DeletionsDoc>("stats.deletions", &golden("stats.deletions"));
     check::<OverlapDoc>("stats.overlap", &golden("stats.overlap"));
     check::<StatsSummaryDoc>("stats.summary", &golden("stats.summary"));
+    // the first items are of a month that is not recorded, with no value but the month
+    check::<ArrivalSpreadDoc>("stats.arrival_spread", &golden("stats.arrival_spread"));
+    check::<NoHolderLeftDoc>("stats.no_holder_left", &golden("stats.no_holder_left"));
+    check::<SpotChecksDoc>("stats.spot_checks", &golden("stats.spot_checks"));
+    let name = "stats.deletion_compliance";
+    check::<DeletionComplianceDoc>(name, &golden(name));
+    let name = "stats.selective_absence";
+    check::<SelectiveAbsenceDoc>(name, &golden(name));
+    check::<RelayReachDoc>("stats.relay_reach", &golden("stats.relay_reach"));
     let mut relays = golden("relays");
     check::<RelaysDoc>("relays", &relays);
     // stranger text, an empty one, and objects that are null

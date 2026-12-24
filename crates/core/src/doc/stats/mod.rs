@@ -239,6 +239,9 @@ pub fn params_slot(params: &impl Serialize) -> Result<String, serde_json::Error>
     Ok(pairs.join(" · "))
 }
 
+/// The rule of an item whose columns are never null.
+const MISSES_NONE: &str = "an item with a value in each column misses none";
+
 /// A row of a v0.8 document whose table reads `sightings`, so that its month can be not recorded: the name of its
 /// schema and its columns after `month`, in order.
 pub trait MonthRow {

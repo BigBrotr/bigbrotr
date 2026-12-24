@@ -9,7 +9,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AnalyticsError, ArrivalSpreadMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem, sum,
+    AnalyticsError, ArrivalSpreadMeaning, Items, MISSES_NONE, MonthRow, NoParams, NotRecorded,
+    PageItem, sum,
 };
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
@@ -59,6 +60,8 @@ pub struct ArrivalSpreadFields {
     pub max_ms: SpreadBucket,
     /// The events of the band by their spread, the shortest first; a bucket with no event is left out.
     pub buckets: Vec<SpreadEvents>,
+    /// Empty: each column has its value.
+    pub missing: Missing,
 }
 
 /// The events of one bucket of the spread.
@@ -132,6 +135,7 @@ impl ArrivalSpread {
             p95_ms,
             max_ms,
             buckets,
+            missing: Missing::default(),
         }))
     }
 }
@@ -142,13 +146,20 @@ impl TryFrom<ArrivalSpreadFields> for ArrivalSpread {
     fn try_from(f: ArrivalSpreadFields) -> Result<ArrivalSpread, AnalyticsError> {
         let histogram = f.buckets.iter().map(|b| (b.bounds.b(), b.events)).collect();
         let read = ArrivalSpread::of(f.month.clone(), f.kind, f.k_band, &histogram)?;
-        if read.0 != f {
-            return Err(AnalyticsError {
+        let rule = if f.missing.0.is_empty() {
+            (read.0 != f).then_some(
+                "events, p50_ms, p95_ms and max_ms are those of the buckets, which are in order, each once",
+            )
+        } else {
+            Some(MISSES_NONE)
+        };
+        match rule {
+            Some(rule) => Err(AnalyticsError {
                 row: format!("{} kind {} k_band {}", f.month, f.kind, u8::from(f.k_band)),
-                rule: "events, p50_ms, p95_ms and max_ms are those of the buckets, which are in order, each once",
-            });
+                rule,
+            }),
+            None => Ok(read),
         }
-        Ok(read)
     }
 }
 
