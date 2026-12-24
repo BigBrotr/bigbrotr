@@ -128,17 +128,19 @@ async fn governor_ticks(db: &TempDb) {
     row::upsert(db.postgres(), &g).await.unwrap();
 }
 
-/// `governor_ticks`, beside a census that its operator stopped, so it is not down.
+/// `governor_ticks`, beside a census and a serve that their operator stopped, so they are not down.
 async fn collect_ticks(db: &TempDb) {
     governor_ticks(db).await;
-    let census = RoleStatus {
-        role: Role::Census,
-        at: SystemTime::now(),
-        state: State::Stopped,
-        since: SystemTime::now(),
-        fields: serde_json::Map::new(),
-    };
-    role_status::upsert(db.postgres(), &census).await.unwrap();
+    for role in [Role::Census, Role::Serve] {
+        let stopped = RoleStatus {
+            role,
+            at: SystemTime::now(),
+            state: State::Stopped,
+            since: SystemTime::now(),
+            fields: serde_json::Map::new(),
+        };
+        role_status::upsert(db.postgres(), &stopped).await.unwrap();
+    }
 }
 
 /// `docker compose` on the compose.yaml of this checkout.

@@ -719,7 +719,7 @@ pub(crate) fn anchor(name: &str) -> String {
 /// Nothing: `status` judges maintain itself, from its row, its session and its starts in PostgreSQL. The tick of
 /// collect still asks.
 #[derive(Debug, Default)]
-pub(crate) struct Starts;
+pub(crate) struct Starts {}
 
 pub(crate) fn maintain_seen(
     _: &[RoleStatus],

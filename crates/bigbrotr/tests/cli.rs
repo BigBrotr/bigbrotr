@@ -2200,8 +2200,9 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
+    // No role has written a row, so nothing says that there is nothing to do.
     let answer = format!(
-        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        "answer\tThe record is whole: {} checks passed.\n",
         doc["summary"]["ok"]
     );
     let rows = text

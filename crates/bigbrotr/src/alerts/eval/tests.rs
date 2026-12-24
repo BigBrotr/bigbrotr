@@ -1056,7 +1056,7 @@ fn a_reading_that_fails_ends_no_alert() {
             let mut i = i.clone();
             fine(&mut i);
             // It ends 10 min after the last refusal, or after the start of a maintain that saw none.
-            let refusals = (name == "InsertRejected") as i64;
+            let refusals = i64::from(name == "InsertRejected");
             let end = now + 40_000 + refusals * 10 * MIN;
             let e = evaluate(&i, &prev, end);
             assert_eq!(row(&e.next, name).resolved_at, Some(at(end)), "{name}");
