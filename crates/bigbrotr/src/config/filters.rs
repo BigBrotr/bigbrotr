@@ -25,8 +25,11 @@ pub(crate) struct Filters {
 
 impl Filters {
     pub(crate) fn of(kinds: &Kinds) -> Filters {
-        let live_only: Vec<u16> = EPHEMERAL
-            .filter(|&k| kinds.level(k) != Level::Skip)
+        let live_only: Vec<u16> = kinds
+            .policy()
+            .runs()
+            .filter(|(run, level)| *level != Level::Skip && EPHEMERAL.contains(run.start()))
+            .flat_map(|(run, _)| run)
             .collect();
         let numbers = |asked: Option<Arc<[Kind]>>| asked.map(|l| l.iter().map(|k| k.0).collect());
         Filters {
