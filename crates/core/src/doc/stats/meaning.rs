@@ -352,7 +352,7 @@ meanings! {
             periods: &[],
             params: &[any("relay"), any("network"), count("days", REACH_DAYS), count("min_checks", MIN_CHECKS)],
             denominator: Some("reachable_s + unreachable_s, per relay"),
-            views: &["bb.relay_reach"],
+            views: &["bb.relay_reach(days)"],
             field: None,
             headline: None,
         });

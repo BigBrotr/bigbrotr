@@ -148,6 +148,59 @@ async fn reach_of_one_relay() {
     );
 }
 
+// Property: the statistics of a relay stand without its reach when the days of every relay do not fit what is left of the
+// budget: `reach` is null with `over_budget`, and the other parts are those of an answer with room. Source of truth:
+// docs/spec/api.md#res-stats; the rows written here.
+#[tokio::test]
+async fn reach_over_the_budget() {
+    let db = world().await;
+    let many = "INSERT INTO relay_reach SELECT 1000 + number % 10000, toDate(20767 + intDiv(number, 10000)), 1, 0, 0, 0, 1, \
+                [], [] FROM numbers(300000)";
+    run(&db, many).await;
+    let q = query(&db).await;
+    let ask = RelayAsk {
+        url: url(B),
+        range: Range::default(),
+        as_of: None,
+    };
+    let of = async |budget| doc_of(stats::relay(&q, &ask, budget).await);
+    let (mut with_room, small) = (of(ANSWER).await, of(common::budget(100_000)).await);
+    assert_ne!(with_room["reach"], Value::Null);
+    with_room["reach"] = Value::Null;
+    with_room["missing"]["reach"] = json!("over_budget");
+    assert_eq!(small, with_room);
+}
+
+// Property: the cut names the relay map that the read applied. The rows hold addresses and stay as they are when an
+// address becomes an alias, but the numbers follow the new map, so the version in the cut does too. Source of truth:
+// docs/spec/statistics.md#cut, "the same query with the same cut gives the same number"; the map written here.
+#[tokio::test]
+async fn reach_names_the_loaded_map() {
+    let db = world().await;
+    let q = query(&db).await;
+    let before = whole(&db, &q, "relay-reach").await;
+    assert_eq!(before["cut"]["canon"], 7);
+    // relay 3 becomes an alias of relay 1
+    insert(
+        &db,
+        "relay_canon",
+        "relay, canonical, version, at, reason",
+        &["3, 1, 8, now64(3), 'alias-test'"],
+    )
+    .await;
+    let reload = format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name());
+    run(&db, &reload).await;
+    let after = whole(&db, &q, "relay-reach").await;
+    let relays = |doc: &Value| items(doc, &["relay"]).as_array().unwrap().clone();
+    assert!(relays(&before).contains(&json!([C])), "{before}");
+    assert!(!relays(&after).contains(&json!([C])), "{after}");
+    assert_eq!(after["cut"]["canon"], 8);
+    assert!(
+        after["cite"].as_str().unwrap().contains(" · map 8 · "),
+        "{after}"
+    );
+}
+
 // Property: an installation whose census does not run measures no reach: the document has no share and no 0, a null list
 // with `not_measured`, also when an earlier census left days; the relay statistics and the list of the questions say the
 // same. A census that has ended no day yet has no answer. Source of truth: docs/spec/web.md#states.
@@ -159,6 +212,9 @@ async fn reach_without_a_census() {
     let not = json!({"items": "not_measured"});
     let doc = whole(&db, &q, "relay-reach").await;
     assert_eq!((&doc["items"], &doc["missing"]), (&Value::Null, &not));
+    // there is no list, so there is no page after it
+    let one = ask(&db, &q, "relay-reach", page(1, None)).await.unwrap();
+    assert_eq!((&one["items"], &one["next"]), (&Value::Null, &Value::Null));
     let relay = whole(&db, &q, "relay wss://b.example.com").await;
     assert_eq!(relay["reach"], Value::Null);
     assert_eq!(relay["missing"], json!({"reach": "not_measured"}));

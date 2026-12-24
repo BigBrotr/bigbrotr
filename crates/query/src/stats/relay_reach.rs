@@ -4,9 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    MIN_CHECKS, Missing, MissingWord, Network, Question, REACH_DAYS, Reach, RelayReach,
-    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
-    StatsPage, share,
+    MIN_CHECKS, Missing, Network, Question, REACH_DAYS, Reach, RelayReach, RelayReachDoc,
+    RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams, StatsPage, share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -158,7 +157,12 @@ pub async fn relay_reach(
         None => None,
     };
 
-    let mut found = times(r, ask, (relay, days), &frame).await?;
+    // with the census off there is no list, so no page of one
+    let mut found = if frame.is_off {
+        Vec::new()
+    } else {
+        times(r, ask, (relay, days), &frame).await?
+    };
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
@@ -308,18 +312,14 @@ async fn items(
 }
 
 /// The reach of the relay with the registry number `relay` in the window of a request with no parameter, up to the last
-/// day of the census, or the word for why it is not known.
-pub(super) async fn of_relay(
-    r: Reads<'_>,
-    relay: u32,
-) -> Result<Result<RelayReach, MissingWord>, ReadError> {
+/// day of the census; `None` when it is not measured.
+pub(super) async fn of_relay(r: Reads<'_>, relay: u32) -> Result<Option<RelayReach>, ReadError> {
     let Some(days) = last_days(r).await? else {
-        return Ok(Err(MissingWord::NotMeasured));
+        return Ok(None);
     };
     let sql = by_share(&seconds(days, &of_relays([relay])), MIN_CHECKS, "");
     let found: Vec<Time> = r.rows("reach of one relay", &sql, &[]).await?;
-    let reach = items(r, found, days, MIN_CHECKS).await?.pop();
-    Ok(reach.ok_or(MissingWord::NotMeasured))
+    Ok(items(r, found, days, MIN_CHECKS).await?.pop())
 }
 
 /// The reach of every relay that has a share in the window of a request with no parameter, by its registry number, as the
