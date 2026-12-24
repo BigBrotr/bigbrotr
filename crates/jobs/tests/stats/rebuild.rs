@@ -10,7 +10,7 @@ use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::rebuild::{self, Ended, Leaving, Removed, Report, Said};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::canon::{self, Change};
-use bigbrotr_store::ops::prune::{self, Action, History, Month};
+use bigbrotr_store::ops::prune::{self, Action, History, Month, statistics};
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
@@ -487,9 +487,11 @@ async fn removed_months() {
     for table in ["kind_day", "seen_day", "overlap"] {
         rig.ch(&format!("TRUNCATE TABLE {table}")).await;
     }
-    // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0.
-    for nth in ["first", "second"] {
-        run(&rig, &all(), Removed::Keep, D + 1, ONE).await;
+    // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0. The other tables
+    // keep nothing, so it leaves them out.
+    let keep = statistics::TABLES.map(|table| table.table);
+    for (nth, tables) in [("first", all()), ("second", keep.to_vec())] {
+        run(&rig, &tables, Removed::Keep, D + 1, ONE).await;
         let mut rows = of_month(&rig, 202_610).await;
         rows.sort();
         assert_eq!(rows, kept, "the {nth} rebuild");
@@ -522,8 +524,7 @@ async fn removed_months() {
     )
     .await;
     assert_eq!(rig.read(cohorts).await, [of_new]);
-    rig.pg("UPDATE derived SET epoch = 5 WHERE tbl = 'author_cohort'")
-        .await;
+    rig.pg("UPDATE derived SET epoch = 5").await;
 
     run(&rig, &all(), Removed::Drop(&[202_610]), D + 1, ONE).await;
     let mut rows = of_month(&rig, 202_610).await;
