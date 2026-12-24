@@ -32,7 +32,7 @@ if [ -s "$config/seeds.txt" ]; then
 fi
 excluded=$config/seeds-exclude.txt
 if [ ! -f "$excluded" ]; then
-  no "$excluded is missing: write it with a line for each relay that asked to leave the list, or with a comment line when none did (docs/spec/census.md#seeds-exclude)"
+  no "$excluded is missing: write it with a line for each relay that asked to leave the list, as <URL or host>  # <YYYY-MM-DD> #<issue>, or with a comment line when none did"
 elif [ -s "$config/seeds.txt" ]; then
   asked=$(awk "$host"' /^#/ || !NF { next } FILENAME == ARGV[1] { out[host($1)]; next }
     host($1) in out { print $1 }' "$excluded" "$config/seeds.txt")

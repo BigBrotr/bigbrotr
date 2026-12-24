@@ -43,8 +43,8 @@ impl Exclude {
     pub fn read(path: &Path) -> Result<Exclude, String> {
         let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!(
-                "{} is missing: write it with a line for each relay that asked to leave the list, or with a comment line \
-                 when none did (docs/spec/census.md#seeds-exclude)",
+                "{} is missing: write it with a line for each relay that asked to leave the list, as <URL or host>  # \
+                 <YYYY-MM-DD> #<issue>, or with a comment line when none did",
                 path.display()
             ),
             _ => format!("read {}: {e}", path.display()),
