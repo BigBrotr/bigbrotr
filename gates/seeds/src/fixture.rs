@@ -551,25 +551,16 @@ pub async fn run() -> Result<String, String> {
     Ok(format!("build self-test ok: {summary}"))
 }
 
-/// The scratch database of this run did not stay, and one that a kill leaves has a name that the prune of
-/// `tools/gate` drops: the pattern of that prune, read from the file, matches it.
+/// The scratch database of this run did not stay, and one that a kill leaves has a name that the tests remove
+/// (`leftovers` of `crates/store/src/testkit.rs`): `t_`, 10 digits, `_`, hex digits.
 async fn leftover(ch: &Client) -> Result<(), String> {
-    let gate = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/gate"))
-        .map_err(|e| format!("read tools/gate: {e}"))?;
-    let pattern = gate
-        .split("FROM system.databases WHERE match(name, '")
-        .nth(1)
-        .and_then(|s| s.split('\'').next())
-        .ok_or("build self-test: no prune pattern in tools/gate")?
-        .replace("\\$", "$");
     let name = build::scratch_db();
     let (left, pruned): (u64, u8) = ch
         .query(
-            "SELECT countIf(name = {n:String}), any(match({n:String}, {p:String})) \
+            "SELECT countIf(name = {n:String}), any(match({n:String}, '^t_[0-9]{10}_[0-9a-f]+$')) \
              FROM system.databases",
         )
         .param("n", name.as_str())
-        .param("p", pattern)
         .fetch_one()
         .await
         .map_err(|e| e.to_string())?;
@@ -580,7 +571,7 @@ async fn leftover(ch: &Client) -> Result<(), String> {
     }
     if pruned != 1 {
         return Err(format!(
-            "build self-test: the prune of tools/gate does not drop {name}"
+            "build self-test: no test removes a leftover {name}"
         ));
     }
     Ok(())
