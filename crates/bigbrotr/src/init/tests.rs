@@ -47,6 +47,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
             kind: Some("NVMe"),
             free: 3_600 * GB,
         }),
+        speed: Measured::fast("./data"),
         uid: rustix::process::geteuid().as_raw(),
         gid: rustix::process::getegid().as_raw(),
         instance: "bigbrotr".into(),
@@ -670,6 +671,67 @@ fn refuses_below_smallest_memory() {
     yes(&[], &exact).doc.unwrap();
 }
 
+/// Property: on a disk as slow as an HDD, and on one that other programs load, `init` says so before its first question
+/// and under the summary, holds the numbers in its document, and writes the files that it writes on a fast one; only the
+/// slow one carries no relays. A machine carries the longest list whose need fits in its memory. Source of truth:
+/// docs/spec/deploy.md#host-probe, and the files of the run on the fast disk.
+#[test]
+fn names_a_slow_disk() {
+    let seeds = fixture(3_000_000);
+    let on = |speed: fn(&str) -> Measured| Host {
+        speed: speed("./data"),
+        ..host(&seeds)
+    };
+    let run = |host: &Host<'_>| {
+        empty("bigbrotr");
+        let doc = serde_json::to_value(yes(&[], host).doc.unwrap()).unwrap();
+        let mut files = files();
+        // New passwords and keys at each run.
+        for own in [
+            ".env",
+            "deploy/compose.yaml",
+            "deploy/clickhouse/users.d/users.xml",
+            "deploy/made",
+        ] {
+            assert!(files.remove(own).is_some(), "{own}");
+        }
+        files.retain(|name, _| !name.starts_with("secrets/"));
+        (doc, files)
+    };
+    let (fast, written) = run(&on(Measured::fast));
+    assert_eq!(fast["warnings"], serde_json::json!([]));
+    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 11 * GB });
+    assert_eq!(fast["machine"]["carries"], whole);
+    assert_eq!(fast["machine"]["probe"]["processor"]["needed_per_s"], 2035);
+    let cases = [
+        (
+            on(Measured::hdd),
+            "too_slow",
+            serde_json::Value::Null,
+            "an HDD is not supported, and a disk this slow is the usual cause of slowness",
+        ),
+        (
+            on(Measured::busy),
+            "busy",
+            whole,
+            "Other programs use it now",
+        ),
+    ];
+    for (host, state, carries, says) in cases {
+        let (doc, files) = run(&host);
+        assert_eq!(doc["machine"]["probe"]["disk"]["state"], state);
+        assert_eq!(doc["machine"]["carries"], carries);
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains(says), "{warnings:?}");
+        assert_eq!(files, written);
+        empty("bigbrotr");
+        let shown = session(&[], &host, &[""; 4]).text;
+        let (before, _) = shown.split_once("? 1/4").unwrap();
+        assert!(before.contains("the disk of ./data is"), "{before}");
+    }
+}
+
 /// Property: a folder with any one file of `init`, also a link to nothing and the data of an engine, exits 2, names it
 /// and keeps its bytes; so does a file that another `init` makes after the check, and then no file of this run stays.
 /// Source of truth: docs/spec/cli.md#init ("It never overwrites a file").
@@ -972,6 +1034,16 @@ pub(crate) fn references() -> Vec<Reference> {
         },
         ..small(&seeds)
     };
+    let on_an_hdd = Host {
+        speed: Measured::hdd("./data"),
+        disk: Some(Disk {
+            device: "/dev/sda2".into(),
+            file_system: "ext4".into(),
+            kind: None,
+            free: 3_600 * GB,
+        }),
+        ..host(&seeds)
+    };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
     let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
     let restore = ["--restore", "s3://bucket/bigbrotr"];
@@ -981,6 +1053,7 @@ pub(crate) fn references() -> Vec<Reference> {
         ("init/too-small", little, &[], &[]),
         ("init/yes-backup", small(&seeds), &s3, &[]),
         ("init/restore", small(&seeds), &restore, &[]),
+        ("init/slow-disk", on_an_hdd, &[], &[""; 4]),
     ];
     let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
@@ -1601,8 +1674,8 @@ fn one_relay_for_each_answer() {
 /// Property: `init --restore` makes an install folder whose `bigbrotr.toml` is a placeholder with the memory of this
 /// machine: a valid file of a relay that does not exist, so no start puts a row into the engines before the restore.
 /// It asks nothing, keeps the files that came from the old host, writes the target into `.env`, and gives the commands
-/// of the restore. A `secrets/` with an engine password is an installation, which it refuses. Source of truth:
-/// docs/spec/cli.md#init-restore.
+/// of the restore. A `secrets/` with an engine password is an installation, which it refuses. It measures the host, and
+/// warns of a slow disk, with no need: the relays are in the backup. Source of truth: docs/spec/cli.md#init-restore.
 #[test]
 fn a_folder_for_a_restore() {
     let seeds = fixture(3_000_000);
@@ -1641,6 +1714,22 @@ fn a_folder_for_a_restore() {
     let shown = session_in("restore-7", &["--restore", url, "--memory", "7GB"], &host);
     assert_eq!(shown.doc.unwrap().answers.memory_bytes, 7 * GB);
     assert!(shown.text.contains("a new identity"), "{}", shown.text);
+    let slow = Host {
+        speed: Measured::hdd("./data"),
+        ..host
+    };
+    let shown = session_in("restore-slow", &["--restore", url], &slow);
+    let doc = serde_json::to_value(shown.doc.unwrap()).unwrap();
+    assert_eq!(doc["machine"]["probe"]["disk"]["state"], "too_slow");
+    assert_eq!(
+        doc["machine"]["probe"]["memory"]["needed_bytes"],
+        serde_json::Value::Null
+    );
+    let [warning] = doc["warnings"].as_array().unwrap().as_slice() else {
+        panic!("{}", doc["warnings"]);
+    };
+    let said = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains(warning.as_str().unwrap()), "{said}");
     // The folder that it made is an installation now.
     assert_eq!(files::kept(), None);
     for flag in ["--backup=file:///b", "--relays=seeds:20", "--since=7d"] {

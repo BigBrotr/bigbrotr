@@ -105,7 +105,7 @@ impl Reject {
     /// The counter label of `Skipped`, which is no reject reason (docs/spec/collect.md#verification).
     pub const SKIPPED: &'static str = "skipped";
 
-    /// The counter label: the `result` of `bb_bigbrotr_admitted_total` and the key of the session counts.
+    /// The counter label: the `result` of `bb_collect_admitted_total` and the key of the session counts.
     pub fn reason(&self) -> &'static str {
         match self {
             Reject::BadJson => "bad_json",

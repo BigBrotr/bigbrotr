@@ -1,0 +1,29 @@
+$ bigbrotr doctor --probe
+No check found a problem: 15 passed, with 1 warning.
+
+! probe disk: the disk of ./data is too slow: 59 synced writes a second, and
+  BigBrotr needs 200. It is an HDD or as slow as one: an HDD is not supported,
+  and a disk this slow is the usual cause of slowness.
+  ways forward:
+    move the data folder to an SSD: https://bigbrotr.com/docs/0.1/disk#move
+✓ engines     clickhouse 26.8.59.11 · postgres 18.1
+✓ schema      clickhouse 0014 · postgres 0009 · hashes match
+✓ config      valid · applied to every role · generated files current
+  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+✓ invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0
+              events without sighting 0
+              sessions beyond data 0 · cursors beyond acknowledged 0
+              relays missing in clickhouse 0
+              identity sequences behind data 0
+✓ detached    broken or unexpected parts of record tables 0
+✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
+  disk        3.19 TB free · 88.6 % of the volume
+              history stops at 52 GB · live stops at 41 GB
+              inserts refused at 31 GB
+! host        disk 59 synced writes a second (200 needed), slow
+              processor 53,250 signature checks a second (2,035 needed)
+              memory 64.0 GB (10.9 GB needed)
+              not measured: the network: see bigbrotr status while collect runs
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC

@@ -86,7 +86,7 @@ services:
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ..., a container for each command that writes
-    init: true                      # Ctrl-C ends a question: the first process of a container ignores it otherwise
+    init: true                      # Ctrl-C ends a question: the kernel gives the first process of a container no default for a signal
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}

@@ -86,7 +86,7 @@ pub(super) struct Board {
     invalid: Arc<Mutex<Counts>>,
     /// The spot checks, keyed `<claim>/<result>`.
     spots: Arc<Mutex<Counts>>,
-    /// `bb_bigbrotr_spot_checks_total`.
+    /// `bb_collect_spot_checks_total`.
     spot_checks: Family<SpotLabel, Counter>,
     /// The class and the depth limit that the runner found and no tick has written yet.
     judged: Arc<Mutex<HashMap<RelayId, After>>>,
@@ -839,7 +839,7 @@ impl Rows {
         let until = time(pause.until_ms).unwrap_or(at);
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
-            tracing::warn!(error = %e, relay = relay.0, "host pause not written; the next tick writes it");
+            tracing::warn!(error = %e, relay_id = relay.0, "host pause not written; the next tick writes it");
         }
     }
 }

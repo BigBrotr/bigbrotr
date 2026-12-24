@@ -15,6 +15,7 @@ use std::path::{Component, Path};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
 use bigbrotr_store::ops::backup::target::Address;
+use bigbrotr_store::ops::doctor::HostProbe;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -22,11 +23,12 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::{SearchKinds, level_name};
 use crate::config::seeds::Seeds;
-use crate::config::{Helpers, QuietHour, SMALLEST_MEMORY, best_list};
+use crate::config::{Derived, Helpers, QuietHour, SMALLEST_MEMORY, best_list, defaults};
 use crate::date::Date;
 use crate::deploy::env::Toml;
 use crate::deploy::owner::{self, Owner};
 use crate::doc::EstimateDoc;
+use crate::machine::probe::{Measured, Need, Short};
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
 use answers::{Answers, Draft, Which, kind_list};
@@ -47,6 +49,8 @@ pub(crate) struct Host<'a> {
     pub(crate) data: String,
     /// `None`: the data folder is not mounted where `init` runs.
     pub(crate) disk: Option<Disk>,
+    /// How fast the disk and the processor are.
+    pub(crate) speed: Measured,
     pub(crate) uid: u32,
     pub(crate) gid: u32,
     /// The name of the install folder.
@@ -114,10 +118,20 @@ enum InitFormat {
 struct MachineDoc {
     /// The processor cores of the machine.
     cores: u64,
-    /// The memory of the machine, in bytes.
+    /// The same part as in `bigbrotr.doctor/1`, against the need of the answers.
+    probe: HostProbe,
+    /// The most relays that this machine carries with the defaults; `null`: none.
+    carries: Option<Carries>,
+}
+
+// docs/spec/deploy.md#host-probe.
+/// The most relays that this machine carries, all of them live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Carries {
+    /// The first lines of the seed list; all of them where `discovered` fits.
+    relays: u64,
+    /// The recommended `memory` for them.
     memory_bytes: u64,
-    /// `MemAvailable`, or the limit of the container when that is smaller.
-    memory_available_bytes: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -196,6 +210,9 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     let seeds = Seeds::load()
         .unwrap_or_else(|| Ok(Seeds::none()))
         .map_err(|why| Failure::config("the seed list cannot be read".into(), why, Vec::new()))?;
+    if out.style().tty && !out.style().quiet {
+        out.line(machine::probe::RUNS);
+    }
     let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
@@ -208,6 +225,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
             )
         })?,
         disk: machine::disk(Path::new(&data)),
+        speed: machine::probe::measure(&data),
         data,
         uid,
         gid,
@@ -319,6 +337,12 @@ fn document(
     kept: Option<Vec<String>>,
 ) -> InitDoc {
     let derived = &draft.derived;
+    // The answers of a restore are in the backup: no need and no misfit is known before it.
+    let need = kept
+        .is_none()
+        .then(|| Need::of(&draft.config, derived, host.cores));
+    let (probe, slow) = host.speed.judge(need.as_ref());
+    let misfits = need.map_or(Vec::new(), |_| misfits(answers, draft, host));
     let mut same = vec!["bigbrotr init --yes".to_owned()];
     same.extend(answers.flags(draft));
     for (flag, value) in [("--data", &args.data), ("--backup", &args.backup)] {
@@ -343,8 +367,8 @@ fn document(
         ok: true,
         machine: MachineDoc {
             cores: host.cores,
-            memory_bytes: host.memory.total,
-            memory_available_bytes: host.memory.available,
+            probe,
+            carries: carries(host),
         },
         data: DataDoc {
             folder: host.data.clone(),
@@ -374,9 +398,10 @@ fn document(
         },
         estimate: EstimateDoc::of(&draft.config, derived, host.disk.as_ref().map(|d| d.free)),
         keep_proposed: files::proposed_keep(draft, host),
-        warnings: misfits(answers, draft, host)
+        warnings: slow
             .iter()
-            .map(|m| m.sentence(true))
+            .map(Short::sentence)
+            .chain(misfits.iter().map(|m| m.sentence(true)))
             .collect(),
         backup: backup.map(|target| match target {
             Address::File { .. } => "file".to_owned(),
@@ -425,7 +450,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
     let of_collect = |name: &str| {
         let path = format!("collect.{name}");
         let of = |config| crate::config::written_value(&path, config);
-        of(&draft.config) != of(crate::config::defaults())
+        of(&draft.config) != of(defaults())
     };
     let set = ["since", "provenance", "default", "content_max"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
@@ -483,6 +508,23 @@ impl Misfit {
         }
         text
     }
+}
+
+/// The most relays of the seed list that this machine carries with the defaults, the text index with them, and the
+/// memory for both; `None` on one below the smallest supported memory and on a disk as slow as an HDD, which carries
+/// none.
+fn carries(host: &Host<'_>) -> Option<Carries> {
+    if host.speed.is_on_a_slow_disk() {
+        return None;
+    }
+    let whole = host.memory.available / crate::config::GB * crate::config::GB;
+    let config = defaults();
+    let text = Derived::of(config, whole, host.today, host.seeds).text_per_event();
+    let (relays, need) = best_list(host.seeds, config.bandwidth, whole, config.helpers(), text)?;
+    Some(Carries {
+        relays: u64::try_from(relays).unwrap_or(u64::MAX),
+        memory_bytes: whole_need(need),
+    })
 }
 
 /// The answers that do not fit, the memory first (docs/spec/config.md#detection).

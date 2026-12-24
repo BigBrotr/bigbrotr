@@ -1,7 +1,7 @@
 //! The one log setup of every role and command (docs/spec/code.md#logs, docs/spec/cli.md#output): logs go to stderr,
-//! as compact text on a terminal and as JSON lines everywhere else. A JSON line has `ts`, `level`, `target`, `msg`,
-//! the fields of the event, and the fields of each span around it as `<span>.<field>`: `epoch.id`, `session.id`,
-//! `session.relay`, `session.method`, `job.id`, `request.id`.
+//! as compact text on a terminal and as JSON lines everywhere else. A JSON line has `ts`, `level`, `msg` and `target`,
+//! then the fields of the event in their order, then the fields of each span around it as `<span>.<field>`: `epoch.id`,
+//! `session.id`, `session.relay_id`, `session.method`, `job.id`, `request.id`.
 //!
 //! What a line may hold is the rule of docs/spec/security.md#logs: ids and counts, never a byte that a relay sent. The
 //! crates of other projects log at `warn` at most: their debug lines can hold frames and close reasons.
@@ -9,7 +9,8 @@
 use std::io::Write;
 use std::time::SystemTime;
 
-use serde_json::{Map, Value};
+use serde::Serializer;
+use serde_json::Value;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Subscriber};
@@ -75,6 +76,9 @@ fn filter(level: LevelFilter, role: bool) -> Targets {
     }
 }
 
+/// The keys that begin each JSON line, in this order.
+const FIXED: [&str; 4] = ["ts", "level", "msg", "target"];
+
 /// The JSON line layer: one line per event, written whole by one `write_all`, so lines of two threads never mix.
 struct JsonLines<W> {
     writer: W,
@@ -87,7 +91,7 @@ impl<W> JsonLines<W> {
 }
 
 /// The fields of a span, kept in its extensions until it closes.
-struct SpanFields(Map<String, Value>);
+struct SpanFields(Fields);
 
 impl<S, W> Layer<S> for JsonLines<W>
 where
@@ -98,80 +102,88 @@ where
         let mut fields = Fields::default();
         attrs.record(&mut fields);
         if let Some(span) = ctx.span(id) {
-            span.extensions_mut().insert(SpanFields(fields.0));
+            span.extensions_mut().insert(SpanFields(fields));
         }
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
         if let Some(span) = ctx.span(id)
-            && let Some(SpanFields(map)) = span.extensions_mut().get_mut::<SpanFields>()
+            && let Some(SpanFields(fields)) = span.extensions_mut().get_mut::<SpanFields>()
         {
-            let mut fields = Fields(std::mem::take(map));
-            values.record(&mut fields);
-            *map = fields.0;
+            values.record(fields);
         }
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
-        let mut line = fields.0;
-        let msg = line
-            .remove("message")
-            .unwrap_or(Value::String(String::new()));
+        let message = fields.0.iter().position(|(name, _)| name == "message");
+        let msg = message.map_or(Value::from(""), |at| fields.0.remove(at).1);
+        // A field of the same name never hides a fixed key.
+        fields.0.retain(|(name, _)| !FIXED.contains(&name.as_str()));
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
-                if let Some(SpanFields(map)) = span.extensions().get::<SpanFields>() {
-                    for (name, value) in map {
-                        line.insert(format!("{}.{name}", span.name()), value.clone());
+                if let Some(SpanFields(of)) = span.extensions().get::<SpanFields>() {
+                    for (name, value) in &of.0 {
+                        fields.put(format!("{}.{name}", span.name()), value.clone());
                     }
                 }
             }
         }
         let meta = event.metadata();
-        // The fixed keys last: a field of the same name never hides them.
-        line.insert("ts".into(), Value::String(ts(SystemTime::now())));
-        line.insert(
-            "level".into(),
-            Value::String(meta.level().as_str().to_ascii_lowercase()),
-        );
-        line.insert("target".into(), Value::String(meta.target().to_owned()));
-        line.insert("msg".into(), msg);
-        let mut text = Value::Object(line).to_string();
-        text.push('\n');
-        // Nowhere to report a failed log write: the line is lost, the role goes on.
-        let _ = self.writer.make_writer().write_all(text.as_bytes());
+        let fixed = [
+            Value::from(ts(SystemTime::now())),
+            Value::from(meta.level().as_str().to_ascii_lowercase()),
+            msg,
+            Value::from(meta.target()),
+        ];
+        let fields = fields.0.iter().map(|(name, value)| (name.as_str(), value));
+        let mut text = Vec::new();
+        // Nowhere to report a line that cannot be written: it is lost, the role goes on.
+        let _ = serde_json::Serializer::new(&mut text)
+            .collect_map(FIXED.into_iter().zip(&fixed).chain(fields));
+        text.push(b'\n');
+        let _ = self.writer.make_writer().write_all(&text);
     }
 }
 
-/// The values of a field set as JSON: numbers and booleans as such, every other value as its text.
+/// The values of a field set as JSON, in the order of the set: numbers and booleans as such, every other value as its
+/// text. A name that comes again takes the new value.
 #[derive(Default)]
-struct Fields(Map<String, Value>);
+struct Fields(Vec<(String, Value)>);
+
+impl Fields {
+    fn put(&mut self, name: String, value: Value) {
+        match self.0.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, old)) => *old = value,
+            None => self.0.push((name, value)),
+        }
+    }
+}
 
 impl Visit for Fields {
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.0.insert(field.name().into(), Value::from(value));
+        self.put(field.name().into(), Value::from(value));
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().into(), Value::from(value));
+        self.put(field.name().into(), Value::from(value));
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().into(), Value::from(value));
+        self.put(field.name().into(), Value::from(value));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().into(), Value::from(value));
+        self.put(field.name().into(), Value::from(value));
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().into(), Value::from(value));
+        self.put(field.name().into(), Value::from(value));
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().into(), Value::String(format!("{value:?}")));
+        self.put(field.name().into(), Value::String(format!("{value:?}")));
     }
 }
 
@@ -210,16 +222,48 @@ mod tests {
         }
     }
 
-    fn lines(level: LevelFilter, role: bool, log: impl FnOnce()) -> Vec<Value> {
+    fn text(level: LevelFilter, role: bool, log: impl FnOnce()) -> String {
         let capture = Capture::default();
         let subscriber = tracing_subscriber::registry()
             .with(filter(level, role))
             .with(JsonLines::new(capture.clone()));
         tracing::subscriber::with_default(subscriber, log);
-        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        text.lines()
+        String::from_utf8(capture.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn lines(level: LevelFilter, role: bool, log: impl FnOnce()) -> Vec<Value> {
+        text(level, role, log)
+            .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    // Property: each line of a role and of a command begins with `ts`, `level` in lower case, `msg` and `target`; then
+    // come the fields in the order of the event, not of the alphabet, and those of the span, a later value of a span
+    // field in the place of the first; a field named like a fixed key is dropped, also in a line with no message.
+    // Source of truth: docs/spec/code.md#logs, the lines written here by hand.
+    #[test]
+    fn line_starts_with_ts_level_msg() {
+        for role in [true, false] {
+            let got = text(LevelFilter::INFO, role, || {
+                let job =
+                    tracing::info_span!(target: "bigbrotr", "job", name = "prune", id = 1_u64);
+                let _j = job.enter();
+                job.record("id", 7_u64);
+                tracing::warn!(target: "bigbrotr", zebra = 1_u64, level = "fake", apple = true, "a \"name\"");
+                tracing::error!(target: "bigbrotr", ts = 1_u64);
+            });
+            let rest: Vec<&str> = got
+                .lines()
+                .map(|l| l.strip_prefix(r#"{"ts":""#).unwrap())
+                .map(|l| l.split_at(24).1)
+                .collect();
+            let want = [
+                r#"","level":"warn","msg":"a \"name\"","target":"bigbrotr","zebra":1,"apple":true,"job.name":"prune","job.id":7}"#,
+                r#"","level":"error","msg":"","target":"bigbrotr","job.name":"prune","job.id":7}"#,
+            ];
+            assert_eq!(rest, want, "role: {role}");
+        }
     }
 
     // Property: a line in nested spans carries the fixed keys, its own fields, and each span field as
@@ -230,7 +274,7 @@ mod tests {
         let got = lines(LevelFilter::INFO, true, || {
             let epoch = tracing::info_span!(target: "bigbrotr_store::writer", "epoch", id = 7_u64);
             let _e = epoch.enter();
-            let session = tracing::info_span!(target: "bigbrotr_net::actor", "session", id = 1001_u64, relay = 3_u32, method = "live");
+            let session = tracing::info_span!(target: "bigbrotr_net::actor", "session", id = 1001_u64, relay_id = 3_u32, method = "live");
             let _s = session.enter();
             tracing::info!(target: "bigbrotr_net::actor", found = 2_u64, level = "fake", "session end");
         });
@@ -242,7 +286,7 @@ mod tests {
         assert_eq!(l["found"], 2);
         assert_eq!(l["epoch.id"], 7);
         assert_eq!(l["session.id"], 1001);
-        assert_eq!(l["session.relay"], 3);
+        assert_eq!(l["session.relay_id"], 3);
         assert_eq!(l["session.method"], "live");
         let ts = l["ts"].as_str().unwrap();
         assert!(ts.len() == 24 && ts.ends_with('Z'), "{ts}");

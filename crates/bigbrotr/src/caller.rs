@@ -40,6 +40,8 @@ pub(crate) const READS: [&str; 14] = [
     "stats",
     "status",
 ];
+/// The one that runs there only with no word after it: `health` of a role logs in as that role.
+pub(crate) const READS_ALONE: &str = "health";
 /// The options with which one of `READS` needs a container of its own: a file of the install folder, and a command that
 /// runs until Ctrl-C.
 pub(crate) const NOT_WITH: [&str; 4] = ["-c", "--config", "--out", "--watch"];
@@ -277,7 +279,7 @@ mod tests {
         ),
         (
             "nothing: Compose runs it",
-            &["census", "collect", "health", "maintain", "serve", "wait"],
+            &["census", "collect", "maintain", "serve", "wait"],
         ),
     ];
 
@@ -300,6 +302,7 @@ mod tests {
         all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
+            .chain([READS_ALONE])
             .chain(OTHERS.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();

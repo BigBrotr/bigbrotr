@@ -1928,7 +1928,7 @@ async fn sweep_rests_after_unsent() {
     assert_eq!(counted.await, 0);
 }
 
-/// The `bb_bigbrotr_admitted_total` count of `result`.
+/// The `bb_collect_admitted_total` count of `result`.
 pub(super) fn verdicts(verdicts: &metrics::AdmitMetrics, result: &str) -> u64 {
     verdicts
         .admitted
@@ -1968,7 +1968,7 @@ async fn body_sigs(db: &TempDb, id: &EventId) -> Vec<String> {
 // fetch reach each counter of docs/spec/collect.md#verification ("Where counters go") once. One NIP-77 replay relay F
 // in `Hostile::ForgedCopy` holds one event E of 2023-11, so its `neg` session of 2023-11 wants E and asks F for it; F
 // sends E, then E with another, invalid signature. Hostile: the forged copy of an asked id. Oracles: `bad_sig` 1 in
-// `bb_bigbrotr_admitted_total`, in F's `invalid` of the day (the board of the stage) and in the `rejected` of F's `neg`
+// `bb_collect_admitted_total`, in F's `invalid` of the day (the board of the stage) and in the `rejected` of F's `neg`
 // row of 2023-11, the one row of F with a count; E has one body row, with its valid signature (the raw rows, no FINAL,
 // so a second one would show), and one sighting, on F by `req`; the mode text of `Hostile::ForgedCopy`; the record
 // read with SQL of this test.

@@ -11,6 +11,7 @@ use crate::machine::Disk;
 use crate::render::form::{
     DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
 };
+use crate::render::host as render;
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -33,6 +34,12 @@ pub(super) fn head(host: &Host<'_>, session: bool) -> String {
     let mut s = Screen::new(&TERMINAL, FACTS);
     facts(&mut s, host);
     if session {
+        for slow in host.speed.judge(None).1 {
+            s.text(
+                &format!("{} ", Mark::Attention.show(&TERMINAL)),
+                &slow.sentence(),
+            );
+        }
         s.line("Four questions. Enter keeps the default. Every answer has a flag.");
         s.line("The machine facts are shown to check the answers, never to choose them.");
         s.line("To try it small first, answer 2 with 20 relays, then 7d.");
@@ -52,6 +59,23 @@ fn facts(s: &mut Screen<'_>, host: &Host<'_>) {
     );
     s.row("this machine", &[vec![cores_text(host.cores), memory]]);
     s.row("data folder", &[data(host)]);
+    let (probe, _) = host.speed.judge(None);
+    let speeds: Vec<Vec<String>> = render::speeds(&probe)
+        .into_iter()
+        .map(|s| vec![s])
+        .collect();
+    s.row("speed", &speeds);
+    let all = u64::try_from(host.seeds.lines.len()).unwrap_or(u64::MAX);
+    let carries = super::carries(host).map(|c| {
+        let relays = if c.relays == all {
+            format!("the whole seed list, {} relays", thousands(all))
+        } else {
+            format!("the best {} relays of the seed list", thousands(c.relays))
+        };
+        format!("{relays}, with {} of memory", size::text(c.memory_bytes))
+    });
+    let none = || "no relays that are supported".to_owned();
+    s.row("carries", &[vec![carries.unwrap_or_else(none)]]);
     let seeds = host.seeds;
     let rate = match &seeds.date {
         Some(date) => format!(
@@ -153,6 +177,9 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
             &format!("{} ", style.attention()),
             &format!("{} {what}", inert(folder)),
         );
+    }
+    for warning in &doc.warnings {
+        s.text(&format!("{} ", style.attention()), warning);
     }
     block(&mut s, style, "next:", &doc.next);
     if style.tty {
@@ -319,7 +346,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             size::text(super::whole_need(need))
         )
     };
-    let available = format!("{} GB available", gb1(doc.machine.memory_available_bytes));
+    let available = format!("{} GB available", gb1(host.memory.available));
     row("memory", &[vec![memory, available]]);
 
     let mut setup = vec![format!(

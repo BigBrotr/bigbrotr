@@ -143,11 +143,14 @@ pub(crate) enum Command {
     Status(StatusArgs),
     /// What this installation is and has: version, access, record
     Meta,
-    /// Exit 0 when a role is ready: the Compose healthcheck
+    /// Exit 0 when the installation, or one role, is ready
+    ///
+    /// With a role it is the Compose healthcheck. With none, the one call of a script or of cron: ready while the
+    /// verdict of `status` is ok or warn.
     Health {
-        /// The role to check
+        /// The role to check; with none, the installation
         #[arg(value_enum)]
-        role: Role,
+        role: Option<Role>,
     },
     /// The relays: the registry, one relay, and what to collect
     #[command(subcommand)]

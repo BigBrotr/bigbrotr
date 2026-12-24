@@ -56,7 +56,7 @@ To try it first: `init --yes --relays seeds:20 --since 7d` collects within a min
 $ docker version --format '{{.Server.Version}}'        # 27 or newer
 27.4.0
 $ mkdir bigbrotr && cd bigbrotr
-$ docker run --init --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+$ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
     ghcr.io/bigbrotr/bigbrotr:0.5.0 init
   … four questions, a summary, the files written: the full session is in cli.md#init
 $ docker compose up -d
@@ -75,7 +75,7 @@ $ ./bigbrotr status
 $ ./bigbrotr open                                      # the link that opens the pages in a browser
 ```
 
-`init` writes `compose.yaml` itself, so the version is named once and no second download can bring another one. An image cannot hold a file that names its own digest, so a release is built in three steps: the runtime image (the binary, the one that every service runs; one for each machine under one name, [Platforms](#platforms)), pushed with a tag of its own, `<version>-runtime`, so that no registry cleanup takes it for an image that nothing names; then `compose.yaml`, which pins that image and the engines by digest; then the image of the tag, `ghcr.io/bigbrotr/bigbrotr:<version>`, which is the runtime image plus one layer with the file at `/usr/share/bigbrotr/compose.yaml`. `init` copies that file: its bytes are the release attachment, and the digest in it is that of the runtime image, built before. The services of the installation run the runtime image by its digest; the image of the tag runs only `init`. Test: `release::tag_image_holds_the_release_compose` (the file in the image of the tag equals the attachment, and its `image:` line names the digest of the runtime image, which is the image of the tag less its last layer). `init` runs in a container and cannot see the Docker version, so the check is the first line; an older Docker fails later, at `docker compose up -d`, with the network error of [When something goes wrong](#troubleshooting). `--init` gives the container an init process: without one a question of `init` does not end at Ctrl-C, because the kernel gives the first process of a container no default action for a signal (measured, Docker 29.10.1; the service `cli` has `init: true` for the same reason). `./bigbrotr config check` is not a step: `init` has checked the file that it wrote.
+`init` writes `compose.yaml` itself, so the version is named once and no second download can bring another one. An image cannot hold a file that names its own digest, so a release is built in three steps: the runtime image (the binary, the one that every service runs; one for each machine under one name, [Platforms](#platforms)), pushed with a tag of its own, `<version>-runtime`, so that no registry cleanup takes it for an image that nothing names; then `compose.yaml`, which pins that image and the engines by digest; then the image of the tag, `ghcr.io/bigbrotr/bigbrotr:<version>`, which is the runtime image plus one layer with the file at `/usr/share/bigbrotr/compose.yaml`. `init` copies that file: its bytes are the release attachment, and the digest in it is that of the runtime image, built before. The services of the installation run the runtime image by its digest; the image of the tag runs only `init`. Test: `release::tag_image_holds_the_release_compose` (the file in the image of the tag equals the attachment, and its `image:` line names the digest of the runtime image, which is the image of the tag less its last layer). `init` runs in a container and cannot see the Docker version, so the check is the first line; an older Docker fails later, at `docker compose up -d`, with the network error of [When something goes wrong](#troubleshooting). `./bigbrotr config check` is not a step: `init` has checked the file that it wrote.
 
 `--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it. `-e TZ="$(date +%z)"` gives `init` the offset of the host from UTC, which a container does not see; `init` writes it into `quiet_hour` ([config.md#quiet-hour](config.md#quiet-hour)), and without it the daily jobs start at 03:00 UTC.
 
@@ -279,7 +279,7 @@ services:
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ..., a container for each command that writes
-    init: true                      # Ctrl-C ends a question: the first process of a container ignores it otherwise
+    init: true                      # Ctrl-C ends a question: the kernel gives the first process of a container no default for a signal
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
@@ -535,7 +535,7 @@ A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with
 
 | The command | Where it runs |
 |---|---|
-| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
+| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health` with no role; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
 | every other one: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
 | one of the first row with `-c`, `--out` or `--watch` | a container of its own: it needs a file, or runs until Ctrl-C |
 | one of the first row while `reader` does not run, or while a file that `config env` reads or wrote is another one now (`sha256sum -c deploy/made`, and the presence of the files that count by their name) | a container of its own, which sees the install folder as it is now |
@@ -567,11 +567,44 @@ Supported means built and tested in CI on each push, with an image in the releas
 
 The `Dockerfile` builds for the machine that it runs on, so each image is built on a hosted runner of its kind, with no emulation. Before a job hands its image over, the image refuses a relay on loopback ([collect.md#dial-guard](collect.md#dial-guard)); on arm64 a push run also makes a whole installation of the build with ClickHouse 26.8 and PostgreSQL 18 (`crates/bigbrotr/tests/deploy/install-check`: the binary is static and of this machine, `init --yes`, every role runs, `doctor` passes, `/healthz` of serve answers 200), as the release tests do on amd64. Then one job joins the two images that passed (`release-index`), and publishes that pair by its digest (`release-publish`). The engines, `tor` and the base of the build are pinned by a digest that holds both machines.
 
-The data folder needs an SSD ([config.md#defaults](config.md#defaults)). An HDD is not supported: on an HDD the product loses nothing, but live lag, the write chain and merges are not held, and `init` and `doctor --probe` name the HDD, or a disk as slow as one, as the usual cause of slowness: the measured speed decides, not the kernel flag `queue/rotational`, which Linux sets on every virtio-blk disk ([flow.md#load-test](flow.md#load-test), "Small machine").
+The data folder needs an SSD ([config.md#defaults](config.md#defaults)). An HDD is not supported: on an HDD the product loses nothing, but live lag, the write chain and merges are not held, and `init` and `doctor --probe` name the HDD, or a disk as slow as one, as the usual cause of slowness ([#host-probe](#host-probe)).
 
 Release: v0.3, v0.6 (arm64)
 
 Open: ClickHouse 26.8 on a Raspberry Pi 5. The hosted runner has another arm64 processor, so its job does not answer this; a user with the board does.
+
+<a id="host-probe"></a>
+## The probe of the host
+
+`init` and `bigbrotr doctor --probe` measure the host with one probe and print one result: whether its disk, its processor and its memory carry the configured relays. The probe needs no engine. It takes 2 s on a good or a busy disk, less on a fast one, and at most 10 s (start values). `doctor` without `--probe` writes nothing and says nothing of the speed.
+
+| Part | What is measured | What the relays need |
+|---|---|---|
+| disk | synced writes a second: 4 KiB at one place of a file, each with an fsync, one after the other; their count over the sum of their times | 200 (start value), for every list of relays: the chain is bound by the parts that it syncs, not by rows, so an epoch of 10 rows costs almost as much as one of 100,000 ([flow.md#epoch](flow.md#epoch)) |
+| processor | signature checks a second of one core: the fastest of 64 batches of 16, so neither the load of the host nor the limit of a container makes a fast core slow | one check for each new event: the events a day of the relays ÷ 86,400, and `bandwidth` ÷ 2,500 B from history. Collect has a quarter of `cores` for it ([config.md#cores](config.md#cores)). The default relays bring at most 2,035 a second |
+| memory | the total and the available memory | the computed need of the relays ([config.md#shares](config.md#shares)), and that of the text index where it is more ([config.md#search-cost](config.md#search-cost)) |
+
+The rate in bytes is not measured: live collection of the whole network writes about 60 KB a second, and history brings at most `bandwidth`. The network is not measured either: the result says so in `not_measured`, with every part that this run could not measure and its reason.
+
+<a id="disk-class"></a>**An HDD, or a busy SSD.** The measured speed decides, never the kernel flag `queue/rotational`, which Linux sets on every virtio-blk disk. An HDD of 7,200 turns a minute gives at most 120 synced writes a second, one a turn; the HDD profile of the load test gives at most 75 ([flow.md#load-test](flow.md#load-test), "Small machine"); a small SSD gives about 1,000 (one 4 KiB fsync has a p50 of 1.01 ms, measured, [flow.md#epoch](flow.md#epoch)). So 200 is 1.7 times what an HDD can do and a fifth of what a small SSD does. A median would not do: the HDD profile lets 6 writes in 7 pass at the speed of the host.
+
+The other limit is the load: on a host where other programs hold the disk, one fsync of an SSD can take more than 10 s (measured). A disk under 200 is therefore called as slow as an HDD only when the probe saw no sign of a faster one:
+
+| `state` | When | What `init` and `doctor` say |
+|---|---|---|
+| `ok` | 200 synced writes a second or more | the number; and the longest write, from 1 s on |
+| `busy` | under 200, and the disk gave 200 a second in its best half second, or did 200 operations a second for other programs meanwhile (the counters of the whole disk in `/sys`) | the disk is slow now, and what else used it; measure again when the other programs are quiet; a disk that stays this slow is as slow as an HDD, which is not supported |
+| `too_slow` | under 200 and neither | it is an HDD or as slow as one: an HDD is not supported, and a disk this slow is the usual cause of slowness; on an SSD: `init --data <dir>`, or [move the data](#move-clickhouse) |
+
+After 2 s the probe ends as soon as the disk is `ok` or `busy`: on a disk that others use, more writes would only load it more, and never more than one of them waits at a time. Only a disk with no sign of a faster one is measured for up to 10 s, so a loaded one has the time for a calm half second. A write that does not end is counted with the time that it has had; when none ends, the disk has no number and its line says why. A file system for which Linux names no one disk, as btrfs, ZFS or one of the network, has no counters: its own best half second decides. An HDD that reads one large file for another program can do 200 operations a second too: it is `busy` until that program is quiet. In an installation that runs, the engines are such other programs.
+
+**A warning, never more.** Each part that falls short is one warning with its numbers: `init` writes the same files with it and without it, and `doctor` exits 0 (3 with `--strict`). A slow processor makes history take longer, live comes first. The memory of `init` has the narrower answers of [config.md#detection](config.md#detection). `init` also prints the most relays that the machine carries with the defaults, all of them live and with the text index, and the `memory` for them; a machine whose disk is `too_slow` carries none that are supported.
+
+**What it writes.** One file of 4 KiB, `.bigbrotr-probe`, in the data folder that it judges, or, before that folder is there, in the nearest one above it, which is on the same disk. A folder that is a link is measured where the link leads. The file goes at the end, at Ctrl-C (exit 130) and at SIGTERM; after a kill or a closed terminal the next probe removes it. A probe holds a lock on the folder, because two at once would each see half of the disk: the second says that another one runs. A folder that the probe cannot write (another owner, a full disk, a link to nowhere) has no number, and a warning with its reason and the way forward. The commands run in a container that has the install folder and what is in it; for a data folder in another place the way forward is the command that mounts it: `docker compose run --rm -v <dir>:<dir> cli doctor --probe`.
+
+Tests: `probe::names_a_slow_disk` (each limit on both sides, the HDD profile, one stall), `probe::ends_in_its_time`, `probe::leaves_the_folder_as_it_was`, `probe::folders_that_cannot_be_measured`, `probe::two_probes_at_once`, `probe::a_stop_leaves_nothing` (Ctrl-C, SIGTERM, a kill), `probe::warns_for_each_part`, `init::names_a_slow_disk`, `cli::doctor_probes_the_host`.
+
+Release: v0.3
 
 <a id="sizing"></a>
 ## Sizing
@@ -818,7 +851,7 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 
 ```
 $ mkdir -p bigbrotr/secrets && cd bigbrotr                # copy identity_key into secrets/, mode 0600
-$ docker run --init --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work \
+$ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work \
     ghcr.io/bigbrotr/bigbrotr:0.5.0 init --restore file:///mnt/usb/bigbrotr-backups --data /mnt/big/bigbrotr-data
 $ ./bigbrotr backup list
 $ ./bigbrotr restore 2027-05-12T0300Z                     # in tmux
@@ -829,7 +862,7 @@ $ ./bigbrotr doctor --full
 `init --restore` ([cli.md#init](cli.md#init-restore)) makes the folder, `./bigbrotr` starts the two engines for the commands of the restore while `bigbrotr.toml` is the placeholder, and `restore` puts the `bigbrotr.toml` of the backup in its place and runs `config env`. Its exit code is that of the restore; when the file of the backup has an error on this host, the restore stands, and the error comes after it with exit 2. One command cannot do it all: `init` runs in a container, which starts no engine. Test: `install::restore_on_another_host` (first proven with each step by hand). What happens, step by step, is the same as by hand, which is also the way for a folder that is not empty:
 
 1. `mkdir bigbrotr && cd bigbrotr`; the image of step 2 is that of the backup's version or a newer one, and `init` writes its `compose.yaml`.
-2. `docker run --init --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --yes --data /mnt/big/bigbrotr-data --backup <the old target>`. The second `-v` mounts the data disk at the same path, so `init` can create and measure the folder ([Install with Compose](#compose)). This writes new engine passwords and the folder layout; its `bigbrotr.toml` is a placeholder that step 7 replaces.
+2. `docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --yes --data /mnt/big/bigbrotr-data --backup <the old target>`. The second `-v` mounts the data disk at the same path, so `init` can create and measure the folder ([Install with Compose](#compose)). This writes new engine passwords and the folder layout; its `bigbrotr.toml` is a placeholder that step 7 replaces.
 3. For an `s3://` target, write `secrets/backup_credentials` (mode 0600). `--backup` of step 2 has written `BIGBROTR_BACKUP_URL` into `.env`.
 4. Copy the kept keys into `secrets/` (mode 0600). `bigbrotr key show` prints their npubs: compare with the old ones.
 5. `bigbrotr config env` (it writes `deploy/clickhouse/users.d` with the new `admin` password and creates the folder of a `file://` target), then `docker compose up -d clickhouse postgres`.

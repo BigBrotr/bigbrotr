@@ -12,7 +12,8 @@ It shows the free space, how many days or years are left, and the four steps wit
 
 1. The alert `DiskLow`, long before the rest: 14 days before step 2 at the growth of the last week, or earlier.
 2. History stops. Live goes on.
-3. Live stops. The relays still have what is missed now, and history reads it later.
+3. Live stops, with the alert `CollectionPaused`. The relays still have what is missed now, and history reads it later. Its
+   first sighting is then the time of that read.
 4. The database refuses writes: the last defence.
 
 After you make room, everything goes on within a minute, with no restart.

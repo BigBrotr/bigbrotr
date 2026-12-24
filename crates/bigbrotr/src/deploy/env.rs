@@ -25,7 +25,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
-use crate::caller::{NOT_WITH, READS, ROLE_HASHES};
+use crate::caller::{NOT_WITH, READS, READS_ALONE, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -366,6 +366,11 @@ fn line(key: &str) -> Option<String> {
         None => std::env::var(key).ok()?,
     };
     Some(value.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// `BIGBROTR_DATA`, the data folder as `.env` names it.
+pub(crate) fn data_folder() -> Option<String> {
+    line("BIGBROTR_DATA")
 }
 
 /// The profile `proxy` puts Caddy, and with it TLS, in front of serve.
@@ -1029,7 +1034,10 @@ fn wrapper(input: &Input, project: &str) -> String {
         .replace("@not_with@", &not_with.join("|"))
         .replace(
             "@reads@",
-            &READS.map(|read| format!("'{read} '*")).join("|"),
+            &format!(
+                "{}|'{READS_ALONE} '",
+                READS.map(|read| format!("'{read} '*")).join("|")
+            ),
         )
         .replace("@there@", &there.join(" && "))
         .replace("@placeholder@", crate::init::files::PLACEHOLDER)
