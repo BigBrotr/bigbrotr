@@ -110,8 +110,8 @@ publication
   extended  off (the facts stay in SQL and the API; extended = true publishes
             them)
   kind 0    no name ([identity] name is not set): it says what the key is
-  g tag     most precise 4 (from geo_database and its accuracy radius); none for
-            CDN addresses
+  g tag     at most 4 characters (39 × 20 km), fewer by the accuracy radius of
+            geo_database; none for CDN addresses
   vantage   u0 in the 10166 (auto: egress address in geo_database)
 ```
 
@@ -147,7 +147,7 @@ Release: v0.5.
 | `R` | `auth`, `payment`, `writes`, `pow`, `!` for false; `pow` may carry a 3rd element, the difficulty in bits | | when a source exists | derivation table below | `["R","pow","16"]` |
 | `t` | topic | | when `nip11` is ok | NIP-11 `tags`, each text once and at most 64 tags; a text of more than 128 characters or with a control character gives none | `["t","bitcoin"]` |
 | `L` / `l` `ISO-639-1` | language code | | when `nip11` is ok | the first part of each NIP-11 `language_tags` entry that is a code of two letters (`en` of `en-419`; none for `*`), in lower case, each code once and at most 64; one `L` per namespace | `["L","ISO-639-1"]`, `["l","en","ISO-639-1"]` |
-| `g` | geohash, one per tag | | when `geo` is ok and the address is not in the CDN ranges | first `g` = the location at the precision whose cell, by its diagonal, is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`; then every shorter prefix down to 1, for `#g` prefix search. Never for an address in the shipped CDN ranges: the database gives the place of the edge, not of the relay ([census.md#geo](census.md#geo)) | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
+| `g` | geohash, one per tag | | when `geo` is ok and the address is not in the CDN ranges | first `g` = the location at the precision whose cell, by its diagonal, is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most 4, and 2 where the file gives no radius; then every shorter prefix down to 1, for `#g` prefix search. Never for an address in the shipped CDN ranges: the database gives the place of the edge, not of the relay ([census.md#geo](census.md#geo)) | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
 | `content` | the raw NIP-11 bytes as fetched, or empty | | — | only when `nip11` is ok and at most 28,800 s old, the body is valid JSON and at most 16 KiB; otherwise empty | |
 
 BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent it from heuristics), no `k` (no measured source beyond the probe's own kind), and no `p` (the NIP-11 `pubkey` can notify operators in some clients; upstream removed it as a global tag).

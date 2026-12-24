@@ -547,7 +547,12 @@ async fn slow_chain_lets_bulk_start() {
     );
     let (tx, rx) = mpsc::channel(4);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(rx, writer, acks_tx));
+    let chain = tokio::spawn(chain::run(
+        rx,
+        writer,
+        acks_tx,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     let mut deadline = clock.deadline();
     let mut tick_s = u64::try_from(START_MS / 1_000).unwrap();
     let mut lengths = Vec::new();
@@ -583,6 +588,7 @@ async fn slow_chain_lets_bulk_start() {
         };
         tx.send(chain::Item::Session(
             row,
+            bigbrotr_store::writer::Stream::History,
             bigbrotr_store::writer::Change::Keep,
         ))
         .await
@@ -1530,7 +1536,12 @@ async fn late_tick_reads_every_chain() {
     let (mut g, writer) = fed_governor(&db, &pool, &clock).await;
     let (tx, rx) = mpsc::channel(1);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(rx, writer, acks_tx));
+    let chain = tokio::spawn(chain::run(
+        rx,
+        writer,
+        acks_tx,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     let mut deadline = clock.deadline();
     let mut due = START_MS;
     for _ in 0..8 {
@@ -1590,7 +1601,12 @@ async fn held_epoch_halves_credit() {
 
     let (tx, rx) = mpsc::channel(1);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(rx, writer, acks_tx));
+    let chain = tokio::spawn(chain::run(
+        rx,
+        writer,
+        acks_tx,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
         .await

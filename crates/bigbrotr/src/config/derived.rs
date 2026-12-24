@@ -21,8 +21,8 @@ const RANK_PART: u64 = 16;
 const RANK_ROLES: u64 = 2;
 /// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
 const SHARES: [u64; 4] = [62, 28, 7, 3];
-/// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.
-pub(crate) const SOCKET: u64 = 576 * KIB;
+/// R: 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB, which holds what TLS and the task take.
+pub(crate) const SOCKET: u64 = 464 * KIB;
 pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
 pub(crate) const WORKING_MEMORY: u64 = GB / 2;
 pub(crate) const POOL_FLOOR: u64 = GB / 5;
@@ -31,20 +31,11 @@ pub(crate) const HISTORY_FLOOR: u64 = 20;
 /// History sockets per MB/s of `bandwidth`.
 const HISTORY_PER_MBS: u64 = 80;
 const MB: u64 = 1_000_000;
-/// The pools of docs/spec/flow.md#permits, as parts of the rest: live 1/64 and at least 16 MB, the history cap 1/8 and
-/// at most 1 GB, the cold buffers 1/8 and at most 512 MB; one relay holds 1/8 of the cold buffers, from 2 MiB to 32 MB
-/// (docs/spec/flow.md#cold-quota).
-const LIVE_POOL_MIN: u64 = 16 * MB;
-const HISTORY_CAP_MAX: u64 = GB;
-const COLD_TOTAL_MAX: u64 = 512 * MB;
 /// The most cold bytes of one relay (`Collect::cold_per_relay`).
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.
 const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
-/// The dedupe map: 64 B per event id over a window of 2 days.
-const MAP_ENTRY: u64 = 64;
-const MAP_DAYS: u64 = 2;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 const COPY_BYTES: u64 = 2_500;
 /// A `wanted` row with its entry in the primary key, about (measured, docs/spec/flow.md#wanted-share).
@@ -229,17 +220,19 @@ impl DiskFreeMin {
 /// What the collect share holds (docs/spec/flow.md#permits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Collect {
-    /// The sockets the share holds after the message pool, the dedupe map, working memory and the pool floor.
+    /// The sockets the share holds after the message pool, working memory and the pool floor.
     pub(crate) socket_room: u64,
     pub(crate) live: u64,
     pub(crate) history_pool: u64,
-    pub(crate) events_per_day: u64,
-    pub(crate) map_bytes: u64,
-    /// The share less the sockets, the message pool, the map and working memory: the pools and the open windows.
+    /// The share less the sockets, the message pool and working memory, in eighths (docs/spec/flow.md#permits): the
+    /// dedupe map 1, the live pool 1, the history cap 2, the cold buffers 1, the lists of the reconciliations 1
+    /// (`net::neg::ListRoom`) and those of the history sessions 2.
     pub(crate) rest: u64,
+    pub(crate) map_bytes: u64,
     pub(crate) live_bytes: u64,
     pub(crate) history_cap: u64,
     pub(crate) cold_total: u64,
+    pub(crate) lists: u64,
     /// The cold bytes one relay may hold before it is not read: a part of `cold_total`, so at a small memory 8
     /// relays with old months fill the total only together, never one alone.
     pub(crate) cold_per_relay: u64,
@@ -254,12 +247,10 @@ impl Collect {
     pub(crate) fn of(
         share: u64,
         relays: u64,
-        events_per_day: u64,
         bandwidth: Option<u64>,
         connections: Connections,
     ) -> Collect {
-        let map_bytes = map(events_per_day);
-        let socket_room = room(share, map_bytes);
+        let socket_room = room(share);
         let mut live = relays.min(socket_room.saturating_sub(HISTORY_FLOOR));
         let mut history_pool = relays
             .min(history_wanted(bandwidth))
@@ -277,18 +268,18 @@ impl Collect {
         }
         let rest = share
             .saturating_sub((live + history_pool).saturating_mul(SOCKET))
-            .saturating_sub(MESSAGE_POOL + map_bytes + WORKING_MEMORY);
-        let cold_total = (rest / 8).min(COLD_TOTAL_MAX);
+            .saturating_sub(MESSAGE_POOL + WORKING_MEMORY);
+        let cold_total = rest / 8;
         Collect {
             socket_room,
             live,
             history_pool,
-            events_per_day,
-            map_bytes,
             rest,
-            live_bytes: (rest / 64).max(LIVE_POOL_MIN),
-            history_cap: (rest / 8).min(HISTORY_CAP_MAX),
+            map_bytes: rest / 8,
+            live_bytes: rest / 8,
+            history_cap: rest / 4,
             cold_total,
+            lists: rest / 4,
             cold_per_relay: (cold_total / 8).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),
         }
     }
@@ -373,7 +364,7 @@ impl WantedRows {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Load {
     pub(crate) relays: u64,
-    /// Distinct events a day: the size of the dedupe map.
+    /// Distinct events a day.
     pub(crate) events_per_day: u64,
     /// Copies a day over all relays: live traffic.
     pub(crate) copies_per_day: u64,
@@ -411,28 +402,15 @@ impl Load {
     /// A list of canonical URLs: when the ones on the seed list are its first lines, they count as `seeds:N`; every
     /// other URL counts at the rate of the first line, an upper bound for one relay; in all at most the network.
     pub(crate) fn listed<'a>(seeds: &Seeds, urls: impl IntoIterator<Item = &'a str>) -> Load {
-        Load::prefixes(seeds, urls)
-            .pop()
-            .unwrap_or_else(|| Load::counted(seeds, 0, 0, 0))
-    }
-
-    /// `listed` of each first part of `urls`: item `k - 1` is the load of its first `k` URLs. One pass, so the search
-    /// for the longest list that fits reads each URL once.
-    pub(crate) fn prefixes<'a>(
-        seeds: &Seeds,
-        urls: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<Load> {
         let (mut relays, mut count, mut last) = (0, 0, 0);
-        let mut loads = Vec::new();
         for url in urls {
             relays += 1;
             if let Some(n) = seeds.line_of(url) {
                 count += 1;
                 last = last.max(n);
             }
-            loads.push(Load::counted(seeds, relays, count, last));
         }
-        loads
+        Load::counted(seeds, relays, count, last)
     }
 
     /// `relays` URLs, `count` of them on the seed list, the last of those at line `last`.
@@ -494,43 +472,24 @@ pub(crate) fn history_wanted(bandwidth: Option<u64>) -> u64 {
     })
 }
 
-/// The sockets that give every listed relay a live socket and the full history pool, at least the floor.
-pub(crate) fn sockets_needed(relays: u64, bandwidth: Option<u64>) -> u64 {
-    sockets_of_need(relays, bandwidth).max(relays.saturating_add(HISTORY_FLOOR))
-}
-
-fn map(events_per_day: u64) -> u64 {
-    MAP_DAYS
-        .saturating_mul(events_per_day)
-        .saturating_mul(MAP_ENTRY)
-}
-
 /// What the collect share holds besides the sockets.
-pub(crate) fn fixed_parts(map_bytes: u64) -> u64 {
-    MESSAGE_POOL + map_bytes + WORKING_MEMORY + POOL_FLOOR
+pub(crate) const FIXED_PARTS: u64 = MESSAGE_POOL + WORKING_MEMORY + POOL_FLOOR;
+
+/// (collect share − message pool − working memory − pool floor) ÷ R.
+pub(crate) fn room(share: u64) -> u64 {
+    share.saturating_sub(FIXED_PARTS) / SOCKET
 }
 
-/// (collect share − message pool − dedupe map − working memory − pool floor) ÷ R.
-pub(crate) fn room(share: u64, map_bytes: u64) -> u64 {
-    share.saturating_sub(fixed_parts(map_bytes)) / SOCKET
-}
-
-/// The socket room of the collect share at `events_per_day`.
-pub(crate) fn room_for(share: u64, events_per_day: u64) -> u64 {
-    room(share, map(events_per_day))
-}
-
-/// The memory whose collect share holds `sockets` and the fixed parts at `events_per_day`: the share is 28% of what
-/// the helper roles leave (docs/spec/config.md#shares, "computed need").
+/// The memory whose collect share holds `sockets` and the fixed parts: the share is 28% of what the helper roles leave
+/// (docs/spec/config.md#shares, "computed need").
 /// Above `u64::MAX` it saturates: no `memory` holds it.
-pub(crate) fn need(sockets: u64, events_per_day: u64, helpers: Helpers) -> u64 {
-    u64::try_from(need_wide(sockets, events_per_day, helpers)).unwrap_or(u64::MAX)
+pub(crate) fn need(sockets: u64, helpers: Helpers) -> u64 {
+    u64::try_from(need_wide(sockets, helpers)).unwrap_or(u64::MAX)
 }
 
 /// `need` in u128: `sockets × R × 100` passes `u64::MAX` at about 3.1e11 sockets (review of #1076).
-fn need_wide(sockets: u64, events_per_day: u64, helpers: Helpers) -> u128 {
-    let share =
-        u128::from(sockets) * u128::from(SOCKET) + u128::from(fixed_parts(map(events_per_day)));
+fn need_wide(sockets: u64, helpers: Helpers) -> u128 {
+    let share = u128::from(sockets) * u128::from(SOCKET) + u128::from(FIXED_PARTS);
     let fixed = u128::from(CENSUS + MAINTAIN + helpers.tor());
     let need = (share * 100).div_ceil(u128::from(SHARES[1])) + fixed;
     // The bound of the ranking is a part of the memory itself, so what it leaves has to hold the rest.
@@ -544,8 +503,8 @@ fn need_wide(sockets: u64, events_per_day: u64, helpers: Helpers) -> u128 {
 
 /// `need` in whole GB, rounded up: the `memory` that a fix names; `None` when that many GB is above `u64::MAX` bytes,
 /// so no `memory` value holds it.
-pub(crate) fn memory_for(sockets: u64, events_per_day: u64, helpers: Helpers) -> Option<u64> {
-    let need = need_wide(sockets, events_per_day, helpers);
+pub(crate) fn memory_for(sockets: u64, helpers: Helpers) -> Option<u64> {
+    let need = need_wide(sockets, helpers);
     let gb = u64::try_from(need.div_ceil(u128::from(GB))).ok()?;
     gb.checked_mul(GB).map(|_| gb)
 }
@@ -567,7 +526,7 @@ pub(crate) fn best_list(
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let load = Load::first_lines(seeds, n);
         let sockets = sockets_of_need(load.relays, bandwidth);
-        let of_relays = need(sockets, load.events_per_day, helpers);
+        let of_relays = need(sockets, helpers);
         let need = of_relays.max(index_need(load.events_per_day, text_per_event));
         (need <= memory).then_some((n, need))
     })

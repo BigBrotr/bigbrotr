@@ -38,7 +38,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission};
+use super::super::admit::{self, Admission, Inbox, one_sink};
 use super::super::evidence::Evidence;
 use super::super::metrics;
 use super::super::rows::{Board, Rows};
@@ -182,7 +182,12 @@ async fn guard_closes_subscriptions() {
     let (items, items_rx) = mpsc::channel(512);
     let (acks_tx, mut acks) = watch::channel(None);
     let cold = writer.cold();
-    let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
+    let chain = tokio::spawn(store_chain::run(
+        items_rx,
+        writer,
+        acks_tx,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
     let shares = Shares::new(
@@ -194,8 +199,10 @@ async fn guard_closes_subscriptions() {
     );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+    let (read, listed) = admit::reads_at_start(&store).await;
     let admission = Admission {
-        read: admit::read_of(Arc::clone(&store)),
+        read,
+        listed,
         want,
         announcers,
         bounds: admit::Bounds::default(),
@@ -215,8 +222,7 @@ async fn guard_closes_subscriptions() {
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(
-        stage_rx,
-        stage_tx.clone(),
+        Inbox::one(stage_rx, stage_tx.clone()),
         items,
         acks.clone(),
         admission,
@@ -267,7 +273,7 @@ async fn guard_closes_subscriptions() {
                     actor::Stored::default(),
                     shared.clone(),
                     pool.clone(),
-                    tap.clone(),
+                    one_sink(tap.clone()),
                 );
                 (*id, Acting::with_live(a))
             })
@@ -1062,7 +1068,12 @@ impl Role {
             running: writer.chain_running(),
             cold_per_relay: wiring.cold_per_relay,
         };
-        let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
+        let chain = tokio::spawn(store_chain::run(
+            items_rx,
+            writer,
+            acks_tx,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
         let map = admit::SharedMap::default();
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
@@ -1075,8 +1086,10 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
+        let (read, listed) = admit::reads_at_start(&store).await;
         let admission = Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds::default(),
@@ -1099,8 +1112,7 @@ impl Role {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -1200,7 +1212,7 @@ impl Role {
             actor::Stored::default(),
             self.shared.clone(),
             self.pool.clone(),
-            self.tap.clone(),
+            one_sink(self.tap.clone()),
         );
         self.actors
             .write()
@@ -2310,11 +2322,11 @@ async fn status_row_of_a_removed_relay() {
     role.stop().await;
 }
 
-/// The `pinned` of the live cursor of `relay`, by SQL; `None` also with no cursor row.
+/// The `pinned` of the cursor of `relay`, by SQL; `None` also with no cursor row.
 async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -2323,9 +2335,9 @@ async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
 }
 
 // Property: the `relay_status` row of a relay that holds cold rows and had copies rejected holds the `pinned` of its
-// live cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
+// cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
 // NULL in both. A collect started again on the same day keeps those counts in the row, also when PostgreSQL refuses its
-// first write: the counts of the earlier process are taken once. Source of truth: the live cursor by SQL;
+// first write: the counts of the earlier process are taken once. Source of truth: the cursor by SQL;
 // docs/spec/data.md#postgresql (`pinned`, `invalid`: counts by reject reason today); docs/spec/collect.md#verification
 // (the reject reasons, `too_large:<kind>`; `skipped` and `out_of_filter` are no reject) applied by hand to the
 // `rejected` map of the session end that the tap took before the stage; the mode text of `Hostile::Malformed` (one
@@ -2955,7 +2967,7 @@ async fn bandwidth_caps_history() {
             actor::Stored::default(),
             shared.clone(),
             pool.clone(),
-            sink.clone(),
+            one_sink(sink.clone()),
         );
         a.history(
             window,
@@ -3151,6 +3163,5 @@ mod dedupe;
 mod evidence;
 mod hold;
 mod pace;
-mod proven;
 mod stages;
 mod transfer;

@@ -82,7 +82,7 @@ pub(super) async fn live_sessions(db: &TempDb, relay: RelayId) -> Vec<(String, i
 async fn live_pos(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pos FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await

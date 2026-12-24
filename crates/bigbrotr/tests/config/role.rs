@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 43] = [
+pub(super) const SET: [(&str, &str); 42] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -68,7 +68,6 @@ pub(super) const SET: [(&str, &str); 43] = [
     ("census.write_probe", "true"),
     ("census.geo_database", "\"geo/Country.mmdb\""),
     ("census.asn_database", "\"geo/ASN.mmdb\""),
-    ("census.geohash_precision", "0"),
     ("census.publish.enabled", "true"),
     ("census.publish.relays", "[\"wss://p.example.com\"]"),
     ("census.publish.key_file", "\"secrets/monitor_key\""),
@@ -114,7 +113,6 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 write_probe,
                 geo_database,
                 asn_database,
-                geohash_precision,
             },
         publish:
             Publish {
@@ -178,7 +176,6 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("write_probe", format!("{write_probe:?}")),
         ("geo_database", format!("{geo_database:?}")),
         ("asn_database", format!("{asn_database:?}")),
-        ("geohash_precision", format!("{geohash_precision:?}")),
         ("enabled", format!("{enabled:?}")),
         ("publish_relays", format!("{publish_relays:?}")),
         ("key_file", format!("{key_file:?}")),

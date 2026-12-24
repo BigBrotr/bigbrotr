@@ -118,7 +118,7 @@ mod stamp {
         run.clock.unix_ms()
     }
 
-    /// The box of #1315: the live pool is full of a copy that waits for its fallback answer; the next frame, read
+    /// The box of #1315: the live pool is full of a copy that waits for its known read; the next frame, read
     /// before W moves, waits for its permit while W moves past the instant at which it was read. Its copy carries the
     /// instant at which its permit came, after that W.
     #[tokio::test(start_paused = true)]

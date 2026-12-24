@@ -566,7 +566,7 @@ memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48
             postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
 collect     needs 2.46 of its 2.48 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,794 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -683,7 +683,7 @@ memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
             postgres 0.27 · fixed first: census 1.07 · maintain 1.07
 collect     needs 2.46 of its 2.48 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,794 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -800,7 +800,7 @@ memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
             postgres 0.27 | fixed first: census 1.07 | maintain 1.07
 collect     needs 2.46 of its 2.48 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,794 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -952,7 +952,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays <span class="dim">·</span> memory need 10.9 GB
+  → 1,812 relays <span class="dim">·</span> memory need 10.0 GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -973,7 +973,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1025,7 +1025,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.9 GB
+  → 1,812 relays · memory need 10.0 GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1046,7 +1046,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1098,7 +1098,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  -&gt; 1,812 relays | memory need 10.9 GB
+  -&gt; 1,812 relays | memory need 10.0 GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1119,7 +1119,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
   -&gt; live first: 1,812 live sockets, then 400 for history
 
 summary

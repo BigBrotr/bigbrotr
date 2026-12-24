@@ -4,7 +4,7 @@
 
 use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
 
-use super::neg::{ONE_TURN, verdicts, want_made_up, wanted_rows};
+use super::neg::{ONE_TURN, want_made_up, wanted_rows};
 use super::relays::set_state;
 use super::*;
 
@@ -427,7 +427,7 @@ async fn slow_relays_leave_half_of_the_pool() {
             .log
             .iter()
             .filter(|l| l.1 == "history session starts");
-        starts.map(|(_, _, fields)| fields["relay"]).collect()
+        starts.map(|(_, _, fields)| fields["relay_id"]).collect()
     };
     let expected = [two[0], good].map(|relay| u64::from(relay.0));
     assert_eq!(starts, BTreeSet::from(expected));
@@ -678,11 +678,10 @@ async fn a_known_body_takes_its_rows_with_no_request() {
     })
     .await;
     role.hold_chain.send_replace(true);
-    let admitted = role.verdicts.clone();
-    let before = verdicts(&admitted, "new");
     own.nets[0].publish(0, live.clone());
+    let map = role.map.clone();
     role.until("the live copy in the stage", || async {
-        verdicts(&admitted, "new") > before
+        admit::read_map(&map).known_id(&live.id).is_some()
     })
     .await;
     want(&db, a, std::slice::from_ref(&live)).await;

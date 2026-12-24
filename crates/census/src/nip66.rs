@@ -86,8 +86,6 @@ pub struct Publish {
     /// Where the events go, with the limits that the NIP-11 of each relay states.
     pub relays: Vec<(RelayUrl, Limits)>,
     pub extended: bool,
-    /// `[census] geohash_precision`: 0 to 9.
-    pub geohash_precision: usize,
     /// `[census] write_probe`.
     pub write_probe: bool,
     /// The edition of each address database that is read (docs/spec/census.md#geo).
@@ -435,7 +433,7 @@ impl<'a> Results<'a> {
         if let Some(dns) = self.told(CheckKind::Dns, "dns", &mut out) {
             names(dns, &mut out);
         }
-        self.place(p, &mut out);
+        self.place(&mut out);
         if let Some(server) = http.and_then(|c| c.server.as_deref()) {
             let server: String = server.chars().take(SERVER_CHARS).collect();
             if plain(&server) {
@@ -596,7 +594,7 @@ impl<'a> Results<'a> {
 
     /// `net` and `geo`: each `ok` when its database answered for the address, also with no value. An address of a CDN
     /// is that of an edge: it says no place of the relay.
-    fn place(&self, p: &Publish, out: &mut Parts) {
+    fn place(&self, out: &mut Parts) {
         let Some((ip, at_ms)) = self.address() else {
             return;
         };
@@ -624,7 +622,7 @@ impl<'a> Results<'a> {
                 return;
             }
             if let (Some(lat), Some(lon)) = (geo.lat, geo.lon) {
-                let chars = precision(geo.accuracy_km, p.geohash_precision);
+                let chars = precision(geo.accuracy_km);
                 let cell = geohash(lat.into(), lon.into(), chars);
                 let prefixes = (1..=chars).rev().filter_map(|n| cell.get(..n));
                 out.places = prefixes.map(|g| tag(["g", g])).collect();
@@ -756,13 +754,14 @@ fn language(tag: &str) -> Option<String> {
 }
 
 /// The characters of the first `g`: as many as leave the cell not smaller than the accuracy radius, measured by its
-/// diagonal at the equator, and at most `most` (docs/spec/census.md#geo).
-fn precision(accuracy_km: Option<u16>, most: usize) -> usize {
-    /// The diagonal, in whole km, of a cell of 1 to 6 characters.
-    const CELLS_KM: [u16; 6] = [7_071, 1_399, 221, 43, 6, 1];
+/// diagonal at the equator, and at most 4: a region, never a house. With no radius nobody knows how far the place is
+/// off, so it is a cell of 2 (docs/spec/census.md#geo).
+fn precision(accuracy_km: Option<u16>) -> usize {
+    /// The diagonal, in whole km, of a cell of 1 to 4 characters.
+    const CELLS_KM: [u16; 4] = [7_071, 1_399, 221, 43];
     match accuracy_km {
-        None | Some(0) => most,
-        Some(km) => most.min(CELLS_KM.iter().filter(|cell| **cell >= km).count()),
+        None | Some(0) => 2,
+        Some(km) => CELLS_KM.iter().filter(|cell| **cell >= km).count(),
     }
 }
 

@@ -37,6 +37,7 @@ mod chain {
     use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
     use bigbrotr_store::writer::{
         CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, Transition,
+        UnsureBodies,
     };
 
     /// The steps of the chain, by the table each one inserts into, in order, without `transitions` and `retention`,
@@ -163,10 +164,8 @@ mod chain {
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_cursor(CursorMove {
                 relay: r,
-                stream: Stream::History,
                 pos: Change::Set(i64::try_from(t_from).unwrap()),
                 pinned: Change::Keep,
-                wanted: Vec::new(),
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
@@ -205,7 +204,7 @@ mod chain {
             ),
             (
                 "cursor",
-                "SELECT concat_ws(' ', relay, stream, pos, 'pinned', pinned) FROM cursor ORDER BY relay, stream",
+                "SELECT concat_ws(' ', relay, pos, 'pinned', pinned) FROM cursor ORDER BY relay",
             ),
         ] {
             let rows = db.postgres().query(sql, &[]).await.unwrap();
@@ -508,7 +507,11 @@ mod chain {
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
         let mut want: Vec<TransitionOf> = Vec::new();
         let last = |id: u64, relay: RelayId, status: Status| {
-            Item::Session(session(id, relay, 0, 1_800_000_000, status), Change::Keep)
+            Item::Session(
+                session(id, relay, 0, 1_800_000_000, status),
+                Stream::History,
+                Change::Keep,
+            )
         };
         let sorted = |rows: &[TransitionOf]| {
             let mut rows = rows.to_vec();
@@ -804,6 +807,7 @@ mod chain {
                 assert_eq!(journal_samples(&db).await, [], "{at}");
                 assert_eq!(sightings_without_event(&db).await, 0, "{at}");
             }
+            db.known_by_the_rule().await;
         }
     }
 
@@ -1649,59 +1653,89 @@ mod chain {
             .unwrap();
     }
 
-    // Property: the chain counts the bodies that came `Unsure` and whose `events` key an earlier epoch stored, and
-    // gives the total since it started in `Ack::repeated`: with merges of `events` stopped it equals
-    // `count() - uniqExact(id)` of `events` after every epoch, and the rows that the transactions added to `repeats`.
-    // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. An epoch with no `Unsure`
-    // body sends no read, each other one read. Source of truth: `events` read by SQL, and ClickHouse's own
-    // `system.query_log`.
+    // Property: a copy that came `Unsure` of an id that `events` holds at the same level or a richer one adds its
+    // sighting and no row of a body, in `events` or in a table that has a row for each body, so no second arrival; one
+    // that is richer than the stored row is written with the first insert day, and arrives again. The chain gives the totals since it started in `Ack::unsure`.
+    // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. An epoch with no `Unsure` body
+    // sends no read, each other one read. Source of truth: the copies sent here, the rows by SQL with the merges of
+    // `events` stopped, and ClickHouse's own `system.query_log`.
     #[tokio::test]
-    async fn unsure_repeats_counted() {
+    async fn stored_body_becomes_a_sighting() {
         let db = TempDb::without_fsync().await;
         stop_merges(&db).await;
-        let r = relays(&db, 1).await[0];
-        let events = synthetic(7);
+        let r = relays(&db, 2).await;
+        let events = synthetic(8);
         let (stored, new) = (&events[..3], &events[3..5]);
         let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
-        let item = |e: &Event, seen| Item::Copy(copy(e, r, RECV0), seen, permit());
-        // The epochs, each with the copies it gets, and the total after it.
-        let epochs: [(Vec<(&Event, Seen)>, u64); 5] = [
-            (stored.iter().map(|e| (e, Seen::New)).collect(), 0),
-            (vec![(&stored[0], Seen::Unsure), (&new[0], Seen::Unsure)], 1),
+        let item =
+            |e: &Event, relay, level, seen| Item::Copy(copy_at(e, r[relay], level), seen, permit());
+        // The epochs, each with the copies it gets, and the totals after it: the ids of `events`, and the `Unsure`
+        // copies of a stored one.
+        type Copies<'a> = Vec<(&'a Event, Seen)>;
+        let epochs: [(Copies<'_>, u64, u64); 5] = [
+            (stored.iter().map(|e| (e, Seen::New)).collect(), 3, 0),
+            (
+                vec![(&stored[0], Seen::Unsure), (&new[0], Seen::Unsure)],
+                4,
+                1,
+            ),
             (
                 vec![(&stored[1], Seen::Unsure), (&stored[2], Seen::Unsure)],
+                4,
                 3,
             ),
-            (vec![(&new[1], Seen::Unsure)], 3),
-            (vec![(&events[5], Seen::New)], 3),
+            (vec![(&new[1], Seen::Unsure)], 5, 3),
+            (vec![(&events[5], Seen::New)], 6, 3),
         ];
-        let mut reads = 0;
-        for (n, (copies, total)) in epochs.into_iter().enumerate() {
-            let unsure = copies.iter().any(|(_, seen)| *seen == Seen::Unsure);
+        let (mut reads, mut asked) = (0, 0);
+        for (n, (copies, bodies, known)) in epochs.into_iter().enumerate() {
+            let unsure = copies.iter().filter(|(_, s)| *s == Seen::Unsure).count();
             for (e, seen) in copies {
-                run.send(item(e, seen)).await;
+                let relay = usize::from(seen == Seen::Unsure);
+                run.send(item(e, relay, Level::Full, seen)).await;
             }
             let ack = run.epoch().await;
-            assert_eq!(ack.repeated, total, "epoch {n}");
-            assert_eq!(repeated_rows(&db).await, total, "epoch {n}");
-            assert_eq!(events_repeats(&db).await, i64::try_from(total).unwrap());
-            reads += usize::from(unsure);
+            asked += u64::try_from(unsure).unwrap();
+            let want = UnsureBodies {
+                asked,
+                known,
+                repeated: 0,
+            };
+            assert_eq!(ack.unsure, want, "epoch {n}");
+            for table in ["events", "by_arrival", "id_index", "by_time", "by_author"] {
+                let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
+                assert_eq!(rows, bodies, "{table} after epoch {n}");
+            }
+            let sightings = ch_count(&db, "SELECT count() FROM sightings").await;
+            assert_eq!(sightings, bodies + known, "epoch {n}");
+            assert_eq!(events_repeats(&db).await, 0, "epoch {n}");
+            reads += usize::from(unsure > 0);
             assert_eq!(key_reads(&db, reads).await, reads, "epoch {n}");
         }
-        // The read of a later epoch is in the log: the epoch with no `Unsure` body logged none before it.
-        run.send(item(&events[6], Seen::Unsure)).await;
-        assert_eq!(run.epoch().await.repeated, 3);
+        // Richer than the stored row: the body is written over it.
+        run.send(item(&events[6], 0, Level::Lean, Seen::New)).await;
+        run.epoch().await;
+        run.send(item(&events[6], 1, Level::Full, Seen::Unsure))
+            .await;
+        // The read of a later epoch is in the log: the epochs with no `Unsure` body logged none before it.
+        let ack = run.epoch().await;
+        assert_eq!((ack.unsure.known, ack.unsure.repeated), (3, 1));
+        assert_eq!(repeated_rows(&db).await, 1);
+        // The leaner body and the richer one are two arrivals.
+        let arrivals = ch_count(&db, "SELECT count() FROM by_arrival").await;
+        assert_eq!(arrivals, 8);
+        assert_eq!(events_repeats(&db).await, 1);
         assert_eq!(key_reads(&db, reads + 1).await, reads + 1);
+        let lean = "SELECT count() FROM events FINAL WHERE level != 'full'";
+        assert_eq!(ch_count(&db, lean).await, 0);
         run.stop().await;
     }
 
     // Property: copies of one id in one epoch are one body row, counted once: two `Unsure` copies of a stored id add
     // 1; a `New` full copy and an `Unsure` lean copy of a stored id add 1 in either order (the row is unsure when one
     // copy is, whichever copy gives the row); two `Unsure` copies, or an `Unsure` and a `New` copy, of a new id add 0.
-    // The copies are of a cold month, so they reach the epoch from a cold buffer. A merge then hides the repeats from
-    // SQL, never from the total, which was counted before the write; and a key that the merge kept is found again.
-    // Source of truth: `events` by SQL with merges stopped, before and after the merge, and the rule of
-    // docs/spec/data.md#events (one row per id).
+    // The copies are of a cold month, so they reach the epoch from a cold buffer. No id has a second row. Source of
+    // truth: `events` by SQL with merges stopped, and the rule of docs/spec/data.md#events (one row per id).
     #[tokio::test]
     async fn unsure_copies_of_one_id_count_once() {
         let db = TempDb::without_fsync().await;
@@ -1717,7 +1751,7 @@ mod chain {
         }
         // A cold buffer goes out once its first row waited 300 s.
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
-        assert_eq!((ack.repeated, repeated_rows(&db).await), (0, 0));
+        assert_eq!((ack.unsure.known, repeated_rows(&db).await), (0, 0));
         for (e, relay, level, seen) in [
             (&ev[0], r[0], Level::Full, Seen::Unsure),
             (&ev[0], r[1], Level::Full, Seen::Unsure),
@@ -1736,25 +1770,11 @@ mod chain {
         let cold = run.cold.borrow().relays.clone();
         assert!(r.iter().all(|r| cold.contains_key(r)), "{cold:?}");
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
-        let before = repeated_rows(&db).await;
-        assert_eq!((ack.repeated, before), (3, 3));
-        db.clickhouse()
-            .query("SYSTEM START MERGES events")
-            .execute()
-            .await
-            .unwrap();
-        db.clickhouse()
-            .query("OPTIMIZE TABLE events FINAL")
-            .execute()
-            .await
-            .unwrap();
-        stop_merges(&db).await;
-        assert_eq!(repeated_rows(&db).await, 0, "the merge kept a repeat");
+        assert_eq!((ack.unsure.known, repeated_rows(&db).await), (3, 0));
         run.send(item(&ev[0], r[0], Level::Full, Seen::Unsure))
             .await;
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
-        assert_eq!(ack.repeated, before + repeated_rows(&db).await);
-        assert_eq!(ack.repeated, 4);
+        assert_eq!((ack.unsure.known, repeated_rows(&db).await), (4, 0));
         run.stop().await;
     }
 
@@ -1765,8 +1785,8 @@ mod chain {
     // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
     // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
     // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no
-    // second read, so the rows that it left count as no repeat. Source of truth: the key that the epoch before stored,
-    // `events` by SQL, and `system.query_log`.
+    // second read, so the rows that it left are not taken for stored ones: they go out again. Source of truth: the key
+    // that the epoch before stored, `events` by SQL, and `system.query_log`.
     #[tokio::test]
     async fn unsure_read_once_before_any_body() {
         let db = TempDb::without_fsync().await;
@@ -1779,7 +1799,7 @@ mod chain {
         let mut first = testkit::epoch(1);
         first.push(copy(&ev[0], r, RECV0), Seen::New);
         testkit::seal(&mut first, SEAL_MS, W_MS);
-        assert_eq!(w.commit(&first).await.unwrap().repeated, 0);
+        assert_eq!(w.commit(&first).await.unwrap().unsure.known, 0);
         let mut second = testkit::epoch(2);
         for e in [&ev[0], &ev[1], &december] {
             second.push(copy(e, r, RECV0), Seen::Unsure);
@@ -1801,9 +1821,9 @@ mod chain {
         )
         .await;
         assert!(w.commit(&second).await.is_err());
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
         admin(&db, "ALTER TABLE sightings DROP CONSTRAINT none").await;
-        assert_eq!(w.commit(&second).await.unwrap().repeated, 1);
+        assert_eq!(w.commit(&second).await.unwrap().unsure.known, 1);
         assert_eq!(key_reads(&db, 1).await, 1);
     }
 
@@ -1890,7 +1910,7 @@ mod chain {
         assert_eq!(read(SEAL_MS + 9 * DAY_MS).await, (5, 9, 3, [0, 0, 0]));
     }
 
-    // Property: a repeat across epochs is counted by the later epoch, also when its copy came while the earlier epoch
+    // Property: a repeat across epochs leaves the later epoch, also when its copy came while the earlier epoch
     // was in flight with its `events` step not done: the read of an epoch runs at its commit, after the epoch before
     // is acknowledged. Source of truth: `events` by SQL with merges stopped.
     #[tokio::test]
@@ -1921,9 +1941,9 @@ mod chain {
             .unwrap()
             .unwrap();
         run.last = want;
-        assert_eq!(first.repeated, 0);
-        assert_eq!(run.epoch().await.repeated, 1);
-        assert_eq!(repeated_rows(&db).await, 1);
+        assert_eq!(first.unsure.known, 0);
+        assert_eq!(run.epoch().await.unsure.known, 1);
+        assert_eq!(repeated_rows(&db).await, 0);
         run.stop().await;
     }
 

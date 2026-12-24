@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_census::places::gives_places;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
@@ -74,6 +75,7 @@ pub(crate) fn compare(
     let publish = publication::publication(checked, &urls, &env);
     let rank = rank(checked, &urls, env);
     memory(checked, root);
+    places(checked);
     Around {
         relays,
         keep,
@@ -638,6 +640,22 @@ fn memory(checked: &mut Checked, root: &Path) {
             warn(checked, "resources.memory", "machine-memory", message);
         }
         Some(_) => {}
+    }
+}
+
+/// Warns when the file of `[census] geo_database` has no places. One that cannot be read here is the census's to say.
+fn places(checked: &mut Checked) {
+    let file = checked.valid.as_ref();
+    let Some(file) = file.and_then(|(config, _)| config.census.geo_database.clone()) else {
+        return;
+    };
+    if gives_places(Path::new(&file)) == Some(false) {
+        let message = format!(
+            "geo_database = {} holds countries and no places, so no relay gets a point on the map and no 30166 a g \
+             tag; put a city file there",
+            serde_json::Value::from(file)
+        );
+        warn(checked, "census.geo_database", "geo-places", message);
     }
 }
 

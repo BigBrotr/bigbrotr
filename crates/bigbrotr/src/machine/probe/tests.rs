@@ -53,9 +53,9 @@ impl Need {
         Need {
             signatures_per_s: 2_035,
             collect: 375,
-            memory: 11 * GB,
-            computed: 10_900_000_000,
-            with_index: 10_900_000_000,
+            memory: 9 * GB,
+            computed: 8_600_000_000,
+            with_index: 8_600_000_000,
         }
     }
 }

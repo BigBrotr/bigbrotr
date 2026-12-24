@@ -60,8 +60,9 @@ pub(super) struct Claims {
     /// The bodies that came on other relays for ids that the session wanted, while it waited for its end: their rows
     /// go with the end, after the sightings that it gives.
     arrived: Arc<Vec<KnownId>>,
-    /// A random sample of the have ids: a have list can name every id of a local set, so only the sample is held.
-    have: Reservoir,
+    /// `HAVE` of the have ids at random, with their `created_at`: a have list can name every id of a local set, so only
+    /// these are held. Their kinds come from the record (`have_sample`).
+    have: Reservoir<(u64, EventId)>,
     seed: u64,
     kinds: AskedKinds,
     /// The actor got the ids of its samples (`answered`). With `provenance = "off"` it asks none, and the session has
@@ -133,7 +134,7 @@ impl Claims {
         Claims {
             announced: Arc::default(),
             arrived: Arc::default(),
-            have: Reservoir::new(seed),
+            have: Reservoir::of(HAVE, seed),
             seed,
             kinds,
             asked: false,
@@ -240,30 +241,25 @@ impl Claims {
         Arc::make_mut(&mut self.arrived).push(known);
     }
 
-    /// A have id that the map knows. One that it does not know may be of a kind that no check asks, so it is never
-    /// sampled. The actor names each have id of a session once.
-    pub(super) fn have(&mut self, known: KnownId) {
-        if samples::checked(known.kind()) && self.kinds.claimed(known.kind()) {
-            self.have.offer(of_map(&known));
-        }
+    /// A have id. The actor names each one of a session once.
+    pub(super) fn have(&mut self, created_at: u64, id: EventId) {
+        self.have.offer((created_at, id));
     }
 
-    /// Two of the three samples of `Report::Samples`: at most 20 need ids whose body is known and 20 have ids, at
-    /// random. The ids that the relay announced go with them: none of these is held elsewhere only.
-    pub(super) fn samples(&mut self) -> (Sampled, Named) {
+    /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids that
+    /// the sample of them is drawn from. The ids that the relay announced go with them: none of these is held elsewhere
+    /// only.
+    pub(super) fn samples(&mut self) -> (Sampled, Vec<(u64, EventId)>, Named) {
         if std::mem::take(&mut self.twice) {
             let announced = Arc::make_mut(&mut self.announced);
             announced.sort_unstable_by_key(KnownId::id);
             announced.dedup();
         }
         let known: Vec<Known> = self.needs().map(of_map).collect();
-        let have = std::mem::replace(&mut self.have, Reservoir::new(self.seed));
-        let sampled = Sampled(vec![
-            (SpotKind::Need, samples::random(&known, self.seed)),
-            (SpotKind::Have, have.ids()),
-        ]);
+        let have = std::mem::replace(&mut self.have, Reservoir::of(HAVE, self.seed));
+        let sampled = Sampled(vec![(SpotKind::Need, samples::random(&known, self.seed))]);
         let named = Named::Announced([Arc::clone(&self.announced), Arc::clone(&self.arrived)]);
-        (sampled, named)
+        (sampled, have.ids(), named)
     }
 
     /// The end that the actor reported with `status`, once: a second end, the final row of the session, gives
@@ -280,7 +276,7 @@ impl Claims {
             _ => Verdict::Unproved,
         };
         self.verdict = Some(verdict);
-        self.have = Reservoir::new(self.seed);
+        self.have = Reservoir::of(HAVE, self.seed);
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
         let arrived = Arc::unwrap_or_clone(std::mem::take(&mut self.arrived));
         let unserved = std::mem::take(&mut self.needs).unserved;
@@ -434,6 +430,17 @@ impl Stretch {
     }
 }
 
+/// The have ids that `have_sample` draws from: the versions of a replaceable event that a relay replaced are most of some
+/// lists, and no check asks them.
+const HAVE: usize = 1_000;
+
+/// The sample of the have ids, of `have` with their kinds from the record: none of a kind that no check asks
+/// (`samples::checked`) or that the session did not ask.
+pub(super) fn have_sample(mut have: Vec<Known>, kinds: &AskedKinds, seed: u64) -> Vec<Known> {
+    have.retain(|k| samples::checked(k.kind) && kinds.claimed(k.kind));
+    samples::random(&have, seed)
+}
+
 /// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
 /// `missing`, the ids of `Stretch::missing` with their kinds. One of a kind that no check asks (`samples::checked`) is in
 /// neither: its absence says nothing, and the count is of the ids that the sample is drawn from.
@@ -547,7 +554,7 @@ mod tests {
     };
     use bigbrotr_replay::fixtures;
     use bigbrotr_store::coverage::Held;
-    use bigbrotr_store::dedupe::{Hold, KnownId, Map};
+    use bigbrotr_store::dedupe::{KnownId, Recent};
 
     use super::{
         Arc, Asked, AskedKinds, CheckedId, Claims, Ended, IdOutcome, Known, Named, Sampled,
@@ -661,7 +668,7 @@ mod tests {
     /// The `KnownId` of each event, as the map gives it once a copy of it entered.
     fn known(events: &[Event]) -> Vec<KnownId> {
         let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-        let mut map = Map::new();
+        let mut map = Recent::default();
         events
             .iter()
             .map(|e| {
@@ -674,7 +681,7 @@ mod tests {
                     permit: pool.try_take(PoolKind::Live, 1).unwrap(),
                 };
                 let copy = admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
-                map.enter(&copy, 1, Hold::Arrival);
+                map.enter(&copy, 1);
                 map.known_id(&e.id).unwrap()
             })
             .collect()
@@ -846,7 +853,7 @@ mod tests {
             let case = format!("{n} known: {served} served, {not} not, {no_answer} no answer");
             let mut c = Claims::new(3, AskedKinds::default());
             c.need(held[..n].to_vec(), false);
-            let (sampled, _) = c.samples();
+            let (sampled, ..) = c.samples();
             let outcomes = [
                 (served, Served),
                 (not, NotServed),
@@ -888,7 +895,7 @@ mod tests {
         let sealed = known(&(1..11).map(sealed).collect::<Vec<_>>());
         let mut c = Claims::new(4, AskedKinds::default());
         c.need([&held[..30], &sealed[..]].concat(), false);
-        let (sampled, _) = c.samples();
+        let (sampled, ..) = c.samples();
         c.answered();
         let answer = |ids: &[EventId], not: usize| -> Vec<CheckedId> {
             let of = |(i, id): (usize, &EventId)| CheckedId {
@@ -1046,11 +1053,13 @@ mod tests {
                 c.need(vec![*k], false);
             }
             for k in &held {
-                c.have(*k);
+                c.have(k.created_at(), k.id());
             }
             assert!(c.waits());
             c.hold(held[5]);
-            let (s, named) = c.samples();
+            let (s, have, named) = c.samples();
+            let all: Vec<_> = held.iter().map(|k| (k.created_at(), k.id())).collect();
+            assert_eq!(have, all);
             let Named::Announced([need, arrived]) = &named else {
                 panic!("a NIP-77 session names what it announced");
             };
@@ -1059,8 +1068,9 @@ mod tests {
                 (&held[..5], &held[5..6])
             );
             c.answered();
-            for kind in [SpotKind::Need, SpotKind::Have] {
-                let mut got = s.ids(kind);
+            let have = super::have_sample(held.iter().map(super::of_map).collect(), kinds, 9);
+            let have = have.iter().map(|k| k.id).collect();
+            for mut got in [s.ids(SpotKind::Need), have] {
                 got.sort();
                 let mut want = kept.clone();
                 want.sort();

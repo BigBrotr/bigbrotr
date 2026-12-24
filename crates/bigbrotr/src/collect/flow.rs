@@ -411,8 +411,6 @@ pub(super) struct Steer {
     /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
     cold_per_relay: u64,
     live: Live,
-    /// History gives its memory up (docs/spec/flow.md#history-memory).
-    memory: bool,
 }
 
 impl Steer {
@@ -432,20 +430,17 @@ impl Steer {
             shares,
             cold_per_relay,
             live: Live::Reading,
-            memory: false,
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while the cold total or the memory of history holds; then the
-    /// runner gets `neg`, when a tick gives one. The runner is woken once both are set, and only when it may start what
-    /// it could not before: the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
+    /// The history pool takes the governor's credit, or 0 while the cold total holds; then the runner gets `neg`, when
+    /// a tick gives one. The runner is woken once both are set, and only when it may start what it could not before:
+    /// the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
     pub(super) fn credit(&self, cold: &ColdBytes, neg: Option<Neg>) {
         let before = self.credit.get();
-        let credit = self.credit.set(if cold.hold || self.memory {
-            0
-        } else {
-            self.wanted.get()
-        });
+        let credit = self
+            .credit
+            .set(if cold.hold { 0 } else { self.wanted.get() });
         self.neg.send_if_modified(|now| {
             let held = *now == Neg::Hold;
             *now = neg.unwrap_or(*now);
@@ -577,13 +572,11 @@ pub(super) struct Flow {
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
-    /// `bb_store_dedupe_entries`, set at each tick from `map_entries`.
+    /// `bb_store_dedupe_entries`, set at each tick.
     pub(super) dedupe_entries: Gauge,
-    /// The ids of the dedupe map at the last tick that found the map free; `None` before the first.
-    pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
-    /// Says when history gives its memory up (docs/spec/flow.md#history-memory).
+    /// Says when no session of history may start (docs/spec/flow.md#history-memory).
     pub(super) memory: Guard,
 }
 
@@ -907,32 +900,16 @@ impl Flow {
 
     /// The hold of the memory of history (docs/spec/flow.md#history-memory). The governor reads no memory, so its own
     /// line stays `calm` meanwhile: this one names the memory.
-    fn on_memory(&mut self) {
-        let Some(reason) = self.memory.judge() else {
-            return;
-        };
-        self.steer.memory = self.memory.held();
-        self.steer.credit(&self.cold.borrow(), None);
-        tracing::info!(credit = self.steer.credit.get(), %reason, "governor");
-    }
-
-    /// Whether an import can write bodies that the map does not see goes to the map before this tick writes its row: an
-    /// import waits for two such rows (docs/spec/collect.md#proven-ranges, "An import beside collect"). Only a yes waits
-    /// for the lock of the map; a no that finds it held is told by a later tick.
-    async fn importing(&self, store: &Store) {
-        let map = &self.summary.map;
-        if import_can_write(store).await {
-            super::admit::write_map(map).importing(true);
-        } else if let Ok(mut map) = map.try_write() {
-            map.importing(false);
+    fn on_memory(&self) {
+        if let Some(reason) = self.memory.judge() {
+            tracing::info!(held = self.memory.held(), %reason, "memory of history");
         }
     }
 
-    /// One tick at `at`: the read of the imports, the relay status rows, the stage summary of the same instant, with
+    /// One tick at `at`: the relay status rows, the stage summary of the same instant, with
     /// `RoleDown` for maintain, so a dead evaluator shows in `status` (docs/spec/flow.md#alerts), then the governor row
     /// with it. That row is the heartbeat of collect: the write of the relay status rows only begins here (`Writing`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
-        self.importing(store).await;
         let mut seen = self.rows.tick(at);
         match store.roles_alive().await {
             Ok((rows, sessions)) => {
@@ -986,12 +963,8 @@ impl Flow {
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
     /// the chain, the sockets, the memory, the ids of the dedupe map and the verify pool now.
     fn reading(&mut self, seen: Seen) -> Reading {
-        // The read never waits for the map, as the actors' fingerprint lookup: a blocking read would hold the tick for
-        // as long as a window load holds the write lock. A tick that finds the map being written keeps the count of
-        // the tick before (docs/spec/flow.md#status).
-        if let Ok(map) = self.summary.map.try_read() {
-            self.map_entries = Some(u64::try_from(map.len()).unwrap_or(u64::MAX));
-        }
+        let entries = super::admit::read_map(&self.summary.map).len();
+        let entries = u64::try_from(entries).unwrap_or(u64::MAX);
         let cold = self.cold.borrow();
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
@@ -1006,19 +979,11 @@ impl Flow {
             received_other,
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
-            memory_hold: self.steer.memory,
-            map_entries: self.map_entries,
+            memory_hold: self.memory.held(),
+            map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
         }
     }
-}
-
-/// Whether an import can write a body now; yes too when the read fails.
-pub(super) async fn import_can_write(store: &Store) -> bool {
-    store.import_can_write().await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "the imports are not read: no range of the dedupe map is proven until they are");
-        true
-    })
 }
 
 #[cfg(test)]

@@ -62,11 +62,11 @@ async fn stored(db: &TempDb, events: &[Event]) -> u64 {
         .unwrap()
 }
 
-/// The `pinned` of the live cursor of `relay`; `None` for no row or NULL.
+/// The `pinned` of `relay`; `None` for no row or NULL.
 async fn pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -118,7 +118,7 @@ async fn relay(
 // chain::window_month_hot_other_months_cold (#1570). Property: collect gives its chain the months of its history
 // windows as hot and keeps every other old month cold (docs/spec/flow.md#epoch, "Hot and cold months"; #cold-wait):
 // the rows of a window's month go out in the next epoch, the rows of another old month that a live relay sends wait in
-// a cold buffer while that relay's live cursor holds `pinned`, and the clean stop writes them and clears `pinned`
+// a cold buffer while that relay's cursor holds `pinned`, and the clean stop writes them and clears `pinned`
 // (docs/spec/collect.md#start-stop-crash). Relay H (`paged`) holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session
 // row of the test covers H from the month after W up to tomorrow, so its first plan step asks W. Relay L (class
 // `live`: no history) holds nothing and, once its live session is open, pushes 4 events of month T, about 400 days
@@ -200,7 +200,7 @@ async fn window_month_hot_other_months_cold() {
         l_net.publish(0, e.clone());
     }
     wait_until(
-        "the rows of W in the record, L's live cursor pinned",
+        "the rows of W in the record, L's cursor pinned",
         &c,
         || async { stored(&db, &window).await == 5 && pinned(&db, l).await.is_some() },
     )

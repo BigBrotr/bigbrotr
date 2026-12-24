@@ -12,7 +12,7 @@ memory      11GB → clickhouse 5.49 GB {dim}·{/} collect 2.48 {dim}·{/} serve
             postgres 0.27 {dim}·{/} fixed first: census 1.07 {dim}·{/} maintain 1.07
 collect     needs 2.46 of its 2.48 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,794 sockets)
 disk        inserts refused at 10 GB free {dim}·{/} live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
