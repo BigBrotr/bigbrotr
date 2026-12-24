@@ -469,14 +469,15 @@ pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
     let pool = permit::Pool::new(cfg.collect.live_bytes, cfg.collect.history_bytes);
     let (tx, rx) = mpsc::channel(cfg.collect.queue);            // bounded; the permits bound the bytes
     let actors = scheduler::start(&store, &cfg.collect, cfg.net.limits(), pool.clone(), tx);  // registry every 30 s, windows, credit
-    let governor = Governor::new(pool.credit(), chain_times, chain_in_flight, epoch_tx, /* … */);  // the chain times
-    tokio::spawn(store::governor::run(&store, governor, clock));     // every 10 s; sends the epoch length
-    let epochs = admit::stage(rx, &cfg.collect.kinds, store.dedupe(), actors);  // filters, dedupe, wanted (each copy is Admitted)
-    store::chain::run(epochs, writer, acks).await               // epochs in order; their length from the governor
+    let governor = Governor::new(pool.credit(), chain_times, chain_in_flight, /* … */);  // the chain times of history
+    tokio::spawn(store::governor::run(&store, governor, clock));     // every 10 s
+    let (rows, items) = store::chain::queues(&writers);         // one queue for each lane: live, bulk
+    admit::stage(rx, rows, &cfg.collect.kinds, store.dedupe(), actors);  // filters, dedupe, wanted (each copy is Admitted)
+    store::chain::run(items, writers, acks).await               // the epochs of each lane in order
 }
 ```
 
-A sketch, not the signatures: the governor reads the chain times and the chain in flight, and sets the epoch length that the stage seals by (from 2 s up to 10 s, [flow.md#governor](flow.md#governor)). The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
+A sketch, not the signatures: the governor reads the chain times and the chain in flight of history, and sets its credit ([flow.md#governor](flow.md#governor)). Each lane seals by a fixed length ([flow.md#epoch-length](flow.md#epoch-length)). The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
 
 The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call `store::lookup`, which runs the `bb.*` lookup views as `reader` and fills a `core::doc` type; `bigbrotr sql` calls `store::sql::run`. From v0.4 `query::Query` calls the same `store::lookup` functions for those reads (`event`, `event_scan`, `relay`, `relays`, `checks`, `sessions`) and gives them the limits of the request, which the lookup sends with each statement ([api.md#budget](api.md#budget)); it adds the other read paths, budgets and cursors. The CLI commands then call `Query`. A read is written once.
 

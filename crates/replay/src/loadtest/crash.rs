@@ -241,7 +241,7 @@ pub async fn around_the_drop<T>(
     Ok((judged, lost))
 }
 
-/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<token>`
+/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<lane>:<token>`
 /// (docs/spec/data.md#writer-stopped), and returns after each has ended. The answer would name the ids, which end in
 /// the token of `chain_token`: `FORMAT Null` keeps it on the server.
 fn stop_inserts(ch: &Ch, db: &str) -> io::Result<()> {

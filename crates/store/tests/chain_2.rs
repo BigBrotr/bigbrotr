@@ -601,10 +601,10 @@ mod chain {
             .collect()
     }
 
-    // Property: at most 1,000,000 `wanted` keys wait in the writer, as many as one buffer of an epoch holds, and the
+    // Property: at most 875,000 `wanted` keys wait in the writer of history, as many as one buffer of its epoch holds, and the
     // keys dropped past them are the newest, by the epoch that brought them and not by their bytes. Epoch 1 has
-    // 1,000,400 keys (A): its transaction deletes the first 500, and 999,900 wait. Epoch 2 has 700 keys (B) whose ids
-    // sort before every id of A: its transaction deletes the next 500 of A, 1,000,000 keys wait, and the 100 dropped
+    // 875,400 keys (A): its transaction deletes the first 500, and 874,900 wait. Epoch 2 has 700 keys (B) whose ids
+    // sort before every id of A: its transaction deletes the next 500 of A, 875,000 keys wait, and the 100 dropped
     // are of B, so the next transaction deletes the next 500 of A, the oldest that wait. A writer that dropped the
     // oldest keys, or those with the highest ids, would leave rows of A[1,000..1,010] there. The rows of the dropped
     // keys stay. Source of truth: the count of the waiting keys (`Writer::wanted_keys`) and the `wanted` rows by SQL;
@@ -613,7 +613,7 @@ mod chain {
     async fn wanted_keys_past_the_limit_are_dropped() {
         let db = TempDb::without_fsync().await;
         let a = relays(&db, 1).await[0];
-        let ids = counted_ids(0, 1_001_100);
+        let ids = counted_ids(0, 876_100);
         let (b_keys, a_keys) = ids.split_at(700);
         // Rows of the last 10 keys of B, which are dropped, and of A[..10], A[500..510] and A[1,000..1,010]: the first
         // 10 keys of each of the three transactions.
@@ -635,7 +635,7 @@ mod chain {
         )
         .await
         .unwrap();
-        let mut w = db.writer().await.with_inputs(Ticking::inputs());
+        let mut w = db.writers().await.bulk.with_inputs(Ticking::inputs());
         let epoch = |n: u64, wanted: &[EventId]| {
             let mut e = testkit::epoch(n);
             if !wanted.is_empty() {
@@ -648,38 +648,38 @@ mod chain {
             e
         };
         w.commit(&epoch(1, a_keys)).await.unwrap();
-        assert_eq!(w.wanted_keys().borrow().waiting, 999_900);
+        assert_eq!(w.wanted_keys().borrow().waiting, 874_900);
         assert_eq!(
             wanted_ids(&db, a).await,
             [&b_keys[690..], &a_keys[500..510], &a_keys[1_000..1_010]].concat()
         );
         w.commit(&epoch(2, b_keys)).await.unwrap();
-        assert_eq!(w.wanted_keys().borrow().waiting, 1_000_000);
+        assert_eq!(w.wanted_keys().borrow().waiting, 875_000);
         assert_eq!(
             wanted_ids(&db, a).await,
             [&b_keys[690..], &a_keys[1_000..1_010]].concat()
         );
         w.commit(&epoch(3, &[])).await.unwrap();
-        assert_eq!(w.wanted_keys().borrow().waiting, 999_500);
+        assert_eq!(w.wanted_keys().borrow().waiting, 874_500);
         assert_eq!(wanted_ids(&db, a).await, b_keys[690..]);
     }
 
-    // Property: a stop does not wait for the `wanted` keys that wait in the writer, also when 1,000,000 of them wait:
-    // the first epoch has 1,005,000 keys, so 1,000,000 wait after it. The chain then takes a watermark, and at the
+    // Property: a stop does not wait for the `wanted` keys that wait in the writer, also when 875,000 of them wait:
+    // the first epoch has 880,000 keys, so 875,000 wait after it. The chain then takes a watermark, and at the
     // close of the producer it commits one more epoch, with that watermark, and returns. Each transaction deletes 500
-    // keys (`Gated`, as `Ticking`), so a chain that took no row while 1,000,000 keys wait would need one more epoch
+    // keys (`Gated`, as `Ticking`), so a chain that took no row while 875,000 keys wait would need one more epoch
     // before it took the watermark, and here, with no deadline passed, it would commit none. Source of truth: the
     // `batch` rows by SQL and the last `Ack`; docs/spec/flow.md#wanted-delete ("a stop never waits for a key") and
     // the 30 s of docs/spec/collect.md#start-stop-crash.
     #[tokio::test]
-    async fn stop_with_a_million_keys_waiting() {
+    async fn stop_with_a_full_buffer_of_keys_waiting() {
         let db = TempDb::without_fsync().await;
         let a = relays(&db, 1).await[0];
         let clock = Arc::new(Gated {
             now: std::sync::atomic::AtomicI64::new(SEAL_MS),
             released: tokio::sync::watch::Sender::new(0),
         });
-        let w = db.writer().await.with_inputs(Inputs {
+        let w = db.writers().await.bulk.with_inputs(Inputs {
             clock: clock.clone(),
             ..Inputs::default()
         });
@@ -687,7 +687,7 @@ mod chain {
         let (acks_tx, mut acks) = tokio::sync::watch::channel(None);
         let chain = tokio::spawn(testkit::one_lane(rx, w, acks_tx));
         tx.send(Item::Cursor(CursorMove {
-            wanted: counted_ids(0, 1_005_000),
+            wanted: counted_ids(0, 880_000),
             ..history(a, 1_700_000_000)
         }))
         .await
@@ -698,7 +698,7 @@ mod chain {
         }
         clock.release();
         let first = acks.wait_for(Option::is_some).await.unwrap().unwrap();
-        // The chain takes the watermark while 1,000,000 keys wait; the deadline only ends a test that hangs.
+        // The chain takes the watermark while 875,000 keys wait; the deadline only ends a test that hangs.
         tx.send(Item::Watermark(W_MS)).await.unwrap();
         let taken = async {
             while tx.capacity() < tx.max_capacity() {
@@ -1044,7 +1044,7 @@ mod chain {
     }
 
     // Property: on a PostgreSQL with the memory limit and the `shared_buffers` of staging and 5,000,000 `wanted` rows
-    // in random key order, an epoch with 1,000,000 `wanted` keys, as many as one buffer of an epoch holds, commits at
+    // in random key order, an epoch with 875,000 `wanted` keys, as many as one buffer of an epoch of history holds, commits at
     // its first attempt. Its transaction sends one `wanted` statement, of the first 500 keys in its order (the clock
     // `Ticking` is past the 1.5 s after it), and PostgreSQL runs it by the primary key of `wanted`: an index lookup per
     // key, no scan of the table and no hash (the plan that auto_explain logs). Those 500 rows go and no other; the next
@@ -1110,7 +1110,7 @@ mod chain {
         );
 
         // The order of the transaction: by relay, then by id.
-        let mut keys: Vec<(RelayId, EventId)> = (0..1_000_000).map(|n| share_key(n, &r)).collect();
+        let mut keys: Vec<(RelayId, EventId)> = (0..875_000).map(|n| share_key(n, &r)).collect();
         keys.sort_unstable();
         let mut by_relay: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
         for &(relay, id) in &keys {
@@ -1124,15 +1124,15 @@ mod chain {
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        let mut w = db.writer().await.with_inputs(Ticking::inputs());
+        let mut w = db.writers().await.bulk.with_inputs(Ticking::inputs());
         w.commit(&epoch).await.unwrap();
-        assert_eq!(w.wanted_keys().borrow().waiting, 999_500);
+        assert_eq!(w.wanted_keys().borrow().waiting, 874_500);
         assert_eq!(wanted_of(&db, &keys[..500]).await, 0);
         assert_eq!(wanted_of(&db, &keys[500..1_500]).await, 1_000);
         let mut next = testkit::epoch(2);
         testkit::seal(&mut next, SEAL_MS, W_MS);
         w.commit(&next).await.unwrap();
-        assert_eq!(w.wanted_keys().borrow().waiting, 999_000);
+        assert_eq!(w.wanted_keys().borrow().waiting, 874_000);
         assert_eq!(wanted_of(&db, &keys[500..1_000]).await, 0);
         assert_eq!(
             pg_count(&db, "SELECT count(*) FROM wanted").await,
