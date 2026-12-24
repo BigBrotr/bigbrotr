@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::config_env::Install;
 use super::stack::release_compose;
-use super::{EXEC, read, root, until};
+use super::{EXEC, cores, read, root, until};
 
 pub(super) const PASSWORD: &str = "the first password";
 
@@ -41,13 +41,15 @@ pub(super) fn mounts() -> [String; 2] {
 /// The operator's additions that run this build in the install folder: the images of this host, and no address of the
 /// host.
 pub(super) fn this_build() -> String {
-    let mounts = mounts();
+    let (mounts, cores) = (mounts(), cores());
     format!(
         "services:
-  clickhouse: {{image: \"{SERVER}\", ports: !override []}}
-  migrate: {{image: \"{BASE}\"}}
-  maintain: {{image: \"{BASE}\"}}
+  clickhouse: {{image: \"{SERVER}\", cpuset: \"{cores}\", ports: !override []}}
+  postgres: {{cpuset: \"{cores}\"}}
+  migrate: {{image: \"{BASE}\", cpuset: \"{cores}\"}}
+  maintain: {{image: \"{BASE}\", cpuset: \"{cores}\"}}
   cli:
+    cpuset: \"{cores}\"
     image: \"{BASE}\"
     entrypoint: [{BIN}]
     environment: {{BIGBROTR_SEEDS: {SEEDS}}}
