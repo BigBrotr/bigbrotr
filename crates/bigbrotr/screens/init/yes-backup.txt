@@ -10,7 +10,7 @@ network rate   3.0 M new events a day (seed list of 2027-01-20)
 summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
-  history   all · about 673 GB once, then about 44 GB a month
+  history   all · about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      too small for this history (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -27,9 +27,10 @@ summary
   first: the relays beyond the live sockets get one revisit a day. Narrower:
   --relays seeds:20 needs 5.9 GB (6GB).
 ! about 793 GB of history with its text index does not fit: 466 GB free, and
-  history stops at 68 GB free. Narrower: --since 180d (about 306 GB).
+  history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of it,
+  large contents that people do not read. Narrower: --since 180d (about 306 GB).
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash cd378abb
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 41788349
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600

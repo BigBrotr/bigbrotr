@@ -325,6 +325,7 @@ pub async fn run_with(
             target.partition.part,
             target.repeats,
             target.pruned_at,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(rewrite.end_s.into()),
         )
         .await?;
         report.done.push(target);

@@ -85,6 +85,8 @@ const RELEASE: &str = "v0.4";
 pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
+/// The days that the walk by arrival goes back by default: as long as the backups stay (start value).
+pub(crate) const ARRIVALS: u32 = 35;
 /// The WebSocket message limit is `max_event_size` plus this (docs/spec/config.md#event-size).
 const MESSAGE_MARGIN: u64 = KIB;
 const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
@@ -135,6 +137,8 @@ pub(crate) struct Config {
     pub(crate) search: Search,
     /// When the daily jobs of maintain start.
     pub(crate) quiet_hour: QuietHour,
+    /// The days that the walk by arrival goes back (docs/spec/data.md#arrival-window).
+    pub(crate) arrivals: u32,
 }
 
 impl Default for Config {
@@ -162,6 +166,7 @@ impl Default for Config {
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
             search: Search::default(),
             quiet_hour: QuietHour::default(),
+            arrivals: ARRIVALS,
         }
     }
 }
@@ -1414,7 +1419,7 @@ impl File {
         if !self.errors.is_empty() {
             return None;
         }
-        let kinds = match Kinds::new(read.default, read.encrypted, read.rules) {
+        let kinds = match Kinds::new(read.default, read.encrypted, read.rules, read.content_max) {
             Ok(k) => k,
             Err(e) => {
                 let f = self.finding(
@@ -1526,6 +1531,25 @@ impl File {
         None
     }
 
+    /// `Some(None)` for `"none"`.
+    fn content_max(&mut self, item: &Item<'_>) -> Option<Option<u32>> {
+        const KEY: &str = "collect.content_max";
+        if matches!(item.get_ref(), DeValue::String(s) if s == "none") {
+            return Some(None);
+        }
+        let bytes = self.size(KEY, item, "16KiB")?;
+        if (MIN_EVENT_SIZE..=MAX_EVENT_SIZE).contains(&bytes) {
+            return Some(u32::try_from(bytes).ok());
+        }
+        let message = format!(
+            "content_max = {} is {bytes} bytes, outside \"1KiB\" to \"512KiB\" (1,024 to 524,288 bytes); a larger \
+             content of a kind that people do not read is not stored; write a size in that range, or \"none\"",
+            self.written(item)
+        );
+        self.error_at(KEY, item.span().start, "content-max", message);
+        None
+    }
+
     fn memory(&mut self, item: &Item<'_>) -> Option<u64> {
         let bytes = self.size("resources.memory", item, "11GB")?;
         if bytes >= SMALLEST_MEMORY {
@@ -1626,6 +1650,22 @@ impl File {
             self.written(item)
         );
         self.error_at("resources.quiet_hour", item.span().start, "type", message);
+        None
+    }
+
+    /// `arrivals`: whole days, from a week, which is a partition, to ten years.
+    fn arrivals(&mut self, item: &Item<'_>) -> Option<u32> {
+        if let DeValue::String(text) = item.get_ref()
+            && let Some(Since::Back(days, Unit::Days)) = duration(text)
+            && (7..=3_650).contains(&days)
+        {
+            return Some(days);
+        }
+        let message = format!(
+            "arrivals = {}: write how many days sort=arrived_ms goes back, from \"7 days\" to \"3650 days\"",
+            self.written(item)
+        );
+        self.error_at("resources.arrivals", item.span().start, "type", message);
         None
     }
 

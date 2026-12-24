@@ -27,15 +27,18 @@ To try it small first, answer 2 with 20 relays, then 7d.
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
   ! about 793 GB of history with its text index does not fit: 466 GB free, and
-    history stops at 68 GB free. Narrower: 180d (about 306 GB).
+    history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of
+    it, large contents that people do not read. Narrower: 180d (about 306 GB).
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -53,9 +56,11 @@ these answers do not fit this machine
 ? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing              [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (590 B per event, 35 GB a month)
+    45 of the 425 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?                                 [all] 180d
-  → 350 M events: about 149 GB once, then 25 GB a month
+  → 350 M events: about 133 to 149 GB once, then 22 to 25 GB a month
     text index about 30 GB once, then about 5.1 GB a month
     download: at most 1.5 to 3.0 TB once, about 8 to 13 days
     (the largest hosts set the end)
@@ -68,7 +73,7 @@ summary
   relays    the best 20 of seeds.txt (2027-01-20), written as a list
             64.8 % of events (seed list)
   store     full · provenance all · encrypted content not stored
-  history   180 days · about 149 GB once, then about 25 GB a month
+  history   180 days · about 133 to 149 GB once, then about 22 to 25 GB a month
   disk      history guard in about 8 months (estimate)
             text index about 30 GB once, then about 5.1 GB a month
             none with --search off
@@ -80,7 +85,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 2706f882
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 1e590ba2
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600

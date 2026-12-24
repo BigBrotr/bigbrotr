@@ -462,21 +462,35 @@ async fn repeats_in_epoch_transaction() {
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
         .await
         .unwrap();
-    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
-    assert!(reset(&read).await.unwrap());
+    let at = t(DAY_START + 90);
+    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at, at);
+    reset(&read).await.unwrap();
     let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
     assert_eq!(repeat_rows(pg).await[0], after(3, Some(t(DAY_START + 60))));
-    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row stays so.
+    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row gets the
+    // time.
     let read = repeats::list(pg).await.unwrap().remove(0);
     for _ in 0..2 {
-        assert!(reset(&read).await.unwrap());
+        reset(&read).await.unwrap();
         assert_eq!(repeat_rows(pg).await[0], after(0, None));
     }
     let unknown = Repeats {
         part: 202_601,
         ..read
     };
-    assert!(!reset(&unknown).await.unwrap());
+    reset(&unknown).await.unwrap();
+    let ended: Vec<_> = (repeats::list(pg).await.unwrap().iter())
+        .map(|r| (r.table, r.part, r.rows, r.compacted_at))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (Table::Events, 202_601, 0, Some(at)),
+            (Table::Events, 202_612, 0, Some(at)),
+            (Table::Sightings, 0, 2, None),
+            (Table::Transitions, 1, 0, None)
+        ]
+    );
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own

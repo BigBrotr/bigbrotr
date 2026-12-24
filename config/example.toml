@@ -12,6 +12,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # keep = "off"                       # remove the oldest whole months: "18 months", or a size as "400GB"
 # provenance = "all"                 # write the sightings: about 52 B an event; history keeps its per-relay sets
 # default = "full"                   # the level of a kind that no rule covers: every byte an analysis can read stays
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read
 # max_event_size = "512KiB"          # "1KiB" to "512KiB"; a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -45,3 +46,4 @@ memory = "6GB"
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 # connections = "auto"               # a live socket per relay, then the history pool, as the collect share holds
+# arrivals = "35 days"               # how far back the pages in the order of arrival go; the events themselves stay
