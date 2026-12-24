@@ -141,6 +141,15 @@ impl Seeds {
     }
 }
 
+/// What `Seeds::load` gave, for a reader that needs the list. `Err` says why there is none.
+pub(crate) fn given(seeds: Option<Result<Seeds, String>>) -> Result<Seeds, String> {
+    seeds.unwrap_or_else(|| {
+        Err(format!(
+            "this build ships no seed list (config/seeds.txt) and {ENV} names none"
+        ))
+    })
+}
+
 /// `value × ppm ÷ 10^6`, in u128 so no product overflows.
 pub(crate) fn mul_ppm(value: u64, ppm: u64) -> u64 {
     u64::try_from(u128::from(value) * u128::from(ppm) / u128::from(PPM)).unwrap_or(u64::MAX)

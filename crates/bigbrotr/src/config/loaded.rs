@@ -9,14 +9,13 @@ use bigbrotr_store::disk;
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR, Relays,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR, Relays,
     SOCKET, TOR, WORKING_MEMORY,
 };
 
-/// `config` and `derived` as `bigbrotr.config/1` holds them. A key that names a secret file gives its path, and
+/// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names a secret file gives its path, and
 /// `[census] directories` the name and the host of each entry, because a query can hold a token.
-pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
-    let k = &derived.collect;
+pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>) -> Loaded {
     Loaded {
         values: KEYS
             .iter()
@@ -33,53 +32,58 @@ pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
             })
             .collect(),
         memory: MemorySplit {
-            memory_bytes: derived.memory,
-            fixed_bytes: derived.split.fixed,
+            memory_bytes: keys.memory,
+            fixed_bytes: keys.split.fixed,
             tor_bytes: if config.tor() { TOR } else { 0 },
-            rank_bytes: derived.split.maintain - MAINTAIN,
-            clickhouse_bytes: derived.split.clickhouse,
-            collect_bytes: derived.split.collect,
-            serve_bytes: derived.split.serve,
-            postgres_bytes: derived.split.postgres,
+            rank_bytes: keys.split.maintain - MAINTAIN,
+            clickhouse_bytes: keys.split.clickhouse,
+            collect_bytes: keys.split.collect,
+            serve_bytes: keys.split.serve,
+            postgres_bytes: keys.split.postgres,
         },
-        collect: CollectPlan {
-            discovered: matches!(config.relays, Relays::Discovered),
-            relays: derived.load.relays,
-            need_bytes: derived.need,
-            seeds_date: derived.seeds_date.clone(),
-            sockets: k.sockets(),
-            live: k.live,
-            history_pool: k.history_pool,
-            socket_room: k.socket_room,
-            history_floor: HISTORY_FLOOR,
-            socket_bytes: SOCKET,
-            message_pool_bytes: MESSAGE_POOL,
-            events_per_day: k.events_per_day,
-            dedupe_map_bytes: k.map_bytes,
-            working_memory_bytes: WORKING_MEMORY,
-            pool_floor_bytes: POOL_FLOOR,
-            live_pool_bytes: k.live_bytes,
-            history_cap_bytes: k.history_cap,
-            cold_total_bytes: k.cold_total,
-            cold_per_relay_bytes: k.cold_per_relay,
-            max_event_size_bytes: config.max_event_size,
-            message_limit_bytes: derived.message_limit,
-        },
+        collect: derived.map(|derived| collect_plan(config, derived)),
         disk: disk_plan(config.disk_free_min),
         traffic: TrafficPlan {
-            bandwidth_bytes_per_s: derived.bandwidth,
-            transfer_per_month_bytes: derived.transfer_per_month,
-            live_month_bytes: derived.load.live_month(),
+            bandwidth_bytes_per_s: keys.bandwidth,
+            transfer_per_month_bytes: keys.transfer_per_month,
         },
         filters: FilterPlan {
-            live_kinds: derived.filters.live.clone(),
-            live_known: derived.filters.known,
-            history_kinds: derived.filters.history.clone(),
-            live_only: derived.filters.live_only.clone(),
-            live: derived.filters.live_text(),
-            history: derived.filters.history_text(),
+            live_kinds: keys.filters.live.clone(),
+            live_known: keys.filters.known,
+            history_kinds: keys.filters.history.clone(),
+            live_only: keys.filters.live_only.clone(),
+            live: keys.filters.live_text(),
+            history: keys.filters.history_text(),
         },
-        history_from: derived.since.to_string(),
+        history_from: keys.since.to_string(),
+    }
+}
+
+fn collect_plan(config: &Config, derived: &Derived) -> CollectPlan {
+    let k = &derived.collect;
+    CollectPlan {
+        discovered: matches!(config.relays, Relays::Discovered),
+        relays: derived.load.relays,
+        need_bytes: derived.need,
+        seeds_date: derived.seeds_date.clone(),
+        sockets: k.sockets(),
+        live: k.live,
+        history_pool: k.history_pool,
+        socket_room: k.socket_room,
+        history_floor: HISTORY_FLOOR,
+        socket_bytes: SOCKET,
+        message_pool_bytes: MESSAGE_POOL,
+        events_per_day: k.events_per_day,
+        live_month_bytes: derived.load.live_month(),
+        dedupe_map_bytes: k.map_bytes,
+        working_memory_bytes: WORKING_MEMORY,
+        pool_floor_bytes: POOL_FLOOR,
+        live_pool_bytes: k.live_bytes,
+        history_cap_bytes: k.history_cap,
+        cold_total_bytes: k.cold_total,
+        cold_per_relay_bytes: k.cold_per_relay,
+        max_event_size_bytes: config.max_event_size,
+        message_limit_bytes: derived.message_limit,
     }
 }
 

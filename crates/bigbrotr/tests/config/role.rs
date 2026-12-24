@@ -423,11 +423,10 @@ fn role_starts_from_its_keys() {
                 let want = fields(if reads { &whole } else { &default });
                 assert_eq!(*value, want[field], "{name} from {from}: {field}");
             }
-            let sized = matches!(
-                service,
-                Service::Collect | Service::Maintain | Service::Serve
-            );
+            let sized = matches!(service, Service::Collect | Service::Serve);
             assert_eq!(start.derived.is_some(), sized, "{name} from {from}");
+            let shares = service != Service::Census;
+            assert_eq!(start.keys.is_some(), shares, "{name} from {from}");
         }
     }
     assert!(!role_file(&whole, Service::Census).contains("memory"));
@@ -470,6 +469,37 @@ fn role_starts_from_its_keys() {
     }
 }
 
+/// Property: with no seed list, and with one that cannot be read, a role that takes something of it does not start, and
+/// its error names the list and the variable: collect, which sizes itself by its rates, and the census, whose candidates
+/// it holds. The others start with the shares of the file; serve has no plan of collect to show, and has it with the
+/// list. Source of truth: "What reads it" of docs/spec/census.md#seeds.
+#[test]
+fn seed_list_stops_only_its_readers() {
+    let file = write("no-seeds", &toml(&[("collect.relays", "\"discovered\""), MEMORY]));
+    let broken = || Some(Err("cannot read seeds.txt".to_owned()));
+    for seeds in [|| None, broken] {
+        for (service, name) in SERVICES {
+            let started = for_role(&file, service, today(), seeds());
+            if matches!(service, Service::Collect | Service::Census) {
+                let errors = started.unwrap_err();
+                assert_eq!((errors.len(), errors[0].rule.as_str()), (1, "seeds"));
+                let message = &errors[0].message;
+                assert!(message.contains("seed"), "{name}: {message}");
+                assert!(message.contains("BIGBROTR_SEEDS"), "{name}: {message}");
+                continue;
+            }
+            let start = started.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let keys = start.keys.unwrap();
+            assert!(start.derived.is_none(), "{name}");
+            if service == Service::Serve {
+                let doc = super::loaded(&start.config, &keys, None);
+                assert!(doc.collect.is_none());
+                assert_eq!(doc.memory.serve_bytes, keys.split.serve);
+            }
+        }
+    }
+}
+
 /// Property: collect and maintain derive from their keys what the whole file gives, for each key at a value that is not
 /// its default and for a file in which every kind is `skip`: collect every value, maintain those that it uses, the
 /// shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
@@ -504,15 +534,15 @@ fn role_derives_what_the_file_gives() {
         for service in [Service::Collect, Service::Maintain] {
             let own = role_file(&config, service);
             for text in [text, &own] {
-                let derived = start(service, "derives-role", text).unwrap().derived;
-                let mut derived = derived.unwrap();
-                // Only `init` and `config check` read the cost of the search: the file of collect has no `[search]`.
-                derived.text = all.text.clone();
-                if service == Service::Collect {
+                let start = start(service, "derives-role", text).unwrap();
+                if let Some(mut derived) = start.derived {
+                    // Only `init` and `config check` read the cost of the search: the file of collect has no `[search]`.
+                    derived.text = all.text.clone();
                     assert_eq!(format!("{derived:?}"), format!("{all:?}"), "{text}");
                 }
-                assert_eq!(derived.collects, all.collects, "{service:?}: {text}");
-                assert_eq!(derived.split, all.split, "{service:?}: {text}");
+                let keys = start.keys.unwrap();
+                assert_eq!(keys.collects, all.collects, "{service:?}: {text}");
+                assert_eq!(keys.split, all.split, "{service:?}: {text}");
             }
         }
     }
@@ -713,7 +743,8 @@ fn config_document() {
     let loaded = |text: &str| {
         let start = start(Service::Serve, "config-document", text).unwrap();
         let derived = start.derived.unwrap();
-        (super::loaded(&start.config, &derived), derived)
+        let doc = super::loaded(&start.config, &derived, Some(&derived));
+        (doc, derived)
     };
     let (doc, derived) = loaded(&text);
     let value = |text: &str| {
@@ -758,6 +789,7 @@ fn config_document() {
     );
 
     let (split, collect) = (derived.split, derived.collect);
+    let plan = doc.collect.unwrap();
     assert_eq!(doc.memory.memory_bytes, 12_500_000_000);
     assert_eq!(
         [
@@ -777,11 +809,11 @@ fn config_document() {
     );
     assert_eq!(
         [
-            doc.collect.live,
-            doc.collect.history_pool,
-            doc.collect.live_pool_bytes,
-            doc.collect.cold_total_bytes,
-            doc.collect.message_limit_bytes,
+            plan.live,
+            plan.history_pool,
+            plan.live_pool_bytes,
+            plan.cold_total_bytes,
+            plan.message_limit_bytes,
         ],
         [
             collect.live,
@@ -793,7 +825,7 @@ fn config_document() {
     );
     // docs/spec/config.md#shares: the three listed relays have a live socket and a place in the history pool each, under
     // the cap of 64.
-    assert_eq!(doc.collect.sockets, 6);
+    assert_eq!(plan.sockets, 6);
     assert_eq!(doc.traffic.bandwidth_bytes_per_s, derived.bandwidth);
     assert_eq!(
         doc.traffic.transfer_per_month_bytes,

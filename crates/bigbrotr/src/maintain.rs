@@ -62,21 +62,20 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             .print(out);
         }
     };
-    let seeds = config::seeds::Seeds::load();
-    let (start, mut keys) =
-        match config::start(&global.config, config::Service::Maintain, seeds, out) {
-            Ok(started) => started,
-            Err(code) => return code,
-        };
+    let started = config::start(&global.config, config::Service::Maintain, None, out);
+    let (start, mut signers) = match started {
+        Ok(started) => started,
+        Err(code) => return code,
+    };
     let config::Start {
         config,
-        derived,
+        keys,
         loaded,
         ..
     } = start;
-    let secret = keys.nip85();
-    // maintain reads `relays` and `memory`, so the `else` never runs.
-    let Some(derived) = derived else {
+    let secret = signers.nip85();
+    // maintain reads `memory`, so the `else` never runs.
+    let Some(keys) = keys else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
@@ -96,7 +95,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             }
         };
         let given = (secret, courier, handles.lag);
-        match runtime.block_on(run(&config, derived, (&ch, &pg), given, (since, loaded))) {
+        match runtime.block_on(run(&config, keys, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -124,7 +123,7 @@ impl From<Error> for Ended {
 /// to its clean stop.
 async fn run(
     config: &config::Config,
-    derived: config::Derived,
+    keys: config::FromKeys,
     (ch, pg): (&str, &str),
     (secret, courier, lag): (Option<Nip85Secret>, Courier, Lag),
     (since, loaded): (SystemTime, String),
@@ -145,14 +144,14 @@ async fn run(
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
     let checked = Checked {
         disk_free_min: config.disk_free_min.of_store(),
-        clickhouse_share: derived.split.clickhouse,
+        clickhouse_share: keys.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;
-    let rank = ranking(config, &derived, secret);
+    let rank = ranking(config, &keys, secret);
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
-        derived,
+        keys,
         listed,
         target: facts
             .backup_url
@@ -217,7 +216,7 @@ async fn run(
 /// (docs/spec/config.md#cores). `secret` is there with `[rank.publish]` on. `None`: no seeds.
 fn ranking(
     config: &config::Config,
-    derived: &config::Derived,
+    keys: &config::FromKeys,
     secret: Option<Nip85Secret>,
 ) -> Option<View> {
     let seeds = config.rank.seeds.clone();
@@ -229,7 +228,7 @@ fn ranking(
             controller: crate::key::identity_npub(crate::env),
             name: config.identity.name.clone(),
         }),
-        bound: derived.split.maintain - config::MAINTAIN,
+        bound: keys.split.maintain - config::MAINTAIN,
         threads: usize::try_from(machine::cores() / 4)
             .ok()
             .and_then(NonZeroUsize::new)

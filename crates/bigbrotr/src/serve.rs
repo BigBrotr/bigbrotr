@@ -29,7 +29,7 @@ use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
 use crate::config::seeds::Seeds;
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Service, Start};
+use crate::config::{self, Config, Derived, Service, Start};
 use crate::deploy::env;
 use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{Signals, Stopped, cause, starts};
@@ -56,8 +56,7 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 /// `running` from its first tick on, and `stopped` after exit 0 and 130 alone.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Serve);
-    let seeds = Seeds::load();
-    let start = match config::start(&global.config, Service::Serve, seeds, out) {
+    let start = match config::start(&global.config, Service::Serve, Seeds::load(), out) {
         Ok((start, _)) => start,
         Err(code) => return code,
     };
@@ -213,17 +212,18 @@ async fn run(
 
 /// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
 async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
-    let derived = start.derived.as_ref().ok_or_else(|| {
+    let keys = start.keys.as_ref().ok_or_else(|| {
         Failure::internal(
-            "serve has no derived values".into(),
-            "its rows of the key table name relays and memory".into(),
+            "a valid file gives no shares".into(),
+            "serve reads memory".into(),
         )
     })?;
+    let derived = start.derived.as_ref();
     let coordination = Coordination::connect(pg).await;
     Ok(Installation::new(
         coordination.map_err(|e| Failure::store(&e))?,
-        derived.limits(),
-        config::loaded(&start.config, derived),
+        derived.map_or_else(|| keys.limits(), Derived::limits),
+        config::loaded(&start.config, keys, derived),
         read::about(&start.config),
         Frame {
             name: start.config.identity.name.clone(),

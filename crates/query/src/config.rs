@@ -44,7 +44,8 @@ pub struct Loaded {
     /// Every key, in the order of the documentation.
     pub values: Vec<KeyValue>,
     pub memory: MemorySplit,
-    pub collect: CollectPlan,
+    /// `null` on a serve that has no seed list: the plan is an estimate of its rates.
+    pub collect: Option<CollectPlan>,
     pub disk: DiskPlan,
     pub traffic: TrafficPlan,
     pub filters: FilterPlan,
@@ -129,6 +130,8 @@ pub struct CollectPlan {
     pub message_pool_bytes: u64,
     /// The events a day the dedupe map is sized for, from the seed list (estimate).
     pub events_per_day: u64,
+    /// Expected live bytes of a month (estimate).
+    pub live_month_bytes: u64,
     /// The memory of the map that knows the events seen before, in bytes.
     pub dedupe_map_bytes: u64,
     /// The memory for everything else, in bytes.
@@ -172,15 +175,13 @@ pub enum Threshold {
 }
 
 // docs/spec/config.md#resources.
-/// The network limits and the expected live traffic.
+/// The network limits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TrafficPlan {
     /// The history and audit ceiling; `null`: no limit.
     pub bandwidth_bytes_per_s: Option<u64>,
     /// `null`: no limit.
     pub transfer_per_month_bytes: Option<u64>,
-    /// Expected live bytes of a month (estimate).
-    pub live_month_bytes: u64,
 }
 
 // docs/spec/config.md#filters.
