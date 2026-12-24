@@ -697,6 +697,26 @@ async fn verify_fails_on_each_damage() {
             "202410",
             "file: ",
         ),
+        // ClickHouse answers these two with errors that no list of codes names (a byte that is no UTF-8, `1^1` in the name
+        // of a part), and it gets neither.
+        (
+            "events",
+            data.replace("data.bin", "serialization.json"),
+            Some(Box::new(|b: &mut Vec<u8>| b[0] ^= 0x80)),
+            "202410",
+            "file: ",
+        ),
+        (
+            "events",
+            format!("{}/.backup", oct.piece),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.windows(8).position(|w| w == b"/202410_").unwrap() + 8;
+                let next = b[at..].iter().position(|c| *c == b'_').unwrap();
+                b[at + next] ^= 1;
+            })),
+            "202410",
+            "file: ",
+        ),
         (
             "events",
             format!("{}/.backup", oct.piece),
@@ -1207,7 +1227,7 @@ async fn doctor_reports_the_cycle() {
     );
     target.put(&file, kept).await.unwrap();
 
-    t.case("doctor on a target of another installation");
+    t.case("doctor on a target that lost its installation");
     let own = target.get("INSTALLATION.json").await.unwrap().unwrap();
     target
         .put("INSTALLATION.json", b"{}".to_vec())
@@ -1221,6 +1241,7 @@ async fn doctor_reports_the_cycle() {
         .find(|f| f.key == "backup.installation")
         .unwrap();
     assert_eq!(f.severity, Severity::Warning);
+    assert!(f.detail.contains("INSTALLATION.json is gone"), "{f:?}");
     assert!(f.fix[0].contains("--take-over"), "{f:?}");
     assert_eq!(doc.backup.unwrap().last_ok_ms, None);
     target.put("INSTALLATION.json", own).await.unwrap();

@@ -7,7 +7,7 @@ use bigbrotr_core::unix_ms;
 
 use super::{BackupState, Finding, Severity, VerifyState};
 use crate::ops::backup::manifests;
-use crate::ops::backup::owner::{self, Own, Owner};
+use crate::ops::backup::owner::Own;
 use crate::ops::backup::piece::Pieces;
 use crate::ops::backup::target::Target;
 use crate::ops::backup::verify::{cycle_of, late};
@@ -49,7 +49,7 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
         Ok((Some((key, detail, fix)), _)) => Some(Finding {
             key: key.to_owned(),
             severity: match key {
-                OF_ANOTHER => Severity::Warning,
+                NOT_OURS => Severity::Warning,
                 _ => Severity::Problem,
             },
             detail,
@@ -79,7 +79,7 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     Read { state, finding }
 }
 
-const OF_ANOTHER: &str = "backup.installation";
+const NOT_OURS: &str = "backup.installation";
 
 /// The key, the detail and the fix of a finding.
 type Problem = (&'static str, String, Vec<String>);
@@ -100,18 +100,15 @@ async fn fill(
         .await
         .map_err(pg_error("read backup_proof"))?
         .get(0);
-    let of_another = match Own::read(pg).await?.at(target).await? {
-        Owner::This | Owner::Nobody => None,
-        Owner::Another => Some((
-            OF_ANOTHER,
-            format!("the backup target {}: this one has none", owner::OF_ANOTHER),
-            vec![owner::ways()],
-        )),
-    };
+    let owner = Own::read(pg).await?.at(target).await?;
+    let not_ours = owner.refusal().map(|(what, fix)| {
+        let detail = format!("{what}: this one makes no backup until you choose");
+        (NOT_OURS, detail, vec![fix])
+    });
     // Read through this process alone: no write of the named collection, which only a holder of the job lock writes.
     let (all, _) = manifests(target).await?;
-    let Some(m) = all.last().filter(|_| of_another.is_none()) else {
-        return Ok((of_another, None));
+    let Some(m) = all.last().filter(|_| not_ours.is_none()) else {
+        return Ok((not_ours, None));
     };
     state.last_ok_ms = m.started_ms();
     let now = cycle_of(pg, &all).await?;

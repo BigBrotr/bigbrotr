@@ -59,7 +59,8 @@ async fn events(db: &TempDb, month: &str) -> u64 {
 // installation is the one refused: its run that would expire everything removes no file, and its run that was in hand
 // ends with no manifest and no piece of the other touched. A partition of the new owner is never the piece of the old
 // one, although a count says that nothing changed. A restored record is another installation than the one of the backup.
-// Restricted and hostile: a target with backups and no `INSTALLATION.json`, and one whose file a hand changed, are of
+// Restricted and hostile: without `INSTALLATION.json`, and with one that a hand changed, both installations are refused:
+// the one that wrote the newest backup reads that the file of its own target is gone, the other one that the target is of
 // another installation. Source of truth: the bytes of every file at the target before and after, and the rows of each
 // pair after a restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -129,13 +130,24 @@ async fn target_of_another_installation() {
     );
     refused(&run(c.store(), &target, plan(t0 + 240)).await.unwrap_err());
 
-    // No file, or not the file of an installation: a person decides.
+    // No file, or not the file of an installation: a person decides, and reads whose the backups are.
     for owner in [None, Some(b"{}".to_vec()), Some(b"../x".to_vec())] {
         match owner {
             None => target.delete(OWNER).await.unwrap(),
             Some(bytes) => target.put(OWNER, bytes).await.unwrap(),
         }
-        refused(&run(b.store(), &target, plan(t0 + 300)).await.unwrap_err());
+        refused(&run(a.store(), &target, plan(t0 + 300)).await.unwrap_err());
+        let e = run(b.store(), &target, plan(t0 + 300)).await.unwrap_err();
+        let Error::BackupRefused { reason, fix } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(
+            reason.contains("of this installation") && reason.ends_with("is gone or damaged"),
+            "{reason}"
+        );
+        assert!(fix.starts_with("bigbrotr backup run --take-over"), "{fix}");
+        assert!(!fix.contains("BIGBROTR_BACKUP_URL"), "{fix}");
+        assert_eq!(e.exit_code(), 2);
     }
     let last = run(b.store(), &target, over(t0 + 300)).await.unwrap();
     let m = manifest(&target, &last.id).await;
