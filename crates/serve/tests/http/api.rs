@@ -160,7 +160,7 @@ async fn data_routes_equal_query() {
     let doc = q.count(&filter, None, ANSWER).await;
     same(
         addr,
-        "/v1/events/count?%23t=a,b&kinds=1",
+        "/v1/events/count?%23t=a,b&kinds=1&until=4102444800",
         doc,
         "\"count\":39",
     )
@@ -168,7 +168,7 @@ async fn data_routes_equal_query() {
     let doc = q.count(&filter, Some(GroupBy::Kind), ANSWER).await;
     same(
         addr,
-        "/v1/events/count?%23t=a,b&kinds=1&by=kind",
+        "/v1/events/count?%23t=a,b&kinds=1&until=4102444800&by=kind",
         doc,
         "\"items\":[{\"kind\":1,\"count\":39}]",
     )
