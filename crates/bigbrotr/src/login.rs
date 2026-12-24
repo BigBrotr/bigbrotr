@@ -5,6 +5,7 @@
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_store::migrations::reader::POSTGRES_READER;
 use bigbrotr_store::migrations::secret::read_secret;
 
 use crate::cli::Failure;
@@ -29,8 +30,8 @@ impl User {
     }
 }
 
-/// The PostgreSQL user of every role.
-const POSTGRES: &str = "bigbrotr";
+/// The PostgreSQL users of an installation: the one of every role, and the one of the commands that only read.
+const POSTGRES: [&str; 2] = ["bigbrotr", POSTGRES_READER];
 
 /// A password file that is missing or breaks the file rules. The text has the path and the rule, never a byte of it.
 #[derive(Debug)]
@@ -64,21 +65,23 @@ pub(crate) fn clickhouse(
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, Refused> {
     let user = user.name();
-    with_login(env, "BIGBROTR_CLICKHOUSE_URL", None, user)
+    with_login(env, "BIGBROTR_CLICKHOUSE_URL", "ch", |login| login.is_none().then_some(user))
 }
 
-/// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names the user of the roles and no password.
+/// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names a user of the installation and no password.
 pub(crate) fn postgres(env: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, Refused> {
-    with_login(env, "BIGBROTR_POSTGRES_URL", Some(POSTGRES), POSTGRES)
+    let user = |login: Option<&str>| POSTGRES.into_iter().find(|user| login == Some(*user));
+    with_login(env, "BIGBROTR_POSTGRES_URL", "pg", user)
 }
 
-/// The URL of `variable`. Its login is `bare` in the release Compose file: such a URL gets `user` and the password of
-/// its file. A text that is no URL stays as it is: the engine client says what is wrong with it.
-fn with_login(
+/// The URL of `variable`. `user`: whose password a URL with this login, as the release Compose file writes it, gets from
+/// the file `<engine>_<user>`; `None`: the URL holds its login. A text that is no URL stays as it is: the engine client
+/// says what is wrong with it.
+fn with_login<'a>(
     env: &impl Fn(&str) -> Option<String>,
     variable: &str,
-    bare: Option<&str>,
-    user: &str,
+    engine: &str,
+    user: impl FnOnce(Option<&str>) -> Option<&'a str>,
 ) -> Result<Option<String>, Refused> {
     let Some(url) = env(variable) else {
         return Ok(None);
@@ -92,10 +95,9 @@ fn with_login(
         Some((login, host)) => (Some(login), host),
         None => (None, authority),
     };
-    if login != bare {
+    let Some(user) = user(login) else {
         return Ok(Some(url));
-    }
-    let engine = if bare.is_none() { "ch" } else { "pg" };
+    };
     let secrets = env("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
     let password = password(&Path::new(&secrets).join(format!("{engine}_{user}")))?;
     Ok(Some(format!("{scheme}://{user}:{password}@{host}{after}")))
@@ -224,6 +226,12 @@ mod tests {
         }
         let text = postgres(&env).unwrap_err().to_string();
         assert!(text.contains("pg_bigbrotr: missing"), "{text}");
+        let of_reader = |name: &str| match name {
+            "BIGBROTR_POSTGRES_URL" => Some("postgres://reader@postgres:5432/bigbrotr".to_owned()),
+            name => env(name),
+        };
+        let text = postgres(&of_reader).unwrap_err().to_string();
+        assert!(text.contains("pg_reader: missing"), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

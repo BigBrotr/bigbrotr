@@ -49,6 +49,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
+use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
@@ -440,8 +441,8 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
-/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
-/// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
+/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, and the PostgreSQL user
+/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
 /// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
@@ -478,7 +479,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         }
         .map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS, machine).await?;
+            let secrets = Facts::default().secrets;
+            set_users(&store, &secrets, &USERS, machine).await?;
+            set_reader(&store, &secrets, POSTGRES_READER).await?;
         }
         Ok(report)
     });

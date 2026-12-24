@@ -600,7 +600,7 @@ pub(super) fn secrets() -> impl Iterator<Item = String> {
         .into_iter()
         .chain(USERS)
         .map(|user| format!("ch_{user}"))
-        .chain(["pg_bigbrotr", TOKENS, "serve_cookie_key", IDENTITY].map(str::to_owned))
+        .chain(["pg_bigbrotr", "pg_reader", TOKENS, "serve_cookie_key", IDENTITY].map(str::to_owned))
 }
 
 pub(super) const IDENTITY: &str = "identity_key";

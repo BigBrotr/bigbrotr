@@ -57,13 +57,14 @@ const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
 pub(crate) const IDENTITY: &str = "secrets/identity_key";
 /// The files of `secrets/` that have a use of their own (docs/spec/deploy.md#secrets).
-const OWN_SECRETS: [&str; 14] = [
+const OWN_SECRETS: [&str; 15] = [
     "ch_admin",
     "ch_collect",
     "ch_census",
     "ch_reader",
     "ch_reader_public",
     "pg_bigbrotr",
+    "pg_reader",
     "identity_key",
     "probe_key",
     "nip85_key",

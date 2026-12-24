@@ -30,6 +30,7 @@ use super::stop::Stop;
 use super::{
     Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
 };
+use crate::migrations::reader::{POSTGRES_READER, set_reader};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
@@ -434,9 +435,11 @@ async fn restore(
         },
     )
     .await?;
-    set_users(store, r.secrets, r.users, None)
-        .await
-        .map_err(|e| match e {
+    let users = async {
+        set_users(store, r.secrets, r.users, None).await?;
+        set_reader(store, r.secrets, POSTGRES_READER).await
+    };
+    users.await.map_err(|e| match e {
             UserError::Secret { .. } => Error::RestoreRefused {
                 reason: format!("{e}; the engines hold the schema of the backup and no data"),
                 fix: "write the secret file (one line, the password; owned by the user that runs bigbrotr, mode \
