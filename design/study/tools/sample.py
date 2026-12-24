@@ -136,7 +136,7 @@ EVENTS_MONTH = {"2025-12": 31_402_118, "2026-01": 44_120_337, "2026-02": 41_904_
 ACTIVE_MONTH = 431_877              # active authors of MONTH (the home shows it)
 ACTIVE_DAY = 61_204                 # active authors of DAY
 EVENTS_DAY = 1_993_155              # events of DAY (kind_day)
-GIFT_WRAP_KEYS = 2_940_117          # keys whose every stored event is a kind 1059 gift wrap
+ONE_TIME_KEYS = 2_940_117           # keys whose every stored event is of a kind that a fresh key signs (445, 1059)
 CITE_CUT = "cut ins ≤ 2026-12-08 · map 14 · imports 1 · config 3c1f9a02e7d4 · schema 9"
 # ---------------------------------------------------------------- relays, relay, coverage, map
 # The rows of the relay list (scope collected, sorted by seen 30 d). The relay page, the coverage page and the
