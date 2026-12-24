@@ -46,7 +46,7 @@ impl Lane {
     }
 
     /// The cold parts of an epoch: 2 a second in each lane (start value), so a longer epoch does not keep the old months
-    /// waiting (docs/spec/flow.md#cold-wait).
+    /// waiting (docs/spec/flow.md#epoch, "Hot and cold months").
     pub(super) const fn cold_parts(self) -> usize {
         match self {
             Lane::Live => 4,
