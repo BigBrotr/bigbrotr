@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::Outward;
-use bigbrotr_core::doc::{StatusDoc, every_key_required};
+use bigbrotr_core::doc::{StatusDoc, VerdictState, every_key_required};
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
@@ -38,7 +38,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::config::{Config, Derived, Relays};
+use crate::config::{Config, Derived, FromKeys, Relays};
 use crate::date::unix_ms;
 use crate::login::User;
 use crate::render::status as text;
@@ -257,6 +257,55 @@ async fn out_of_live(
     Ok(relays::document(&rows, only, collects, collect, now_ms))
 }
 
+/// `bigbrotr health` with no role (docs/spec/cli.md#short-commands): exit 0 when the installation is ready; 1 with one
+/// line on stderr when it is not, or when its rows cannot be read.
+pub(crate) fn health(global: &Global, out: &Out) -> u8 {
+    let ready = crate::postgres_url()
+        .map_err(|failure| failure.print(out))
+        .and_then(|pg| {
+            let (_, keys) = crate::checked_file(global, out, "the installation has no verdict")?;
+            Ok((pg, keys, crate::runtime(out)?))
+        });
+    let (pg, keys, runtime) = match ready {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    match runtime.block_on(installation(
+        &pg,
+        &keys,
+        &global.config,
+        crate::date::now_ms(),
+    )) {
+        Ok(()) => 0,
+        Err(why) => {
+            out.line(&format!("the installation is not ready: {why}"));
+            1
+        }
+    }
+}
+
+/// Why the installation of `postgres_url` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither
+/// `ok` nor `warn` (docs/spec/flow.md#alerts).
+async fn installation(
+    postgres_url: &str,
+    keys: &FromKeys,
+    path: &Path,
+    now_ms: i64,
+) -> Result<(), String> {
+    let view = view(postgres_url, &keys.limits(), path, now_ms)
+        .await
+        .map_err(|why| {
+            let problem = why.failure().problem;
+            format!("{}: {}", problem.title, problem.detail)
+        })?;
+    let verdict = view.doc.verdict;
+    if matches!(verdict.state, VerdictState::Ok | VerdictState::Warn) {
+        return Ok(());
+    }
+    let reason = verdict.reason.into_iter().chain(verdict.value);
+    Err(reason.collect::<Vec<_>>().join(": "))
+}
+
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
@@ -442,16 +491,20 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
 impl Failed {
     /// The problem, and its exit code.
     fn print(&self, out: &Out) -> u8 {
+        self.failure().print(out)
+    }
+
+    fn failure(&self) -> Failure {
         match self {
-            Failed::Store(e) => Failure::store(e).print(out),
+            Failed::Store(e) => Failure::store(e),
             Failed::Counts(e) => {
-                Failure::internal("status census has no document".into(), e.to_string()).print(out)
+                Failure::internal("status census has no document".into(), e.to_string())
             }
             Failed::Read(e) => {
                 let mut failure = Failure::read(e);
                 // The text of a part that does not parse can hold any byte.
                 failure.problem.detail = crate::render::inert(&failure.problem.detail);
-                failure.print(out)
+                failure
             }
         }
     }

@@ -1938,7 +1938,7 @@ async fn traps_refused(db: &TempDb, traps: &[Trap], extra: &str, pg: Option<Stri
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter(|v| v["msg"] == "dial failed" && v["reason"] == "blocked-address")
-            .filter_map(|v| v["relay"].as_u64())
+            .filter_map(|v| v["relay_id"].as_u64())
             .collect();
         let done = ids.is_subset(&refused);
         async move { done }

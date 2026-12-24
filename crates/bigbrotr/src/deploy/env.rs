@@ -358,6 +358,11 @@ fn line(key: &str) -> Option<String> {
     Some(value.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// `BIGBROTR_DATA`, the data folder as `.env` names it.
+pub(crate) fn data_folder() -> Option<String> {
+    line("BIGBROTR_DATA")
+}
+
 /// The profile `proxy` puts Caddy, and with it TLS, in front of serve.
 pub(crate) fn proxied() -> bool {
     line(PROFILES).is_some_and(|profiles| profile_on(&profiles, PROXY))
