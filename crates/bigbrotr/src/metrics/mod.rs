@@ -540,7 +540,8 @@ mod tests {
     // Property: every metric of every crate's registry has a HELP line and a name of the rule of
     // docs/spec/code.md#metrics (erratum of plan PR #1299): no family name ends with a kept suffix, each row of the
     // tables of flow.md#metrics obeys the name rule by its type and unit, each registered metric has a row of its
-    // exact name and type, and the reference has a row for every registered metric.
+    // exact name and type, each row is a registered metric or stands in the line "Not built yet", never both, and the
+    // reference has a row for every registered metric.
     // Source of truth: the tables of docs/spec/flow.md#metrics, read from the file; the text exposition of the
     // registry, the bytes that a scrape gets; the registered descriptors, counted in the debug form of the registry.
     #[test]
@@ -551,6 +552,18 @@ mod tests {
             && r.unit == "count"));
         let mut errors = registry_errors(&reference_registry(), &spec);
         errors.extend(spec.iter().filter_map(breaks_rule));
+        let built = reference(&reference_registry());
+        let flow = flow_md();
+        let to_build = flow
+            .lines()
+            .find_map(|l| l.strip_prefix("Not built yet: "))
+            .unwrap_or("");
+        for row in &spec {
+            let is_built = built.iter().any(|b| b.name == row.name);
+            if is_built == to_build.contains(&format!("`{}`", row.name)) {
+                errors.push(format!("{}: built {is_built}", row.name));
+            }
+        }
         assert!(errors.is_empty(), "{errors:#?}");
     }
 

@@ -625,6 +625,8 @@ From v0.2 collect exposes every governor input, the lag per stage, the permits, 
 
 Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr relay show` ([#status](#status)).
 
+Not built yet: `bb_store_derived_lag_seconds`, `bb_store_epoch_bytes`, `bb_store_repeated_bodies_ratio`. The gate compares this line with the build too. Until then `bigbrotr status collect -v` says the lag of the read indexes and the share of repeated bodies.
+
 Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect -v` ([#status](#status)).
 
 | Stage | From → to | Normal (estimate) | Metric | Type | Unit |

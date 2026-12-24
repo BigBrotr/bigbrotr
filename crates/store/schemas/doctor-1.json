@@ -414,7 +414,8 @@
         "needed_per_s",
         "state",
         "best_per_s",
-        "longest_ms"
+        "longest_ms",
+        "others_per_s"
       ]
     },
     "DiskState": {
@@ -540,7 +541,9 @@
         }
       },
       "required": [
+        "disk",
         "processor",
+        "memory",
         "not_measured"
       ]
     },
@@ -648,7 +651,8 @@
       },
       "required": [
         "total_bytes",
-        "available_bytes"
+        "available_bytes",
+        "needed_bytes"
       ]
     },
     "NotChecked": {
@@ -717,7 +721,9 @@
         }
       },
       "required": [
-        "signatures_per_core_per_s"
+        "signatures_per_core_per_s",
+        "collect_per_s",
+        "needed_per_s"
       ]
     },
     "PruneInProgress": {
