@@ -280,7 +280,7 @@ async fn query_ends_at_now() {
         );
         (text(&out.stdout), text(&out.stderr))
     };
-    let (list, said) = shown(&["query"]);
+    let (list, said) = shown(&["query", "--kinds", "1"]);
     assert!(
         list.contains("\ttoday") && !list.contains("2100"),
         "{list:?}"
@@ -295,8 +295,8 @@ async fn query_ends_at_now() {
     let (later, said) = shown(&[&["query"], &words[flags..flags + 4]].concat());
     assert!(later.starts_with("2100-01-01 00:00:00\t"), "{later:?}");
     assert_eq!((later.lines().count(), said.as_str()), (1, ""));
-    assert_eq!(shown(&["query", "--quiet"]).1, "");
-    let (_, on_terminal) = terminal::run(&["query"], "", |command| {
+    assert_eq!(shown(&["query", "--kinds", "1", "--quiet"]).1, "");
+    let (_, on_terminal) = terminal::run(&["query", "--kinds", "1"], "", |command| {
         command.envs(env.iter().map(|(k, v)| (*k, v)));
     });
     assert!(
