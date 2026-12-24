@@ -511,6 +511,8 @@ pub(crate) struct Listing {
     pub(crate) all: bool,
     /// Another page of the walk follows, so the footer waits.
     pub(crate) more: bool,
+    /// What the footer says of the pages so far: a label and its facts, each once.
+    pub(crate) under: Vec<(String, Vec<String>)>,
 }
 
 impl Listing {

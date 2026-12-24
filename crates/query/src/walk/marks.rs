@@ -10,7 +10,7 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Body, Group, Reads, join, now};
+use super::{Beside, Body, FINAL, Group, Reads, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
@@ -219,37 +219,42 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 }
 
 impl Reads<'_> {
-    /// From here on the reads leave the part of the marks.
-    pub(super) fn keep_for_marks(&mut self) {
+    /// From here on the reads leave the part of what the items have beside their bodies.
+    pub(super) fn keep_for_items(&mut self) {
         self.kept = (
             self.budget.max_rows_to_read / KEPT,
             self.budget.max_time / KEPT_TIME,
         );
     }
 
-    /// The marks of `rows`, items of a page in its order. Where their reads do not fit what is left of the budget,
-    /// those of the first half of the rows, down to one; then `422`.
-    pub(crate) async fn marks(
+    /// The marks of `rows`, items of a page in its order, and with `with=relays` their sightings. Where these reads do
+    /// not fit what is left of the budget, those of the first half of the rows, down to one; then `422`. With no room for
+    /// the sightings of the first row beside those of the page there is none.
+    pub(crate) async fn beside(
         &mut self,
         f: &Filter,
         rows: &[&Body],
-    ) -> Result<Vec<Marks>, ReadError> {
+    ) -> Result<Vec<Beside>, ReadError> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
         // the rows and the time that the other reads left are for the estimates and for the reads
         let kept = std::mem::take(&mut self.kept);
-        let marks = self.marks_of(f, rows).await;
+        let beside = self.beside_of(f, rows).await;
         self.kept = kept;
-        marks
+        beside
     }
 
-    async fn marks_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Marks>, ReadError> {
+    async fn beside_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Beside>, ReadError> {
+        let settings = self.q.settings(FINAL);
+        let most = seen::PAGE_SEEN.saturating_sub(self.seen).max(1);
+        let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, most, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let n = self
             .fitting(f, &groups, |n| {
                 let (requests, winners) = reads(&rows[..n]);
-                requests.into_iter().chain(winners).collect()
+                let reads = requests.into_iter().chain(winners);
+                reads.chain(sightings(&rows[..n])).collect()
             })
             .await?;
         let rows = &rows[..n];
@@ -276,21 +281,25 @@ impl Reads<'_> {
                 winners.insert((kind, pubkey, d), (at, id));
             }
         }
+        let relays = match sightings(rows) {
+            Some(sql) => Some(self.relays_of(f, rows, (&sql, most)).await?),
+            None => None,
+        };
+        let rows = relays.as_ref().map_or(rows, |of| &rows[..of.len()]);
+        let mut relays = relays.map(Vec::into_iter);
         let now = now();
-        Ok(rows
-            .iter()
-            .map(|b| {
-                let marks = of(b).marks(now, requests, &winners);
-                Marks {
-                    deletion_requested: self.q.requested(
-                        marks.deletion_requested,
-                        DELETION,
-                        &periods,
-                    ),
-                    vanish_requested: self.q.requested(marks.vanish_requested, VANISH, &periods),
+        let beside = |b: &&Body| {
+            let marks = of(b).marks(now, requests, &winners);
+            let requested = |mark, kind| self.q.requested(mark, kind, &periods);
+            Beside {
+                marks: Marks {
+                    deletion_requested: requested(marks.deletion_requested, DELETION),
+                    vanish_requested: requested(marks.vanish_requested, VANISH),
                     ..marks
-                }
-            })
-            .collect())
+                },
+                relays: relays.as_mut().map(|relays| relays.next().flatten()),
+            }
+        };
+        Ok(rows.iter().map(beside).collect())
     }
 }

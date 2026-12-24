@@ -1,6 +1,7 @@
 //! The types that cross lanes, listed in docs/spec/code.md#workspace. No I/O, not async.
 
 pub mod asks;
+pub mod csv;
 pub mod doc;
 mod event;
 pub mod kinds;
@@ -68,8 +69,20 @@ pub struct Event {
     pub sig: [u8; 64],
 }
 
-/// The storage level of a kind; stored as meta = 10, lean = 20, full = 30; `Skip` stores nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// Stored as meta = 10, lean = 20, full = 30.
+/// The storage level of a kind; `skip` stores nothing. A closed list.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     Full,
     Lean,

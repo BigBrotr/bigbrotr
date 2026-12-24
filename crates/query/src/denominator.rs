@@ -19,6 +19,18 @@ pub struct Denominators<T> {
     pub as_of: u16,
     /// One for each count, in the order of the request.
     pub of: Vec<Denominator<T>>,
+    /// No `weighted_share` was read, because the weights do not fit the budget of the request.
+    pub over_budget: bool,
+}
+
+/// The months that a caller prints `weighted_share` of.
+#[derive(Clone, Copy)]
+pub(crate) enum Weights<'a> {
+    /// Every month of the counts; an answer whose weights do not fit the budget is refused.
+    Every,
+    /// These months, and none when their weights do not fit the rows, or half of the time that is left: each count keeps
+    /// its relays, whatever the caller asks for.
+    IfTheyFit(&'a [u32]),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,16 +50,26 @@ pub async fn month(
     cut: u16,
     rest: Rest,
 ) -> Result<Denominators<MonthKindCoverage>, ReadError> {
+    month_weighed(q, counts, Weights::Every, cut, rest).await
+}
+
+pub(crate) async fn month_weighed(
+    q: &Query,
+    counts: &[(u32, u16)],
+    weights: Weights<'_>,
+    cut: u16,
+    rest: Rest,
+) -> Result<Denominators<MonthKindCoverage>, ReadError> {
     let counts: Vec<Count> = counts.iter().map(|&(m, kind)| (m, Some(kind))).collect();
-    read(q, &counts, cut, rest, |month, kind, d| MonthKindCoverage {
+    let print = |month, kind: Option<u16>, d: &coverage::Denominators| MonthKindCoverage {
         month,
         kind: kind.unwrap_or_default(),
         relays_covered: d.relays_covered,
         relays_collected: d.relays_collected,
         weighted_share: d.weighted_share,
         low_coverage: d.low_coverage,
-    })
-    .await
+    };
+    read(q, &counts, weights, (cut, rest), print).await
 }
 
 /// `month` for the counts with no kind (events per day, active authors, "on no other relay"): a relay covered a month
@@ -58,23 +80,33 @@ pub async fn month_kindless(
     cut: u16,
     rest: Rest,
 ) -> Result<Denominators<MonthCoverage>, ReadError> {
+    month_kindless_weighed(q, months, Weights::Every, cut, rest).await
+}
+
+pub(crate) async fn month_kindless_weighed(
+    q: &Query,
+    months: &[u32],
+    weights: Weights<'_>,
+    cut: u16,
+    rest: Rest,
+) -> Result<Denominators<MonthCoverage>, ReadError> {
     let counts: Vec<Count> = months.iter().map(|&m| (m, None)).collect();
-    read(q, &counts, cut, rest, |month, _, d| MonthCoverage {
+    let print = |month, _, d: &coverage::Denominators| MonthCoverage {
         month,
         relays_covered: d.relays_covered,
         relays_collected: d.relays_collected,
         weighted_share: d.weighted_share,
         low_coverage: d.low_coverage,
-    })
-    .await
+    };
+    read(q, &counts, weights, (cut, rest), print).await
 }
 
 /// Each of `counts` with what `print` makes of the name of its month, `YYYY-MM`, its kind and its denominators.
 async fn read<T>(
     q: &Query,
     counts: &[Count],
-    cut: u16,
-    rest: Rest,
+    weights: Weights<'_>,
+    (cut, rest): (u16, Rest),
     print: impl Fn(String, Option<u16>, &coverage::Denominators) -> T,
 ) -> Result<Denominators<T>, ReadError> {
     let refused = |e| {
@@ -95,9 +127,23 @@ async fn read<T>(
     // While `coverage_month` has no day the store reads the sessions, up to any cut; nothing stands in for `relay_day`.
     let of_coverage = if of_coverage == 0 { cut } else { of_coverage };
     let as_of = cut.min(of_coverage).min(of_relays);
-    let found = coverage::denominators(q.door(rest), counts, as_of)
-        .await
-        .map_err(refused)?;
+    let (found, over_budget) = match weights {
+        Weights::Every => {
+            let found = coverage::denominators(q.door(rest), counts, as_of).await;
+            (found, false)
+        }
+        Weights::IfTheyFit(of) => {
+            let found = coverage::weighed(q.door(rest.half()), counts, of, as_of).await;
+            match found {
+                Err(e) if e.limit().is_some() => {
+                    let found = coverage::weighed(q.door(rest), counts, &[], as_of).await;
+                    (found, true)
+                }
+                found => (found, false),
+            }
+        }
+    };
+    let found = found.map_err(refused)?;
     let last = month_of(as_of);
     let of = counts
         .iter()
@@ -107,7 +153,11 @@ async fn read<T>(
             None => Denominator::NotAsked,
         })
         .collect();
-    Ok(Denominators { as_of, of })
+    Ok(Denominators {
+        as_of,
+        of,
+        over_budget,
+    })
 }
 
 /// The month (YYYYMM) of the insert day `day`.

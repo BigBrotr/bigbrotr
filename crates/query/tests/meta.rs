@@ -184,8 +184,10 @@ async fn fields_per_installation() {
     // the last day of the table that is most behind; the job of a month holds nothing back
     for table in [
         "active_authors",
+        "cited_day",
         "coverage_month",
         "current",
+        "delay_first",
         "deletion",
         "kind_day",
         "relay_day",
