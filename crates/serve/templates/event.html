@@ -23,7 +23,7 @@
 {%- endif %}
 {%- endif %}
 <p>
-{%- if let Some(first) = first_live %}{% match first %}{% when FirstLive::After(delay) %}first seen live {{ delay }} after its date{% when FirstLive::Before(ahead) %}dated {{ ahead }}{% when FirstLive::Never %}never seen live: history found it{% endmatch %}&nbsp;· {% endif -%}
+{%- if let Some(first) = first_live %}{% match first %}{% when FirstLive::After(delay) %}first seen live {{ delay }} after its date{% when FirstLive::Before(ahead) %}dated {{ ahead }}{% when FirstLive::Found %}never seen live: history found it{% when FirstLive::Imported %}never seen live: it came with an import{% endmatch %}&nbsp;· {% endif -%}
 {%- if let Some(presence) = doc.presence %}{% if let Some(n) = presence.counts.gone %}{% if *n > 0 %}<a href="#gone">{{ fmt::number(n) }}&nbsp;{% if *n == 1 %}relay{% else %}relays{% endif %}</a> did not return it when asked again ({% for (cause, count) in self.causes() %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(cause) = cause %}<code>{{ cause }}</code>{% else %}no cause in the record{% endif %} {{ fmt::number(count) }}{% endfor %}){% else %}{{ fmt::number(n) }}&nbsp;relays did not return it when asked again{% endif %}&nbsp;· {% endif %}{% endif -%}
 {%- if doc.references.is_some() %}{% for (name, count, list) in self.references() %}{% if !loop.first %}&nbsp;· {% endif %}{{ name }} {% if count > 0 %}<a href="{{ list }}">{{ fmt::number(count) }}</a>{% else %}{{ fmt::number(count) }}{% endif %}{% endfor %}{% else %}what cites it: {{ self.reference_value() }}{% endif %}</p>
 </section>

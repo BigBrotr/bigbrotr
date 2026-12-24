@@ -678,6 +678,25 @@ mod tests {
         assert!(page.contains("· and 1,092 more"), "{page}");
     }
 
+    // Property: a key whose every event is dated later than now has no newest event, and its page does not say that none
+    // is stored: the line above counts them. Source of truth: the documents written here.
+    #[test]
+    fn events_of_a_later_date_are_stored() {
+        let doc = golden();
+        let mut latest: EventsDoc = serde_json::from_str(EVENTS).unwrap();
+        latest.items = Some(Vec::new());
+        let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
+        let (base, tables) = (Page::default(), Tables::Closed);
+        let operator = Operator::default();
+        let page = AuthorPage::new(base, &doc, &latest, person, operator, tables);
+        let page = Html::of(&page).to_string();
+        assert!(
+            page.contains("No event of this key is dated up to now"),
+            "{page}"
+        );
+        assert!(!page.contains("No event of this key is stored"), "{page}");
+    }
+
     // Property (`web::author_rank_counts`): the block prints the counts, then the rank, the position and the score with
     // the line of the run and the sentence, in that order, and the follows gained and lost with theirs. Source of
     // truth: the document of the core, its values written by hand, and docs/spec/web.md#author.

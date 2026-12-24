@@ -267,6 +267,11 @@ impl Log {
         Log { entries, unknown }
     }
 
+    /// Whether no closed day has shown a number yet.
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// The periods of `name`, the oldest first.
     fn of_name(&self, name: Headline) -> impl DoubleEndedIterator<Item = &Entry> {
         self.entries.iter().filter(move |e| e.name == name)

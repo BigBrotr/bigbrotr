@@ -152,7 +152,7 @@ async fn first_hour_has_numbers() {
             "kind 1 (short text note) 2".to_owned(),
             "kind 0 (user metadata) 1".to_owned(),
             format!(
-                "{} of {} relays have given all of their past",
+                "The past: {} of {} relays are done",
                 count(&read["history_done"]),
                 count(&read["history"])
             ),
@@ -171,7 +171,7 @@ async fn first_hour_has_numbers() {
     let coverage = tags(coverage.text());
     let text = words(&coverage);
     let done = format!(
-        "{} of {} relays have given all of their past so far",
+        "has asked {} of {} relays for all that it wants of their past so far",
         count(&read["history_done"]),
         count(&read["history"])
     );
@@ -309,8 +309,13 @@ async fn list_ends_at_now() {
 async fn nothing_is_no_zero() {
     let db = TempDb::new().await;
     recorded::canon_loader(&db).await;
-    governor::upsert(db.postgres(), &tick()).await.unwrap();
     let addr = serve(&db).await;
+    // collect has no row yet: no status, and still a page
+    for home in [get(addr, "/").await, asked(addr, "/", OPS).await] {
+        assert_eq!(home.status, 200, "{}", home.text());
+        assert!(!home.text().contains("1970"), "{}", home.text());
+    }
+    governor::upsert(db.postgres(), &tick()).await.unwrap();
     let home = get(addr, "/").await;
     assert_eq!(home.status, 200, "{}", home.text());
     let page = tags(home.text());

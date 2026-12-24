@@ -413,4 +413,10 @@ async fn the_largest_kinds() {
         assert_eq!(kind, wanted, "{many:?}");
         assert!(about.abs_diff(n) * 10 <= n, "{kind}: {about} for {n}");
     }
+    // a visitor of the home reads the same index with the user that has no settings of its own
+    let visitor = common::anonymous(&db).await;
+    let seen = visitor.largest_kinds(2, budget(10_000)).await.unwrap();
+    let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
+    assert!(seen.is_about, "{seen:?}");
+    assert_eq!(kinds(&seen), kinds(&many));
 }
