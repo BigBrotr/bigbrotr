@@ -19,6 +19,10 @@
 //! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
 //!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
 //! - one URL per host: the order takes the first relay of each host (greedy.rs).
+//! - left out on request: the relay or its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such
+//!   file nothing is built.
+//!
+//! The text is held to the rules of list.rs before it is written, so a list with no relay is an error too.
 //!
 //! The distinct events of the window are the events with `created_at` in the window that this installation saw: the
 //! tie of the order, the two numbers of each line, `network_rate` and `relays_per_event` all count them. Authors:
@@ -26,7 +30,7 @@
 //! every stored event is a gift wrap or a group message (docs/spec/README.md#vocabulary).
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bigbrotr_core::kinds::{ENCRYPTED, READABLE};
 use clickhouse::Client;
@@ -34,6 +38,7 @@ use serde::Deserialize;
 
 use crate::file;
 use crate::greedy::{self, Relay};
+use crate::list::{self, Exclude};
 
 /// The criteria line: the text of census.md#seeds.
 pub(crate) const CRITERIA: &str = "open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified \
@@ -65,6 +70,12 @@ fn kind_groups() -> [(&'static str, String); 4] {
     ]
 }
 
+/// The folder of both files and of the relays that asked to leave, in this checkout.
+pub(crate) fn config() -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    dir.canonicalize().unwrap_or(dir)
+}
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The record: http://user:password@host:port/database (a user that may create a database)
@@ -81,6 +92,9 @@ pub struct Args {
     /// The file to write
     #[arg(long, required_unless_present = "self_test")]
     out: Option<PathBuf>,
+    /// The relays that asked to leave the list
+    #[arg(long, value_name = "FILE", default_value_os_t = config().join("seeds-exclude.txt"))]
+    exclude: PathBuf,
     /// The install folder of the staging instance, for the header
     #[arg(long, default_value = "/data/staging")]
     staging: String,
@@ -122,25 +136,45 @@ pub async fn run(args: Args) -> Result<String, String> {
             "--clickhouse, --window, --out, --bigbrotr-version and --commit are needed".to_owned(),
         );
     };
-    let semver =
-        version.split('.').count() == 3 && version.split('.').all(|p| p.parse::<u32>().is_ok());
-    if !semver {
-        return Err(format!(
-            "--bigbrotr-version {version} is not MAJOR.MINOR.PATCH"
-        ));
-    }
-    if commit.len() != 40
-        || !commit
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err("--commit is not 40 lower-case hex characters".to_owned());
-    }
-    let staging = format!("{} · bigbrotr {version} · commit {commit}", args.staging);
+    let staging = staging(&args.staging, &version, &commit)?;
+    let exclude = Exclude::read(&args.exclude)?;
     let ch = client(&url)?;
-    let (text, summary) = build(&ch, window, &staging, file::now_s()).await?;
+    let (text, summary) = build(&ch, window, &staging, &exclude, file::now_s()).await?;
     file::replace_text(&out, &text)?;
     Ok(summary)
+}
+
+/// The value of the header line `staging`.
+pub(crate) fn staging(folder: &str, version: &str, commit: &str) -> Result<String, String> {
+    if version.split('.').count() != 3 || !version.split('.').all(|p| p.parse::<u32>().is_ok()) {
+        return Err(format!("the version {version} is not MAJOR.MINOR.PATCH"));
+    }
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if commit.len() != 40 || !commit.bytes().all(hex) {
+        return Err("the commit is not 40 lower-case hex characters".to_owned());
+    }
+    Ok(format!("{folder} · bigbrotr {version} · commit {commit}"))
+}
+
+/// The admin of the ClickHouse of the installation in `dir`, whose port the host has at `address`
+/// (docs/spec/security.md#secrets).
+pub(crate) fn admin(dir: &Path, address: &str) -> Result<Client, String> {
+    let secret = dir.join("secrets/ch_admin");
+    let password =
+        std::fs::read_to_string(&secret).map_err(|e| format!("read {}: {e}", secret.display()))?;
+    Ok(Client::default()
+        .with_url(format!("http://{address}"))
+        .with_user("admin")
+        .with_password(password.trim_end_matches(['\r', '\n']))
+        .with_database("bigbrotr"))
+}
+
+/// Whether `ch` can do what `build` does last: the scratch database is made and dropped, so that a login that may not is
+/// known before the hours of a window.
+pub(crate) async fn may_build(ch: &Client) -> Result<(), String> {
+    let scratch = scratch_db();
+    make(ch, &scratch).await?;
+    drop_scratch(ch, &scratch).await
 }
 
 /// A client of `http://[user[:password]@]host[:port]/database`. Errors never repeat the URL: it holds a password.
@@ -184,6 +218,8 @@ struct History {
     relay: u32,
     ok: u64,
     bad: u64,
+    /// Sessions of NIP-77 that ended `ok`.
+    neg: u64,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -220,6 +256,7 @@ struct Out {
     auth: usize,
     state: usize,
     secret: usize,
+    asked: usize,
 }
 
 /// Reads the record of the window and returns the file and the summary line.
@@ -227,6 +264,7 @@ pub(crate) async fn build(
     ch: &Client,
     (from, to): (u64, u64),
     staging: &str,
+    exclude: &Exclude,
     now: u64,
 ) -> Result<(String, String), String> {
     let q = |sql: &str| ch.query(sql).param("f", from).param("t", to);
@@ -238,6 +276,13 @@ pub(crate) async fn build(
         )
     };
 
+    let (rounds, rounds_ok): (u64, u64) = q(&format!(
+        "SELECT toUInt64(count()), toUInt64(countIf(status = 'ok')) FROM rounds WHERE {}",
+        within("started")
+    ))
+    .fetch_one()
+    .await
+    .map_err(err("rounds"))?;
     let relays: Vec<RelayRow> = ch
         .query("SELECT id, url, host, secret_path FROM relays FINAL WHERE network != 'import' ORDER BY id")
         .fetch_all()
@@ -275,7 +320,8 @@ pub(crate) async fn build(
     .map_err(err("answered rounds"))?;
     let history: Vec<History> = q(&format!(
         "SELECT relay, toUInt64(countIf(status = 'ok')) AS ok, \
-                toUInt64(countIf(status IN ('violation', 'inconsistent'))) AS bad \
+                toUInt64(countIf(status IN ('violation', 'inconsistent'))) AS bad, \
+                toUInt64(countIf(status = 'ok' AND method = 'neg')) AS neg \
          FROM sessions FINAL WHERE method IN ('req', 'neg') AND {} GROUP BY relay",
         within("started")
     ))
@@ -334,6 +380,8 @@ pub(crate) async fn build(
     let mut out = Out::default();
     let mut eligible: Vec<&RelayRow> = Vec::new();
     for r in &relays {
+        // A URL that the rules of today refuse is no canonical one, so it can be on no list.
+        let asked = bigbrotr_core::url::canonical(&r.url).map_or(true, |u| exclude.holds(&u));
         let fails = [
             (!answered_ok.contains(&r.id), &mut out.answered),
             (!history_ok.contains(&r.id), &mut out.history),
@@ -344,6 +392,7 @@ pub(crate) async fn build(
             ),
             (states.contains(&r.id), &mut out.state),
             (r.secret_path != 0, &mut out.secret),
+            (asked, &mut out.asked),
         ];
         let mut ok = true;
         for (fail, n) in fails {
@@ -371,6 +420,8 @@ pub(crate) async fn build(
     .await
     .map_err(err("events of the window"))?;
     let per_relay: HashMap<u32, u64> = per_relay.into_iter().map(|c| (c.relay, c.n)).collect();
+
+    let [low, high] = nip77_share(&relays, &history, &per_relay);
 
     // Declaring authors: the input of write_relay_span (docs/spec/statistics.md#write-relay-span), its future rule
     // and its order at equal created_at, then the spans that overlap the window.
@@ -491,6 +542,7 @@ pub(crate) async fn build(
     );
     line("network_rate", format!("{:.0}", events as f64 / days));
     line("relays_per_event", format!("{:.2}", ratio(pairs, events)));
+    line("nip77_share", format!("{low:.2} {high:.2}"));
     for (name, share, per_event, large) in &bytes.groups {
         line(
             "bytes",
@@ -507,8 +559,8 @@ pub(crate) async fn build(
 
     let summary = format!(
         "build: {} lines; {} relays, {} pass every criterion; not passed: answered {}, history {}, event {}, \
-         AUTH or payment {}, alias or blocked {}, secret path {}; {} left out as a second URL of a listed host; \
-         {} distinct events in the window",
+         AUTH or payment {}, alias or blocked {}, secret path {}, left out on request {}; {} left out as a second URL of \
+         a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
         list.len(),
         relays.len(),
         eligible.len(),
@@ -518,10 +570,33 @@ pub(crate) async fn build(
         out.auth,
         out.state,
         out.secret,
+        out.asked,
         eligible.len() - list.len(),
         events
     );
+    list::check(&text, exclude).map_err(|e| format!("no list was written: {e}; {summary}"))?;
     Ok((text, summary))
+}
+
+/// The share `f` of the copies of the window on relays whose NIP-77 session completes (docs/spec/collect.md#nip77), with
+/// every URL counted and with one URL per host, the shortest: the lower one first. A relay that had no history session in
+/// the window was not asked, so its copies are in no sum.
+fn nip77_share(relays: &[RelayRow], history: &[History], copies: &HashMap<u32, u64>) -> [f64; 2] {
+    let completes: HashMap<u32, bool> = history.iter().map(|h| (h.relay, h.neg > 0)).collect();
+    let mut asked: Vec<(&RelayRow, bool)> = relays
+        .iter()
+        .filter_map(|r| Some((r, *completes.get(&r.id)?)))
+        .collect();
+    let share = |of: &[(&RelayRow, bool)]| {
+        let n = |r: &RelayRow| copies.get(&r.id).copied().unwrap_or(0);
+        let on = of.iter().filter(|(_, neg)| *neg).map(|(r, _)| n(r)).sum();
+        ratio(on, of.iter().map(|(r, _)| n(r)).sum())
+    };
+    let every = share(&asked);
+    asked.sort_by_key(|(r, _)| (r.host, r.url.len(), &r.url));
+    asked.dedup_by_key(|(r, _)| r.host);
+    let one = share(&asked);
+    [every.min(one), every.max(one)]
 }
 
 fn ratio(a: u64, b: u64) -> f64 {
@@ -551,22 +626,28 @@ async fn bytes(ch: &Client) -> Result<Bytes, String> {
         .await
         .map_err(|e| format!("database: {e}"))?;
     let scratch = scratch_db();
-    ch.query(&format!("CREATE DATABASE {scratch}"))
-        .execute()
-        .await
-        .map_err(|e| {
-            format!(
-                "the scratch database of the bytes per kind group (a user that may create one): {e}"
-            )
-        })?;
+    make(ch, &scratch).await?;
     let result = measure(ch, &db, &scratch).await;
-    let dropped = ch
-        .query(&format!("DROP DATABASE IF EXISTS {scratch} SYNC"))
-        .execute()
-        .await;
+    let dropped = drop_scratch(ch, &scratch).await;
     let measured = result?;
-    dropped.map_err(|e| format!("drop the scratch database {scratch}: {e}"))?;
+    dropped?;
     Ok(measured)
+}
+
+async fn make(ch: &Client, scratch: &str) -> Result<(), String> {
+    let made = ch.query(&format!("CREATE DATABASE {scratch}"));
+    made.execute().await.map_err(|e| {
+        format!(
+            "the scratch database of the bytes per kind group (a user that may create one): {e}"
+        )
+    })
+}
+
+async fn drop_scratch(ch: &Client, scratch: &str) -> Result<(), String> {
+    let drop = ch.query(&format!("DROP DATABASE IF EXISTS {scratch} SYNC"));
+    drop.execute()
+        .await
+        .map_err(|e| format!("drop the scratch database {scratch}: {e}"))
 }
 
 /// The scratch database of this process: `t_<unix>_<hex>`, the form that the tests remove after 30 minutes
@@ -626,8 +707,10 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         run(format!("OPTIMIZE TABLE {table} FINAL"))
             .await
             .map_err(err("merge"))?;
-        let rows: u64 = ch
-            .query(&format!("SELECT toUInt64(count()) FROM {table}"))
+        let (rows, large_rows): (u64, u64) = ch
+            .query(&format!(
+                "SELECT toUInt64(count()), toUInt64(countIf(large != '')) FROM {table}"
+            ))
             .fetch_one()
             .await
             .map_err(err("rows"))?;
@@ -653,6 +736,8 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         run(format!("DROP TABLE {table} SYNC"))
             .await
             .map_err(err("drop"))?;
+        // A column of empty texts takes some bytes too.
+        let large = if large_rows == 0 { 0 } else { large };
         groups.push((
             name,
             ratio(rows, stored),
@@ -691,24 +776,4 @@ async fn self_test() -> Result<String, String> {
     crate::file::self_test()?;
     crate::greedy::self_test()?;
     crate::fixture::run().await
-}
-
-/// The URL lines of a file: URL, share, mean.
-pub(crate) fn url_lines(text: &str) -> Vec<(String, f64, f64)> {
-    text.lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            let (url, nums) = l.split_once("  # ")?;
-            let (a, b) = nums.split_once(' ')?;
-            Some((url.to_owned(), a.parse().ok()?, b.parse().ok()?))
-        })
-        .collect()
-}
-
-/// The header lines of a file, in order: key, value.
-pub(crate) fn header(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|l| l.strip_prefix("# ")?.split_once(": "))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect()
 }

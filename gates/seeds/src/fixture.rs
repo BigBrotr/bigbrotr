@@ -1,13 +1,18 @@
-//! The self-test of `build`: a fixture record with one relay per rule, whose list is computed by hand, in a database
-//! pair of its own with every migration and the real users (store's TempDb, on the engines of compose.yaml).
+//! The self-tests of `build` and of `pass`: a fixture record with one relay per rule, whose list is computed by hand, in
+//! a database pair of its own with every migration and the real users (store's TempDb, on the engines of compose.yaml).
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use bigbrotr_store::testkit::TempDb;
 use clickhouse::Client;
 
-use crate::build;
-use crate::file;
+use crate::list::{self, Exclude};
+use crate::pass::{self, Outside, Pass};
+use crate::{build, file};
 
 /// The hand-computed list. a: 3 declaring authors, the most events of the tie at 3. m and b: 2 new authors each
 /// after a, m has more events. f and q: 1 author each (f: an older version whose span reaches into the window; q: a
@@ -26,7 +31,7 @@ const WANT: [&str; 8] = [
 
 /// id, URL, host, secret_path. Every relay that is not on WANT breaks one rule and has an author of its own, so that
 /// it would be on the list if the rule were not read.
-const RELAYS: [(u32, &str, u32, u8); 17] = [
+const RELAYS: [(u32, &str, u32, u8); 20] = [
     (1, "wss://a.example", 1, 0),
     (2, "wss://b.example", 2, 0),
     (3, "wss://a.example/path", 1, 0), // a second URL of host 1
@@ -48,8 +53,18 @@ const RELAYS: [(u32, &str, u32, u8); 17] = [
     (14, "wss://m.example", 13, 0),
     (15, "wss://n.example", 14, 0), // no history session ended ok
     (16, "wss://q.example", 15, 0),
-    (17, "wss://r.example", 16, 0), // served only after AUTH
+    (17, "wss://r.example", 16, 0),       // served only after AUTH
+    (18, "wss://s.example", 17, 0), // no history session: it was not asked, so it is in no sum of the NIP-77 share
+    (19, "wss://t.example", 18, 0), // its URL is on the list of those that asked to leave
+    (20, "wss://u.example/inbox", 19, 0), // its host is
 ];
+/// The relays that asked to leave, in the form of docs/spec/census.md#seeds-exclude.
+const EXCLUDED: &str =
+    "# A comment line.\n\nwss://t.example  # 2027-01-02 #12\nu.example  # 2027-01-03 #13\n";
+/// The header line `nip77_share`. a, e and m have a session of NIP-77 that ended ok, and 13 of the 35 copies on the
+/// relays with a history session; with one URL per host, the shortest, the copy of a.example/path is not counted: 13 of
+/// 34. A sum with the copy of s would be 13 of 36.
+const NIP77_SHARE: &str = "0.37 0.38";
 
 /// A relay that no relay of the fixture is: the newer versions list it.
 const W: &str = "wss://zzz.example";
@@ -69,13 +84,19 @@ struct Event {
     tags: Vec<Vec<String>>,
 }
 
-pub async fn run() -> Result<String, String> {
+/// What the fixture record holds, for the numbers that the checks compute without `build`.
+struct Record {
+    window: (u64, u64),
+    served: HashMap<u32, Vec<String>>,
+    events: Vec<Event>,
+}
+
+/// Writes the fixture record into the database of `ch`.
+async fn record(ch: &Client) -> Result<Record, String> {
     let (f, t) = build::parse_window("2027-01-11T18:00Z..2027-01-19T18:00Z")?;
     // The window is 8 days, so "the last 7 days" is a part of it; what happens in it happens in its last 6 h.
     let b = t - 6 * 3600;
     let day = 86_400;
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
     let exec = |sql: String| async move {
         ch.query(&sql)
             .execute()
@@ -245,20 +266,26 @@ pub async fn run() -> Result<String, String> {
     ))
     .await?;
 
-    // History sessions: one ok per relay; d also one inconsistent; n only one interrupted.
+    // History sessions: one ok per relay but s; d also one inconsistent, of NIP-77; n only one interrupted. Those of a, e
+    // and m are of NIP-77.
     let mut sessions = Vec::new();
-    for &(relay, ..) in &RELAYS {
+    for &(relay, ..) in RELAYS.iter().filter(|r| r.0 != 18) {
         let status = if relay == 15 { "interrupted" } else { "ok" };
-        sessions.push((relay, status));
+        let method = if [1, 6, 14].contains(&relay) {
+            "neg"
+        } else {
+            "req"
+        };
+        sessions.push((relay, method, status));
     }
-    sessions.push((5, "inconsistent"));
+    sessions.push((5, "neg", "inconsistent"));
     exec(format!(
         "INSERT INTO sessions (id, relay, access, method, started, ended, status) VALUES {}",
         sessions
             .iter()
             .enumerate()
-            .map(|(i, (relay, status))| format!(
-                "({}, {relay}, 'anon', 'req', {}, {}, '{status}')",
+            .map(|(i, (relay, method, status))| format!(
+                "({}, {relay}, 'anon', '{method}', {}, {}, '{status}')",
                 i + 1,
                 at(b + 600 + i as u64),
                 at(b + 700 + i as u64)
@@ -268,7 +295,7 @@ pub async fn run() -> Result<String, String> {
     ))
     .await?;
 
-    // Events. x1 to x27: kind 1 in the last 6 h of the window; w1, w2: gift wraps of key G there; x0: in the window,
+    // Events. x1 to x30: kind 1 in the last 6 h of the window; w1, w2: gift wraps of key G there; x0: in the window,
     // 7 days before its end.
     let mut events: Vec<Event> = Vec::new();
     let ev = |kind: u16, pubkey: String, created_at: u64, id: String, tags: &[&[&str]]| Event {
@@ -281,7 +308,7 @@ pub async fn run() -> Result<String, String> {
             .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
             .collect(),
     };
-    for n in 0..=27u32 {
+    for n in 0..=30u32 {
         let when = if n == 0 {
             b - 7 * day
         } else {
@@ -431,6 +458,24 @@ pub async fn run() -> Result<String, String> {
             hx(0x21, 22),
             vec![&["r", "wss://r.example"]],
         ),
+        (
+            23,
+            f - 5 * day,
+            hx(0x21, 23),
+            vec![&["r", "wss://s.example"]],
+        ),
+        (
+            24,
+            f - 5 * day,
+            hx(0x21, 24),
+            vec![&["r", "wss://t.example"]],
+        ),
+        (
+            25,
+            f - 5 * day,
+            hx(0x21, 25),
+            vec![&["r", "wss://u.example/inbox"]],
+        ),
     ];
     for (author, created_at, id, tags) in &versions {
         events.push(ev(10002, pk(*author), *created_at, id.clone(), tags));
@@ -481,6 +526,9 @@ pub async fn run() -> Result<String, String> {
     served.insert(13, x(&[0, 1]));
     served.insert(16, x(&[14]));
     served.insert(17, x(&[27]));
+    served.insert(18, x(&[28]));
+    served.insert(19, x(&[29]));
+    served.insert(20, x(&[30]));
     let by_id: HashMap<&str, &Event> = events.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut rows = Vec::new();
     let mut sighting = |relay: u32, e: &Event, first_seen: u64, method: &str| {
@@ -521,12 +569,44 @@ pub async fn run() -> Result<String, String> {
         rows.join(", ")
     ))
     .await?;
+    Ok(Record {
+        window: (f, t),
+        served,
+        events,
+    })
+}
 
+/// The self-test of `build`.
+pub async fn run() -> Result<String, String> {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let record = record(ch).await?;
+    let window = record.window;
+    let exclude = Exclude::parse(EXCLUDED)?;
     let now = 1_800_000_000;
     let staging =
         "/data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
-    let (text, summary) = build::build(ch, (f, t), staging, now).await?;
-    check_list(&text, &served, &events, (f, t), now, staging)?;
+    let (text, summary) = build::build(ch, window, staging, &exclude, now).await?;
+    check_list(&text, &record, now, staging)?;
+
+    // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
+    let (all, _) = build::build(ch, window, staging, &Exclude::default(), now).await?;
+    for url in [RELAYS[18].1, RELAYS[19].1] {
+        if !all.contains(&format!("{url}  # ")) {
+            return Err(format!("build self-test: {url} breaks another rule too"));
+        }
+    }
+    // A window in which nothing passed gives no file.
+    let before = (window.0 - 30 * 86_400, window.1 - 30 * 86_400);
+    match build::build(ch, before, staging, &exclude, now).await {
+        Err(e) if e.contains("the list has no relay") => {}
+        other => {
+            return Err(format!(
+                "build self-test: an empty window gave {:?}",
+                other.map(|r| r.1)
+            ));
+        }
+    }
 
     // The reader user, with its real grants (migrations/clickhouse/0001_record.sql): it reads the record but may
     // not create the scratch database, so the run fails and an old file stays whole.
@@ -534,7 +614,7 @@ pub async fn run() -> Result<String, String> {
     let out = dir.join("seeds.txt");
     file::replace_text(&out, &text)?;
     let reader = db.clickhouse_as("reader");
-    match build::build(&reader, (f, t), staging, now).await {
+    match build::build(&reader, window, staging, &exclude, now).await {
         Err(e) if e.contains("scratch database") => {}
         other => {
             return Err(format!(
@@ -578,16 +658,15 @@ async fn leftover(ch: &Client) -> Result<(), String> {
 }
 
 /// The file against the hand-computed list and against numbers computed here from the fixture alone.
-fn check_list(
-    text: &str,
-    served: &HashMap<u32, Vec<String>>,
-    events: &[Event],
-    (f, t): (u64, u64),
-    now: u64,
-    staging: &str,
-) -> Result<(), String> {
+fn check_list(text: &str, record: &Record, now: u64, staging: &str) -> Result<(), String> {
+    let Record {
+        window: (f, t),
+        served,
+        events,
+    } = record;
+    let (f, t) = (*f, *t);
     let fail = |what: String| Err(format!("build self-test: {what}\n{text}"));
-    let lines = build::url_lines(text);
+    let lines = list::rows(text)?;
     let urls: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
     if urls != WANT {
         return fail(format!("the list is {urls:?}, want {WANT:?}"));
@@ -599,15 +678,15 @@ fn check_list(
         "/../../docs/spec/census.md"
     ))
     .map_err(|e| format!("read census.md: {e}"))?;
-    let example: Vec<(String, String)> = build::header(
+    let example: Vec<(String, String)> = list::header(
         spec.split("<a id=\"seeds\"></a>")
             .nth(1)
             .and_then(|s| s.split("```").nth(1))
             .unwrap_or_default(),
     );
-    let head = build::header(text);
+    let head = list::header(text);
     let keys = |h: &[(String, String)]| h.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
-    if example.len() != 12 || keys(&head) != keys(&example) {
+    if keys(&example) != list::HEADER || keys(&head) != keys(&example) {
         return fail(format!(
             "the header keys are {:?}, census.md has {:?}",
             keys(&head),
@@ -661,6 +740,10 @@ fn check_list(
         return fail(format!(
             "relays_per_event, want {pairs} pairs over {total} events"
         ));
+    }
+
+    if value("nip77_share") != NIP77_SHARE {
+        return fail(format!("nip77_share, want {NIP77_SHARE}"));
     }
 
     // Bytes: the share of each group from the fixture's kinds; a group with events has bytes; total and text.
@@ -733,4 +816,210 @@ fn check_list(
         }
     }
     Ok(())
+}
+
+/// The program of the test in place of `./bigbrotr`: it prints the documents that lie beside it, and keeps each call and
+/// each URL that `relay add` got. With a file `breaks`, `relay add` fails from its second call on.
+const PROGRAM: &str = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 9
+echo "$*" >> calls
+case "$1 $2" in
+  'meta --json') cat meta.json ;;
+  'query --kinds') cat events.json ;;
+  'relay list') cat relays.json ;;
+  'relay add')
+    if [ -s asked ] && [ -e breaks ]; then exit 1; fi
+    cat >> asked
+    echo '{"format":"bigbrotr.relay.add/1","ok":true,"items":[],"counts":{"added":1,"known":0,"waiting":0},"listed":null}' ;;
+  *) exit 2 ;;
+esac
+"#;
+
+/// One wait of a run of the test.
+enum Wait {
+    /// The run ends in it, as Ctrl-C does.
+    Stop,
+    /// The installation has another build after it, with this `meta`.
+    Build(String),
+}
+
+/// The clock of the test: a wait goes on at once. The waits of `plan` come first, each by the time it asks for; those
+/// after them go on by a day.
+struct Stage {
+    now: Cell<u64>,
+    plan: RefCell<VecDeque<Wait>>,
+    folder: PathBuf,
+}
+
+impl Outside for Stage {
+    fn now(&self) -> u64 {
+        self.now.get()
+    }
+
+    async fn wait(&self, seconds: u64) -> Result<(), String> {
+        let wait = self.plan.borrow_mut().pop_front();
+        let day = if wait.is_none() { 86_400 } else { seconds };
+        self.now.set(self.now.get() + seconds.max(day));
+        match wait {
+            Some(Wait::Stop) => Err("stopped".to_owned()),
+            Some(Wait::Build(meta)) => {
+                fs::write(self.folder.join("meta.json"), meta).map_err(|e| e.to_string())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn cdn(&self, out: &Path) -> Result<String, String> {
+        file::replace_text(out, "# date: 2027-01-19\n")?;
+        Ok("cdn: the lists of the test".to_owned())
+    }
+}
+
+fn fail(what: &str, got: &dyn std::fmt::Debug) -> Result<String, String> {
+    Err(format!("pass self-test: {what}: {got:?}"))
+}
+
+/// The self-test of `pass`: a pass that ends in its second `relay add`, goes on, starts its window again for another
+/// build of the installation, ends in the wait, goes on and writes both files; and what a pass refuses. The list is the
+/// one of the self-test of `build`, as its window is.
+pub async fn pass() -> Result<String, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let db = TempDb::new().await;
+    let record = record(db.clickhouse()).await?;
+    let (from, to) = record.window;
+    let dir = file::scratch("pass")?;
+    let (folder, config) = (dir.join("installation"), dir.join("config"));
+    fs::create_dir_all(&folder).map_err(io)?;
+    fs::create_dir_all(&config).map_err(io)?;
+    let program = folder.join("bigbrotr");
+    fs::write(&program, PROGRAM).map_err(io)?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).map_err(io)?;
+    let head = pass::commit("HEAD")?;
+    let meta = |version: &str, scope: &str| {
+        serde_json::json!({
+            "format": "bigbrotr.meta/1", "software": {"version": version, "commit": &head[..7]},
+            "collection": {"roles": ["collect", "census"], "scope": scope, "relays": null}
+        })
+        .to_string()
+    };
+    let put = |name: &str, text: &str| fs::write(folder.join(name), text).map_err(io);
+    let had = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let event = |d: &str| serde_json::json!({"event": {"kind": 30166, "tags": [["d", d]]}, "level": "full"});
+    put("meta.json", &meta("0.3.0", "registry"))?;
+    // Two pages, one document a line.
+    let page = |items: serde_json::Value| {
+        serde_json::json!({"items": items, "missing": {}}).to_string() + "\n"
+    };
+    put(
+        "events.json",
+        &(page(serde_json::json!([
+            event("wss://a.example/"),
+            event("no url")
+        ])) + &page(serde_json::json!([event("WSS://b.example")]))),
+    )?;
+    put(
+        "relays.json",
+        &page(serde_json::json!([{"url": "wss://c.example"}])),
+    )?;
+    let of_pass = |work: &str, folder: &Path| Pass {
+        folder: folder.to_owned(),
+        ch: db.clickhouse(),
+        hours: (to - from) / 3600,
+        config: config.clone(),
+        work: dir.join(work),
+        batch: 1,
+    };
+    let the_pass = of_pass("work", &folder);
+    // Ten minutes and a half before the window of the record: the first look of the wait finds the other build.
+    let stage = Stage {
+        now: Cell::new(from - 630),
+        plan: RefCell::default(),
+        folder: folder.clone(),
+    };
+    let says = |got: Result<String, String>, want: &str| match got {
+        Err(e) if e.contains(want) => Ok(()),
+        other => Err(format!(
+            "pass self-test: want an error with {want:?}: {other:?}"
+        )),
+    };
+
+    // Without the list of the relays that asked to leave nothing starts.
+    says(the_pass.run(&stage).await, "seeds-exclude.txt is missing")?;
+    if !had("calls").is_empty() || the_pass.work.exists() {
+        return fail("a pass that was refused did something", &had("calls"));
+    }
+    fs::write(config.join("seeds-exclude.txt"), EXCLUDED).map_err(io)?;
+    // An installation that takes a list of relays, and one with no events of monitors.
+    put("meta.json", &meta("0.3.0", "list"))?;
+    says(of_pass("list", &folder).run(&stage).await, "discovered")?;
+    put("meta.json", &meta("0.3.0", "registry"))?;
+    let events = had("events.json");
+    for (events, why) in [
+        (
+            "{\"items\":[],\"missing\":{}}\n",
+            "holds no event of kind 30166",
+        ),
+        (
+            "{\"items\":null,\"missing\":{\"items\":\"not_collected\"}}\n",
+            "at skip",
+        ),
+        (
+            "{\"items\":[{\"event\":{\"tags\":null}}],\"missing\":{}}\n",
+            "at meta",
+        ),
+    ] {
+        put("events.json", events)?;
+        says(of_pass("none", &folder).run(&stage).await, why)?;
+    }
+    put("events.json", &events)?;
+    put("calls", "")?;
+
+    // The second `relay add` fails: the first one counts.
+    put("breaks", "")?;
+    says(
+        the_pass.run(&stage).await,
+        "relay add --file - --json ended with exit 1",
+    )?;
+    if the_pass.state()?.asked != 1 || had("asked") != "wss://a.example\n" {
+        return fail(
+            "after the first relay add",
+            &(the_pass.state()?, had("asked")),
+        );
+    }
+    fs::remove_file(folder.join("breaks")).map_err(io)?;
+    // The next run asks the others; its wait finds another build, so it asks all of them again and starts the window
+    // again, and ends in the next wait.
+    let build = Wait::Build(meta("0.4.0", "registry"));
+    stage.plan.borrow_mut().extend([build, Wait::Stop]);
+    says(the_pass.run(&stage).await, "stopped")?;
+    let urls = "wss://a.example\nwss://b.example\nwss://c.example\n";
+    let state = the_pass.state()?;
+    if state.window != Some((from, to)) || state.asked != 3 || had("asked") != urls.repeat(2) {
+        return fail("after the other build", &(state, had("asked")));
+    }
+    // A second pass beside a running one, and one on another installation in the same folder.
+    let lock = fs::File::create(the_pass.work.join("lock")).map_err(io)?;
+    lock.try_lock().map_err(|e| e.to_string())?;
+    says(the_pass.run(&stage).await, "another pass runs")?;
+    drop(lock);
+    says(of_pass("work", &dir).run(&stage).await, "holds a pass on")?;
+
+    // The last run goes on in the same window and writes both files.
+    let summary = the_pass.run(&stage).await?;
+    let text = fs::read_to_string(config.join("seeds.txt")).map_err(io)?;
+    let staging = build::staging(&folder.display().to_string(), "0.4.0", &head)?;
+    check_list(&text, &record, stage.now(), &staging)?;
+    let calls = had("calls");
+    let queries = calls.lines().filter(|l| l.starts_with("query ")).count();
+    if queries != 1 || had("asked") != urls.repeat(2) || !config.join("cdn-ranges.txt").is_file() {
+        return fail("the steps of the pass", &(queries, had("asked")));
+    }
+    // Once more: nothing to do, and nothing done.
+    let again = the_pass.run(&stage).await?;
+    if !again.contains("done before") || had("calls") != calls {
+        return fail("a pass that was done", &again);
+    }
+    fs::remove_dir_all(&dir).map_err(io)?;
+    leftover(db.clickhouse()).await?;
+    Ok(format!("pass self-test ok: {summary}"))
 }

@@ -1,6 +1,7 @@
-//! `candidates`: the URLs of the first list for `bigbrotr relay add --file` (docs/spec/census.md#seeds-first): the
-//! `d` tags of the kind 30166 events of the public NIP-66 feed, read once, and the relay lists the project holds
-//! (the test corpus through `gates/corpus/relays.sh`), each in canonical form by the URL rules v1 of core, once.
+//! `candidates`: the URLs of the first list for `bigbrotr relay add --file` (docs/spec/census.md#seeds-first): what the
+//! record of an installation names, its kind 30166 events and its registry, with no request to a relay; or the `d` tags of
+//! the public NIP-66 feed, read once; and the relay lists the project holds (the test corpus through
+//! `gates/corpus/relays.sh`). Each in canonical form by the URL rules v1 of core, once.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -15,7 +16,10 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::file;
+use crate::installation::{Installation, Monitored, d_tags};
 
+/// The staging installation of the project (docs/spec/deploy.md#staging).
+pub const STAGING: &str = "/data/staging";
 /// The relays that nostr.watch, applesauce and Amethyst read the feed from.
 const FEED: [&str; 3] = [
     "wss://relay.nostr.watch",
@@ -38,19 +42,20 @@ pub struct Args {
     /// The file to write: `# date: YYYY-MM-DD`, then one canonical URL per line, sorted
     #[arg(long, required_unless_present = "self_test")]
     out: Option<PathBuf>,
-    /// A relay of the NIP-66 feed to read, repeatable; default: relay.nostr.watch, relaypag.es and
-    /// monitorlizard.nostr1.com. Each is one connection: the few-connections case of the row "A probe of live relays"
-    /// of DECISIONS.md
-    #[arg(long = "feed")]
-    feed: Vec<String>,
-    /// Read no feed: only the --list files
-    #[arg(long)]
-    no_feed: bool,
+    /// The folder of an installation: the relays that its record names, read with its own program and with no request to
+    /// a relay. The default is /data/staging, when neither --feed nor --list is given
+    #[arg(long, value_name = "DIR", conflicts_with = "feed")]
+    installation: Option<PathBuf>,
+    /// The public NIP-66 feed in place of an installation: these relays of it, or with no URL relay.nostr.watch,
+    /// relaypag.es and monitorlizard.nostr1.com. Each is one connection: the few-connections case of the row "A probe of
+    /// live relays" of DECISIONS.md
+    #[arg(long, value_name = "URL", num_args = 0..)]
+    feed: Option<Vec<String>>,
     /// A file of relay URLs, one per line (`#` lines and blank lines skipped), repeatable; for the test corpus the
     /// output of gates/corpus/relays.sh
-    #[arg(long = "list")]
+    #[arg(long = "list", value_name = "FILE")]
     lists: Vec<PathBuf>,
-    /// The feed events read: those of the last N seconds
+    /// The kind 30166 events read: those of the last N seconds
     #[arg(long, default_value_t = 86_400)]
     since_s: u64,
     /// Run the offline self-test: the fixture lists and a fake feed relay on 127.0.0.1
@@ -63,24 +68,47 @@ pub async fn run(args: Args) -> Result<String, String> {
         return self_test().await;
     }
     let out = args.out.ok_or("--out is needed")?;
-    let feed: Vec<String> = match (args.no_feed, args.feed.is_empty()) {
-        (true, _) => Vec::new(),
-        (false, true) => FEED.iter().map(|s| (*s).to_owned()).collect(),
-        (false, false) => args.feed,
-    };
     let since = file::now_s().saturating_sub(args.since_s);
     let mut raw = Vec::new();
-    for relay in &feed {
-        raw.extend(
-            read_feed(relay, since)
-                .await
-                .map_err(|e| format!("feed {relay}: {e}"))?,
-        );
+    let installation = match (args.installation, &args.feed) {
+        (None, None) if args.lists.is_empty() => Some(PathBuf::from(STAGING)),
+        (dir, _) => dir,
+    };
+    if let Some(dir) = installation {
+        let ways = "Wait until it collected some, look further back with --since-s, or read the public feed, which asks \
+                    its relays: --feed";
+        raw.extend(recorded(&Installation::at(&dir)?, since, ways)?);
+    }
+    if let Some(named) = args.feed {
+        let feed = match named.is_empty() {
+            true => FEED.map(str::to_owned).to_vec(),
+            false => named,
+        };
+        for relay in &feed {
+            let read = read_feed(relay, since).await;
+            raw.extend(read.map_err(|e| format!("feed {relay}: {e}"))?);
+        }
     }
     for list in &args.lists {
         raw.extend(read_list(list)?);
     }
     write(&out, &raw, file::now_s())
+}
+
+/// The relays that the record of an installation names: those of the kind 30166 events since `since`, and the registry.
+/// With no such event the registry alone brings nothing that the installation does not know: an error, with the `ways`
+/// forward.
+pub fn recorded(
+    installation: &Installation,
+    since: u64,
+    ways: &str,
+) -> Result<Vec<String>, String> {
+    let mut urls = match installation.monitored(since)? {
+        Monitored::Relays(urls) => urls,
+        Monitored::None(why) => return Err(format!("{why}. {ways}")),
+    };
+    urls.extend(installation.relays()?);
+    Ok(urls)
 }
 
 /// The lines of a list file that are not blank and not a `#` comment.
@@ -95,12 +123,14 @@ fn read_list(path: &PathBuf) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Each URL in canonical form, once, sorted; the URLs that the rules refuse, counted by reason.
+/// Each URL in canonical form, once, sorted; the URLs that the rules refuse, counted by reason. A URL with a secret path
+/// (URL rule R11) is never published, so it can come on no list: it is left out here.
 fn canonical_set(raw: &[String]) -> (BTreeSet<String>, BTreeMap<String, usize>) {
     let mut urls = BTreeSet::new();
     let mut refused = BTreeMap::new();
     for r in raw {
         match bigbrotr_core::url::canonical(r) {
+            Ok(u) if u.secret_path() => *refused.entry("secret path".to_owned()).or_insert(0) += 1,
             Ok(u) => {
                 urls.insert(u.as_str().to_owned());
             }
@@ -110,8 +140,8 @@ fn canonical_set(raw: &[String]) -> (BTreeSet<String>, BTreeMap<String, usize>) 
     (urls, refused)
 }
 
-/// Writes the file and returns the summary line. The URLs are never printed: the corpus holds secret paths (R11).
-fn write(out: &std::path::Path, raw: &[String], now: u64) -> Result<String, String> {
+/// Writes the file and returns the summary line. The URLs are never printed: they are the texts of strangers.
+pub fn write(out: &std::path::Path, raw: &[String], now: u64) -> Result<String, String> {
     let (urls, refused) = canonical_set(raw);
     let mut text = format!("# date: {}\n", file::date(now));
     for u in &urls {
@@ -136,6 +166,9 @@ fn write(out: &std::path::Path, raw: &[String], now: u64) -> Result<String, Stri
 /// The `d` values of the kind 30166 events of one feed relay since `since`, walked back with `until`. The relay's
 /// texts are data: an error names what happened, never what the relay wrote. A second that holds more events than
 /// the relay gives in one page is walked once; the events of it past that page are not read.
+///
+/// Each page is a subscription of its own, with a CLOSE after its EOSE: a relay goes on with new events until the CLOSE
+/// comes, and none of them counts in the page after it.
 async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
     let mut request = relay
         .into_client_request()
@@ -162,7 +195,8 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
         if let Some(u) = until {
             filter["until"] = u.into();
         }
-        ws.send(Message::text(json!(["REQ", "seeds", filter]).to_string()))
+        let id = format!("seeds-{}", page + 1);
+        ws.send(Message::text(json!(["REQ", id, filter]).to_string()))
             .await
             .map_err(|e| format!("send: {}", kind_of(&e)))?;
         let deadline = Instant::now() + PAGE_TIMEOUT;
@@ -183,15 +217,15 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
                 Ok(Some(Ok(Message::Text(t)))) => t,
                 Ok(Some(Ok(_))) => continue,
             };
-            // A message that is not JSON, a NOTICE, an EVENT of another subscription: skipped.
+            // A message that is not JSON, a NOTICE, anything of a subscription that ended: skipped.
             let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
                 continue;
             };
-            match (
-                v.get(0).and_then(Value::as_str),
-                v.get(1).and_then(Value::as_str),
-            ) {
-                (Some("EVENT"), Some("seeds")) => {
+            if v[1] != id.as_str() {
+                continue;
+            }
+            match v[0].as_str() {
+                Some("EVENT") => {
                     // A relay that sends more than the limit asked is hostile: the memory of a page stays bounded.
                     got += 1;
                     if got > PAGE {
@@ -210,17 +244,25 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
                         urls.extend(d_tags(e));
                     }
                 }
-                (Some("EOSE"), Some("seeds")) => break,
-                (Some("CLOSED"), Some("seeds")) => {
+                Some("EOSE") => break,
+                Some("CLOSED") => {
                     return Err("the relay closed the subscription".to_owned());
                 }
                 _ => {}
             }
         }
-        let Some(o) = oldest else { return Ok(urls) };
-        if o < since || o == 0 {
+        ws.send(Message::text(json!(["CLOSE", id]).to_string()))
+            .await
+            .map_err(|e| format!("send: {}", kind_of(&e)))?;
+        let Some(o) = oldest.filter(|&o| o >= since && o > 0) else {
+            // The relay hears the end: a connection that is only dropped can take the last CLOSE with it.
+            let _ = ws.close(None).await;
+            let _ = timeout(OPEN_TIMEOUT, async {
+                while let Some(Ok(_)) = ws.next().await {}
+            })
+            .await;
             return Ok(urls);
-        }
+        };
         // `until` is inclusive: the next page starts at the oldest second, or below it when the page gave no new
         // event or stayed in one second, so that every page moves back.
         until = Some(if new == 0 || until == Some(o) {
@@ -230,19 +272,6 @@ async fn read_feed(relay: &str, since: u64) -> Result<Vec<String>, String> {
         });
     }
     Err(format!("more than {PAGES} pages"))
-}
-
-/// The values of the `d` tags of an event.
-fn d_tags(e: &Value) -> Vec<String> {
-    e["tags"]
-        .as_array()
-        .map(|tags| {
-            tags.iter()
-                .filter(|t| t.get(0).and_then(Value::as_str) == Some("d"))
-                .filter_map(|t| t.get(1).and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// What failed, without the relay's text.
@@ -283,6 +312,7 @@ async fn self_test() -> Result<String, String> {
         "wss://relay.example.com:99999",
         "not a url",
         long.as_str(),
+        "wss://k.example/4f1c8e0b7a2d9c3e5f6a1b8c7d0e9f2a3b4c5d6e7f8091a2b3c4d5e6f708192a",
     ];
     std::fs::write(&list, lines.join("\n")).map_err(|e| e.to_string())?;
 
@@ -326,9 +356,9 @@ async fn self_test() -> Result<String, String> {
             "candidates self-test: the file is\n{got}want\n{want}"
         ));
     }
-    // 7 list lines and 2 feed values are refused: https, ftp, 192.168, localhost, userinfo, onion, port, not a
-    // URL, too long, and the documentation address 2001:db8::1.
-    if !summary.contains(" 10 refused (") {
+    // Refused, of the list: https, 192.168, localhost, userinfo, onion, port, not a URL, too long, and a secret path; of
+    // the feed: ftp and the documentation address 2001:db8::1.
+    if !summary.contains(" 11 refused (") || !summary.contains("secret path 1") {
         return Err(format!("candidates self-test: {summary}"));
     }
 
@@ -351,6 +381,38 @@ async fn self_test() -> Result<String, String> {
                 "candidates self-test: a flood of events gave {other:?}"
             ));
         }
+    }
+    // A feed of two full pages whose relay sends new events after each EOSE and after the next REQ: each page is read
+    // whole, no event of a page that ended counts in the next one, and each subscription gets its CLOSE.
+    let two: Vec<Value> = (0..2 * PAGE)
+        .map(|n| {
+            event(
+                &format!("{n:x}"),
+                1_000 + n,
+                30166,
+                &[&format!("wss://r{n}.example")],
+            )
+        })
+        .collect();
+    let (live, server) = fake_relay(two, Fake::Live).await?;
+    let read = read_feed(&live, 0)
+        .await
+        .map_err(|e| format!("candidates self-test: a feed with new events gave: {e}"))?;
+    let urls: HashSet<&str> = read.iter().map(String::as_str).collect();
+    if read.len() != urls.len()
+        || urls.len() as u64 != 2 * PAGE
+        || urls.contains("wss://new.example")
+    {
+        return Err(format!(
+            "candidates self-test: {} URLs of two pages, {} of them once",
+            read.len(),
+            urls.len()
+        ));
+    }
+    // Two pages of 500; `until` is inclusive, so one with the oldest two seconds, one with the last; then none is left.
+    let closed = server.await.map_err(|e| e.to_string())?;
+    if closed != ["seeds-1", "seeds-2", "seeds-3", "seeds-4", "seeds-5"] {
+        return Err(format!("candidates self-test: CLOSE for {closed:?}"));
     }
     let after = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
     if after != want {
@@ -379,44 +441,52 @@ enum Fake {
     Big,
     /// Distinct kind 30166 events, one more than the limit of the page, and no EOSE.
     Flood,
+    /// As many events per REQ as its limit asks. The relay goes on after each EOSE, as a relay does until the CLOSE: one
+    /// new event for the subscription, and after the next REQ one more, which was on its way.
+    Live,
 }
 
-/// A relay on 127.0.0.1 that answers each REQ as `mode` says.
+/// A relay on 127.0.0.1 that answers each REQ as `mode` says; its task ends with the connection and gives the ids that
+/// it got a CLOSE for.
 async fn fake_relay(
     mut events: Vec<Value>,
     mode: Fake,
-) -> Result<(String, tokio::task::JoinHandle<()>), String> {
+) -> Result<(String, tokio::task::JoinHandle<Vec<String>>), String> {
     events.sort_by_key(|e| std::cmp::Reverse(e["created_at"].as_u64()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let server = tokio::spawn(async move {
+        let mut closed = Vec::new();
         let Ok((tcp, _)) = listener.accept().await else {
-            return;
+            return closed;
         };
         let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
-            return;
+            return closed;
         };
+        let (mut before, mut sent) = (None::<String>, 0);
         while let Some(Ok(Message::Text(t))) = ws.next().await {
             let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else {
-                return;
+                break;
             };
+            let id = v[1].as_str().unwrap_or_default().to_owned();
+            if v[0] == "CLOSE" {
+                closed.push(id);
+                continue;
+            }
             if v[0] != "REQ" {
                 continue;
             }
+            let of = |id: &str, e: &Value| Message::text(json!(["EVENT", id, e]).to_string());
             if mode == Fake::Flood {
                 for n in 0..=PAGE {
                     let e = event(&format!("{n:x}"), 200, 30166, &["wss://flood.example"]);
-                    if ws
-                        .send(Message::text(json!(["EVENT", "seeds", e]).to_string()))
-                        .await
-                        .is_err()
-                    {
-                        return;
+                    if ws.send(of(&id, &e)).await.is_err() {
+                        break;
                     }
                 }
-                return;
+                break;
             }
             if mode == Fake::Big {
                 let _ = ws
@@ -425,17 +495,24 @@ async fn fake_relay(
                         "x".repeat(MAX_MESSAGE + 1)
                     )))
                     .await;
-                return;
+                break;
             }
             let until = v[2]["until"].as_u64().unwrap_or(u64::MAX);
             let since = v[2]["since"].as_u64().unwrap_or(0);
             let _ = ws.send(Message::text("[\"NOTICE\",\"hello\"]")).await;
             let _ = ws.send(Message::text("not json")).await;
             if let Some(e) = events.first() {
-                let _ = ws
-                    .send(Message::text(json!(["EVENT", "other", e]).to_string()))
-                    .await;
+                let _ = ws.send(of("other", e)).await;
             }
+            let new = |n: usize| event(&format!("new{n}"), 10_000, 30166, &["wss://new.example"]);
+            if let Some(before) = before.replace(id.clone()).filter(|_| mode == Fake::Live) {
+                sent += 1;
+                let _ = ws.send(of(&before, &new(sent))).await;
+            }
+            let size = match mode {
+                Fake::Live => v[2]["limit"].as_u64().unwrap_or(0),
+                _ => 2,
+            };
             let page = events
                 .iter()
                 .filter(|e| {
@@ -443,14 +520,19 @@ async fn fake_relay(
                         .as_u64()
                         .is_some_and(|a| a <= until && a >= since)
                 })
-                .take(2);
+                .take(usize::try_from(size).unwrap_or(usize::MAX));
             for e in page {
-                let _ = ws
-                    .send(Message::text(json!(["EVENT", "seeds", e]).to_string()))
-                    .await;
+                let _ = ws.send(of(&id, e)).await;
             }
-            let _ = ws.send(Message::text("[\"EOSE\",\"seeds\"]")).await;
+            let _ = ws
+                .send(Message::text(json!(["EOSE", id]).to_string()))
+                .await;
+            if mode == Fake::Live {
+                sent += 1;
+                let _ = ws.send(of(&id, &new(sent))).await;
+            }
         }
+        closed
     });
     Ok((format!("ws://{addr}"), server))
 }
