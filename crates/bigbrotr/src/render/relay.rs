@@ -34,6 +34,7 @@ const LABEL: usize = 12;
 /// The columns of `relay list` that a wider terminal adds.
 const SEEN: usize = 5;
 const NO_OTHER: usize = 6;
+const REACH: usize = 7;
 
 /// The mark of a relay: that of its health while it is active, half when some of its checks failed, and `◌` while it
 /// refuses this installation, which says nothing about its health; a relay that is not collected has the ring.
@@ -73,9 +74,10 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             "open_p50_ms",
             "events_30d",
             "seen_on_no_other",
+            "reach",
         ],
     );
-    if let (Some(no_other), Some(m)) = (header.last_mut(), month) {
+    if let (Some(no_other), Some(m)) = (header.get_mut(NO_OTHER), month) {
         let _ = write!(no_other, " {}", inert_line(&m.month));
         if m.low_coverage == Some(true) {
             no_other.push_str(" (low coverage)");
@@ -115,6 +117,13 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                         o.share.to_string()
                     }
                 }),
+                or_dash(r.reach.as_ref(), |reach| {
+                    if style.tty {
+                        percent(reach.reachable_share)
+                    } else {
+                        reach.reachable_share.to_string()
+                    }
+                }),
             ];
             // What the words of the row do not say.
             if style.tty && r.failing.is_some() {
@@ -125,8 +134,8 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         .collect();
     let columns = Columns {
         header: &header.each_ref().map(String::as_str),
-        right: &[SEEN],
-        from: &[(SEEN, 96), (NO_OTHER, 120)],
+        right: &[SEEN, REACH],
+        from: &[(SEEN, 96), (NO_OTHER, 120), (REACH, 140)],
         cut: Some(0),
     };
     listing.rows(&mut s, style, &columns, &rows);
@@ -148,6 +157,13 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             inert_line(&m.month),
             or_dash(m.relays_covered, thousands),
             here("coverage"),
+        ));
+    }
+    if columns.shows(REACH, style) && doc.items.iter().any(|r| r.reach.is_some()) {
+        meaning.push(format!(
+            "reach: the part of the measured time of the last 30 days in which this installation could reach the \
+             relay: {}",
+            here("stats relay-reach"),
         ));
     }
     for line in meaning.iter().flat_map(|text| words(text, WIDTH)) {

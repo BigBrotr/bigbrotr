@@ -17,7 +17,7 @@ use bigbrotr_store::lookup::{
 };
 
 use crate::filter::{MAX_LIMIT, invalid};
-use crate::stats::collections;
+use crate::stats::{collections, reach};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// What a client changes in every lookup that does not fit its budget.
@@ -93,7 +93,11 @@ impl Query {
     ) -> Result<RelaysDoc, ReadError> {
         let limit = rows(limit)?;
         let rest = Rest::of(budget);
-        let all = collections(self, None, rest).await?;
+        let mut all = collections(self, None, rest).await?;
+        match reach(self, rest).await? {
+            Ok(of) => all.reach = of,
+            Err(word) => all.no_reach = Some(word),
+        }
         let (door, now_ms) = (self.door(rest), Wall.now_ms());
         lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
             .await

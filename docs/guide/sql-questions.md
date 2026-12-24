@@ -38,7 +38,7 @@ fills the view: before it, the view is missing or has no row.
 | How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day(relay)` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
-| Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
+| Relay reach | `bb.relay_reach(days)` | about 2 s with 20,000 relays and 30 days | v0.5 |
 | Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |

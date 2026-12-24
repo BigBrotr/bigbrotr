@@ -12,7 +12,8 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, RelayDoc, RelayItem};
 use bigbrotr_core::session::Status;
-use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope};
+use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
+use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -35,6 +36,9 @@ const B: &str = "wss://b.example.com";
 const C: &str = "wss://c.example.com";
 const DORMANT: &str = "wss://d.example.com";
 const OLD_C: &str = "wss://old.example.com";
+
+/// The word of each item of the list: the census of `installation` has ended no day yet.
+const NO_REACH: (&str, MissingWord) = ("reach", MissingWord::NotYet);
 
 /// The seconds that the sessions of C covered: 20 days without one saturated second.
 const COVERED_C: u64 = 20 * DAY - 1;
@@ -298,6 +302,7 @@ async fn relay_list_by_events() {
     let not_collected = MissingWord::NotCollected;
     let words =
         ["events_30d", "seen_on_no_other", "removals", "history"].map(|f| (f, not_collected));
+    let words = [&words[..], &[NO_REACH]].concat();
     assert_eq!(value(&d.missing), missing(&words));
     let last = page(second.next.as_deref()).await;
     assert_eq!((urls(&last.items), last.next), (vec![OLD_C], None));
@@ -344,7 +349,7 @@ async fn relay_list_v04_fields() {
             assert_eq!(value(&doc.missing)["collection"], "not_collected");
             continue;
         };
-        assert_eq!(value(&item.missing), json!({}), "{}", item.url);
+        assert_eq!(value(&item.missing), missing(&[NO_REACH]), "{}", item.url);
         assert_eq!(value(&doc.missing), json!({}), "{}", item.url);
         assert_eq!(item.events_30d, of.events_30d, "{}", item.url);
         assert_eq!(item.seen_on_no_other, of.seen_on_no_other, "{}", item.url);
@@ -561,7 +566,7 @@ async fn collection_not_there() {
         );
         let items = Box::pin(list(&q)).await;
         let item = items.into_iter().find(|i| i.url == C).unwrap();
-        assert_eq!(value(&item.missing), missing(of));
+        assert_eq!(value(&item.missing), missing(&[of, &[NO_REACH]].concat()));
         let c = doc.collection.unwrap();
         assert!(c.history.is_some() && item.history.is_some());
         assert_eq!(
@@ -728,5 +733,84 @@ async fn collection_of_an_old_record() {
     for of in [DORMANT, OLD_C] {
         let doc = q.relay(&url(of), small).await.unwrap();
         assert_eq!(doc.collection, None, "{of}");
+    }
+}
+
+// Property: each item of the relay list has the reach that the relay has in `stats relay-reach`, with the measured time
+// as one number, of a relay that collect does not read too; one with no share has null and `not_measured`, never 0, and
+// comes last under `sort=reachable_share`, also behind one that was never reached, and by its URL. With no census
+// running every reach is `not_measured`, and `not_yet` before it has ended a day. Source of truth: the document of `relay-reach`, and the order on paper.
+#[tokio::test]
+async fn reach_in_the_list() {
+    let db = installation().await;
+    insert(
+        &db,
+        "relay_reach",
+        "relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms",
+        &[
+            "1, 20796, 0, 80000, 6400, 0, 9, [], []",
+            "2, 20796, 40000, 40000, 6400, 0, 4, [5], []",
+            // the old address of C stands for a day that C has none of
+            "3, 20796, 60000, 20000, 6400, 0, 5, [5], []",
+            "5, 20795, 80000, 0, 6400, 0, 5, [5], []",
+            "4, 20796, 86400, 0, 0, 0, 5, [5], []",
+        ],
+    )
+    .await;
+    let q = query(&db).await;
+    for item in list(&q).await {
+        assert_eq!(value(&item.missing)["reach"], "not_yet");
+    }
+    done(&db, "relay_reach", D, "ok").await;
+    let page = Paging {
+        limit: 500,
+        after: None,
+    };
+    let ask = RelayReachAsk::default();
+    let reach = value(&stats::relay_reach(&q, &ask, page, ANSWER).await.unwrap());
+    let sorted = RelayFilter {
+        sort: Sort::ReachableShare,
+        ..known()
+    };
+    let items = q.relays(&sorted, 100, None, ANSWER).await.unwrap().items;
+    assert_eq!(urls(&items)[..4], [DORMANT, C, A, B]);
+    for item in &items {
+        let of = reach["items"].as_array().unwrap().iter();
+        let of = of.clone().find(|i| i["relay"] == *item.url);
+        let word = value(&item.missing).get("reach").cloned();
+        match of.filter(|i| !i["reachable_share"].is_null()) {
+            Some(of) => {
+                let measured =
+                    of["reachable_s"].as_u64().unwrap() + of["unreachable_s"].as_u64().unwrap();
+                assert_eq!(
+                    value(&item.reach),
+                    json!({"reachable_share": of["reachable_share"], "measured_s": measured, "unknown_s": of["unknown_s"]})
+                );
+                assert_eq!(word, None, "{}", item.url);
+            }
+            None => {
+                assert_eq!((&item.reach, word), (&None, Some(json!("not_measured"))));
+            }
+        }
+    }
+    // a page ends and starts among the shares and the nulls as anywhere
+    let mut walked = Vec::new();
+    let mut after = None;
+    loop {
+        let page = q
+            .relays(&sorted, 1, after.as_deref(), ANSWER)
+            .await
+            .unwrap();
+        walked.extend(page.items);
+        let Some(next) = page.next else { break };
+        after = Some(next);
+    }
+    assert_eq!(urls(&walked), urls(&items));
+
+    let stopped = "UPDATE role_status SET state = 'stopped'";
+    db.postgres().batch_execute(stopped).await.unwrap();
+    for item in list(&q).await {
+        assert_eq!(item.reach, None);
+        assert_eq!(value(&item.missing)["reach"], "not_measured");
     }
 }
