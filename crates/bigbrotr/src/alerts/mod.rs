@@ -11,7 +11,8 @@ pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::Health;
+use bigbrotr_core::doc::{Health, RoleState};
+use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
@@ -252,9 +253,9 @@ pub(crate) struct Inputs {
     pub(crate) history_guard: Option<u64>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
-    /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
-    /// `None` and `ClockOffset` does not hold.
-    pub(crate) clock_offset_s: Option<f64>,
+    /// The offset of the host clock as the census measures it, seconds (docs/spec/census.md#clock); `None` while it is
+    /// not known.
+    pub(crate) clock_offset_s: Option<i64>,
     /// The seen-on-no-other share of each relay that collect asks (docs/spec/flow.md#seen-on-no-other); `None` while
     /// that share is not known.
     pub(crate) shares: BTreeMap<i32, Option<f64>>,
@@ -459,16 +460,16 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
-        when: "the absolute offset of the host clock above 100 ms",
+        when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
-            let s = i.clock_offset_s.filter(|s| s.abs() > 0.1)?;
-            Some(format!("clock offset {:.0} ms", s * 1000.0))
+            let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
+            Some(format!("clock offset {s} s"))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         read: |i, _| i.clock_offset_s.is_some(),
-        says: "first-seen times can no longer be compared across relays",
+        says: "nothing is signed for the network, and each arrival time is wrong by the offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
     // The relay by its id alone: its URL holds bytes that a relay list chose, and no notification carries them
@@ -1077,7 +1078,16 @@ pub(crate) fn inputs(
         disk_alert: guards.map(|g| g.alert),
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
-        clock_offset_s: None,
+        clock_offset_s: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Census)
+            .map(|row| {
+                let role = roles.iter().find(|r| r.role == role_name(Role::Census));
+                status::census(row, role, now_ms)
+            })
+            .filter(|c| c.state == RoleState::Running)
+            .and_then(|c| c.clock_offset_s),
         shares,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,

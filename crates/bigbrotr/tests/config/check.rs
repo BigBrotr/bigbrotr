@@ -21,6 +21,8 @@ pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "publish.rs"]
+mod publish;
 #[path = "rank.rs"]
 mod rank;
 #[path = "serve.rs"]

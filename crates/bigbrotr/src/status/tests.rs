@@ -1735,8 +1735,9 @@ fn alerts_of_the_rows() {
 // 3 ticks, but `stopped` after a clean stop; collect is `paused` while every live subscription is closed, and `stale`
 // wins over it; a stale role gives verdict `fail` with `RoleDown` and the command that starts it, before any alert. A
 // role with no row is absent. A census row with `fields` `{}`, or of another shape, gives `null` counts and the line
-// `no round has ended yet`. Source of truth: docs/spec/api.md#res-status (`roles`), docs/spec/flow.md#alerts
-// (`RoleDown`) and docs/spec/cli.md#status (the table).
+// `no round has ended yet`. An offset of the clock that is not known, as in the first rounds of a run, is named and is
+// no fault: the verdict stays `ok`. Source of truth: docs/spec/api.md#res-status (`roles`), docs/spec/flow.md#alerts
+// (`RoleDown`), docs/spec/cli.md#status (the table) and docs/spec/nip66.md#enable ("The clock").
 #[test]
 fn roles_of_the_rows() {
     let row = |role: Role, age_ms: i64, state: State, fields: Value| RoleStatus {
@@ -1754,13 +1755,13 @@ fn roles_of_the_rows() {
     let alone = of(Vec::new());
     assert_eq!((&alone.roles.census, &alone.roles.maintain), (&None, &None));
 
-    let counts = json!({
-        "last_check_ms": NOW - 720_000,
+    let mut counts = json!({
+        "last_check_ms": NOW - 720_000, "clock_offset_s": 0,
         "relays": { "up": 5, "flaky": 1, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
     });
     let next = json!({ "next": [ { "job": "backup", "at_ms": NOW + 7_800_000 } ], EVALUATED: NOW - 9_000 });
     let doc = of(vec![
-        row(Role::Census, 30_000, State::Running, counts),
+        row(Role::Census, 30_000, State::Running, counts.clone()),
         row(Role::Maintain, 9_000, State::Idle, next),
     ]);
     let census = doc.roles.census.as_ref().unwrap();
@@ -1778,6 +1779,14 @@ fn roles_of_the_rows() {
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
+    counts["clock_offset_s"] = Value::Null;
+    let doc = of(vec![row(Role::Census, 30_000, State::Running, counts)]);
+    assert_eq!(doc.verdict.state, VerdictState::Ok);
+    let text = text::status(&doc, &PIPE);
+    assert!(
+        text.contains("\trefuse 1\tclock offset unknown\n"),
+        "{text}"
+    );
 
     for fields in [json!({}), json!({ "last_check_ms": "x", "relays": 7 })] {
         let doc = of(vec![row(Role::Census, 1_000, State::Running, fields)]);

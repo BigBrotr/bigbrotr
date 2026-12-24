@@ -554,13 +554,13 @@ def maintain_part(mode="ok"):
     if mode == "first":
         body = facts([("scrub", NK, "no partition yet"), ("derived rebuilds", f"{n(0)} insert days marked", None),
                       ("statistics", "no complete insert day yet", f"the first closes at {W.at('2026-12-10 00:30Z')}"),
-                      ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
+                      ("clock offset", q(0, "s"), "<code>ClockOffset</code> above 60 s")])
     else:
         body = facts([
             ("scrub", f"day {n(22)} of {n(30)}{SEP}{n(0)} rows with a wrong id or signature", None),
             ("derived rebuilds", f"{n(0)} insert days marked", None),
             ("statistics", f"complete to {W.day(S.COMPLETE_TO)}", f"the day closes at {d('00:30Z')}"),
-            ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
+            ("clock offset", q(0, "s"), "<code>ClockOffset</code> above 60 s")])
     return part("maintain", "Maintain", body, mode, aside=f"<code>maintain</code> {W.lens('role_state', 'idle')}", stale=False)
 
 

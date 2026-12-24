@@ -133,6 +133,7 @@ fn round(subjects: u32) -> RoundRow {
         families: Some(Families::V4V6),
         vantage: "u0".to_owned(),
         vantage_asn: Some(64_496),
+        clock_offset_s: None,
     }
 }
 
@@ -1393,4 +1394,95 @@ async fn check_columns_read_back() {
         })
         .collect();
     assert_eq!(stored, names);
+}
+
+// Property: `published_facts` gives, of the asked relays and of their hosts alone, each census row from the given time
+// on of a type that a 30166 tells, with every value that the event can hold as it was stored, the document of the
+// newest `nip11` row of a relay and no older one, the certificate, and the address in the asked editions alone.
+// Source of truth: the rows pushed here, with the columns that no event tells left out by hand.
+#[tokio::test]
+async fn published_facts_read_back() {
+    let db = TempDb::new().await;
+    let mut e = CensusEpoch::new();
+    for h in [1, 2] {
+        e.push_host_copy(host(h)).unwrap();
+    }
+    for (r, h) in [(10, 1), (11, 1), (12, 2)] {
+        e.push_relay_copy(relay(r, h)).unwrap();
+    }
+    let (old, first) = doc(1, 1, 10, T0);
+    let (new, second) = doc(2, 1, 10, T0 + 1_000);
+    let (certificate, mut ssl) = cert(1, T0 + 2_000);
+    ssl.verify = Some(Verify::IncompleteChain);
+    ssl.tls_version = Some("1.3".to_owned());
+    (ssl.status, ssl.reason) = (CheckStatus::Fail, Some(CheckReason::Tls));
+    let (info, geo) = address(1, T0 + 3_000);
+    let other = IpInfoRow {
+        edition: "Test 2027-01-19".to_owned(),
+        ..info.clone()
+    };
+    let mut open = check(CheckKind::Open, 1, 10, T0 + 4_000);
+    open.ip = Some(info.ip);
+    let mut read = check(CheckKind::Read, 1, 10, T0 + 4_000);
+    (read.auth_challenge, read.events) = (true, Some(0));
+    let mut http = check(CheckKind::Http, 1, 10, T0 + 5_000);
+    http.server = Some("nginx".to_owned());
+    (http.http_status, http.status) = (Some(502), CheckStatus::Fail);
+    http.reason = Some(CheckReason::Http);
+    http.reason_text = "bad gateway".to_owned();
+    let mut dns = check(CheckKind::Dns, 1, 0, T0 + 6_000);
+    dns.a = vec![Ipv4Addr::new(192, 0, 2, 1)];
+    dns.aaaa = vec!["2001:db8::1".parse::<Ipv6Addr>().unwrap()];
+    dns.cname = Some("edge.example.net".to_owned());
+    let mut write = check(CheckKind::Write, 1, 10, T0 + 6_500);
+    (write.status, write.reason) = (CheckStatus::Fail, Some(CheckReason::Pow));
+    write.reason_text = "pow: 28 bits needed".to_owned();
+    let mut retained = check(CheckKind::Retained, 1, 10, T0 + 7_000);
+    retained.probe_age_s = Some(3_600);
+    let of_another = check(CheckKind::Open, 1, 11, T0 + 8_000);
+    let before = check(CheckKind::Read, 1, 10, T0 - 1);
+    let elsewhere = check(CheckKind::Dns, 2, 0, T0 + 9_000);
+
+    for d in [old, new.clone()] {
+        e.push_doc(d);
+    }
+    e.push_cert(certificate.clone());
+    for i in [&info, &other] {
+        e.push_ip_info(i.clone());
+    }
+    let one = Round::open(7, 1);
+    let mut want = vec![first, second, ssl, open, read, http, dns, write, retained];
+    for row in want.iter().chain([&geo, &of_another, &before, &elsewhere]) {
+        e.push_check(&one, row.clone()).unwrap();
+    }
+    db.census_writer()
+        .await
+        .commit_census(&mut e)
+        .await
+        .unwrap();
+
+    let store = db.store_as("census").await;
+    let from = std::time::UNIX_EPOCH + std::time::Duration::from_millis(T0.cast_unsigned());
+    let facts = store
+        .published_facts(&[(RelayId(10), 1)], from, &["Test 2027-01-20"])
+        .await
+        .unwrap();
+    for row in &mut want {
+        row.round = 7;
+        (row.doc_norm, row.conformance, row.rule_version) = (None, Vec::new(), 0);
+        // Of the texts only the one that asks for work gives a value: the bits.
+        if row.reason != Some(CheckReason::Pow) {
+            row.reason_text = String::new();
+        }
+    }
+    assert_eq!(facts.checks, want);
+    assert_eq!(facts.docs, [new]);
+    let without = CertRow {
+        der: Vec::new(),
+        ..certificate
+    };
+    assert_eq!(facts.certs, [without]);
+    assert_eq!(facts.ip_info, [info]);
+    let none = store.published_facts(&[], from, &[]).await.unwrap();
+    assert!(none.checks.is_empty() && none.docs.is_empty());
 }

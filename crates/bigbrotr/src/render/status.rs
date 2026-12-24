@@ -19,6 +19,7 @@ use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
     MemoryUse, RoleState, SetupGap, StatusDoc, VerdictState,
 };
+use bigbrotr_core::sign::may_sign;
 
 use bigbrotr_store::applied::left;
 
@@ -465,10 +466,16 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         "last check {} ago",
         age_between(last, doc.as_of_ms)
     )];
+    let clock = match c.clock_offset_s {
+        Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
+        Some(_) => None,
+        None => Some("clock offset unknown".to_owned()),
+    };
+    let clock = clock.into_iter().collect();
     // Its counts are of the health of a relay, not of what collect does with it: beside the total of `collect` they
     // read as a second one.
     if !style.detail {
-        return vec![last];
+        return vec![last, clock];
     }
     let r = &c.relays;
     let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
@@ -482,7 +489,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     .into_iter()
     .flatten()
     .collect();
-    vec![last, health]
+    vec![last, health, clock]
 }
 
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.

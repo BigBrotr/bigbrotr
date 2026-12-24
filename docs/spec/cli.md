@@ -359,7 +359,7 @@ Screen: [status/status.txt](../../crates/bigbrotr/screens/status/status.txt).
 | the version line | the version, the time since the oldest role started, the hash of the file that `status` reads, with `applied` when the file is applied to every running role ([config.md#reload](config.md#reload)); the instant of the answer |
 | config | only when the file is not applied to a running role or the generated files are stale: `not applied: <roles>` on the first line and `generated files stale` on the line under it, each only when it holds and each with `!`, so that four roles fit 80 columns; under them, after `fix:`, the one way (`config_fix`; [config.md#reload](config.md#reload)) |
 | collect | the state mark and the state (`running`, `paused`, `stopped`, `late`, `stale`); one total, the relays that collect reads, and how many of them answer (an open live subscription and an EOSE received); then the rest by name: `connect now`, `are down` (no connection), `wait` (their host is paused after a refusal), `refuse` this installation ([census.md#refusals](census.md#refusals)) and `are read once a day` (beyond the live budget, [collect.md#relays](collect.md#relays)); new events stored per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s. A value that a rule judges says for how long it holds and when it becomes an alert, until the alert fires: `live 16.8 s behind for 2 min, an alert after 5 min !`, `no relay answers for 40 s, an alert after 10 min !` (`pending`) |
-| census | the state; the age of the last check (`no round has ended yet` before the first); the relays by health are in `status census` |
+| census | the state; the age of the last check (`no round has ended yet` before the first); the clock of the host when it stops the signing or its offset is not known ([census.md#clock](census.md#clock)); the relays by health are in `status census` |
 | maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
 | stored | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `stored`, the one word of `status` for an event that is written; the field is `seen`. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `stored    nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
 | history | the relays whose history is done, of those that history asks (the relays of class `live` give none), and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped: the disk is almost full` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_guard_bytes`, [flow.md#disk](flow.md#disk)) |
@@ -415,8 +415,9 @@ $ bigbrotr status --json
       "history": { "days_left": 9, "end": "bandwidth" },
       "bottleneck": "sockets" },
     "census": { "state": "running", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810625280000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
-                                                  "addresses": 1240, "addresses_cdn": 61 } },
+      "last_check_ms": 1810625280000, "clock_offset_s": 0,
+      "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
+                  "addresses": 1240, "addresses_cdn": 61 } },
     "maintain": { "state": "idle", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1810633800000 }, { "job": "backup_verify", "at_ms": 1810635600000 } ],
       "keep": null, "text_index": null, "rank": null, "migration": null } },
@@ -961,7 +962,7 @@ The first line is the answer: how many checks passed, or how many found a proble
 
 Screens: [doctor/doctor.txt](../../crates/bigbrotr/screens/doctor/doctor.txt), [doctor/first.txt](../../crates/bigbrotr/screens/doctor/first.txt), [doctor/problem.txt](../../crates/bigbrotr/screens/doctor/problem.txt), [doctor/sample.txt](../../crates/bigbrotr/screens/doctor/sample.txt), [doctor/wrong-folder.txt](../../crates/bigbrotr/screens/doctor/wrong-folder.txt), [doctor/not-applied.txt](../../crates/bigbrotr/screens/doctor/not-applied.txt).
 
-The lines that a later issue brings, each with the mark of its check: `users collect, census, reader, admin, canon_loader` under `engines`; `config` gets `bind folders owned by uid 1000`; `derived` (`locators complete to 07:40:06 (lag 6 s)`, then `statistics complete to insert day 2027-05-17`); `compaction` (`partitions waiting 2 · oldest 3 h`); `memory` (`every role under its limit · oom kills since start 0`); `clock` (`offset 4 ms`); `census` (`last check 12 min ago`); `keys` (`identity npub1q8u0…k2xd · used from v0.5 (NIP-66, AUTH)`), a line of facts; `alerts` (`notify on · heartbeat on, last sent 2 min ago`).
+The lines that a later issue brings, each with the mark of its check: `users collect, census, reader, admin, canon_loader` under `engines`; `config` gets `bind folders owned by uid 1000`; `derived` (`locators complete to 07:40:06 (lag 6 s)`, then `statistics complete to insert day 2027-05-17`); `compaction` (`partitions waiting 2 · oldest 3 h`); `memory` (`every role under its limit · oom kills since start 0`); `clock` (`offset 0 s`); `census` (`last check 12 min ago`); `keys` (`identity npub1q8u0…k2xd · used from v0.5 (NIP-66, AUTH)`), a line of facts; `alerts` (`notify on · heartbeat on, last sent 2 min ago`).
 
 ```
 $ ./bigbrotr doctor --json
@@ -981,7 +982,7 @@ $ ./bigbrotr doctor --json
   "derived": { "complete_to": "2027-05-18T07:40:06Z", "lag_s": 6 },
   "disk": { "free_bytes": 3190000000000, "free_ratio": 0.886, "refuse_bytes": 31000000000,
             "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000 },
-  "clock": { "offset_ms": 4 },
+  "clock": { "offset_s": 0 },
   "backup": { "target": "s3", "last_ok_ms": 1810624200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
   "keys": { "identity": { "npub": "npub1q8u0…k2xd", "used_by": [] } },

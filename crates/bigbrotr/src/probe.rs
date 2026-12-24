@@ -290,7 +290,7 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
             Exit::Usage,
             ProblemType::NotApplicable,
             format!("{url} is a {} relay", url.network().as_str()),
-            "this build dials clearnet relays only; overlay networks come with v0.5".into(),
+            "relay check of this build dials clearnet relays only (#756)".into(),
             Vec::new(),
         )
         .print(out);

@@ -18,7 +18,7 @@ use std::time::Duration;
 use bigbrotr_census::checks::{HOST_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::doc::RelayState;
-use bigbrotr_core::url::{RelayUrl, typed};
+use bigbrotr_core::url::{Network, RelayUrl, typed};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -37,7 +37,7 @@ use super::normalize::rejection;
 use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
 use crate::config::Relays;
 use crate::date::unix_ms;
-use crate::host::{Resolver, engine_addresses, no_address};
+use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
@@ -90,7 +90,7 @@ pub(crate) enum AddResult {
     /// A relay of the registry: nothing was written.
     Known,
     /// A candidate whose attempt did not count (a refused answer, a pause, the hourly budget of its host spent, a
-    /// network this build does not dial): the census tries it later.
+    /// network that the file does not hold): the census tries it later.
     Waiting,
     /// A candidate whose attempt failed: the census tries it again on the ladder.
     Failed,
@@ -135,6 +135,10 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         Ok(inputs) => inputs,
         Err(failure) => return failure.print(out),
     };
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -158,7 +162,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
                 .map_err(|e| Failure::store(&e))
         };
         let net = net(
-            config.identity.guard(engines),
+            config.guard(engines, tor),
             resolver,
             clock,
             connect(pg.clone()).await?,
@@ -372,8 +376,15 @@ async fn one<R: Resolve + Sync>(
             ..base(AddResult::Failed)
         },
         (Outcome::Later(until), _) => AddItem {
-            reason: Some("no attempt counted: a refused answer, a pause of the host or a network not dialled".into()),
+            reason: Some("no attempt counted: a refused answer, a pause of the host, or a fault of this host".into()),
             next_attempt_ms: Some(unix_ms(until)),
+            ..base(AddResult::Waiting)
+        },
+        (Outcome::NotDialled, _) => AddItem {
+            reason: Some(match url.network() {
+                Network::Tor => "no dial: [collect] networks does not hold \"tor\"",
+                _ => "no dial: this network comes with a later release",
+            }.into()),
             ..base(AddResult::Waiting)
         },
         (Outcome::Late, _) => AddItem {
