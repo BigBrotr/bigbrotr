@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::{sized_at, synthetic, synthetic_at};
 use bigbrotr_replay::{Filter, Hostile, Rate, Refusal};
 use bigbrotr_store::testkit::TempDb;
 
@@ -1893,43 +1893,48 @@ async fn restart_gap_hostile_answers() {
 }
 
 // Property: a writer that ClickHouse refuses stops the reads of every live socket, so the memory of collect stays under
-// 2 × its value at the first acknowledged epoch while the relays push far more than that; when the grant returns,
-// every pushed copy is in the record as a `live` copy.
-// The push is many relays at one burst each: a relay gets at most the burst of its live token bucket, so its reads
-// never wait for tokens and the brake of the stall is the full channel alone; a relay above the bucket would lose its
-// live subscription for an hour by the no-thrash rule. 20 relays: the memory of the config holds 20.
-// Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full queue stops the actor); docs/spec/collect.md#live
-// (the live rate: burst 5,000 per relay); /proc VmRSS; the push list.
+// 2 × its value at the first acknowledged epoch while the relays push 160 MB, more than twice that value; when the
+// grant returns, every pushed copy is in the record as a `live` copy. The push is many relays at one burst each: a
+// relay gets less than the burst of its live token bucket, so its reads never wait for tokens and the brake of the
+// stall is the full channel alone; a relay above the bucket would lose its live subscription for an hour by the
+// no-thrash rule. 20 relays: the memory of the config holds 20. The stall is short: a live socket that is not read for
+// 10 s ends its session, and the rest comes as `req`. Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full
+// queue stops the actor), docs/spec/flow.md#lanes (what may wait before the lane of live: 16 MB of rows and 1,000
+// copies); docs/spec/collect.md#live (the live rate: burst 5,000 per relay, the pause limit); /proc VmRSS; the push
+// list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_channel_stops_reads() {
     const RELAYS: usize = 20;
-    const BURST: usize = 5_000;
+    const BURST: usize = 1_000;
+    const SIZE: usize = 8_000;
     let db = TempDb::new().await;
     let net = replay(RELAYS, Vec::new(), Rate::off()).await;
-    // 10 events before the stall, then one burst for each relay; the 10 are read seconds before, and the bucket
-    // gains 500 tokens a second.
-    let events = recent(10 + RELAYS * BURST);
+    // 10 events before the stall, then one burst for each relay.
+    let events = recent(10);
+    let now = events[9].created_at;
+    let burst: Vec<Event> = (0..RELAYS * BURST)
+        .map(|i| sized_at(SIZE, now - u64::try_from(i).unwrap()))
+        .collect();
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
     let start_kb = c.rss_kb();
 
     db.revoke_insert("events").await;
-    for e in &events[..10] {
-        net.publish(0, e.clone());
+    for e in events {
+        net.publish(0, e);
     }
-    // Six refused commits: the waits between them (0.1 s doubling) pass 2 s, so the next epoch waits for the sealed
-    // one: the rows of the push fill it (16 MB of `events` rows in the lane of live), then the queue of its lane.
+    // The epoch in flight is refused: the push fills the open epoch, then the queue of the lane, then the channels.
     let refused = "epoch not acknowledged";
-    wait_until("six refused commits", &c, || async {
-        c.count(refused) >= 6
+    wait_until("three refused commits", &c, || async {
+        c.count(refused) >= 3
     })
     .await;
-    for (i, e) in events[10..].iter().enumerate() {
-        net.publish(i % RELAYS, e.clone());
+    for (i, e) in burst.into_iter().enumerate() {
+        net.publish(i % RELAYS, e);
     }
-    // Two more refused commits, 8 s: the actors read until the channels are full.
-    wait_until("two more refused commits", &c, || async {
-        c.count(refused) >= 8
+    // Three more refused commits, 2.8 s (their waits double from 0.1 s), and the next one is 3.2 s later.
+    wait_until("three more refused commits", &c, || async {
+        c.count(refused) >= 6
     })
     .await;
     let stalled_kb = c.rss_kb();
