@@ -54,9 +54,9 @@ fn four(run: u32) -> Ranking {
 }
 
 // Property (`cli::v010_exit_codes`): with no seeds `rank` and `rank --from` exit 4 with the way to set them and the page
-// of the key; with seeds and no converged run they exit 1 with the state and the seconds to wait; an insert day, a key
-// that is none, and `--from` beside what it does not take exit 2, each before any engine; a key outside the graph exits
-// 4. Source of truth: docs/spec/cli.md#rank and #exit-codes, docs/spec/api.md#errors.
+// of the guide on it; with seeds and no converged run they exit 1 with the state and the seconds to wait; an insert day,
+// a key that is none, and `--from` beside what it does not take exit 2, each before any engine; a key outside the graph
+// exits 4. Source of truth: docs/spec/cli.md#rank and #exit-codes, docs/spec/api.md#errors.
 #[tokio::test]
 async fn v010_exit_codes() {
     let from = ["rank", "--from", SEED];
@@ -64,7 +64,7 @@ async fn v010_exit_codes() {
     // What an earlier file with seeds left says nothing now.
     four(41).write(&db).await;
     let link = format!(
-        "https://bigbrotr.com/docs/{}/reference/configuration#rank-seeds",
+        "https://bigbrotr.com/docs/{}/setup#rank",
         env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0
     );
     for args in [&["rank"][..], &from] {

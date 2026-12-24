@@ -133,12 +133,12 @@ async fn estimate(
     core.estimated(&walks, budget).await
 }
 
-/// A refusal of the ranking: with no seeds, the page of the key that sets them too.
+/// A refusal of the ranking: with no seeds, the page that says how to set them too.
 fn unranked(e: &ReadError) -> Failure {
     let mut failure = Failure::read(e);
     let ranking = Sought::Ranking;
     if matches!(e, ReadError::NotFound { what } if *what == ranking) {
-        let page = crate::site::here("reference/configuration#rank-seeds");
+        let page = crate::site::here("setup#rank");
         failure.problem.fix.push(page);
     }
     failure
