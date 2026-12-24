@@ -1,3 +1,2 @@
 $ bigbrotr status collect
-This installation only measures relays: every kind is skip, so collect does not
-run. Nothing to do.
+Collect does not run: the file names no relay, or stores no kind. Nothing to do.

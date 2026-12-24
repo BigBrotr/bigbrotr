@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_census::Error;
+use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::discover;
@@ -222,6 +223,18 @@ impl Run {
         hosts: Fixed,
         listed: Vec<RelayUrl>,
     ) -> Run {
+        let canary = Canaries::spawn().await.canary(Fixed);
+        Run::with_canary(db, clock, metrics, hosts, listed, canary).await
+    }
+
+    async fn with_canary(
+        db: &TempDb,
+        clock: &Manual,
+        metrics: CensusMetrics,
+        hosts: Fixed,
+        listed: Vec<RelayUrl>,
+        canary: Canary<Fixed>,
+    ) -> Run {
         let store = db.store_as("census").await;
         let held = cycle::start(&store, clock, STILL).await.unwrap();
         let (first, fields) = (held.first(), held.fields());
@@ -229,7 +242,6 @@ impl Run {
         let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
         let net = dialer(db, clock, hosts).await;
-        let canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let stop = async {
                 let _ = stopped.await;
@@ -1566,6 +1578,30 @@ async fn waits_for_a_url(db: &TempDb, seen: &mut Vec<i32>) {
         assert!(first.elapsed() < DEADLINE, "no session waits for a URL");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+// Property: with no relay in `[collect] relays` the census makes no round, so neither a check nor the probe of the
+// canary opens a connection; it takes its ticks and stops cleanly. Source of truth: docs/spec/census.md#scope; the loop
+// waits on the clock for each round and each probe, and `rounds` has a row for each round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_list_asks_no_relay() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    relay(&db, "wss://known.test", "active", "unknown").await;
+    let canary = Canaries::spawn().await.canary(Fixed).off(true);
+    let (metrics, hosts) = (CensusMetrics::default(), Fixed::default());
+    let mut run = Run::with_canary(&db, &clock, metrics, hosts, Vec::new(), canary).await;
+    // The counts of the start come from the connection that a first round reads the registry with; the ticks give such a
+    // round the time of 200 reads more to come to its wait.
+    next_fields(&mut run.fields).await;
+    for _ in 0..200 {
+        run.tick().await;
+        assert_eq!(*clock.deadline().borrow(), None, "a round is open");
+    }
+    clock.set(T0 + 2 * SLICE_MS);
+    run.tick().await;
+    run.stop().await.unwrap();
+    assert!(rounds(&db).await.is_empty());
 }
 
 // Property: a run enters the URLs of its list at its start, with no start of collect, and its first round checks them.

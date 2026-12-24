@@ -293,22 +293,7 @@ pub(crate) fn content_max(most: Option<u32>) -> String {
 }
 
 pub(crate) fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean",
-        Level::Meta => "meta",
-        Level::Skip => "skip",
-    }
-}
-
-pub(crate) fn parse_level(text: &str) -> Option<Level> {
-    match text {
-        "full" => Some(Level::Full),
-        "lean" => Some(Level::Lean),
-        "meta" => Some(Level::Meta),
-        "skip" => Some(Level::Skip),
-        _ => None,
-    }
+    level.as_str()
 }
 
 /// The order of docs/spec/config.md#levels: full > lean > meta > skip.
