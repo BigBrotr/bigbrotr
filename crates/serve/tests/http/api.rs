@@ -694,8 +694,8 @@ async fn refused_by_name() {
             json!(["relay", "sort"]),
         ),
         (
-            "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=0".to_owned(),
-            json!(["kinds", "min_answers", "sort"]),
+            "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=-1".to_owned(),
+            json!(["min_answers", "sort", "kinds"]),
         ),
         (
             "/v1/stats/deletion-compliance?min_answers=20".to_owned(),
@@ -708,12 +708,13 @@ async fn refused_by_name() {
         (
             "/v1/stats/selective-absence?min_answers=20&author_share=1.5&relay_share=NaN"
                 .to_owned(),
-            json!(["min_answers", "author_share", "relay_share"]),
+            json!(["author_share", "relay_share", "min_answers"]),
         ),
         (
-            "/v1/stats/relay-reach?month=2026-11&days=367&network=marker".to_owned(),
-            json!(["month", "days", "network"]),
+            "/v1/stats/relay-reach?month=2026-11&network=marker".to_owned(),
+            json!(["network", "month"]),
         ),
+        ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
         (
             "/v1/stats/events?as_of=2026-12".to_owned(),
             json!(["as_of"]),

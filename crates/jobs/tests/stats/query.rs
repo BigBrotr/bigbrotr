@@ -206,6 +206,9 @@ async fn relay_collection() {
         .await
         .unwrap();
 
+    // the health of a relay is known while the census runs
+    rig.pg("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
+        .await;
     let q = query(&rig).await;
     let before = now();
     let list = q
@@ -426,6 +429,10 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
 async fn analytics_as_of() {
     let (rig, _) = days_and_months().await;
     let q = query(&rig).await;
+    // the fixture has no map version: the first rebuild gives the tables theirs
+    for table in ["arrival_spread", "id_checks"] {
+        asked(&rig, table, &[], D + 2).await;
+    }
     let saved = [
         kept_per_insert_day(&q, D + 1).await,
         kept_per_insert_day(&q, D + 2).await,

@@ -101,13 +101,13 @@ async fn relay_reach_document() {
     let three = whole(&db, &q, "relay-reach --min-checks 3").await;
     assert_eq!(
         items(&three, &SHARES).as_array().unwrap()[2..4],
-        [json!([A, 0.5, 4]), json!([TOR, 0.5, 24])],
-        "two equal shares go by relay"
+        [json!([TOR, 0.5, 24]), json!([A, 0.5, 4])],
+        "two equal shares go by the URL of the relay"
     );
     let day = whole(&db, &q, "relay-reach --days 1 --min-checks 1").await;
     assert_eq!(
         items(&day, &["relay", "reachable_s", "reachable_share", "days"]),
-        json!([[B, 60000, 1.0, 1], [A, 40000, 0.5, 1], [TOR, 43200, 0.5, 1]])
+        json!([[B, 60000, 1.0, 1], [TOR, 43200, 0.5, 1], [A, 40000, 0.5, 1]])
     );
     let tor = whole(&db, &q, "relay-reach --network tor").await;
     assert_eq!(items(&tor, &SHARES), json!([[TOR, 0.5, 24]]));
