@@ -354,6 +354,11 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let ok = style.ok();
     let sep = if style.tty { " " } else { "\t" };
     let row = |s: &mut Screen<'_>, did: &str, name: &str, facts: &[Vec<String>]| {
+        let did = if style.tty {
+            format!("{did:<5}")
+        } else {
+            did.to_owned()
+        };
         s.row(&format!("{ok}{sep}{did}{sep}{name}"), facts);
     };
     let one = |text: String| vec![text];
@@ -437,7 +442,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         .collect();
     if !made.is_empty() {
         let folder = host.data.trim_start_matches("./");
-        row(&mut s, "made ", &format!("{}/", inert(folder)), &[made]);
+        row(&mut s, "made", &format!("{}/", inert(folder)), &[made]);
     }
     for folder in &doc.not_mounted {
         let head = format!("{} ", style.attention());

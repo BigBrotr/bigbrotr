@@ -436,11 +436,8 @@ fn enter_at_every_question() {
             Vec::new()
         } else {
             let mut text = String::from_utf8(bytes).unwrap();
-            // Both of these hold hashes of the random secrets.
-            if name == "bigbrotr" {
-                let (before, rest) = text.split_once(" secrets:").unwrap();
-                text = format!("{before}{}", &rest[8..]);
-            } else if name == "deploy/made" {
+            // It holds hashes of the random secrets.
+            if name == "deploy/made" {
                 text = text.lines().map(|l| format!("{}\n", &l[64..])).collect();
             }
             // What the random secrets decide: the hashes of the passwords, the npub, and the hash of all the secrets at
