@@ -1137,8 +1137,8 @@ fn backup_list_in_a_pipe() {
     let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
     assert_eq!(
         backups(&doc, &PIPE),
-        "2027-05-16T0911Z\t—\t612004118\t31\t4\tdamaged\t71\t126\t—\tevents March 2026: checksum: part 202603_1_9_2: Checksum doesn't match\n\
-         2027-05-15T0911Z\tpre-0.5.0\t604113802\t31\t28\tin_part\t12\t126\ttake\t—\n"
+        "2027-05-16T0911Z\t—\t612004118\t31\t4\tdamaged\t71\t126\ttake\tevents March 2026: checksum: part 202603_1_9_2: Checksum doesn't match\n\
+         2027-05-15T0911Z\tpre-0.5.0\t604113802\t31\t28\tin_part\t12\t126\t—\t—\n"
     );
     let quiet = Style { quiet: true, ..TTY };
     assert_eq!(

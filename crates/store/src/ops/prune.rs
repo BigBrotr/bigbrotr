@@ -436,6 +436,8 @@ pub struct HeldDoc {
     pub partitions: u64,
     /// Those of them that passed no check yet.
     pub unproven: u64,
+    /// Its parts, partitions and PostgreSQL files, that failed their last check: the next backup copies them whole.
+    pub damaged: u64,
 }
 
 impl HeldDoc {
@@ -450,6 +452,7 @@ impl HeldDoc {
                 until_ms,
                 partitions,
                 unproven,
+                damaged: of.failures,
             })
         }))
     }

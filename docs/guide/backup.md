@@ -29,7 +29,8 @@ BACKUP            TAG        WRITTEN  CHECK
 - `damaged`: a part failed its proof, or a file of it is gone. The next backup copies that part whole.
 - `not proven yet`: no part has a proof.
 
-Under the backup to take stands the command that restores it.
+Under the backup to take stands the command that restores it. It is the newest one, also with a damaged month: the
+restore takes that month from an older backup.
 
 ## Restore it on a new machine
 

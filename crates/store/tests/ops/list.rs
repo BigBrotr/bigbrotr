@@ -245,7 +245,7 @@ fn told(report: &OpsReport) -> Vec<(String, Trust, u64, u64, Vec<String>, bool)>
 // Property (docs/spec/deploy.md#proofs): what the list says of a backup is known from the target alone, so the command
 // on a machine with empty engines and only the URL of the target gives the document of the machine that made the
 // backups and proved them: not proven yet, proven in part, proven, damaged with the month in words; and it marks the
-// one to take: the newest with no damage, else the newest whose damage is one of months. The proofs of a piece that
+// one to take: the newest whose damage, if any, is one of months. The proofs of a piece that
 // two backups share count for both, and they stay when the backup that they were made on is gone. A `PROOF.json`
 // changed by hand proves nothing and stops nothing. Source of truth: the proofs that `backup verify` gives here, the
 // files that the test changes, and the document of the old machine.
@@ -302,7 +302,8 @@ async fn proofs_on_an_empty_host() {
         [line(&first, Trust::Proven, parts, &[], true)]
     );
 
-    // The next backup shares the pieces of the months and has PostgreSQL files of its own.
+    // The next backup shares the pieces of the other months and has PostgreSQL files of its own.
+    insert(&a, DEC, 2, 9_000).await;
     let second = run(a.store(), &target, plan(t0 + 60)).await.unwrap().id;
     let m = manifest(&target, &second).await;
     let shared = m
@@ -317,6 +318,22 @@ async fn proofs_on_an_empty_host() {
         line(&first, Trust::Proven, parts, &[], false),
     ];
     assert_eq!(list().await, both);
+
+    // A month that is damaged in the newest backup alone: a restore of it takes that month from the first one, so the
+    // first one, proven as it is, has nothing more and lacks what came after it.
+    let own = entry(&m, "events", "202412").piece.clone();
+    assert!(own.ends_with(&second), "{own}");
+    let lost = target.files(&own).await.unwrap().into_keys().next();
+    let lost = lost.unwrap();
+    let bytes = target.get(&lost).await.unwrap().unwrap();
+    target.delete(&lost).await.unwrap();
+    let bad = ["events December 2024"];
+    let damaged = [
+        line(&second, Trust::Damaged, shared, &bad, true),
+        line(&first, Trust::Proven, parts, &[], false),
+    ];
+    assert_eq!(list().await, damaged);
+    target.put(&lost, bytes).await.unwrap();
 
     // A month that lost a file is damaged in both, whatever its proof said; it is still the way with the least loss.
     let events = entry(&m, "events", "202411").piece.clone();

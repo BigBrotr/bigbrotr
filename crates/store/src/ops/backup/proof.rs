@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::Manifest;
+use super::manifest::{Manifest, TableEntry};
+use super::manifest_of;
 use super::piece::Pieces;
 use super::target::{Target, failed};
 use crate::Error;
@@ -52,9 +53,14 @@ fn path(id: &str) -> String {
     format!("backups/{id}/PROOF.json")
 }
 
-/// The newest proof of each piece, by the path of the piece.
+/// What is known of the pieces, by the path of the piece.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Proofs(BTreeMap<String, PieceProof>);
+pub(crate) struct Proofs {
+    /// The newest proof of each.
+    newest: BTreeMap<String, PieceProof>,
+    /// The chain of each piece whose proof failed, by the manifest beside that proof: the damage can be in any of it.
+    under: BTreeMap<String, Vec<String>>,
+}
 
 impl Proofs {
     /// The proofs beside the backups `ids`. A file that does not read says nothing: what it proved is not proven.
@@ -65,7 +71,10 @@ impl Proofs {
                 continue;
             };
             match serde_json::from_slice::<ProofDoc>(&bytes) {
-                Ok(doc) if doc.id == *id => doc.proofs.into_iter().for_each(|p| all.add(p, now_ms)),
+                Ok(doc) if doc.id == *id => {
+                    all.stand_on(target, id, &doc.proofs).await;
+                    doc.proofs.into_iter().for_each(|p| all.add(p, now_ms));
+                }
                 _ => tracing::warn!(
                     backup = id,
                     "PROOF.json does not read: its proofs do not count"
@@ -75,20 +84,59 @@ impl Proofs {
         Ok(all)
     }
 
+    /// Notes the chains of the failed ones of `proofs`, which are beside the backup `id`. Its manifest is read for them
+    /// alone, and one that does not read is the matter of who needs it.
+    async fn stand_on(&mut self, target: &Target, id: &str, proofs: &[PieceProof]) {
+        let failed: Vec<&str> = proofs
+            .iter()
+            .filter(|p| !p.ok)
+            .map(|p| p.piece.as_str())
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        if let Ok(Some(m)) = manifest_of(target, id).await {
+            let of = m
+                .tables
+                .into_iter()
+                .filter(|e| failed.contains(&e.piece.as_str()));
+            self.under.extend(of.map(|e| (e.piece, e.chain)));
+        }
+    }
+
+    /// The piece of `e` passed its last proof, and nothing that shares a piece with it failed since: a proof reads the
+    /// whole chain, so the damage can be in the shared one.
+    fn proven(&self, piece: &str, e: Option<&TableEntry>) -> bool {
+        let Some(passed) = self.newest.get(piece).filter(|p| p.ok) else {
+            return false;
+        };
+        let mine = |other: &str| {
+            other == piece || e.is_some_and(|e| e.chain.iter().any(|under| under == other))
+        };
+        !self
+            .newest
+            .values()
+            .filter(|p| !p.ok && p.at_ms >= passed.at_ms)
+            .any(|p| {
+                let under = self.under.get(&p.piece).into_iter().flatten();
+                mine(&p.piece) || under.into_iter().any(|under| mine(under))
+            })
+    }
+
     /// Adds `p` when it is the newest of its piece. A time later than now is of a clock that was ahead, or of a hand: it
     /// counts as the oldest, or no later proof would ever take its place.
     pub(crate) fn add(&mut self, p: PieceProof, now_ms: i64) {
         let at = |p: &PieceProof| if p.at_ms > now_ms { 0 } else { p.at_ms };
-        match self.0.get(&p.piece) {
+        match self.newest.get(&p.piece) {
             Some(last) if at(last) > at(&p) => {}
-            _ => drop(self.0.insert(p.piece.clone(), p)),
+            _ => drop(self.newest.insert(p.piece.clone(), p)),
         }
     }
 
     /// Writes what is known of the pieces of `m` beside it, whole or not at all (`Target::put`): a run that is killed
     /// leaves the file before it or this one. With nothing known there is no file.
     pub(crate) async fn write(&self, target: &Target, m: &Manifest) -> Result<(), Error> {
-        let named = m.pieces().filter_map(|(_, piece)| self.0.get(&piece));
+        let named = m.pieces().filter_map(|(_, piece)| self.newest.get(&piece));
         let doc = ProofDoc {
             format: ProofFormat::V1,
             id: m.id.clone(),
@@ -165,10 +213,9 @@ pub(crate) fn known(
                 .find(|f| m.path_of(f) == piece)
                 .and_then(|f| f.missing(&piece, files)),
         };
-        let proof = proofs.0.get(&piece);
         let failed = || {
-            proof
-                .filter(|p| !p.ok)
+            let last = proofs.newest.get(&piece);
+            last.filter(|p| !p.ok)
                 .map(|p| p.detail.clone().unwrap_or_default())
         };
         match missing.or_else(failed) {
@@ -181,7 +228,7 @@ pub(crate) fn known(
                     detail,
                 });
             }
-            None => proven += u64::from(proof.is_some()),
+            None => proven += u64::from(proofs.proven(&piece, entry)),
         }
     }
     let trust = match (damaged.is_empty(), proven) {
@@ -245,7 +292,7 @@ mod tests {
             for p in order {
                 all.add(p.clone(), NOW);
             }
-            assert_eq!(all.0["p"], new);
+            assert_eq!(all.newest["p"], new);
         }
     }
 
@@ -300,6 +347,62 @@ mod tests {
             let read = Proofs::read(&target, &[id], NOW).await.unwrap();
             assert_eq!(read, Proofs::default(), "{hand}");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Property (docs/spec/deploy.md#proofs): a proof reads the whole chain, so once the piece of the 17th fails, neither
+    // its base of the 16th nor the piece of the 18th on that base is proven by what was read before; none of them is
+    // called damaged for it, and a proof made after the failure counts. Source of truth: the chains and times written here.
+    #[tokio::test]
+    async fn a_shared_piece_is_not_proven_after_a_failure() {
+        let root = std::env::temp_dir().join(format!("bigbrotr-shared-{}", std::process::id()));
+        let target = Target::File {
+            root: root.clone(),
+            url: "file:///x".to_owned(),
+        };
+        let ids = ["2027-05-16T0911Z", "2027-05-17T0911Z", "2027-05-18T0911Z"];
+        let of = ids.map(|id| piece_path("events", "202603", id));
+        let chains = [vec![], vec![of[0].clone()], vec![of[0].clone()]];
+        for piece in &of {
+            let file = format!("{piece}/.backup");
+            target.put(&file, b"x".to_vec()).await.unwrap();
+        }
+        let there = Pieces::read(&target).await.unwrap();
+        let mut backups = Vec::new();
+        for ((id, piece), chain) in ids.iter().zip(&of).zip(chains) {
+            let entry = TableEntry {
+                table: "events".to_owned(),
+                partition: "202603".to_owned(),
+                rows: 1,
+                bytes: 1,
+                piece: piece.clone(),
+                chain,
+            };
+            let mut m = manifest(id, None, vec![entry]);
+            m.files = there.clone().into_files();
+            let json = serde_json::to_vec(&m).unwrap();
+            let file = format!("backups/{id}/BACKUP.json");
+            target.put(&file, json).await.unwrap();
+            backups.push(m);
+        }
+        let says = async |at: [(i64, bool); 3]| {
+            for ((m, piece), (at_ms, ok)) in backups.iter().zip(&of).zip(at) {
+                let mut own = Proofs::default();
+                own.add(proof(piece, at_ms, ok), NOW);
+                own.write(&target, m).await.unwrap();
+            }
+            let all = Proofs::read(&target, &ids, NOW).await.unwrap();
+            let trust = |m| known(m, &all, &there, &BTreeMap::new()).trust;
+            backups.iter().map(trust).collect::<Vec<_>>()
+        };
+        let (all, none) = (Trust::Proven, Trust::NotProven);
+        let day = |ok: bool, last: i64| [(NOW - 9, true), (NOW - 5, ok), (last, true)];
+        assert_eq!(says(day(true, NOW - 7)).await, [all, all, all]);
+        assert_eq!(
+            says(day(false, NOW - 7)).await,
+            [none, Trust::Damaged, none]
+        );
+        assert_eq!(says(day(false, NOW - 1)).await, [none, Trust::Damaged, all]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

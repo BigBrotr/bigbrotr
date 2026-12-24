@@ -77,6 +77,11 @@ fn held(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
             inert(&held.id)
         )],
         vec![match held.unproven {
+            _ if held.damaged > 0 => format!(
+                "that backup is damaged: {} did not pass the check {}",
+                counted(style, held.damaged, "part", "parts"),
+                style.attention()
+            ),
             0 if held.partitions > 0 => format!("that backup is proven {}", style.ok()),
             n if n < held.partitions => format!(
                 "that backup is proven in part: {} of {of} {}",

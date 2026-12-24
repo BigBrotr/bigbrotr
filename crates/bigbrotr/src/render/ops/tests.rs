@@ -518,7 +518,8 @@ fn before() -> Value {
     json!({
         "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
-        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0 },
+        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0,
+                  "damaged": 0 },
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
     })
@@ -537,7 +538,7 @@ fn of_an_author() -> Value {
     with(
         before(),
         json!({ "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112,
-                            "unproven": 70 },
+                            "unproven": 70, "damaged": 0 },
                 "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),
     )
@@ -566,6 +567,8 @@ fn prunes() -> Vec<Reference> {
     );
     let samples =
         json!({ "months": [], "samples_months": [202_412], "bytes": 41_000_000, "rows": 9_412 });
+    let mut bad = dry.clone();
+    bad["held"]["damaged"] = json!(1);
     vec![
         of(
             "prune/before",
@@ -573,6 +576,7 @@ fn prunes() -> Vec<Reference> {
             before(),
         ),
         of("prune/before-dry-run", &format!("{month} --dry-run"), dry),
+        of("prune/before-damaged", &format!("{month} --dry-run"), bad),
         of(
             "prune/before-none",
             &format!("{month} --confirm=2025-01"),

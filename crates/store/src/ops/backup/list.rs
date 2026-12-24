@@ -60,8 +60,8 @@ pub struct Item {
     pub trust: Trust,
     /// The parts that a restore does not get as they were written, by their last proof or for want of a file.
     pub damaged: Vec<BadPart>,
-    /// The one to restore: the newest backup with no known damage; when each one has some, the newest whose damage is a
-    /// matter of single months, which a restore leaves out.
+    /// The one to restore: the newest backup with no known damage but in single months. A restore takes such a month from
+    /// an older backup that has it whole, so an older backup gives no more.
     pub take: bool,
 }
 
@@ -129,20 +129,14 @@ impl What {
 
 /// The backup of the folders `ids` (newest last) to restore (`Item::take`).
 async fn take(target: &Target, ids: &[String], what: &What) -> Result<Option<String>, Error> {
-    let mut months_only = None;
     for id in ids.iter().rev() {
-        let Some(m) = manifest_of(target, id).await? else {
-            continue;
-        };
-        let known = what.of(&m);
-        if known.damaged.is_empty() {
+        if let Some(m) = manifest_of(target, id).await?
+            && what.of(&m).months_only
+        {
             return Ok(Some(m.id));
         }
-        if known.months_only {
-            months_only.get_or_insert(m.id);
-        }
     }
-    Ok(months_only)
+    Ok(None)
 }
 
 fn item(m: &Manifest, what: &What, take: Option<&str>) -> Item {

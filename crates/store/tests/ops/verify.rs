@@ -604,14 +604,14 @@ async fn verify_cleans_first() {
 }
 
 /// Replaces the file `path` at the target by `f` of its bytes.
-async fn damage(target: &Target, path: &str, f: impl FnOnce(&mut Vec<u8>)) {
+pub(crate) async fn damage(target: &Target, path: &str, f: impl FnOnce(&mut Vec<u8>)) {
     let mut bytes = target.get(path).await.unwrap().unwrap();
     f(&mut bytes);
     target.put(path, bytes).await.unwrap();
 }
 
 /// The first data file of a part in `piece`.
-async fn data_file(target: &Target, piece: &str) -> String {
+pub(crate) async fn data_file(target: &Target, piece: &str) -> String {
     files(target)
         .await
         .into_iter()

@@ -1057,9 +1057,9 @@ $ ./bigbrotr backup list --json
  "items":[{"id":"2027-05-16T0911Z","tag":null,"bytes_written":612004118,"pieces":31,"pieces_shared":4,
            "parts":126,"proven":71,"trust":"damaged",
            "damaged":[{"table":"events","partition":"202603","name":"events March 2026",
-                       "detail":"checksum: part 202603_1_9_2: Checksum doesn't match"}],"take":false},
+                       "detail":"checksum: part 202603_1_9_2: Checksum doesn't match"}],"take":true},
           {"id":"2027-05-15T0911Z","tag":"pre-0.5.0","bytes_written":604113802,"pieces":31,"pieces_shared":28,
-           "parts":126,"proven":12,"trust":"in_part","damaged":[],"take":true}]}
+           "parts":126,"proven":12,"trust":"in_part","damaged":[],"take":false}]}
 ```
 
 `backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `bytes_written` (as `backup list` gives it), `room` (`used_bytes`, `free_bytes`, `in_30_days_bytes`: [deploy.md#target-room](deploy.md#target-room)), `elapsed_s`.
@@ -1140,9 +1140,9 @@ $ echo $?
 2
 ```
 
-The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt).
+The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-damaged.txt](../../crates/bigbrotr/screens/prune/before-damaged.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt).
 
-Each plan has a line `backup`: until when the newest complete backup holds what goes, 35 days after its start at least, and how much of it no proof has passed, so a person knows if there is a way back (`held` of the document: `id`, `until_ms`, `partitions`, `unproven`; `null` with no backup). A tag keeps a backup for longer: `bigbrotr backup run --tag <name>` before the prune.
+Each plan has a line `backup`: until when the newest complete backup holds what goes, 35 days after its start at least, and how much of it no proof has passed, so a person knows if there is a way back (`held` of the document: `id`, `until_ms`, `partitions`, `unproven`, `damaged`, the parts that failed their last proof; `null` with no backup). A tag keeps a backup for longer: `bigbrotr backup run --tag <name>` before the prune.
 
 The plan of `--marked` is not built. Its text:
 

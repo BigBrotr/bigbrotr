@@ -306,8 +306,8 @@ async fn before_drops_months() {
 }
 
 // Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until
-// when it stays at least, 35 days after its start, and how many of its partitions passed no proof; with no backup it
-// names none. The run itself says the same. Source of truth: the manifest at the target, and the partitions proven here.
+// when it stays at least, 35 days after its start, how many of its partitions passed no proof and how many of its parts
+// failed their last one, also when an older backup of them passed; with no backup it names none. The run itself says the same. Source of truth: the manifest at the target, and the partitions proven here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plan_names_the_backup() {
     let (db, _, _) = setup().await;
@@ -322,24 +322,50 @@ async fn plan_names_the_backup() {
 
     let collect = db.store().collect_lock().await.unwrap();
     let at = super::backup::start();
-    let backup = super::backup::plan(at);
-    let id = run(db.store(), &target, backup).await.unwrap().id;
-    let partitions = super::backup::manifest(&target, &id).await.tables.len();
-    let partitions = u64::try_from(partitions).unwrap();
-    let want = |unproven| HeldDoc {
-        id: id.clone(),
-        until_ms: (at - at % 60 + 35 * 86_400) * 1000,
-        partitions,
-        unproven,
+    let backup = async |at: i64| {
+        let of = super::backup::plan(at);
+        let id = run(db.store(), &target, of).await.unwrap().id;
+        let m = super::backup::manifest(&target, &id).await;
+        let partitions = u64::try_from(m.tables.len()).unwrap();
+        let held = HeldDoc {
+            id,
+            until_ms: (at - at % 60 + 35 * 86_400) * 1000,
+            partitions,
+            unproven: partitions,
+            damaged: 0,
+        };
+        (m, held)
     };
-    assert_eq!(held(true).await, Some(want(partitions)));
     let v = super::verify::v();
-    let all = verify::run(db.store(), &target, Some(&id), Scope::All, &v);
-    let all = super::governor::with_go_ahead(&db, &collect, all).await;
-    assert!(all.unwrap().into_doc().unwrap().ok);
+    let passes = async |id: &str| {
+        let all = verify::run(db.store(), &target, Some(id), Scope::All, &v);
+        let all = super::governor::with_go_ahead(&db, &collect, all).await;
+        all.unwrap().into_doc().unwrap().ok
+    };
+    let (_, first) = backup(at).await;
+    assert_eq!(held(true).await, Some(first.clone()));
+    assert!(passes(&first.id).await);
+    let proven = HeldDoc {
+        unproven: 0,
+        ..first
+    };
+    assert_eq!(held(true).await, Some(proven));
+
+    // The new rows of a month that passed on the first backup are damaged in the second.
+    super::backup::insert(&db, super::backup::DEC, 2, 9_000).await;
+    let (m, second) = backup(at + 60).await;
+    let piece = &super::backup::entry(&m, "events", "202412").piece;
+    let file = super::verify::data_file(&target, piece).await;
+    super::verify::damage(&target, &file, |b| b.truncate(b.len() - 9)).await;
+    assert!(!passes(&second.id).await);
     drop(collect);
+    let damaged = HeldDoc {
+        unproven: 0,
+        damaged: 1,
+        ..second
+    };
     for dry_run in [true, false] {
-        assert_eq!(held(dry_run).await, Some(want(0)));
+        assert_eq!(held(dry_run).await, Some(damaged.clone()));
     }
     super::backup::clean(&target).await;
 }
@@ -3310,7 +3336,7 @@ pub(super) fn kinds(
 }
 
 /// The prune of `action`, confirmed with its name.
-async fn confirmed(store: &Store, action: Action) -> PruneDoc {
+pub(crate) async fn confirmed(store: &Store, action: Action) -> PruneDoc {
     let name = action.name();
     prune::apply(store, action, Some(&name), false)
         .await
