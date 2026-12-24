@@ -5,13 +5,14 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
@@ -27,7 +28,9 @@ use bigbrotr_store::ops::{
     repair,
 };
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
@@ -37,7 +40,7 @@ use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::canon_loader;
 use super::rebuild::{actual, commit, expected, ok, states};
-use super::{clean_stop, random_rows, record};
+use super::{W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
@@ -2124,6 +2127,98 @@ async fn arrival_walk_waits_for_its_rebuild() {
     }
     let row = |epoch, e: &Event| (epoch, hex::encode(&e.id.0[..8]));
     assert_eq!(rows().await, [row(1, &old), row(2, &new)]);
+    clean(&target).await;
+}
+
+// Property: a backup taken while both lanes of collect have an epoch in flight, each with its bodies written and its
+// sightings not, holds two open numbers and two journal rows. After the restore the walk by arrival ends below both.
+// maintain releases both, as no collect runs, and keeps the journal rows. The next start of collect writes the
+// sightings of the bodies of both epochs and their `by_arrival` rows above the end of the walk, which a client has
+// passed by then, each once, and leaves no open number and no journal row. Source of truth: the events of the two
+// epochs, `batch`, `open_epoch` and `epoch_journal` by SQL, docs/spec/flow.md#epoch-number (rules 3 and 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_numbers_of_both_lanes() {
+    let a = TempDb::new().await;
+    let events = synthetic_at(30, DEC + 1_000);
+    let (relays, _) = record(&a, &events[..10]).await;
+    a.revoke_insert("sightings").await;
+    let mut writers = a.writers().await;
+    for (lane, writer, events) in [
+        (Lane::Live, &mut writers.live, &events[10..20]),
+        (Lane::Bulk, &mut writers.bulk, &events[20..]),
+    ] {
+        let number = open_epoch::take(a.postgres(), BodyWriter::Collect(lane), W_MS, &[]).await;
+        let mut epoch = testkit::epoch(number.unwrap());
+        for e in events {
+            epoch.push(copy(e, relays[0], W_MS), Seen::New);
+        }
+        testkit::seal(&mut epoch, W_MS + 1_000, W_MS);
+        assert!(writer.commit(&epoch).await.is_err());
+    }
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+
+    let b = TempDb::unmigrated().await;
+    onto(&b, &target, &backup.id).await.unwrap();
+    let count = async |sql: &str| -> i64 { b.postgres().query_one(sql, &[]).await.unwrap().get(0) };
+    let journals = "SELECT count(*) FROM epoch_journal";
+    let end = async || {
+        open_epoch::end_of_walk(b.postgres())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
+    assert_eq!(count(journals).await, 2);
+    assert_eq!(end().await, 1, "the epoch of `record` alone");
+
+    let freed = b.store().free_stopped_writers(SystemTime::now()).await;
+    let mut freed: Vec<(String, u64)> = freed
+        .unwrap()
+        .into_iter()
+        .map(|(w, n)| (w.to_string(), n.unwrap()))
+        .collect();
+    freed.sort();
+    assert_eq!(freed, [("bulk".to_owned(), 1), ("live".to_owned(), 1)]);
+    assert_eq!(count(journals).await, 2);
+    // An import goes on without collect, and a client follows it.
+    b.postgres()
+        .execute(
+            "INSERT INTO batch SELECT $1, 'import:9', now(), 1, 1, 1",
+            &[&(W_MS + 60_000)],
+        )
+        .await
+        .unwrap();
+    let passed = end().await;
+    assert_eq!(i64::try_from(passed).unwrap(), W_MS + 60_000);
+
+    let done = b.writer().await.complete_journal().await.unwrap();
+    assert_eq!(
+        done.iter().map(|d| d.sightings).collect::<Vec<_>>(),
+        [10, 10]
+    );
+    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
+    assert_eq!(count(journals).await, 0);
+    let bare: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events LEFT ANTI JOIN sightings USING (created_at, id)")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(bare, 0);
+    let arrived: Vec<String> = b
+        .clickhouse()
+        .query("SELECT lower(hex(id8)) FROM by_arrival WHERE epoch > ? ORDER BY id8")
+        .bind(passed)
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut want: Vec<String> = events[10..]
+        .iter()
+        .map(|e| hex::encode(&e.id.0[..8]))
+        .collect();
+    want.sort();
+    assert_eq!(arrived, want);
     clean(&target).await;
 }
 
