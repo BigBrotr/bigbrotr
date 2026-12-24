@@ -1,0 +1,34 @@
+#!/bin/sh
+# release-attachments STORE REPOSITORY TAG VERSION DIR
+# After release-index, the other files of a release into DIR (docs/spec/deploy.md#signed-releases): the binary of each
+# machine as an archive, out of the image of that machine, so its bytes are those that the services run; the digest of
+# the image of the tag; an SBOM of each binary and one of the images; and SHA256SUMS over all of them.
+set -eu
+[ $# -eq 5 ] || { echo "usage: release-attachments STORE REPOSITORY TAG VERSION DIR" >&2; exit 2; }
+store=$1 repository=$2 tag=$3 version=$4 dir=$(cd "$5" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+digest() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$store:$1"; }
+# The archive depends on the bytes alone: two runs on one build give one file.
+made=$(git -C "$here" log -1 --format=%ct)
+
+set --
+for pair in amd64=x86_64-linux-musl arm64=aarch64-linux-musl; do
+  machine=${pair%%=*} target=${pair#*=}
+  mkdir "$tmp/$target"
+  container=$(docker create --platform "linux/$machine" "$store:$tag-runtime-$machine")
+  copied=yes
+  docker cp -q "$container:/usr/local/bin/bigbrotr" "$tmp/$target/bigbrotr" || copied=no
+  docker rm "$container" > /dev/null
+  [ "$copied" = yes ] || { echo "release-attachments: no binary in the image for $machine" >&2; exit 1; }
+  tar -C "$tmp/$target" --owner=0 --group=0 --numeric-owner --mtime="@$made" --mode=0755 -cf - bigbrotr \
+    | gzip -n > "$dir/bigbrotr-$version-$target.tar.gz"
+  "$here/release-sbom" "$dir/bigbrotr-$version-$target.spdx.json" "$version" "$target=$tmp/$target/bigbrotr"
+  set -- "$@" "$target=$tmp/$target/bigbrotr"
+done
+image=$repository@$(digest "$tag")
+echo "$image" > "$dir/image-digest.txt"
+"$here/release-sbom" "$dir/bigbrotr-$version-image.spdx.json" "$version" \
+  --image "$repository:$tag@${image#*@}" --image "$repository:$tag-runtime@$(digest "$tag-runtime")" "$@"
+"$here/release-sums" "$dir"
