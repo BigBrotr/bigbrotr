@@ -41,6 +41,7 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod hidden;
 mod meta;
 mod page;
 mod presence;
@@ -72,6 +73,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use hidden::NamesRelays;
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{
@@ -81,7 +83,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
-    ProblemType, Sought,
+    ProblemType, Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -122,10 +124,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob, RankRun,
-    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc,
-    StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 
 /// One document type of core.

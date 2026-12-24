@@ -281,7 +281,7 @@ def about_operators():
         ("it checks", f"<code>open</code> and <code>read</code> every {q(30, 'min')} on a fresh connection; the NIP-11 "
                       f"document every {q(1, 'h')}; DNS and the certificate every {q(6, 'h')}", "the write probe is on here: one small event of its own key once a day, read back at once and a day later to see that the relay kept it"),
         ("to limit it", "answer HTTP 429, 503 with <code>Retry-After</code>, or <code>CLOSED rate-limited:</code>",
-         f"the host is paused, from {q(60, 's')} up to {q(6, 'h')}; the relay page then says “paused (rate limit)”"),
+         f"the host is paused, from {q(60, 's')} up to {q(6, 'h')}; the relay page then says “waiting (rate limit)”"),
         ("to block it", "refuse the <code>User-Agent</code> or the address (HTTP 403)",
          f"after {q(7, 'days')} it reads “refuses this installation” and gets one connection a day"),
         ("contact", f'<a href="{IDENTITY[1]}"><code>{S.CONTACT}</code></a>', "the operator of this installation"),

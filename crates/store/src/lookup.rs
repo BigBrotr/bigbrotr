@@ -34,12 +34,14 @@ use crate::locator::{Incomplete, Look};
 use crate::migrations::Target;
 use crate::ops::Hooks;
 use crate::pg::rows::marked_day::Locator;
+use crate::reading::Read;
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use collection::Collections;
+pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
@@ -260,6 +262,7 @@ pub async fn collected_id(
     collect: &Collect,
 ) -> Result<Option<u32>, LookupError> {
     let door = door.into();
+    door.finds(url)?;
     let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
     let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
     Ok(relay.is_collected(collect).then_some(relay.id))
@@ -407,7 +410,7 @@ impl<'s> Reads<'s> {
         self.target.statement(text)
     }
 
-    fn query(&self, text: &str) -> clickhouse::query::Query {
+    fn query(&self, text: &str) -> Read {
         self.door.clickhouse().query(&self.sql(text))
     }
 

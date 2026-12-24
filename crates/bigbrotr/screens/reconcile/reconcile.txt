@@ -1,0 +1,5 @@
+$ bigbrotr reconcile
+✓ PostgreSQL is repaired from the record; nothing was deleted
+cursors     41 of 3,604 moved back to what the sessions prove
+relays      2 copied to clickhouse · 0 copied to postgres
+numbers     the next relay is 19413, not 19410

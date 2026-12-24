@@ -14,7 +14,10 @@ docker compose up -d --wait --no-recreate clickhouse postgres
 tmp=$(mktemp -d) && chmod 755 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 sed 's#wss://loopback.bigbrotr.test#wss://127.0.0.1#' config/ci-loopback.toml > "$tmp/literal.toml"
-chmod 644 "$tmp/literal.toml"
+# migrate sets the reader limits of the engine from the memory of its file. Tests share the engine, so a memory with
+# which the limits of a query are those of the schema file (as migrate-config of compose.yaml).
+printf '[resources]\nmemory = "200GB"\n' > "$tmp/migrate.toml"
+chmod 644 "$tmp/literal.toml" "$tmp/migrate.toml"
 # The engines of compose.yaml by name on its network; collect as the writer user that migrate creates.
 net="$(docker compose config --format json | jq -r .name)_default"
 run=(docker run --rm --network "$net" --add-host loopback.bigbrotr.test:127.0.0.1
@@ -24,7 +27,7 @@ run=(docker run --rm --network "$net" --add-host loopback.bigbrotr.test:127.0.0.
 # file rules of docs/spec/security.md#secrets: owned by the uid of migrate, mode 0600.
 chmod 600 config/dev-secrets/ch_*
 "${run[@]}" --user "$(id -u):$(id -g)" -e BIGBROTR_SECRETS_DIR=/etc/bigbrotr/dev-secrets \
-  -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$db" "$image" migrate
+  -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$db" "$image" -c /ci/migrate.toml migrate
 run+=(-e BIGBROTR_CLICKHOUSE_URL="http://collect:bigbrotr@clickhouse:8123/$db" "$image")
 # timeout stops the docker client with SIGTERM, which it passes to collect: the clean stop.
 rc=0; timeout 30 "${run[@]}" -v -c /etc/bigbrotr/ci-loopback.toml collect 2> "$tmp/collect.log" || rc=$?

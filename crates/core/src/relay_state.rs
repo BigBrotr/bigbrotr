@@ -35,7 +35,7 @@ pub const LIMITED_503_MS: i64 = 7 * DAY_MS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Words {
-    /// The run is shorter than 7 days: "paused (rate limit)".
+    /// The run is shorter than 7 days: "waiting (rate limit)".
     Paused,
     /// The run is 7 days or more: "refuses this installation".
     Refuses,
@@ -59,7 +59,7 @@ impl Words {
 }
 
 /// Whether a run of refused rounds that began at `since_ms` is at `now_ms` old enough for "refuses this installation"
-/// in place of "paused (rate limit)": the part of `words` that a reader of `refused_since` alone can tell.
+/// in place of "waiting (rate limit)": the part of `words` that a reader of `refused_since` alone can tell.
 pub fn refuses(since_ms: i64, now_ms: i64) -> bool {
     now_ms.saturating_sub(since_ms) >= REFUSES_MS
 }

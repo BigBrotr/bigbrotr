@@ -1,0 +1,5 @@
+$ bigbrotr rebuild author_kind --drop-removed --dry-run
+author_kind has no month in its rows: every rebuild counts the record as it is,
+without the removed months 2024-11 → 2024-12, and what it counted of them
+cannot be computed again
+dry run: nothing was changed

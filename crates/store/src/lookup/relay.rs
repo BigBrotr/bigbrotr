@@ -49,6 +49,7 @@ pub(super) async fn relay(
     now_ms: i64,
     collections: Option<&Collections>,
 ) -> Result<RelayDoc, LookupError> {
+    door.finds(url)?;
     let reads = Reads::of(door).await?;
     let store = door.store;
     let r = registry::one(store, url.as_str())
@@ -633,6 +634,7 @@ impl Sessions {
         let open = self.live > 0;
         Live {
             socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
+            revisit_reason: r.revisit_reason.map(|r| r.as_str().to_owned()),
             sockets: Sockets {
                 live: u8::try_from(self.live).unwrap_or(u8::MAX),
                 history: u8::try_from(self.history).unwrap_or(u8::MAX),

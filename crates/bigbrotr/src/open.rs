@@ -96,41 +96,47 @@ pub(crate) fn secret(env: impl Fn(&str) -> Option<String>, name: &str) -> PathBu
 
 /// The tokens of the file at `path`, at least one. A refusal holds no byte of the file.
 pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
-    let shown = crate::key::shown(path);
-    let none = || {
-        Failure::config(
-            format!("serve needs a tokens file with at least one token: {shown} is missing or empty"),
-            "bigbrotr init writes it, and bigbrotr init --secrets writes a missing one; to add a token by hand:".into(),
-            vec![format!(
-                "printf 'ops bbt_%s unlimited ops\\n' \"$(openssl rand -hex 24)\" >> {}",
-                shell_word(&shown)
-            )],
-        )
-    };
+    let (_, tokens) = text_of(path)?;
+    if tokens.is_empty() {
+        return Err(none(path));
+    }
+    Ok(tokens)
+}
+
+/// The text of the tokens file at `path` and its tokens. A refusal holds no byte of the file.
+pub(crate) fn text_of(path: &Path) -> Result<(String, Vec<Token>), Failure> {
     let what = "the tokens file";
     let secret = read_secret(path).map_err(|why| match why {
-        Refused::Missing => none(),
+        Refused::Missing => none(path),
         _ => refused(what, path, &why),
     })?;
     let form = |why: String| {
-        let form =
-            "one token a line: name, secret, rows per minute, scope (docs/spec/api.md#access)";
+        let form = "one token a line: name, secret, rows per minute, scope";
         unusable(what, path, why, vec![form.to_owned()])
     };
     let text = std::str::from_utf8(secret.bytes()).map_err(|_| form("not UTF-8 text".into()))?;
     let tokens =
         tokens::parse(text).map_err(|bad| form(format!("line {}: {}", bad.line, bad.why)))?;
-    if tokens.is_empty() {
-        return Err(none());
-    }
-    Ok(tokens)
+    Ok((text.to_owned(), tokens))
+}
+
+fn none(path: &Path) -> Failure {
+    let shown = crate::key::shown(path);
+    Failure::config(
+        format!("serve needs a tokens file with at least one token: {shown} is missing or empty"),
+        "bigbrotr init writes it, and bigbrotr init --secrets writes a missing one; to add a token by hand:".into(),
+        vec![format!(
+            "printf 'ops bbt_%s unlimited ops\\n' \"$(openssl rand -hex 24)\" >> {}",
+            shell_word(&shown)
+        )],
+    )
 }
 
 /// The secret file `what` at `path` breaks a file rule (docs/spec/security.md#secrets).
 pub(crate) fn refused(what: &str, path: &Path, why: &Refused) -> Failure {
     let fix = match why {
         Refused::Mode(_) => format!("chmod 600 {}", shell_word(&crate::key::shown(path))),
-        _ => "see the file rules: docs/spec/security.md#secrets".into(),
+        _ => "write it again as a file of at most 4 KiB that only you can read".into(),
     };
     unusable(what, path, why.to_string(), vec![fix])
 }

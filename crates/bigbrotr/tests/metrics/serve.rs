@@ -5,7 +5,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::Store;
 use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
@@ -321,17 +320,8 @@ async fn readyz_follows_the_engine() {
         .await
         .unwrap_err();
     assert_eq!(body, format!("{health}\n"));
-    // The cause under the error of the client, which its own text does not say.
-    let e = Store::connect(&urls.0, &urls.1).await.err().unwrap();
-    let mut causes = Vec::new();
-    let mut next = std::error::Error::source(&e);
-    while let Some(c) = next {
-        causes.push(c.to_string());
-        next = c.source();
-    }
-    let deepest = causes.last().unwrap();
-    assert!(!e.to_string().contains(deepest.as_str()), "{e}: {causes:?}");
-    assert!(body.contains(deepest.as_str()), "{body}");
+    // The address and the cause, in the words of the system: ECONNREFUSED.
+    assert!(body.contains("127.0.0.1:0: connection refused"), "{body}");
 }
 
 /// A listener on a port of its own on 127.0.0.1, for `beside`.

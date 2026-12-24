@@ -45,7 +45,7 @@ pub fn refused(r: &Refused, form: &Form) -> Option<String> {
             let retry = retry.map_or_else(String::new, |v| {
                 format!(" with Retry-After {}", (form.inert)(v))
             });
-            format!("paused (rate limit){until} ({http}{retry})")
+            format!("waiting (rate limit){until} ({http}{retry})")
         }
         Words::Refuses => {
             let retry = retry.map_or("", |_| " with Retry-After");
@@ -195,7 +195,10 @@ mod tests {
             paused_until_ms: None,
             ..run(words, 429, None, None)
         };
-        assert_eq!(line(&free(Words::Paused)), "paused (rate limit) (HTTP 429)");
+        assert_eq!(
+            line(&free(Words::Paused)),
+            "waiting (rate limit) (HTTP 429)"
+        );
         assert_eq!(
             line(&free(Words::Refuses)),
             "refuses this installation since 2026-11-02 (HTTP 429)"

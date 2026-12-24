@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::common::role::{Collect, RELAYS_AT, env, wait_until};
 use crate::hosts_clock::{Going, STILL, Virtual};
-use crate::{collect_ticks, receiver, secret, unix_ms};
+use crate::{governor_ticks, receiver, secret, unix_ms};
 
 const HALF: i64 = 1_800_000;
 
@@ -145,10 +145,10 @@ async fn offset_from_dates() {
         "BIGBROTR_NOTIFY_URL_FILE",
         secret(&dir, "notify_url", &hook),
     ));
-    collect_ticks(&db).await;
+    governor_ticks(&db).await;
     let maintain = Collect::role("maintain", &env, &[], Stdio::null());
     let ticks = async |fields: &Map<String, Value>| {
-        collect_ticks(&db).await;
+        governor_ticks(&db).await;
         census_ticks(&db, fields).await;
     };
 

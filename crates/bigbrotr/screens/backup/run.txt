@@ -1,0 +1,17 @@
+$ bigbrotr backup run
+✓ backup 2027-05-16T0911Z is complete: 612 MB written in 22 s
+target      file:///mnt/usb/bigbrotr-backups
+events      2 of 6 partitions copied
+            what is new in 202705, 202704
+sightings   2 of 6 partitions copied
+            what is new in 202705, 202704
+transitions nothing new in 6 partitions
+samples     2 of 2 partitions copied
+            whole 202705
+            what is new in 202704
+postgres    14 tables · 41,204 rows · 1.2 MB
+config      bigbrotr.toml, .env (no secrets)
+manifest    31 pieces · 4 of them from earlier backups
+removed     before the copy: 1 backup that did not end
+            1 piece that no backup names
+            after it: 2 old backups · 9 pieces that no backup names

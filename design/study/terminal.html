@@ -122,51 +122,48 @@ unknown on 2,085 relays | not asked 2,071 | refused 9 | not provable 5
   <section class="sec" id="sessions"><h2><span class="n">2</span>The sessions</h2>
   <p class="lede">One session for each thing an operator does, in the order an operator meets them. All figures belong to one installation: BigBrotr 0.6.0 on one host, started <code>2027-05-12</code>, looked at on <code>2027-06-03</code> at <code>09:14:03 UTC</code>. Every number is a mockup unless it is marked measured. Open <em>Two more ways</em> under a picture to see it with no colour and in ASCII.</p>
   <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code></b><span class="c"><!-- cols:status:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr status
-verdict   ok
+verdict   ok <span class="dim">·</span> it works; its setup has a part left
 setup     heartbeat off <span class="dim">·</span> how: https://bigbrotr.com/docs/0.5/setup
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 6 d 3 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-05-18 07:40 UTC
-collect   <span class="ok">●</span> running   1,642 of 1,812 relays live <span class="dim">·</span> 155 in backoff
-                      9 paused (rate limit) <span class="dim">·</span> 3 refuse this installation
-                      34.7 events/s new <span class="dim">·</span> live 1.9 s behind (p95)
+collect   <span class="ok">●</span> running   1,642 of 1,812 relays answer <span class="dim">·</span> 158 are down <span class="dim">·</span> 9 wait
+                      3 refuse
+                      34.7 events/s stored <span class="dim">·</span> live 1.9 s behind
 census    <span class="ok">●</span> running   last check 12 min ago
-                      up 1,682 <span class="dim">·</span> down 127 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 2 h 10 min <span class="dim">·</span> verify in 2 h 40 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,688 relays <span class="dim">·</span> today 1.2 M events new <span class="dim">·</span> yesterday 3.0 M
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
 history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
 backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> verified 41 of 112 partitions
 alerts    none <span class="dim">·</span> ended in the last 24 h: none
 notify    on <span class="dim">·</span> heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
-verdict   ok
+verdict   ok · it works; its setup has a part left
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
-collect   ● running   1,642 of 1,812 relays live · 155 in backoff
-                      9 paused (rate limit) · 3 refuse this installation
-                      34.7 events/s new · live 1.9 s behind (p95)
+collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
+                      3 refuse
+                      34.7 events/s stored · live 1.9 s behind
 census    ● running   last check 12 min ago
-                      up 1,682 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-seen      about 857 M events · 8.30 billion sightings
-          on 1,688 relays · today 1.2 M events new · yesterday 3.0 M
+stored    about 857 M events · 8.30 billion sightings
+          on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
-verdict   ok
+verdict   ok | it works; its setup has a part left
 setup     heartbeat off | how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 | up 6 d 3 h | config 5e1d07c2 applied | 2027-05-18 07:40 UTC
-collect   * running   1,642 of 1,812 relays live | 155 in backoff
-                      9 paused (rate limit) | 3 refuse this installation
-                      34.7 events/s new | live 1.9 s behind (p95)
+collect   * running   1,642 of 1,812 relays answer | 158 are down | 9 wait
+                      3 refuse
+                      34.7 events/s stored | live 1.9 s behind
 census    * running   last check 12 min ago
-                      up 1,682 | down 127 | refuse 3
 maintain  * idle      next: backup in 2 h 10 min | verify in 2 h 40 min
-seen      about 857 M events | 8.30 billion sightings
-          on 1,688 relays | today 1.2 M events new | yesterday 3.0 M
+stored    about 857 M events | 8.30 billion sightings
+          on 1,688 relays | today 1.2 M | yesterday 3.0 M
 history   1,211 of 1,812 relays done | about 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
 backup    s3 | last ok 3 h ago | verified 41 of 112 partitions
@@ -182,100 +179,103 @@ more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /t
 <li>An alert is named once, the same name as on the status page, in the notification and in Prometheus (<code>ClockOffset</code>), with its fix.</li>
 <li><code>status</code> exits 0 even with alerts: it worked, and it reports. For pass or fail in a script, use <code>health</code> (the verdict as an exit code) or <code>doctor</code> (the data).</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr status disk
-disk      41 GB free of 466 GB on ./data (/dev/sda2)
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr status disk
+The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
+stored was lost. Make room: the ways are below.
+disk      41 GB free of 466 GB <span class="err">✗</span>
 used by   clickhouse 412 GB (88 %) <span class="dim">·</span> other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
 guard     disk_free_min = auto: 1.2 x the largest record partition
-          (events/202705, 26 GB) = 31 GB
+          (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                          now
-    below 62 GB        alert DiskLow                       firing
-    below 52 GB        history, audit, import, compaction  stopped
-    below 41 GB        every live subscription             stopped
-    below 31 GB        ClickHouse refuses inserts          10 GB above it
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11   events 22.1 GB <span class="dim">·</span> sightings 4.9 GB
-  2026-12   events 23.4 GB <span class="dim">·</span> sightings 5.2 GB
+  2026-11      events 22 GB <span class="dim">·</span> sightings 4.9 GB
+  2026-12      events 23 GB <span class="dim">·</span> sightings 5.2 GB
+  2027-01      events 23 GB <span class="dim">·</span> sightings 5.1 GB
+  3 more       events 70 GB <span class="dim">·</span> sightings 16 GB
 
 ways forward
     free space on this file system, or grow it
                       collection resumes within 60 s; nothing to restart
-    bigbrotr prune --before 2027-01 --dry-run
-                      what dropping the months before 2027-01 frees
-                      (move since forward first); the other prune forms
-                      free space only above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
-    keep = "360GB" in [collect], then bigbrotr config check
-                      bound the disk: the oldest whole months go by
-                      themselves (466 GB - 2 x the 52 GB history guard)
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
-                      https://bigbrotr.com/docs/0.5/disk#move
-Nothing was deleted. No acknowledged epoch was lost.</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr status disk
-disk      41 GB free of 466 GB on ./data (/dev/sda2)
+                      https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
+The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
+stored was lost. Make room: the ways are below.
+disk      41 GB free of 466 GB ✗
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
 guard     disk_free_min = auto: 1.2 x the largest record partition
-          (events/202705, 26 GB) = 31 GB
+          (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                          now
-    below 62 GB        alert DiskLow                       firing
-    below 52 GB        history, audit, import, compaction  stopped
-    below 41 GB        every live subscription             stopped
-    below 31 GB        ClickHouse refuses inserts          10 GB above it
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11   events 22.1 GB · sightings 4.9 GB
-  2026-12   events 23.4 GB · sightings 5.2 GB
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  3 more       events 70 GB · sightings 16 GB
 
 ways forward
     free space on this file system, or grow it
                       collection resumes within 60 s; nothing to restart
-    bigbrotr prune --before 2027-01 --dry-run
-                      what dropping the months before 2027-01 frees
-                      (move since forward first); the other prune forms
-                      free space only above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
-    keep = "360GB" in [collect], then bigbrotr config check
-                      bound the disk: the oldest whole months go by
-                      themselves (466 GB - 2 x the 52 GB history guard)
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
-                      https://bigbrotr.com/docs/0.5/disk#move
-Nothing was deleted. No acknowledged epoch was lost.</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr status disk
-disk      41 GB free of 466 GB on ./data (/dev/sda2)
+                      https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
+The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
+stored was lost. Make room: the ways are below.
+disk      41 GB free of 466 GB x
 used by   clickhouse 412 GB (88 %) | other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
 guard     disk_free_min = auto: 1.2 x the largest record partition
-          (events/202705, 26 GB) = 31 GB
+          (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                          now
-    below 62 GB        alert DiskLow                       firing
-    below 52 GB        history, audit, import, compaction  stopped
-    below 41 GB        every live subscription             stopped
-    below 31 GB        ClickHouse refuses inserts          10 GB above it
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11   events 22.1 GB | sightings 4.9 GB
-  2026-12   events 23.4 GB | sightings 5.2 GB
+  2026-11      events 22 GB | sightings 4.9 GB
+  2026-12      events 23 GB | sightings 5.2 GB
+  2027-01      events 23 GB | sightings 5.1 GB
+  3 more       events 70 GB | sightings 16 GB
 
 ways forward
     free space on this file system, or grow it
                       collection resumes within 60 s; nothing to restart
-    bigbrotr prune --before 2027-01 --dry-run
-                      what dropping the months before 2027-01 frees
-                      (move since forward first); the other prune forms
-                      free space only above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
-    keep = "360GB" in [collect], then bigbrotr config check
-                      bound the disk: the oldest whole months go by
-                      themselves (466 GB - 2 x the 52 GB history guard)
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
-                      https://bigbrotr.com/docs/0.5/disk#move
-Nothing was deleted. No acknowledged epoch was lost.</pre><!-- /term --></div></details></div><div class="notes">
+                      https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first"><code>status disk</code> is the detail of one part: where the space goes, how fast it goes, and what happens at each step down.</p>
 <ul>
 <li>Text left, numbers right, under a plain-word header; one decimal for every share in the column.</li>
@@ -296,7 +296,7 @@ wss://nostr.mom             active  <span class="ok">●</span> up        nip77 
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 <span class="dim">…</span> 2,096 more
 2,104 matching <span class="dim">·</span> collected 2,104 on 1,612 addresses and 72 CDN addresses
-known 24,118 <span class="dim">·</span> paused (rate limit) 12 <span class="dim">·</span> refuse this installation 4
+known 24,118 <span class="dim">·</span> waiting (rate limit) 12 <span class="dim">·</span> refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 
 <span class="p">$</span> bigbrotr relay list --network tor --limit 4
@@ -321,7 +321,7 @@ wss://nostr.mom             active  ● up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  ● up        nip77 1,940 ms   1,236,090
 … 2,096 more
 2,104 matching · collected 2,104 on 1,612 addresses and 72 CDN addresses
-known 24,118 · paused (rate limit) 12 · refuse this installation 4
+known 24,118 · waiting (rate limit) 12 · refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 
 $ bigbrotr relay list --network tor --limit 4
@@ -346,7 +346,7 @@ wss://nostr.mom             active  * up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x...  active  * up        nip77 1,940 ms   1,236,090
 ... 2,096 more
 2,104 matching | collected 2,104 on 1,612 addresses and 72 CDN addresses
-known 24,118 | paused (rate limit) 12 | refuse this installation 4
+known 24,118 | waiting (rate limit) 12 | refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3...
 
 $ bigbrotr relay list --network tor --limit 4
@@ -359,7 +359,7 @@ ws://oa7lqsaj2xuid5zzzz...  active  * up        paged 3,122 ms     186,450
 ... 37 more
 41 matching | network tor
 the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div></details></div><div class="notes">
-<p class="first">State and health are two columns, so a scan of the health column finds the down relays, and the half mark the ones with failed checks. <span class="tag mock">mockup</span></p>
+<p class="first">State and health are two columns, so a scan of the health column finds the relays that are down. <span class="tag mock">mockup</span></p>
 <ul>
 <li>78 columns: URL, state, health with its lens, relay class, the median open time of 24 h, the events of 30 days. Two spaces between columns; no rules, no boxes.</li>
 <li>The URL column holds 26 cells. A longer URL is cut at its end with <code>…</code>. For an onion address the start is the part that differs, so the cut keeps it. <code>-q</code> and <code>--json</code> give the full URLs.</li>
@@ -552,319 +552,331 @@ unknown  not asked: no ok session covers that time yet
 <li>With <code>--absence</code> (section 1) the relays where the event is <code>absent</code> follow, each with the session that proves it and the time it proves it at.</li>
 <li><code>absent</code> needs a history session that ended <code>ok</code> over <code>created_at</code>, or a later audit that found it gone. A live session proves that an event arrived, never that it did not. So a two-minute-old event is mostly unknown (<code>2,085</code> of the <code>2,104</code> collected relays, <code>not_asked</code> for most), and the count falls as the history pass asks.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr config check
-<span class="ok">✓</span> bigbrotr.toml <span class="dim">·</span> hash 5e1d07c2 <span class="dim">·</span> 2 keys set, every other one a default
-[collect]
-  relays        discovered → 1,812 active relays          bigbrotr.toml:9
-  networks      clearnet                                  default
-  since         all                                       default
-  keep          off                                       default
-  provenance    all                                       default
-  default       full                                      default
-  auth          off                                       default
-[collect.kinds]
-  encrypted     lean                                      default
-                → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
-                  30024, 31234
-  ephemeral     skip → 20000-29999                        default
-[census.publish]
-  enabled       false                                     default
-[rank]
-  seeds         none: no ranking                          default
-[rank.publish]
-  enabled       false                                     default
-[resources]
-  memory        11GB                                      bigbrotr.toml:44
-  connections   2,212 → 1,812 live + 400 history          computed
-                from: active relays, bandwidth
-  disk_free_min 10GB                                      computed
-                from: auto, the 10 GB floor (no partition yet)
-  bandwidth     5MB/s                                     default
-  transfer_per_month
-                no limit                                  default
-  new_connections_per_second
-                20 → collect 67 ms <span class="dim">·</span> census 200 ms        default
-                between opens
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
+0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+file        hash a9b3a445 <span class="dim">·</span> 2 keys set, every other one a default
+            bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
-relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
             postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
 collect     needs 2.46 of its 2.48 GB
-            sockets 2,212 x 576 KiB = 1.30 GB <span class="dim">·</span> message pool 0.07
-            dedupe map 0.38 (3.0 M events a day) <span class="dim">·</span> work 0.50
-            pool floor 0.20
-            every active relay has a live socket; history pool 400
-            (room for 2,250 sockets)
+            every active relay has a live socket;
+            history pool 400 (room for 2,250 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
-            history stops at 16.7 GB <span class="dim">·</span> ./data has 3.6 TB free
+            history stops at 16.7 GB
+            ./data has 3.6 TB free
             at 3.0 M events a day the guard grows to about 31 GB:
             history stops at about 52 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
-            history at most 5MB/s: at most 37 to 74 TB once,
-            about 20 to 33 days, set by the largest hosts (estimate)
+            history at most 5MB/s
+            at most 37 to 74 TB once, about 20 to 33 days,
+            set by the largest hosts (estimate)
 estimate    about 481 B per event <span class="dim">·</span> history about 673 GB once
             then about 44 GB a month <span class="dim">·</span> history guard in about 5 years
-            (estimate; seeds.txt 2027-10-01)
+            (estimate; seeds.txt 2027-01-20)
 publication
   effect    census publishes NIP-66: no
-note        encrypted content is not stored
+note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
-            how: https://bigbrotr.com/docs/0.6/setup
+            how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
-0 errors, 0 warnings
-<span class="p">$</span> bigbrotr config check
-<span class="ok">✓</span> bigbrotr.toml <span class="dim">·</span> hash 5be091c2 <span class="dim">·</span> not applied: collect, census, maintain
-  collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
-        bigbrotr refetch --kind 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kind 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full → lean              line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --to lean
-        bigbrotr prune --kind 1059 --to lean
-  collect.kinds."7"         full → skip                   bigbrotr.toml:23
-      kind 7 is counted and dropped; sessions name it in their filter
-      past absence of kind 7 stays unknown, never zero
-  collect.marked            full → lean                   bigbrotr.toml:12
-      an event that becomes deleted, vanished or expired from now on
-      loses its content, for good, once the day on which it was
-      marked has closed; it is gone from the disk up to 90 days later,
-      or later while there is no room for the rewrite, and from the
-      backups 35 days after that
-      events marked before stay whole. To lower them:
-        bigbrotr prune --marked --to lean    (--dry-run counts them)
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect, census and maintain: live sockets close for
-        a few seconds, and the gap is fetched again as req</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
-✓ bigbrotr.toml · hash 5e1d07c2 · 2 keys set, every other one a default
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
-  networks      clearnet                                  default
-  since         all                                       default
-  keep          off                                       default
-  provenance    all                                       default
-  default       full                                      default
-  auth          off                                       default
-[collect.kinds]
-  encrypted     lean                                      default
-                → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
-                  30024, 31234
-  ephemeral     skip → 20000-29999                        default
-[census.publish]
-  enabled       false                                     default
-[rank]
-  seeds         none: no ranking                          default
-[rank.publish]
-  enabled       false                                     default
 [resources]
-  memory        11GB                                      bigbrotr.toml:44
-  connections   2,212 → 1,812 live + 400 history          computed
-                from: active relays, bandwidth
-  disk_free_min 10GB                                      computed
-                from: auto, the 10 GB floor (no partition yet)
-  bandwidth     5MB/s                                     default
-  transfer_per_month
-                no limit                                  default
-  new_connections_per_second
-                20 → collect 67 ms · census 200 ms        default
-                between opens
+  memory        11GB                                      bigbrotr.toml:49
+<span class="p">$</span> bigbrotr config check
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
+file        hash 5be091c2 <span class="dim">·</span> not applied: collect, census
+            collect has run since 2027-11-02 08:14 UTC
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored full
+      rows already stored stay lean. To make them full:
+        bigbrotr refetch --kinds 30023
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
+        bigbrotr prune --kinds 4,1059 --to lean
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
+      kind 7 is counted and dropped; sessions name it in their filter
+      past absence of kind 7 stays unknown, never zero
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
-relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
+            postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on <span class="dim">·</span> heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
+0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+file        hash a9b3a445 · 2 keys set, every other one a default
+            bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
             postgres 0.27 · fixed first: census 1.07 · maintain 1.07
 collect     needs 2.46 of its 2.48 GB
-            sockets 2,212 x 576 KiB = 1.30 GB · message pool 0.07
-            dedupe map 0.38 (3.0 M events a day) · work 0.50
-            pool floor 0.20
-            every active relay has a live socket; history pool 400
-            (room for 2,250 sockets)
+            every active relay has a live socket;
+            history pool 400 (room for 2,250 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
-            history stops at 16.7 GB · ./data has 3.6 TB free
+            history stops at 16.7 GB
+            ./data has 3.6 TB free
             at 3.0 M events a day the guard grows to about 31 GB:
             history stops at about 52 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
-            history at most 5MB/s: at most 37 to 74 TB once,
-            about 20 to 33 days, set by the largest hosts (estimate)
+            history at most 5MB/s
+            at most 37 to 74 TB once, about 20 to 33 days,
+            set by the largest hosts (estimate)
 estimate    about 481 B per event · history about 673 GB once
             then about 44 GB a month · history guard in about 5 years
-            (estimate; seeds.txt 2027-10-01)
+            (estimate; seeds.txt 2027-01-20)
 publication
   effect    census publishes NIP-66: no
-note        encrypted content is not stored
+note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none · notify off · heartbeat off
-            how: https://bigbrotr.com/docs/0.6/setup
+            how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
-0 errors, 0 warnings
+[collect]
+  relays        discovered → 1,812 active relays          bigbrotr.toml:9
+[resources]
+  memory        11GB                                      bigbrotr.toml:49
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5be091c2 · not applied: collect, census, maintain
-  collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
+file        hash 5be091c2 · not applied: collect, census
+            collect has run since 2027-11-02 08:14 UTC
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
-        bigbrotr refetch --kind 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kind 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full → lean              line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --to lean
-        bigbrotr prune --kind 1059 --to lean
-  collect.kinds."7"         full → skip                   bigbrotr.toml:23
+        bigbrotr refetch --kinds 30023
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
+        bigbrotr prune --kinds 4,1059 --to lean
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-  collect.marked            full → lean                   bigbrotr.toml:12
-      an event that becomes deleted, vanished or expired from now on
-      loses its content, for good, once the day on which it was
-      marked has closed; it is gone from the disk up to 90 days later,
-      or later while there is no room for the rewrite, and from the
-      backups 35 days after that
-      events marked before stay whole. To lower them:
-        bigbrotr prune --marked --to lean    (--dry-run counts them)
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect, census and maintain: live sockets close for
-        a few seconds, and the gap is fetched again as req</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
-+ bigbrotr.toml | hash 5e1d07c2 | 2 keys set, every other one a default
-[collect]
-  relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
-  networks      clearnet                                  default
-  since         all                                       default
-  keep          off                                       default
-  provenance    all                                       default
-  default       full                                      default
-  auth          off                                       default
-[collect.kinds]
-  encrypted     lean                                      default
-                -&gt; 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
-                  30024, 31234
-  ephemeral     skip -&gt; 20000-29999                       default
-[census.publish]
-  enabled       false                                     default
-[rank]
-  seeds         none: no ranking                          default
-[rank.publish]
-  enabled       false                                     default
-[resources]
-  memory        11GB                                      bigbrotr.toml:44
-  connections   2,212 -&gt; 1,812 live + 400 history         computed
-                from: active relays, bandwidth
-  disk_free_min 10GB                                      computed
-                from: auto, the 10 GB floor (no partition yet)
-  bandwidth     5MB/s                                     default
-  transfer_per_month
-                no limit                                  default
-  new_connections_per_second
-                20 -&gt; collect 67 ms | census 200 ms       default
-                between opens
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
-relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on · heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
+0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+file        hash a9b3a445 | 2 keys set, every other one a default
+            bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
             postgres 0.27 | fixed first: census 1.07 | maintain 1.07
 collect     needs 2.46 of its 2.48 GB
-            sockets 2,212 x 576 KiB = 1.30 GB | message pool 0.07
-            dedupe map 0.38 (3.0 M events a day) | work 0.50
-            pool floor 0.20
-            every active relay has a live socket; history pool 400
-            (room for 2,250 sockets)
+            every active relay has a live socket;
+            history pool 400 (room for 2,250 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
-            history stops at 16.7 GB | ./data has 3.6 TB free
+            history stops at 16.7 GB
+            ./data has 3.6 TB free
             at 3.0 M events a day the guard grows to about 31 GB:
             history stops at about 52 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
-            history at most 5MB/s: at most 37 to 74 TB once,
-            about 20 to 33 days, set by the largest hosts (estimate)
+            history at most 5MB/s
+            at most 37 to 74 TB once, about 20 to 33 days,
+            set by the largest hosts (estimate)
 estimate    about 481 B per event | history about 673 GB once
             then about 44 GB a month | history guard in about 5 years
-            (estimate; seeds.txt 2027-10-01)
+            (estimate; seeds.txt 2027-01-20)
 publication
   effect    census publishes NIP-66: no
-note        encrypted content is not stored
+note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none | notify off | heartbeat off
-            how: https://bigbrotr.com/docs/0.6/setup
+            how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
-0 errors, 0 warnings
+[collect]
+  relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
+[resources]
+  memory        11GB                                      bigbrotr.toml:49
 $ bigbrotr config check
-+ bigbrotr.toml | hash 5be091c2 | not applied: collect, census, maintain
-  collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean -&gt; full                  bigbrotr.toml:21
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
+file        hash 5be091c2 | not applied: collect, census
+            collect has run since 2027-11-02 08:14 UTC
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta -&gt; lean                bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean -&gt; full                bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
-        bigbrotr refetch --kind 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta -&gt; lean                  bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kind 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full -&gt; lean             line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --to lean
-        bigbrotr prune --kind 1059 --to lean
-  collect.kinds."7"         full -&gt; skip                  bigbrotr.toml:23
+        bigbrotr refetch --kinds 30023
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full -&gt; lean                line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
+        bigbrotr prune --kinds 4,1059 --to lean
+  collect.kinds."7"           full -&gt; skip                bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-  collect.marked            full -&gt; lean                  bigbrotr.toml:12
-      an event that becomes deleted, vanished or expired from now on
-      loses its content, for good, once the day on which it was
-      marked has closed; it is gone from the disk up to 90 days later,
-      or later while there is no room for the rewrite, and from the
-      backups 35 days after that
-      events marked before stay whole. To lower them:
-        bigbrotr prune --marked --to lean    (--dry-run counts them)
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect, census and maintain: live sockets close for
-        a few seconds, and the gap is fetched again as req</pre><!-- /term --></div></details></div><div class="notes">
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
+            postgres 0.27 | fixed first: census 1.07 | maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free | live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on | heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">The first line answers the question: is the file valid. The rest says what was understood from it.</p>
 <ul>
 <li><code>config check</code> never writes the file: the file belongs to the operator.</li>
@@ -897,42 +909,42 @@ config    not applied: collect, census, maintain !
 <li><code>generated files stale</code>: an input of <code>config env</code> changed after its last run.</li>
 <li>The fix is the one way: <code style="white-space:normal">bigbrotr config env &amp;&amp; docker compose up -d</code>. It makes again exactly the roles whose keys changed. <code>doctor</code> prints the same state as a warning.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, on a terminal</b><span class="c"><!-- cols:init:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:init:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr init
-<b>bigbrotr init 0.5.0</b> <span class="dim">·</span> this folder becomes an installation
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, on a terminal</b><span class="c"><!-- cols:init:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr init
+<b>bigbrotr init 0.3.0</b> <span class="dim">·</span> this folder becomes an installation
 this machine   16 cores <span class="dim">·</span> 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
-network rate   3.0 M new events a day (staging instance, 2027-04)
+network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
 To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 1/4 Which relays?
     1 discovered: every relay of the registry (now 1,812 seed relays)
-    2 the best N relays of the seed list (100 cover about 84 % of events)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → about 1,800 relays <span class="dim">·</span> memory need about 11 GB
+  → 1,812 relays <span class="dim">·</span> memory need 10.9 GB
     traffic: live about 2.2 TB a month
 
-? 2/4 What to store of each event?                     per event   a month
-    1 full: every field (encrypted content not stored)    481 B      44 GB
-    2 lean: no content; tags and signature stay           368 B      34 GB
-    3 meta: id, author, kind, time                        204 B      19 GB
-    4 nothing: measure relays only                            —          —  [1]
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full <span class="dim">·</span> the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go?
-      all, a duration (180d), a month (2025-01), or none             [all]
-  → about 1.4 billion events: about 673 GB once, then 44 GB a month
+      all, a duration (180d), a month (2025-01), or none              [all]
+  → 1.4 billion events: about 673 GB once, then 44 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)             [11GB]
-  → live first: about 1,800 live sockets, then 400 for history
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  → live first: 1,812 live sockets, then 400 for history
 
 summary
-  relays    discovered <span class="dim">·</span> about 1,800 now
+  relays    discovered <span class="dim">·</span> 1,812 now
   store     full <span class="dim">·</span> provenance all <span class="dim">·</span> encrypted content not stored
   history   all <span class="dim">·</span> about 673 GB once, then about 44 GB a month
   disk      history guard in about 5 years (estimate)
@@ -942,12 +954,13 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need <span class="dim">·</span> 58.2 GB available
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
-            how: https://bigbrotr.com/docs/0.5/setup
-<span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.5.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active keys (relays, memory) <span class="dim">·</span> hash 5e1d07c2
+            how: https://bigbrotr.com/docs/0.3/setup
+<span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 56c18184
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
-<span class="ok">✓</span> wrote secrets/        5 engine passwords and the identity key, mode 0600
+<span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 <span class="ok">✓</span> wrote deploy/         compose.yaml <span class="dim">·</span> clickhouse config and users <span class="dim">·</span> rules
 <span class="ok">✓</span> made  data/           clickhouse/ <span class="dim">·</span> postgres/
@@ -960,42 +973,42 @@ next:
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:
-  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:init:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr init
-bigbrotr init 0.5.0 · this folder becomes an installation
+  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init
+bigbrotr init 0.3.0 · this folder becomes an installation
 this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
-network rate   3.0 M new events a day (staging instance, 2027-04)
+network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
 To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 1/4 Which relays?
     1 discovered: every relay of the registry (now 1,812 seed relays)
-    2 the best N relays of the seed list (100 cover about 84 % of events)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → about 1,800 relays · memory need about 11 GB
+  → 1,812 relays · memory need 10.9 GB
     traffic: live about 2.2 TB a month
 
-? 2/4 What to store of each event?                     per event   a month
-    1 full: every field (encrypted content not stored)    481 B      44 GB
-    2 lean: no content; tags and signature stay           368 B      34 GB
-    3 meta: id, author, kind, time                        204 B      19 GB
-    4 nothing: measure relays only                            —          —  [1]
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go?
-      all, a duration (180d), a month (2025-01), or none             [all]
-  → about 1.4 billion events: about 673 GB once, then 44 GB a month
+      all, a duration (180d), a month (2025-01), or none              [all]
+  → 1.4 billion events: about 673 GB once, then 44 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)             [11GB]
-  → live first: about 1,800 live sockets, then 400 for history
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  → live first: 1,812 live sockets, then 400 for history
 
 summary
-  relays    discovered · about 1,800 now
+  relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
   disk      history guard in about 5 years (estimate)
@@ -1005,12 +1018,13 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
-            how: https://bigbrotr.com/docs/0.5/setup
-✓ wrote compose.yaml    bigbrotr 0.5.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active keys (relays, memory) · hash 5e1d07c2
+            how: https://bigbrotr.com/docs/0.3/setup
+✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 56c18184
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        5 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
@@ -1023,42 +1037,42 @@ next:
 after an edit of bigbrotr.toml:
   ./bigbrotr config check
 to type bigbrotr in any folder:
-  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:init:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr init
-bigbrotr init 0.5.0 | this folder becomes an installation
+  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init
+bigbrotr init 0.3.0 | this folder becomes an installation
 this machine   16 cores | 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
-network rate   3.0 M new events a day (staging instance, 2027-04)
+network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
 To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 1/4 Which relays?
     1 discovered: every relay of the registry (now 1,812 seed relays)
-    2 the best N relays of the seed list (100 cover about 84 % of events)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  -&gt; about 1,800 relays | memory need about 11 GB
+  -&gt; 1,812 relays | memory need 10.9 GB
     traffic: live about 2.2 TB a month
 
-? 2/4 What to store of each event?                     per event   a month
-    1 full: every field (encrypted content not stored)    481 B      44 GB
-    2 lean: no content; tags and signature stay           368 B      34 GB
-    3 meta: id, author, kind, time                        204 B      19 GB
-    4 nothing: measure relays only                            -          -  [1]
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           -        - [1]
   -&gt; full | the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go?
-      all, a duration (180d), a month (2025-01), or none             [all]
-  -&gt; about 1.4 billion events: about 673 GB once, then 44 GB a month
+      all, a duration (180d), a month (2025-01), or none              [all]
+  -&gt; 1.4 billion events: about 673 GB once, then 44 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)             [11GB]
-  -&gt; live first: about 1,800 live sockets, then 400 for history
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  -&gt; live first: 1,812 live sockets, then 400 for history
 
 summary
-  relays    discovered | about 1,800 now
+  relays    discovered | 1,812 now
   store     full | provenance all | encrypted content not stored
   history   all | about 673 GB once, then about 44 GB a month
   disk      history guard in about 5 years (estimate)
@@ -1068,12 +1082,13 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need | 58.2 GB available
   setup     backup none | notify off | heartbeat off
-            how: https://bigbrotr.com/docs/0.5/setup
-+ wrote compose.yaml    bigbrotr 0.5.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active keys (relays, memory) | hash 5e1d07c2
+            how: https://bigbrotr.com/docs/0.3/setup
++ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 56c18184
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
-+ wrote secrets/        5 engine passwords and the identity key, mode 0600
++ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 + wrote deploy/         compose.yaml | clickhouse config and users | rules
 + made  data/           clickhouse/ | postgres/
@@ -1171,160 +1186,166 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
 <li>The flags are the same words as the answers: <code>seeds:100</code>, <code>180d</code>.</li>
 <li>The second run is the scripted form; the third shows that init never overwrites a file.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr doctor
-<b>bigbrotr 0.5.0</b> <span class="dim">·</span> config 5e1d07c2 <span class="dim">·</span> 2027-05-18 07:40:12 UTC
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr doctor
+The record is whole: 13 checks passed. Nothing to do.
 <span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
-              users collect, census, reader, admin, canon_loader
 <span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
 <span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
-              bind folders owned by uid 1000
-  data        events 857,204,118 <span class="dim">·</span> sightings 8,301,557,004
-              relays with sightings 1,688 <span class="dim">·</span> in ./data
-<span class="ok">✓</span> invariants  checked to insert day 2027-05-17, open day now
+  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+<span class="ok">✓</span> invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
-              events without sighting (provenance all) 0
+              events without sighting 0
               sessions beyond data 0 <span class="dim">·</span> cursors beyond acknowledged 0
               relays missing in clickhouse 0
               identity sequences behind data 0
 <span class="ok">✓</span> detached    broken or unexpected parts of record tables 0
-<span class="ok">✓</span> parts       snapshot of 2027-05-18 03:00 UTC <span class="dim">·</span> uncovered block ranges 0
-<span class="ok">✓</span> derived     locators complete to 07:40:06 (lag 6 s)
-              statistics complete to insert day 2027-05-17
-<span class="ok">✓</span> compaction  partitions waiting 2 <span class="dim">·</span> oldest 3 h
-<span class="ok">✓</span> disk        3.19 TB free <span class="dim">·</span> history stops at 52 GB, live at 41 GB,
+<span class="ok">✓</span> parts       snapshot of 2027-05-18 03:00 UTC <span class="dim">·</span> block ranges in no part 0
+  disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
+              history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> memory      every role under its limit <span class="dim">·</span> oom kills since start 0
-<span class="ok">✓</span> clock       offset 0 s
-<span class="ok">✓</span> census      last check 12 min ago <span class="dim">·</span> canary 3 of 3
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last ok 07:10 <span class="dim">·</span> verified 41 of 112 partitions
-              last failure none
-  keys        identity npub1q8u0…k2xd <span class="dim">·</span> used from v0.5 (NIP-66, AUTH)
-              keep a copy off this host
-<span class="ok">✓</span> alerts      notify on <span class="dim">·</span> heartbeat on, last sent 2 min ago
-<span class="ok">✓</span> 19 ok <span class="dim">·</span> 0 warnings <span class="dim">·</span> 0 problems
-<span class="p">$</span> echo $?
-0
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions
 <span class="p">$</span> bigbrotr doctor
-…
-<span class="err">✗</span> invariants  cursors beyond acknowledged 41
-<span class="err">✗</span> 17 ok <span class="dim">·</span> 0 warnings <span class="dim">·</span> 1 problem
+1 of 13 checks found a problem, with 1 warning.
 
-<span class="err">✗</span> cursors beyond acknowledged: 41 cursors claim history that the record
-  does not hold.
-  collect repairs this at start after an unclean stop; it is still here,
-  so the record lost rows after they were acknowledged (a disk that does
-  not keep its fsync promise), or a restore was partial.
+<span class="err">✗</span> cursors beyond acknowledged: 41 cursors claim history that the record does not
+  hold: the record lost rows after they were acknowledged, or a restore was
+  partial
   ways forward, none deletes anything:
     bigbrotr reconcile
-                      rebuilds cursors from sessions: 41 move back,
-                      the gap is fetched again
-    bigbrotr doctor   should then show 0
-  If it comes back after reconcile, open an issue and attach:
+                      repairs this from the record and deletes nothing; then
+                      bigbrotr doctor shows 0
     bigbrotr doctor --report &gt; report.json
-<span class="p">$</span> echo $?
-3</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr doctor
-bigbrotr 0.5.0 · config 5e1d07c2 · 2027-05-18 07:40:12 UTC
+                      if it comes back after reconcile, open an issue and attach
+                      the file
+
+<span class="warn">!</span> prune: prune in progress: months 2024-11 → 2024-12, step 2 of 3
+  ways forward:
+    the next start of maintain finishes it; bigbrotr prune finishes it before
+    its own action
+<span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
+<span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
+<span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
+  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+<span class="err">✗</span> invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0 (prune in progress)
+              events without sighting 6 (prune in progress)
+              sessions beyond data 0 <span class="dim">·</span> cursors beyond acknowledged 41
+              relays missing in clickhouse 0
+              identity sequences behind data 0
+<span class="ok">✓</span> detached    broken or unexpected parts of record tables 0
+<span class="ok">✓</span> parts       snapshot of 2027-05-18 03:00 UTC <span class="dim">·</span> block ranges in no part 0
+  disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
+              history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
+              inserts refused at 31 GB
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+The record is whole: 13 checks passed. Nothing to do.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
-              users collect, census, reader, admin, canon_loader
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
-              bind folders owned by uid 1000
-  data        events 857,204,118 · sightings 8,301,557,004
-              relays with sightings 1,688 · in ./data
-✓ invariants  checked to insert day 2027-05-17, open day now
+  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
-              events without sighting (provenance all) 0
+              events without sighting 0
               sessions beyond data 0 · cursors beyond acknowledged 0
               relays missing in clickhouse 0
               identity sequences behind data 0
 ✓ detached    broken or unexpected parts of record tables 0
-✓ parts       snapshot of 2027-05-18 03:00 UTC · uncovered block ranges 0
-✓ derived     locators complete to 07:40:06 (lag 6 s)
-              statistics complete to insert day 2027-05-17
-✓ compaction  partitions waiting 2 · oldest 3 h
-✓ disk        3.19 TB free · history stops at 52 GB, live at 41 GB,
+✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
+  disk        3.19 TB free · 88.6 % of the volume
+              history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ memory      every role under its limit · oom kills since start 0
-✓ clock       offset 0 s
-✓ census      last check 12 min ago · canary 3 of 3
-✓ backup      s3 · last ok 07:10 · verified 41 of 112 partitions
-              last failure none
-  keys        identity npub1q8u0…k2xd · used from v0.5 (NIP-66, AUTH)
-              keep a copy off this host
-✓ alerts      notify on · heartbeat on, last sent 2 min ago
-✓ 19 ok · 0 warnings · 0 problems
-$ echo $?
-0
+✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions
 $ bigbrotr doctor
-…
-✗ invariants  cursors beyond acknowledged 41
-✗ 17 ok · 0 warnings · 1 problem
+1 of 13 checks found a problem, with 1 warning.
 
-✗ cursors beyond acknowledged: 41 cursors claim history that the record
-  does not hold.
-  collect repairs this at start after an unclean stop; it is still here,
-  so the record lost rows after they were acknowledged (a disk that does
-  not keep its fsync promise), or a restore was partial.
+✗ cursors beyond acknowledged: 41 cursors claim history that the record does not
+  hold: the record lost rows after they were acknowledged, or a restore was
+  partial
   ways forward, none deletes anything:
     bigbrotr reconcile
-                      rebuilds cursors from sessions: 41 move back,
-                      the gap is fetched again
-    bigbrotr doctor   should then show 0
-  If it comes back after reconcile, open an issue and attach:
+                      repairs this from the record and deletes nothing; then
+                      bigbrotr doctor shows 0
     bigbrotr doctor --report &gt; report.json
-$ echo $?
-3</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr doctor
-bigbrotr 0.5.0 | config 5e1d07c2 | 2027-05-18 07:40:12 UTC
+                      if it comes back after reconcile, open an issue and attach
+                      the file
+
+! prune: prune in progress: months 2024-11 → 2024-12, step 2 of 3
+  ways forward:
+    the next start of maintain finishes it; bigbrotr prune finishes it before
+    its own action
+✓ engines     clickhouse 26.8.59.11 · postgres 18.1
+✓ schema      clickhouse 0014 · postgres 0009 · hashes match
+✓ config      valid · applied to every role · generated files current
+  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+✗ invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0 (prune in progress)
+              events without sighting 6 (prune in progress)
+              sessions beyond data 0 · cursors beyond acknowledged 41
+              relays missing in clickhouse 0
+              identity sequences behind data 0
+✓ detached    broken or unexpected parts of record tables 0
+✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
+  disk        3.19 TB free · 88.6 % of the volume
+              history stops at 52 GB · live stops at 41 GB
+              inserts refused at 31 GB
+✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+The record is whole: 13 checks passed. Nothing to do.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
-              users collect, census, reader, admin, canon_loader
 + schema      clickhouse 0014 | postgres 0009 | hashes match
 + config      valid | applied to every role | generated files current
-              bind folders owned by uid 1000
-  data        events 857,204,118 | sightings 8,301,557,004
-              relays with sightings 1,688 | in ./data
-+ invariants  checked to insert day 2027-05-17, open day now
+  data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
+              received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
++ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
-              events without sighting (provenance all) 0
+              events without sighting 0
               sessions beyond data 0 | cursors beyond acknowledged 0
               relays missing in clickhouse 0
               identity sequences behind data 0
 + detached    broken or unexpected parts of record tables 0
-+ parts       snapshot of 2027-05-18 03:00 UTC | uncovered block ranges 0
-+ derived     locators complete to 07:40:06 (lag 6 s)
-              statistics complete to insert day 2027-05-17
-+ compaction  partitions waiting 2 | oldest 3 h
-+ disk        3.19 TB free | history stops at 52 GB, live at 41 GB,
++ parts       snapshot of 2027-05-18 03:00 UTC | block ranges in no part 0
+  disk        3.19 TB free | 88.6 % of the volume
+              history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ memory      every role under its limit | oom kills since start 0
-+ clock       offset 0 s
-+ census      last check 12 min ago | canary 3 of 3
-+ backup      s3 | last ok 07:10 | verified 41 of 112 partitions
-              last failure none
-  keys        identity npub1q8...k2xd | used from v0.5 (NIP-66, AUTH)
-              keep a copy off this host
-+ alerts      notify on | heartbeat on, last sent 2 min ago
-+ 19 ok | 0 warnings | 0 problems
-$ echo $?
-0
++ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions
 $ bigbrotr doctor
-...
-x invariants  cursors beyond acknowledged 41
-x 17 ok | 0 warnings | 1 problem
+1 of 13 checks found a problem, with 1 warning.
 
-x cursors beyond acknowledged: 41 cursors claim history that the record
-  does not hold.
-  collect repairs this at start after an unclean stop; it is still here,
-  so the record lost rows after they were acknowledged (a disk that does
-  not keep its fsync promise), or a restore was partial.
+x cursors beyond acknowledged: 41 cursors claim history that the record does not
+  hold: the record lost rows after they were acknowledged, or a restore was
+  partial
   ways forward, none deletes anything:
     bigbrotr reconcile
-                      rebuilds cursors from sessions: 41 move back,
-                      the gap is fetched again
-    bigbrotr doctor   should then show 0
-  If it comes back after reconcile, open an issue and attach:
+                      repairs this from the record and deletes nothing; then
+                      bigbrotr doctor shows 0
     bigbrotr doctor --report &gt; report.json
-$ echo $?
-3</pre><!-- /term --></div></details></div><div class="notes">
+                      if it comes back after reconcile, open an issue and attach
+                      the file
+
+! prune: prune in progress: months 2024-11 -&gt; 2024-12, step 2 of 3
+  ways forward:
+    the next start of maintain finishes it; bigbrotr prune finishes it before
+    its own action
++ engines     clickhouse 26.8.59.11 | postgres 18.1
++ schema      clickhouse 0014 | postgres 0009 | hashes match
++ config      valid | applied to every role | generated files current
+  data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
+              received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
+x invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0 (prune in progress)
+              events without sighting 6 (prune in progress)
+              sessions beyond data 0 | cursors beyond acknowledged 41
+              relays missing in clickhouse 0
+              identity sequences behind data 0
++ detached    broken or unexpected parts of record tables 0
++ parts       snapshot of 2027-05-18 03:00 UTC | block ranges in no part 0
+  disk        3.19 TB free | 88.6 % of the volume
+              history stops at 52 GB | live stops at 41 GB
+              inserts refused at 31 GB
++ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">One mark per area at the left edge, the summary line, then each finding in the message form. <span class="tag mock">mockup</span></p>
 <ul>
 <li>A finding is a problem (<code>✗</code>) or a warning (<code>!</code>). Exit 3 on a problem. A warning alone keeps exit 0; <code>--strict</code> counts it.</li>
@@ -1520,60 +1541,48 @@ ok import 1 is done. 167,425,709 events | 669,702,836 sightings | 6 h 59 min</pr
 <li>A mark becomes its word: <code>ok</code>.</li>
 <li>The same lines go to a job log under systemd or cron.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
 <b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
 <b>Start:</b>
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 <b>Configure:</b>
-  config       check | env
-  key          show | new | import
-  open         Print the login link of the web interface
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
 <b>Relays:</b>
-  relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 <b>Read</b> (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 <b>Care:</b>
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema       json | config | alerts | metrics | docs | openapi
+  schema        json | metrics | docs | config | alerts
 <b>Roles</b> (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 <b>Global options:</b>
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -1586,60 +1595,48 @@ on your own machine.
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
 Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
 Start:
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 Configure:
-  config       check | env
-  key          show | new | import
-  open         Print the login link of the web interface
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
 Relays:
-  relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 Read (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 Care:
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema       json | config | alerts | metrics | docs | openapi
+  schema        json | metrics | docs | config | alerts
 Roles (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 Global options:
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -1652,60 +1649,48 @@ Global options:
 
 Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
             3 a check found a problem · 4 not found · 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
 Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
 Start:
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 Configure:
-  config       check | env
-  key          show | new | import
-  open         Print the login link of the web interface
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
 Relays:
-  relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 Read (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 Care:
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema       json | config | alerts | metrics | docs | openapi
+  schema        json | metrics | docs | config | alerts
 Roles (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 Global options:
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -1718,7 +1703,7 @@ Global options:
 
 Exit codes: 0 ok | 1 runtime error | 2 usage or configuration
             3 a check found a problem | 4 not found | 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div></details></div><div class="notes">
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">Headings are bold and nothing else is styled, so help reads the same in a pager.</p>
 <ul>
 <li>The groups follow the command tree: roles, set up, health, relays, read, data in and out, maintenance.</li>
@@ -2310,86 +2295,89 @@ $ echo $?
 <li>A missing flag gets a way that works today: <code>--json</code> and <code>jq</code>.</li>
 <li>No state line here: the command did not start, so there is nothing to say about what was written.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code></b><span class="c"><!-- cols:status-alarm:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr status
+<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code></b><span class="c"><!-- cols:status-alarm:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
 collect   ○ paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    ● running   last check 4 min ago
-                      up 1,684 · down 125 · refuse 3
 maintain  ● idle      next: backup in 12 min · verify in 42 min
-seen      about 857 M events · 8.30 billion sightings
-          on 1,702 relays · yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard !
+stored    about 857 M events · 8.30 billion sightings
+          on 1,702 relays · today 401,220 · yesterday 1.1 M
+history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
+          verified 41 of 112 partitions
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow · warn · since 2027-07-06 11:20 UTC
+          DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero · warn · since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate · warn · since 2027-07-09 04:10 UTC
+          BackupLate · warn · since 04:40 UTC · last backup 31 h ago
             fix: bigbrotr backup run
 notify    on · last alert sent 09:12 UTC · heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 $ echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 verdict   fail | CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 bigbrotr 0.5.0 | up 58 d 2 h | config 5e1d07c2 applied | 2027-07-09 09:40 UTC
 collect   o paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    * running   last check 4 min ago
-                      up 1,684 | down 125 | refuse 3
 maintain  * idle      next: backup in 12 min | verify in 42 min
-seen      about 857 M events | 8.30 billion sightings
-          on 1,702 relays | yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard !
+stored    about 857 M events | 8.30 billion sightings
+          on 1,702 relays | today 401,220 | yesterday 1.1 M
+history   stopped: the disk is almost full !
 disk      412 GB used | 41 GB free of 466 GB x
           history stops below 52 GB | live below 41 GB | inserts below 31 GB
 backup    s3 | last ok 31 h ago !
+          verified 41 of 112 partitions
 alerts    CollectionPaused | critical | since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow | warn | since 2027-07-06 11:20 UTC
+          DiskLow | warn | since 2027-07-06 11:20 UTC | 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero | warn | since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate | warn | since 2027-07-09 04:10 UTC
+          BackupLate | warn | since 04:40 UTC | last backup 31 h ago
             fix: bigbrotr backup run
 notify    on | last alert sent 09:12 UTC | heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 $ echo $?
 0</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">The verdict <code>fail</code>: collect is <code>paused</code>, and the two alert severities. <span class="tag mock">mockup</span></p>
@@ -2547,7 +2535,7 @@ wss://nostr.mom             active  <span class="ok">●</span> up        nip77 
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 <span class="dim">…</span> 2,096 more
 2,104 matching <span class="dim">·</span> collected 2,104 on 1,612 addresses and 72 CDN addresses
-known 24,118 <span class="dim">·</span> paused (rate limit) 12 <span class="dim">·</span> refuse this installation 4
+known 24,118 <span class="dim">·</span> waiting (rate limit) 12 <span class="dim">·</span> refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 
 <span class="p">$</span> bigbrotr relay list --network tor --limit 4
@@ -2645,167 +2633,173 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
   <h3>Six stock themes</h3>
   <p>The hues each default theme gives to the colours the command names. The figures are in the table of <a href="#colour">5.1</a>: where a colour falls under 3:1 (yellow and green on xterm's white, Solarized), the mark and the word still say the state.</p>
   <!-- palette-data -->
-  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
 collect   <span class="err">○</span> paused    live subscriptions closed
-                      the live gap is fetched again when collection resumes
+                      what live misses now is fetched again when it goes on
 census    <span class="ok">●</span> running   last check 4 min ago
-                      up 1,684 <span class="dim">·</span> down 125 <span class="dim">·</span> refuse 3
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-seen      about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> yesterday 1.1 M events new
-          today 0.4 M events new
-history   stopped at the history guard <span class="warn">!</span>
+stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
+          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
+          verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-09 04:10 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
-Nothing was deleted. No acknowledged epoch was lost.
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
 0</pre><!-- /term --></div></div>
   <!-- /palette-data -->
@@ -2825,7 +2819,7 @@ wss://purplepag.es          active  <span class="ok">●</span> up        nip77 
 ws://ujzdegxdncf32epf3dho…  active  <span class="ok">●</span> up        paged 4,800 ms     932,310  1.4 % (of 1,861 covering)
 <span class="dim">…</span> 2,094 more
 2,104 matching <span class="dim">·</span> collected 2,104 on 1,612 addresses and 72 CDN addresses <span class="dim">·</span> known 24,118
-paused (rate limit) 12 <span class="dim">·</span> refuse this installation 4
+waiting (rate limit) 12 <span class="dim">·</span> refuse this installation 4
 seen 30d: events of the last 30 days seen by this installation on the relay.
 on no other: events of 2027-05 seen on this relay and on no other collected relay, as a share of its events
 that month; "of 1,861 covering" is relays_covered, the collected relays that covered the month.

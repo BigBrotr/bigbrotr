@@ -1,0 +1,22 @@
+$ bigbrotr backup verify 2027-05-16T0911Z --all
+✗ backup
+  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbbbbbbbb cannot be restored as a whole
+fix: bigbrotr backup run
+a_table_with_a_name_of_forty_characters_
+            202611 · 9,999,999,999,999 rows as written ✓
+            restored from 10,000,000,000,000 pieces · 10.00 TB
+            id and signature of 9,999,999,999,999 events checked
+            202611 · 9,999,999,999,999 of 9,999,999,999,999 rows ✗
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…
+postgres    1 table · 9,999,999,999,999 rows as written ✓
+            a_table_with_a_name_of_forty_characters_
+            9,999,999,999,999 of 9,999,999,999,999 rows loaded
+            load load load load load load load load load load load load load
+            load load load load load load load load load load load load load
+            load load load load  ✗
+config      not at the target:
+            ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
+            ✗
+proven      9,999,999,999,999 of 9,999,999,999,999 partitions in cycle
+            4294967295

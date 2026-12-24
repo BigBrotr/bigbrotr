@@ -673,8 +673,9 @@ async fn doors_have_the_budget() {
 // Property: a read that a limit of its ClickHouse user stops, by rows, by time or by the memory of one query, is
 // `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
 // door with a budget, a lookup or a page of events, gives its budget. Over the memory of all the queries of the user
-// together the read is no broader than before: 503, exit 1, with the type `store-unavailable` until #2435. Source of
-// truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set here.
+// together the read is no broader than before: `503 store-refused`, exit 1, and the document has no text of the engine.
+// Source of truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set
+// here.
 #[tokio::test]
 async fn read_over_a_limit_of_its_user() {
     let db = database().await;
@@ -737,12 +738,13 @@ async fn read_over_a_limit_of_its_user() {
 
     limit("max_memory_usage = 0, max_memory_usage_for_user = 100000").await;
     let e = q.event_scan(&id, T0).await.unwrap_err();
-    let (status, kind, _, exit) = refusal(&e);
+    let (status, kind, detail, exit) = refusal(&e);
     assert_eq!(
         (status, kind.as_str(), exit),
-        (503, "store-unavailable", 1),
+        (503, "store-refused", 1),
         "{e}"
     );
+    assert!(!detail.contains("DB::Exception"), "{detail}");
 }
 
 /// `n` rows of `checks` of the type `kind` and the writer `method`, of relay `relay` on host `relay`, one a second back

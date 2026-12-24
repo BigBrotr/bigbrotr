@@ -11,7 +11,7 @@ wss://nostr.mom             active  {ok}●{/} up        nip77   143 ms   8,655,
 ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
 {dim}…{/} 2,096 more
 2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses
-known 24,118 {dim}·{/} paused (rate limit) 12 {dim}·{/} refuse this installation 4
+known 24,118 {dim}·{/} waiting (rate limit) 12 {dim}·{/} refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 
 $ bigbrotr relay list --network tor --limit 4

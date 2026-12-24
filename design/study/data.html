@@ -239,7 +239,7 @@ ORDER BY day;</pre></details></span><span class="tag mock">mockup</span></div></
     </ol>
   </div>
   <h4>One day, round by round</h4>
-  <p class="cap">The cells of a day open into rounds (5 min). The bad day, <span class="d">2027-05-27</span>, shows the two rounds at <span class="d">14:10</span> and <span class="d">14:15</span> where <code>open</code> failed (reason <code>timeout</code>) and <code>read</code> was skipped (reason <code>not_reached</code>): the relay was <code>flaky</code> from <span class="d">14:10</span>, for 10 min, and <code>active</code> again at <span class="d">14:20</span>; <span class="d">2027-05-20</span> shows the four unknown hours.</p>
+  <p class="cap">The cells of a day open into rounds (5 min). The bad day, <span class="d">2027-05-27</span>, shows the two rounds at <span class="d">14:10</span> and <span class="d">14:15</span> where <code>open</code> failed (reason <code>timeout</code>) and <code>read</code> was skipped (reason <code>not_reached</code>): the relay had a failed check from <span class="d">14:10</span>, for 10 min, and answered again at <span class="d">14:20</span>; <span class="d">2027-05-20</span> shows the four unknown hours.</p>
   <div class="cols-2">
     <div class="stage"><div class="label"><span>rounds-0527</span><span><span class="d">12:00</span> to <span class="d">18:00</span></span></div>
 <!-- chart:rounds-0527 -->

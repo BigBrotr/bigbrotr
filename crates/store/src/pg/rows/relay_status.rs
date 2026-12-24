@@ -41,6 +41,16 @@ text_enum! {
 }
 
 text_enum! {
+    /// Why the socket state is `revisit` (docs/spec/collect.md#relays, rule 3).
+    RevisitReason {
+        /// The collect share holds no more live sockets.
+        LiveBudget = "live_budget",
+        /// Each address of the relay has all its live sockets.
+        AddressCap = "address_cap",
+    }
+}
+
+text_enum! {
     /// The history class from the probe (docs/spec/collect.md#class).
     Class {
         Nip77 = "nip77",
@@ -87,7 +97,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 28] = [
+const TICK: [(&str, &str); 29] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -116,6 +126,7 @@ const TICK: [(&str, &str); 28] = [
     ("invalid", "jsonb"),
     ("silence_closes", "integer"),
     ("seen_on_no_other", "real"),
+    ("revisit_reason", "text"),
 ];
 
 /// The columns that the 10 s tick of collect writes. Meanings: docs/spec/data.md#postgresql.
@@ -150,6 +161,7 @@ pub struct Tick {
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
+    pub revisit_reason: Option<RevisitReason>,
 }
 
 impl Tick {
@@ -185,6 +197,7 @@ impl Tick {
             invalid: None,
             silence_closes: None,
             seen_on_no_other: None,
+            revisit_reason: None,
         }
     }
 }
@@ -314,7 +327,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 33] = [
+    let params: [&(dyn ToSql + Sync); 34] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -345,6 +358,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| json_text(t.invalid.as_ref())),
         &column(&rows, |t| t.silence_closes),
         &column(&rows, |t| t.seen_on_no_other),
+        &column(&rows, |t| t.revisit_reason.map(RevisitReason::as_str)),
         &column(&rows, |t| asked(t).map(day)),
         &column(&rows, |t| asked(t).map(requests)),
         &column(&rows, |t| asked(t).and_then(refusals)),
@@ -466,6 +480,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         invalid: json(r, t(25), at)?,
         silence_closes: get(r, t(26), at)?,
         seen_on_no_other: get(r, t(27), at)?,
+        revisit_reason: get(r, t(28), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

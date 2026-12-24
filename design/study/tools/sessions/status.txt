@@ -1,15 +1,14 @@
 $ bigbrotr status
-verdict   ok
+verdict   ok {dim}·{/} it works; its setup has a part left
 setup     heartbeat off {dim}·{/} how: https://bigbrotr.com/docs/0.5/setup
 {b}bigbrotr 0.5.0{/} {dim}·{/} up 6 d 3 h {dim}·{/} config 5e1d07c2 applied {dim}·{/} 2027-05-18 07:40 UTC
-collect   {ok}●{/} running   1,642 of 1,812 relays live {dim}·{/} 155 in backoff
-                      9 paused (rate limit) {dim}·{/} 3 refuse this installation
-                      34.7 events/s new {dim}·{/} live 1.9 s behind (p95)
+collect   {ok}●{/} running   1,642 of 1,812 relays answer {dim}·{/} 158 are down {dim}·{/} 9 wait
+                      3 refuse
+                      34.7 events/s stored {dim}·{/} live 1.9 s behind
 census    {ok}●{/} running   last check 12 min ago
-                      up 1,682 {dim}·{/} down 127 {dim}·{/} refuse 3
 maintain  {ok}●{/} idle      next: backup in 2 h 10 min {dim}·{/} verify in 2 h 40 min
-seen      about 857 M events {dim}·{/} 8.30 billion sightings
-          on 1,688 relays {dim}·{/} today 1.2 M events new {dim}·{/} yesterday 3.0 M
+stored    about 857 M events {dim}·{/} 8.30 billion sightings
+          on 1,688 relays {dim}·{/} today 1.2 M {dim}·{/} yesterday 3.0 M
 history   1,211 of 1,812 relays done {dim}·{/} about 9 days left
 disk      412 GB used {dim}·{/} 3.19 TB free {dim}·{/} about 6 years left
 backup    s3 {dim}·{/} last ok 3 h ago {dim}·{/} verified 41 of 112 partitions

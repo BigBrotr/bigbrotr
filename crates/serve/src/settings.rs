@@ -170,6 +170,14 @@ impl Block {
         }
     }
 
+    /// The first address after that of the network, which Docker gives to the gateway when nobody names one.
+    pub(crate) fn gateway(&self) -> IpAddr {
+        match self.address {
+            IpAddr::V4(a) => Ipv4Addr::from(u32::from(a).saturating_add(1)).into(),
+            IpAddr::V6(a) => Ipv6Addr::from(u128::from(a).saturating_add(1)).into(),
+        }
+    }
+
     pub fn contains(&self, address: IpAddr) -> bool {
         let ((own, size), (other, of)) = (
             Block::bits(self.address),

@@ -99,7 +99,8 @@ pub struct RelayItem {
     /// v0.10.
     pub reach: Option<Reach>,
     pub missing: Missing,
-    pub links: SelfLink,
+    /// Null for a relay with a secret path, for every caller but an `ops` token (docs/spec/api.md#access).
+    pub links: Option<SelfLink>,
 }
 
 /// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).
@@ -486,6 +487,8 @@ impl std::error::Error for RuleError {}
 pub struct Live {
     /// The socket state of its `relay_status` row.
     pub socket: String,
+    /// Why the state is `revisit`: `live_budget` or `address_cap`; null in every other state.
+    pub revisit_reason: Option<String>,
     pub sockets: Sockets,
     /// The open live session; null when none is open.
     pub session: Option<u64>,

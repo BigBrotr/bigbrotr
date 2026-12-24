@@ -79,13 +79,12 @@ impl Span {
         }
     }
 
-    /// A whole number and `h` or `d`; never 0, which would be no span.
+    /// A whole number and a unit; never 0, which would be no span.
     fn parse(text: &str) -> Option<Span> {
-        let (digits, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
-        let n = number::<u32>(digits).filter(|n| *n > 0)?;
-        match unit {
-            "h" => Some(Span::Hours(n)),
-            "d" => Some(Span::Days(n)),
+        match quantity(text)? {
+            (0, _) => None,
+            (n, "h" | "hour" | "hours") => Some(Span::Hours(n)),
+            (n, "d" | "day" | "days") => Some(Span::Days(n)),
             _ => None,
         }
     }
@@ -98,6 +97,13 @@ impl fmt::Display for Span {
             Span::Days(n) => write!(f, "{n}d"),
         }
     }
+}
+
+/// A whole number and the word of its unit: `30d` and `30 days` alike.
+pub fn quantity(text: &str) -> Option<(u32, &str)> {
+    let end = text.find(|c: char| !c.is_ascii_digit())?;
+    let (digits, unit) = text.split_at(end);
+    Some((digits.parse().ok()?, unit.trim_start_matches(' ')))
 }
 
 /// Reads one time value of a read: Unix seconds, a day, a month, an RFC 3339 instant with `Z`, or a span back from now.
@@ -146,7 +152,7 @@ fn second(s: u64, axis: Axis, end: End) -> u64 {
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
 fn instant(text: &str, axis: Axis, end: End) -> Result<Time, String> {
     let unknown = || {
-        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z or a span 24h or 30d"
+        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z or a span 24h or \"7 days\""
             .to_owned()
     };
     let (day, clock) = text.split_once('T').ok_or_else(unknown)?;
@@ -475,7 +481,15 @@ mod tests {
     #[test]
     fn spans() {
         let now_ms = 1_796_083_199_999;
-        for (text, hours) in [("1h", 1), ("24h", 24), ("30d", 720)] {
+        for (text, short, hours) in [
+            ("1h", "1h", 1),
+            ("1 hour", "1h", 1),
+            ("24 hours", "24h", 24),
+            ("24h", "24h", 24),
+            ("30d", "30d", 720),
+            ("30days", "30d", 720),
+            ("30 days", "30d", 720),
+        ] {
             let span = parse(text, Axis::Clock, End::Last).unwrap();
             assert_eq!(
                 span.resolve(Axis::Clock, now_ms),
@@ -486,7 +500,7 @@ mod tests {
                 1_796_083_199 - hours * 3_600
             );
             match span {
-                Time::Back(span) => assert_eq!(span.to_string(), text),
+                Time::Back(span) => assert_eq!(span.to_string(), short),
                 Time::At(at) => panic!("{text}: {at}"),
             }
         }
@@ -515,7 +529,9 @@ mod tests {
             "-3d",
             "3w",
             "1.5d",
-            "180 days",
+            "0 days",
+            "0 hours",
+            "180 weeks",
             "99999999999d",
             "18446744073709551616",
             "2025-1",

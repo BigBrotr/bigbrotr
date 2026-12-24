@@ -17,12 +17,11 @@ struct ErrorPage<'a> {
     /// The name of the type, `not-found`.
     kind: &'a str,
     doc: &'a ProblemDoc,
-    retry_after_s: Option<u32>,
     json: String,
 }
 
 /// The page of `doc` for `reader`. Input that the problem echoes is text here as in the JSON.
-pub(crate) fn page(doc: &ProblemDoc, retry_after_s: Option<u32>, reader: Reader) -> Html {
+pub(crate) fn page(doc: &ProblemDoc, reader: Reader) -> Html {
     let kind = doc
         .kind
         .rsplit_once('#')
@@ -43,7 +42,6 @@ pub(crate) fn page(doc: &ProblemDoc, retry_after_s: Option<u32>, reader: Reader)
         .into(),
         kind,
         doc,
-        retry_after_s,
         json: fmt::visible_json(&json),
     })
 }

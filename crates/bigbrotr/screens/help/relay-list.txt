@@ -1,0 +1,43 @@
+$ bigbrotr relay list --help
+The relays of the registry
+
+Usage: bigbrotr relay list [OPTIONS]
+
+Options:
+      --scope <SCOPE>        collected: the relays that collect reads; known:
+                             every relay of the registry [collected, known]
+      --state <STATE>        State words, comma-separated [active, dormant,
+                             alias, blocked]
+      --health <HEALTH>      Health words, comma-separated [up, down, unknown]
+      --socket <SOCKET>      Socket states of collect, comma-separated; shows
+                             the socket columns [probe, connected, backoff,
+                             refused, revisit]
+      --network <NETWORK>    Networks, comma-separated [clearnet, tor, i2p,
+                             loki]
+      --nip <N>              A NIP: the tested value where a test exists, else
+                             the declared one
+      --software <SOFTWARE>  The software of NIP-11
+      --requires <REQUIRES>  Relays that require it [auth, payment]
+      --sort <SORT>          The order [events_30d, url, open_p50_ms,
+                             last_check_ms]
+      --limit <LIMIT>        Rows of one page, 1 to 500 (default 100)
+      --cursor <CURSOR>      The next value of the page before
+      --all                  Every row, page after page; with --json one page
+                             per line
+      --candidates           List the URLs that are found and not validated
+                             instead: no relays, so no filter and no order of
+                             relays
+      --aliases              List the aliases instead
+
+Global options:
+  -c, --config <FILE>        The configuration file [env: BIGBROTR_CONFIG]
+      --json                 Print one JSON document on stdout
+  -q, --quiet                Print only the result; on stderr only errors
+  -v, --verbose...           More detail on stderr; -vv adds the engine queries
+      --color <WHEN>         auto, always or never; NO_COLOR is respected
+  -h, --help                 Print help
+
+Examples:
+  bigbrotr relay list --health down
+  bigbrotr relay list --candidates   found, not validated yet
+  bigbrotr relay list --json --all | jq -c '.items[]'

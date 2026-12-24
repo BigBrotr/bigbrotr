@@ -191,7 +191,7 @@ pub(super) async fn beyond(
 }
 
 /// The relay rows copied between the engines.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Copied {
     /// Registry rows of PostgreSQL that had no copy in the ClickHouse table `relays`.
     pub to_clickhouse: u64,
@@ -353,7 +353,7 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 }
 
 /// A PostgreSQL sequence moved: the next value it gives, before and after.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SequenceMove {
     /// `relay`, `host`, `session`, `import` or `rank`.
     pub name: String,
@@ -362,10 +362,19 @@ pub struct SequenceMove {
 }
 
 /// The highest number of an import that the record names, as SQL: a run that a restore cut can have sightings and no
-/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left.
-pub(crate) const HIGHEST_IMPORT: &str = "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports \
-     UNION ALL SELECT max(src) FROM sightings UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) \
-     FROM prune_log WHERE what = 'import')))";
+/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left. It reads every sighting;
+/// without `sightings`, the two small tables alone.
+pub(crate) fn highest_import(sightings: bool) -> String {
+    let sightings = if sightings {
+        "UNION ALL SELECT max(src) FROM sightings "
+    } else {
+        ""
+    };
+    format!(
+        "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {sightings}\
+         UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) FROM prune_log WHERE what = 'import')))"
+    )
+}
 
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
@@ -378,8 +387,9 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
         // A scalar subquery is Nullable; max over no row is 0.
         .query(&format!(
             "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
-                    assumeNotNull((SELECT max(id) FROM sessions)), {HIGHEST_IMPORT}, \
+                    assumeNotNull((SELECT max(id) FROM sessions)), {}, \
                     assumeNotNull((SELECT max(run) FROM rank_runs))",
+            highest_import(true)
         ))
         .fetch_one()
         .await
@@ -448,7 +458,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
 }
 
 /// `bigbrotr.reconcile/1`: what one `reconcile` changed (docs/spec/cli.md#short-commands).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReconcileDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: ReconcileFormat,
@@ -460,49 +470,16 @@ pub struct ReconcileDoc {
     pub sequences: Vec<SequenceMove>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ReconcileFormat {
     #[serde(rename = "bigbrotr.reconcile/1")]
     V1,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CursorsDone {
     /// The cursors with a position.
     pub checked: u64,
     /// The cursors moved back to what the sessions and W prove.
     pub moved_back: u64,
-}
-
-impl ReconcileDoc {
-    /// One line per step.
-    pub fn text(&self) -> String {
-        let c = &self.cursors;
-        let r = &self.relays;
-        let mut relays = format!(
-            "{} copied to clickhouse · {} copied to postgres",
-            r.to_clickhouse, r.to_postgres
-        );
-        if !r.conflicts.is_empty() {
-            let ids: Vec<String> = r.conflicts.iter().map(u32::to_string).collect();
-            relays.push_str(&format!(
-                " · not copied, the URL or host has another id in postgres: relay {}",
-                ids.join(", ")
-            ));
-        }
-        let sequences = if self.sequences.is_empty() {
-            "each above the record".to_owned()
-        } else {
-            let moves: Vec<String> = self
-                .sequences
-                .iter()
-                .map(|s| format!("{} next {} → {}", s.name, s.from, s.to))
-                .collect();
-            format!("moved above the record: {}", moves.join(" · "))
-        };
-        format!(
-            "cursors    {} of {} moved back to what the sessions prove\nrelays     {relays}\nsequences  {sequences}\n",
-            c.moved_back, c.checked
-        )
-    }
 }

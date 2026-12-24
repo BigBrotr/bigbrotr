@@ -504,7 +504,10 @@ mod role_status {
                 ("running", first.since_ms)
             );
             until("the counts of the registry", async || {
-                row(&db).await.unwrap().fields == counted(&db).await
+                let mut fields = row(&db).await.unwrap().fields;
+                // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
+                let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
+                loaded.is_some_and(|hash| hash.is_string()) && fields == counted(&db).await
             })
             .await;
 
@@ -630,7 +633,7 @@ mod status {
         assert_eq!(
             labels,
             [
-                "census", "registry", "active", "dormant", "blocked", "vantage", "checks", "canary"
+                "answer", "census", "registry", "active", "dormant", "blocked", "vantage", "checks"
             ],
             "{text}"
         );
@@ -1771,8 +1774,8 @@ fn key_file(name: &str, byte: u8) -> std::path::PathBuf {
 }
 
 // Property: a census with an identity key and a probe key, publishing and the write probe on, writes its probe event with
-// the probe key to a relay whose slot begins, to no relay that is not in the registry, and reads it back. Its log holds the npub of
-// both keys, and neither secret in any form: hex, nsec or the list of its bytes.
+// the probe key to a relay whose time of the day comes, to no relay that is not in the registry, and reads it back. Its
+// log holds the npub of both keys, and neither secret in any form: hex, nsec or the list of its bytes.
 // Source of truth: docs/EXIT.md#v0.5, row 7; docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
 // own tests hold the vectors; the events that the replay relays received.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1785,8 +1788,8 @@ async fn secrets_not_logged() {
 
     const IDENTITY: u8 = 0x5e;
     const PROBE: u8 = 0x6d;
-    const SLOT_MS: i64 = 6 * 3_600_000;
-    const SLOTS_AFTER_CHECKS_MS: i64 = 15 * 60_000;
+    const DAY_MS: i64 = 24 * 3_600_000;
+    const AFTER_CHECKS_MS: i64 = 15 * 60_000;
 
     let db = TempDb::new().await;
     let net = Server::spawn_on(
@@ -1803,7 +1806,7 @@ async fn secrets_not_logged() {
     .await
     .unwrap();
     let urls = urls(&net);
-    // The id of a relay gives the time of its slot. Three slots begin one after the other, so a slow start of the census
+    // The id of a relay gives the time of its probe. Three times come one after the other, so a slow start of the census
     // misses the first ones only.
     let of = Installation::read(db.store()).await.unwrap();
     let now = std::time::SystemTime::now()
@@ -1814,8 +1817,8 @@ async fn secrets_not_logged() {
         let due = now + after_s * 1_000;
         let id = (1..=i32::MAX.unsigned_abs())
             .find(|id| {
-                let start = of.offset(RelayId(*id), 4 * SLOT_MS) + SLOTS_AFTER_CHECKS_MS;
-                (start - due).rem_euclid(SLOT_MS) < 5_000
+                let start = of.offset(RelayId(*id), DAY_MS) + AFTER_CHECKS_MS;
+                (start - due).rem_euclid(DAY_MS) < 5_000
             })
             .unwrap();
         let url = bigbrotr_core::url::canonical(&urls[relay]).unwrap();

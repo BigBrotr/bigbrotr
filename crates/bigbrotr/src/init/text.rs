@@ -23,6 +23,7 @@ const TERMINAL: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: WIDTH,
 };
 
@@ -257,10 +258,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             "write secrets/backup_credentials before the first start".to_owned(),
         ));
     }
-    setup.push(one(format!(
-        "how: https://bigbrotr.com/docs/{}/setup",
-        host.release()
-    )));
+    setup.push(one(format!("how: {}", host.docs("setup"))));
     row("setup", &setup);
     for warning in &doc.warnings {
         s.text(&format!("{} ", Mark::Attention.show(style)), warning);

@@ -8,20 +8,17 @@ fn bigbrotr(args: &[&str]) -> Output {
     cmd.args(args).stdin(Stdio::null()).output().unwrap()
 }
 
-/// The subcommands that the help of `path` lists, but `help`.
+/// The subcommands that the help of `path` lists: each stands two columns in.
 fn subcommands(path: &[&str]) -> Vec<String> {
     let help = bigbrotr(&[path, &["--help"]].concat());
     assert_eq!(help.status.code(), Some(0), "{path:?}");
     let help = String::from_utf8(help.stdout).unwrap();
-    let Some((_, list)) = help.split_once("\nCommands:\n") else {
-        return Vec::new();
-    };
-    // A longer text goes on in lines with a deeper indent.
-    let names = list.lines().take_while(|l| !l.is_empty());
-    let names = names.filter(|l| l.starts_with("  ") && !l.starts_with("   "));
+    let (list, _) = help.split_once("\nGlobal options:\n").unwrap();
+    // The commands of `bigbrotr` stand in groups; a command that runs lists its parts, or none.
+    let names = list.lines().filter_map(|l| l.strip_prefix("  "));
     names
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
         .map(|l| l.split_whitespace().next().unwrap().to_owned())
-        .filter(|name| name != "help")
         .collect()
 }
 

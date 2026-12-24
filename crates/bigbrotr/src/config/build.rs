@@ -14,12 +14,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         "rank.seeds" => Some("maintain of this build computes no ranking (#883)"),
         "rank.publish.enabled" => Some("maintain of this build signs no NIP-85 event (#882)"),
         "rank.publish.relays" => Some("the census of this build pushes no NIP-85 event (#895)"),
-        "serve.access" => Some("serve of this build asks no reader for a token (#791)"),
-        "serve.allowed_origins" => {
-            Some("serve of this build answers no page of another origin (#791)")
-        }
-        "serve.trusted_proxies" => Some("serve of this build has no limit per address (#797)"),
-        "identity.licence" => Some("the export of this build names no licence (#2397)"),
         _ => None,
     }
 }

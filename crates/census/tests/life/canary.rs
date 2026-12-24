@@ -46,7 +46,7 @@ async fn probed(w: &mut World, nets: [(&Handle, usize); 2]) -> [BTreeSet<usize>;
 }
 
 // Property: until 7 days of rounds exist, three probes in a row ask 9 lines of the seed list. After them they
-// ask the 9 relays on 9 hosts with the most answered checks of the census: not one that only the sockets of collect
+// ask the 9 relays on 9 hosts with the largest share of answered checks of the census: not one that only the sockets of collect
 // answered for (it limits each fresh connection), not the second relay of a host, and not the relays that answered less.
 // Source of truth: docs/spec/census.md#canary ("Canary relays"); the connections that the replay relays counted, in
 // rounds with no check.

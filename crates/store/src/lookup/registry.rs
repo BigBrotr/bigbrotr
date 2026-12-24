@@ -14,7 +14,7 @@ use tokio_postgres::Row as PgRow;
 
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
-use crate::pg::rows::relay_status::Socket;
+use crate::pg::rows::relay_status::{RevisitReason, Socket};
 use crate::{Error, Store, pg_error};
 
 /// What `[collect]` says of the relays (docs/spec/api.md#res-relays, `collected`; docs/spec/census.md#scope): whether
@@ -75,6 +75,7 @@ pub(super) struct Registered {
     pub(super) discovered_source: String,
     /// The status row of collect: none before collect wrote one.
     pub(super) socket: Option<Socket>,
+    pub(super) revisit_reason: Option<RevisitReason>,
     pub(super) class: Option<Class>,
     pub(super) status_at_ms: Option<i64>,
     pub(super) refused_until_ms: Option<i64>,
@@ -132,7 +133,7 @@ fn select() -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, t.at, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at \
+           s.seen_on_no_other, s.auth_required, t.at, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at, s.revisit_reason \
          FROM relay r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
@@ -236,6 +237,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         next_attempt_ms: ms(20)?,
         last_error: get(r, 21, at)?,
         silent_since_ms: ms(22)?,
+        revisit_reason: get(r, 23, at)?,
     })
 }
 

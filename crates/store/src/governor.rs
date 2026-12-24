@@ -541,14 +541,18 @@ pub async fn tick_alone(
 /// `pause` for an absent row and for a row more than 30 s older or ahead of `now`. The clock is a parameter so that a
 /// test decides the 30 s edge on a time it holds, not on how long its host takes.
 pub fn go_ahead_at(row: Option<&row::Governor>, now: SystemTime) -> Bulk {
-    let age = |at: SystemTime| {
-        now.duration_since(at)
-            .unwrap_or_else(|ahead| ahead.duration())
-    };
     match row {
-        Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
+        Some(r) if fresh(r, now) => r.bulk,
         _ => Bulk::Pause,
     }
+}
+
+/// `row` is at most 30 s older or ahead of `now`: it is of a governor that ticks.
+pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
+    let age = now
+        .duration_since(row.at)
+        .unwrap_or_else(|ahead| ahead.duration());
+    age <= ROW_FRESH
 }
 
 /// What the configuration sets for the governor (docs/spec/config.md#resources).

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::backup::{BUCKET, CREDENTIALS, target};
 use super::common::role::{clickhouse_admin_url, postgres_url};
-use super::common::{seeds, terminal};
+use super::common::{copies, seeds, terminal};
 use super::record;
 use super::text;
 
@@ -78,6 +78,7 @@ impl Install {
         std::fs::read_dir(self.root.join("install"))
             .unwrap()
             .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
             .map(|p| {
                 let name = p.file_name().unwrap().to_str().unwrap().to_owned();
                 (name, std::fs::read(p).unwrap())
@@ -233,6 +234,7 @@ fn no_target_needs_the_version() {
 async fn backup_before_compose() {
     let mut install = Install::new("backup");
     let db = record::database().await;
+    copies(&install.root.join("install"));
     let file = |name: &str| install.root.join(name).display().to_string();
     std::fs::write(file("backup_credentials"), CREDENTIALS).unwrap();
     let mode = std::fs::Permissions::from_mode(0o600);

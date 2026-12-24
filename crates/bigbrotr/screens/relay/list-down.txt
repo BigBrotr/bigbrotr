@@ -1,0 +1,13 @@
+$ bigbrotr relay list --health down
+URL                      STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
+wss://relay.example.net  ○ active  down    backoff        58  12-09 14:42
+  it does not answer since 2026-12-02 11:42 UTC · tls
+wss://nostr.example.com  ○ active  down    backoff        14  12-09 11:37
+  it does not answer since 2026-12-09 08:37 UTC · dns
+wss://r.example.io       ○ active  down    backoff        10  12-09 10:53
+  it does not answer since 2026-12-09 10:21 UTC · http
+… 65 more
+68 matching
+collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
+wait (rate limit) 5 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
