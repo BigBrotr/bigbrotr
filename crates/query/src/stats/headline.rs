@@ -64,7 +64,7 @@ pub async fn summary(
     let of_filter = |c: Cursor| c.of::<2>(Question::Summary, &filter.args(), &BTreeMap::new());
     let (after, page_day) = cursor.map(of_filter).transpose()?.unzip();
     let r = Reads::new(q, budget);
-    let states = states(r, &[&TABLES]).await?;
+    let (states, _) = states(r, &[&TABLES]).await?;
     let done = states.get("kind_day").map_or(0, |state| state.done_ins);
     if done == 0 {
         return Err(ReadError::NoStatistics { table: "kind_day" });

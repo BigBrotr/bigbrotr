@@ -310,19 +310,18 @@ mod tests {
                 "prune/",
                 "scrub/",
                 "key/",
-                "stats/stats",
-                "stats/first",
+                "stats/",
             ]
             .iter()
             .any(|n| screen.name.starts_with(n));
             // The commands under an answer go on beside `fix: `.
             let column = |path: &str| match marked {
+                // The citation goes on at the start of the line.
+                _ if path == "/cite" => 0,
                 true => 2,
                 false if path.starts_with("/fix/") => 5,
                 // The keys of the file, and under them the message of each.
                 false if path.starts_with("/config/") => 2,
-                // The citation goes on at the start of the line.
-                false if path == "/cite" => 0,
                 false => 9,
             };
             let mut paths = Vec::new();

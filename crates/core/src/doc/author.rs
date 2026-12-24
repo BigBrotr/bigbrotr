@@ -97,7 +97,7 @@ pub struct AuthorEvents {
     pub last_created_at: u64,
 }
 
-/// The events of an author with each mark of [`Marks`](super::Marks).
+/// The events of an author with each mark; an event with two marks counts in both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorMarked {
     /// The author asked to delete it, by its id or its coordinate; null when a kind 5 was stored without its tags.
