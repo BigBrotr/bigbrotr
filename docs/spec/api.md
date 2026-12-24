@@ -374,6 +374,8 @@ Rules:
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
+| `bigbrotr.backup.proof/1` | `PROOF.json`, what is known of the pieces of one backup | — | [deploy.md#proofs](deploy.md#proofs) |
+| `bigbrotr.backup.installation/1` | `INSTALLATION.json`, whose backups the target holds | — | [deploy.md#target-owner](deploy.md#target-owner) |
 | `bigbrotr.keys/1` | `bigbrotr key show` | — | [cli.md#key](cli.md#key) |
 | `bigbrotr.open/1` | `bigbrotr open` | `link`, `tunnel`, `public_link` | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.config_keys/1` | `bigbrotr schema config` | — | [cli.md#short-commands](cli.md#short-commands) |

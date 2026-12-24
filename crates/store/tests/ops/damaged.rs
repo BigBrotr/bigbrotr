@@ -12,7 +12,8 @@ use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::restore::{self, RestoreDoc};
-use bigbrotr_store::ops::{OpsReport, REBUILT, doctor};
+use bigbrotr_store::ops::{OpsReport, doctor};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
@@ -268,9 +269,7 @@ async fn one_bad_partition() {
         let healthy = doctor::run_with(b.store(), every_day).await.unwrap();
         assert!(healthy.ok, "{what}: {healthy:?}");
 
-        for tbl in REBUILT {
-            rebuilt(&b, tbl).await;
-        }
+        rebuilt(&b, Locator::IdIndex).await;
         canon_loader(&b).await;
         assert_eq!(answers(&b, &quiet[0]).await, one("served", ""), "{what}");
         // An event of the month that A has from one relay alone: the other one was asked and did not have it.

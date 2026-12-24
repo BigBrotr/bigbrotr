@@ -1007,7 +1007,8 @@ async fn role_user_cannot_verify() {
 // Property (#1530, docs/spec/cli.md#doctor): with a backup target, `doctor` has a `backup` section: the kind of the
 // target and never its URL, `last_ok_ms` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
-// backup starts a new base for it the problem is gone and `last_failure_ms` stays. A target that cannot be read is a
+// backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
+// not at the target is a problem `backup.files`, a target of another installation one `backup.installation`. A target that cannot be read is a
 // problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
@@ -1136,6 +1137,44 @@ async fn doctor_reports_the_cycle() {
         "{doc:?}"
     );
     assert!(doc.backup.unwrap().verify.last_failure_ms.is_some());
+
+    t.case("doctor with a file of the newest backup gone");
+    let kept = target.get(&file).await.unwrap().unwrap();
+    let of_new = data_file(&target, &new.piece).await;
+    let good = target.get(&of_new).await.unwrap().unwrap();
+    target.delete(&of_new).await.unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 3, "{doc:?}");
+    let f = doc.findings.iter().find(|f| f.key == "backup.files");
+    let f = f.unwrap();
+    assert!(f.detail.contains(&new.piece), "{f:?}");
+    assert!(f.detail.contains("lacks 1 of its "), "{f:?}");
+    assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
+    target.put(&of_new, good).await.unwrap();
+    // The piece of the first backup is damaged too, and the newest one does not name it.
+    target.delete(&file).await.unwrap();
+    assert_eq!(
+        doctor(Some(Ok(super::backup::target(&db).await))).await.0,
+        0
+    );
+    target.put(&file, kept).await.unwrap();
+
+    t.case("doctor on a target of another installation");
+    let own = target.get("INSTALLATION.json").await.unwrap().unwrap();
+    target
+        .put("INSTALLATION.json", b"{}".to_vec())
+        .await
+        .unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 3, "{doc:?}");
+    let f = doc
+        .findings
+        .iter()
+        .find(|f| f.key == "backup.installation")
+        .unwrap();
+    assert!(f.fix[0].contains("--take-over"), "{f:?}");
+    assert_eq!(doc.backup.unwrap().last_ok_ms, None);
+    target.put("INSTALLATION.json", own).await.unwrap();
 
     t.case("the next proof");
     let doc = done(&db, &collect, &target, None, Scope::Next).await;

@@ -4,11 +4,12 @@
 use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, named_kinds};
 use bigbrotr_store::ops::{LOCATORS, OpsReport};
 
-use super::form::{counted, disk_size};
+use super::form::{count, counted, disk_size};
 use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
 use crate::cli::Style;
+use crate::date::Date;
 use crate::rebuild::month_runs;
 
 /// The column of the facts.
@@ -51,6 +52,7 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         "import" => import_plan(&mut s, doc, style),
         _ => rewrite_plan(&mut s, doc, style),
     }
+    s.row("backup", &held(doc, style));
     // The forms that remove events (docs/spec/collect.md#prune-pause).
     if doc.what != "provenance" && doc.to.is_none() {
         let waits = [
@@ -60,6 +62,30 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         s.row("collect", &waits.map(|line| vec![line.to_owned()]));
     }
     s.end()
+}
+
+/// Until when a backup gives back what goes, and whether that backup is proven.
+fn held(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
+    let Some(held) = &doc.held else {
+        return vec![vec!["there is none: what goes is gone for good".to_owned()]];
+    };
+    let day = Date::from_days(held.until_ms.div_euclid(86_400_000));
+    let of = counted(style, held.partitions, "partition", "partitions");
+    vec![
+        vec![format!(
+            "{} holds it until {day}, but nothing that came after it",
+            inert(&held.id)
+        )],
+        vec![match held.unproven {
+            0 if held.partitions > 0 => format!("that backup is proven {}", style.ok()),
+            n if n < held.partitions => format!(
+                "that backup is proven in part: {} of {of} {}",
+                count(style, held.partitions - n),
+                style.attention()
+            ),
+            _ => format!("that backup is not proven yet {}", style.attention()),
+        }],
+    ]
 }
 
 /// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.

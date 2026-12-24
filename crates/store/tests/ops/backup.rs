@@ -152,6 +152,7 @@ pub(crate) async fn clean(target: &Target) {
     for folder in ["backups", "pieces"] {
         target.remove(folder).await.unwrap();
     }
+    target.delete("INSTALLATION.json").await.unwrap();
     let left: Vec<String> = files(target).await.into_iter().map(|(p, _)| p).collect();
     assert!(left.is_empty(), "left at the target: {left:?}");
 }

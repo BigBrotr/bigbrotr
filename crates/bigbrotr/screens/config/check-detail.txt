@@ -26,6 +26,7 @@ traffic     live about 2.2 TB a month (estimate)
             set by the largest hosts (estimate)
 estimate    about 481 B per event · history about 673 GB once
             then about 44 GB a month · history guard in about 4 years
+            a backup target needs about 730 GB, then about 44 GB a month
             (estimate; seeds.txt 2027-01-20)
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,

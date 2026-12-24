@@ -30,6 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
+use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::pg::Again;
@@ -409,6 +410,8 @@ pub struct PruneDoc {
     /// A drop: bytes on disk of the dropped partitions. The other forms: the bytes that the compaction of their
     /// partitions frees, an estimate.
     pub bytes: u64,
+    /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
+    pub held: Option<HeldDoc>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
@@ -419,6 +422,37 @@ pub struct PruneDoc {
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
+}
+
+// docs/spec/deploy.md#backup.
+/// The last complete backup, which holds what was in the record before it. No later one holds what a prune removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldDoc {
+    /// Its id: its start in UTC, to the minute.
+    pub id: String,
+    /// The end of the 35 days that a backup is kept, in Unix milliseconds.
+    pub until_ms: i64,
+    /// The partitions of the backup.
+    pub partitions: u64,
+    /// Those of them that passed no check yet.
+    pub unproven: u64,
+}
+
+impl HeldDoc {
+    async fn read(store: &Store) -> Result<Option<HeldDoc>, Error> {
+        let of = job::backup_status(store.postgres(), SystemTime::now()).await?;
+        Ok(of.last_ok.and_then(|(_, id)| {
+            let id = id?;
+            let until_ms = manifest::started_ms(&id)? + manifest::KEEP_DAYS * 86_400_000;
+            let (partitions, unproven) = of.cycle.map_or((0, 0), |c| (c.total, c.unproven));
+            Some(HeldDoc {
+                id,
+                until_ms,
+                partitions,
+                unproven,
+            })
+        }))
+    }
 }
 
 /// What `--kinds` does to one kind: one action, with its own `prune_log` row.
@@ -538,7 +572,8 @@ async fn act(
             };
             return Err(stopped.error(&action));
         }
-        return Ok(action.doc(plans, true, Vec::new(), None));
+        let held = HeldDoc::read(store).await?;
+        return Ok(action.doc(plans, held, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
@@ -554,7 +589,8 @@ async fn act(
     } else {
         Some(crate::disk::volume(store).await?.free)
     };
-    Ok(action.doc(plans, false, finished, free))
+    let held = HeldDoc::read(store).await?;
+    Ok(action.doc(plans, held, false, finished, free))
 }
 
 /// What `keep` removed.
@@ -992,6 +1028,7 @@ impl Action {
     fn doc(
         &self,
         plans: Vec<Plan>,
+        held: Option<HeldDoc>,
         dry_run: bool,
         finished: Vec<u64>,
         free_bytes: Option<u64>,
@@ -1022,6 +1059,7 @@ impl Action {
             events: plans.iter().map(|p| p.events).sum(),
             rows: plans.iter().map(|p| p.rows).sum(),
             bytes: plans.iter().map(|p| p.bytes).sum(),
+            held,
             id: None,
             finished,
             rebuilds,

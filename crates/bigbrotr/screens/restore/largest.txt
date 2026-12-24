@@ -1,16 +1,24 @@
 $ bigbrotr restore pre-0.5.0
 ✓ backup 2027-05-16T0911Z
   (tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt) is
-  restored; next:
+  restored, with 1 damaged month, and some of the other events are bad; next:
     mv
     cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
     cccccccccccccccccccccccccccccccccccccccccccc bigbrotr.toml
     bigbrotr config env && docker compose up -d
     bigbrotr doctor
+damaged     a_table_with_a_name_of_forty_characters_
+            pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+            as in the backup
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…
 config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
             is the file of the backup: compare it first
 publish     off after a restore: NIP-66, NIP-85
             to publish again: enabled = true in [census.publish], [rank.publish]
+backups     off after a restore: the target is the one of the old installation
+            its machine is gone: bigbrotr backup run --take-over
+            it still runs: another BIGBROTR_BACKUP_URL in .env for this one
 schema      clickhouse 9999 · postgres 9999
             the first start brings both to this release
 postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows

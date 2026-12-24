@@ -8,8 +8,8 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
-use super::backup::{BUCKET, CREDENTIALS, target};
 use super::common::role::{clickhouse_admin_url, postgres_url};
+use super::common::s3::{BUCKET, CREDENTIALS, target};
 use super::common::{copies, seeds, terminal};
 use super::record;
 use super::text;

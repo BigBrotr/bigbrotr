@@ -13,6 +13,9 @@ frees    about 10 TB (estimate), as maintain compacts
          statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 65535 as skip ✓
 check    bigbrotr.toml stores kind 65534 as skip ✓
+backup   2027-05-16T0911Z holds it until 2027-06-22, but nothing that came after
+         it
+         that backup is proven ✓
 collect  stands still until the prune ends: no relay is read;
          then it asks the relays for the gap
 ✓ finished prune 9999999999999, which had stopped in the middle

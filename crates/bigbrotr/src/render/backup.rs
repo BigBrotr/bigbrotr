@@ -2,7 +2,7 @@
 //! one to take, from `bigbrotr.backups/1`. The manifests are files of the target, so their strings pass `inert`.
 
 use bigbrotr_store::ops::backup::list::{Item, ListDoc};
-use bigbrotr_store::ops::backup::proof::Trust;
+use bigbrotr_store::ops::backup::proof::{BadPart, Trust};
 
 use super::form::{Columns, DASH, Listing, bytes, count, word};
 use super::inert::{inert, inert_cut};
@@ -11,6 +11,8 @@ use crate::cli::Style;
 /// The widest target of the first line, and the widest tag of the table: both fit 80 columns.
 const TARGET_CHARS: usize = 68;
 const TAG_CHARS: usize = 20;
+/// The longest name of a damaged part: a table of the record and its month are shorter.
+const NAME_CHARS: usize = 32;
 
 /// On a terminal the target, then the table, with the command under the backup to take; in a pipe the rows alone; `-q`:
 /// the ids.
@@ -51,14 +53,15 @@ pub(crate) fn list(doc: &ListDoc, style: &Style, listing: &mut Listing) -> Strin
                     ));
                 }
             } else {
-                row.push(i.bytes_written.to_string());
+                row.extend([i.bytes_written, i.pieces, i.pieces_shared].map(|n| n.to_string()));
                 row.push(word(&i.trust));
                 row.extend([i.proven, i.parts].map(|n| n.to_string()));
+                row.push(if i.take { "take" } else { DASH }.to_owned());
+                let bad = |d: &BadPart| format!("{}: {}", inert(&d.name), inert(&d.detail));
                 row.push(match i.damaged.is_empty() {
                     true => DASH.to_owned(),
-                    false => damaged(i, usize::MAX),
+                    false => i.damaged.iter().map(bad).collect::<Vec<_>>().join("; "),
                 });
-                row.push(if i.take { "take" } else { DASH }.to_owned());
             }
             row
         })
@@ -82,22 +85,14 @@ fn known(i: &Item, style: &Style) -> String {
             count(style, i.proven),
             count(style, i.parts)
         ),
-        Trust::Damaged => format!("damaged: {}", damaged(i, 1)),
+        Trust::Damaged => {
+            let first = i.damaged.first().map(|d| inert_cut(&d.name, NAME_CHARS));
+            let more = match i.damaged.len() {
+                0 | 1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            format!("damaged: {}{more}", first.unwrap_or_default())
+        }
         Trust::NotProven => "not proven yet".to_owned(),
-    }
-}
-
-/// The first `shown` damaged parts in words, and how many more there are.
-fn damaged(i: &Item, shown: usize) -> String {
-    let names: Vec<String> = i
-        .damaged
-        .iter()
-        .take(shown)
-        .map(|d| inert(&d.name))
-        .collect();
-    let names = names.join(", ");
-    match i.damaged.len().saturating_sub(shown) {
-        0 => names,
-        n => format!("{names} and {n} more"),
     }
 }

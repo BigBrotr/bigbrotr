@@ -19,7 +19,10 @@ const OWNER: &str = "INSTALLATION.json";
 
 /// Every file at the target with its bytes.
 async fn all(target: &Target) -> BTreeMap<String, Vec<u8>> {
-    super::backup::files(target).await.into_iter().collect()
+    let mut all: BTreeMap<_, _> = super::backup::files(target).await.into_iter().collect();
+    let owner = target.get(OWNER).await.unwrap();
+    all.extend(owner.map(|bytes| (OWNER.to_owned(), bytes)));
+    all
 }
 
 /// `run` that takes the target over.

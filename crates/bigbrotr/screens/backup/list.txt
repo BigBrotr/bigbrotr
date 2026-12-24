@@ -1,4 +1,6 @@
 $ bigbrotr backup list
 backups at file:///mnt/usb/bigbrotr-backups
-BACKUP            TAG        WRITTEN  PIECES  SHARED  VERIFIED
-2027-05-16T0911Z  pre-0.5.0   612 MB      31       4  42 of 112
+BACKUP            TAG        WRITTEN  CHECK
+2027-05-16T0911Z  —           612 MB  damaged: events March 2026
+2027-05-15T0911Z  pre-0.5.0   604 MB  proven in part: 12 of 126
+  take this one: bigbrotr restore 2027-05-15T0911Z --confirm=2027-05-15T0911Z

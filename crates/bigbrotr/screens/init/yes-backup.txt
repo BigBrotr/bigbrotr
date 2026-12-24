@@ -18,6 +18,7 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 6.9 GB available
   setup     backup s3 · notify off · heartbeat off
+            a backup target needs about 730 GB, then about 44 GB a month
             write secrets/backup_credentials before the first start
             how: https://bigbrotr.com/docs/0.3/setup
 ! 11 GB of memory does not fit in 6.9 GB available. With less memory live comes

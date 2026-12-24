@@ -1,0 +1,16 @@
+$ bigbrotr status backup
+The last backup did not start: it was refused. The newest good one is 7 h old.
+fix: when the machine that made them is gone, or this record was restored from
+     them: bigbrotr backup run --take-over. Else give this installation a target
+     of its own: write it as BIGBROTR_BACKUP_URL in .env, then bigbrotr config
+     env && docker compose up -d
+target    file
+room      1.20 TB used · 12.00 GB free · about 1.31 TB in 30 days !
+last ok   7 h ago · 2027-05-12 01:54 UTC · 2027-05-12T0140Z
+proven    last proven 12 d 7 h ago · 2027-04-30 01:40 UTC
+refused   backup run · 1 h ago
+          file:///mnt/usb/bigbrotr-backups holds the backups of another
+          installation; nothing was written
+backup    ✓ ended 7 h ago
+verify    ✓ ended 30 h ago
+cycle     verified 41 of 112 partitions

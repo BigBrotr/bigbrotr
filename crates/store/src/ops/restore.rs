@@ -363,12 +363,13 @@ pub async fn run_until(
 }
 
 /// The end of a restore in one transaction, so no reader sees a restore that is done and marked, or neither: the `job`
-/// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), for a record with no damage,
-/// and the drop of the mark.
+/// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), and the drop of the mark. A
+/// damaged month does not hold the row back: the record says what it lost, and the backup is the one before the migration
+/// all the same. A wrong id or signature does.
 async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc) -> Result<(), Error> {
     let at = || pg_error("write the end of the restore");
     pg.batch_execute("BEGIN").await.map_err(at())?;
-    if doc.ok {
+    if doc.scrub.ok {
         let args = serde_json::json!({ "id": doc.id });
         job::done(pg, job::RESTORE, &args, SystemTime::now()).await?;
     }

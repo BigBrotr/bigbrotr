@@ -35,6 +35,8 @@ mod memory;
 mod pause;
 #[path = "collect/relays.rs"]
 mod relays;
+#[path = "collect/restored.rs"]
+mod restored;
 #[path = "collect/served.rs"]
 mod served;
 #[path = "collect/start.rs"]

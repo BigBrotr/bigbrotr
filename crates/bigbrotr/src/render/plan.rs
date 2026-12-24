@@ -7,6 +7,7 @@ use bigbrotr_store::ops::stop::{Stop, StopState};
 
 use super::form::{bytes, counted, word};
 use super::inert::{inert, inert_cut};
+use super::screen::width as columns;
 use crate::cli::Style;
 
 /// The columns of a terminal (docs/spec/cli.md#first-screen).
@@ -101,7 +102,7 @@ fn sentence(label: &str, text: &str) -> String {
     let mut s = format!("{label:<INDENT$}");
     let mut width = INDENT;
     for (i, w) in text.split(' ').enumerate() {
-        let chars = w.chars().count();
+        let chars = columns(w);
         if i > 0 && width + 1 + chars > COLUMNS {
             s.push('\n');
             s.push_str(&" ".repeat(INDENT));

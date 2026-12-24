@@ -10,7 +10,7 @@ use crate::deploy::owner::Owner;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
 use crate::render::form::{
-    DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
+    DOT, about_bytes, backup_need, disk_size, gb1, millions, runway, text_index, thousands,
 };
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
@@ -273,6 +273,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     )];
     setup.extend(["notify off".to_owned(), "heartbeat off".to_owned()]);
     let mut setup = vec![setup];
+    setup.extend(backup_need(estimate).map(one));
     if doc.backup.as_deref() == Some("s3") {
         setup.push(one(
             "write secrets/backup_credentials before the first start".to_owned(),

@@ -4,6 +4,7 @@
 
 # Guides
 
+- [Keep a backup, and restore it](backup.md)
 - [Questions and views](sql-questions.md)
 - [SQL recipes](sql-recipes.md)
 - [Reference analyses](reference-analyses.md)

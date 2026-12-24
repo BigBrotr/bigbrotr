@@ -535,10 +535,11 @@ fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
         .any(|d| matches!(d.table.as_str(), "events" | "sightings"))
     {
         lines.push(vec![
-            "an answer on such a month is \"unknown\", never \"not seen\", until collect"
-                .to_owned(),
+            "an answer on such a month is \"unknown\", never \"not seen\"".to_owned(),
         ]);
-        lines.push(vec!["has asked the relays for it again".to_owned()]);
+        lines.push(vec![
+            "until collect has asked the relays for it again".to_owned(),
+        ]);
     }
     lines
 }

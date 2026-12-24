@@ -666,13 +666,12 @@ async fn refuses_non_empty() {
     // is not in the new form.
     t.case("the engines hold what migrate wrote");
     b.postgres().execute(heavy, &[&"done"]).await.unwrap();
-    // So does the row of a `backup run` that was refused on those engines, which `status backup` shows: it names no
-    // backup. A failed run that took the lock names one, and is a sign of a record.
+    // So does the row of a `backup run` that was refused on those engines, which `status backup` shows: it wrote
+    // nothing. A failed run is a sign of a record.
     let refused = Target::parse("file:///mnt/usb/bigbrotr-backups", || unreachable!()).unwrap();
     let e = run(b.store(), &refused, plan(start())).await.unwrap_err();
     assert!(e.to_string().starts_with("this is not a backup"), "{e}");
-    let of_backup =
-        "SELECT count(*) FROM job WHERE name = 'backup' AND state = 'failed' AND NOT args ? 'id'";
+    let of_backup = "SELECT count(*) FROM job WHERE name = 'backup' AND state = 'refused'";
     let rows: i64 = b.postgres().query_one(of_backup, &[]).await.unwrap().get(0);
     t.eq(rows, 1);
     let named = "INSERT INTO job (name, args, state) VALUES ('backup', '{\"by\": \"backup run\", \"id\": \"x\"}', 'failed')";

@@ -6,6 +6,9 @@ $ bigbrotr restore pre-0.5.0
 config      bigbrotr.toml.restored is the file of the backup: compare it first
 publish     off after a restore: NIP-66, NIP-85
             to publish again: enabled = true in [census.publish], [rank.publish]
+backups     off after a restore: the target is the one of the old installation
+            its machine is gone: bigbrotr backup run --take-over
+            it still runs: another BIGBROTR_BACKUP_URL in .env for this one
 schema      clickhouse 0012 · postgres 0008
             the first start brings both to this release
 postgres    14 tables · 41,204 rows

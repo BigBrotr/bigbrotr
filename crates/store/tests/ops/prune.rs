@@ -16,8 +16,12 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
+use bigbrotr_store::ops::backup::run;
+use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
-use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
+use bigbrotr_store::ops::prune::{
+    self, Action, Args, HeldDoc, History, KindList, Month, Poorer, PruneDoc,
+};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -299,6 +303,45 @@ async fn before_drops_months() {
     assert_eq!((again.months.len(), again.id), (0, None));
     assert_eq!(log(&db).await.len(), 1);
     assert_eq!(jobs(&db).await.len(), 4);
+}
+
+// Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until
+// when it stays at least, 35 days after its start, and how many of its partitions passed no proof; with no backup it
+// names none. The run itself says the same. Source of truth: the manifest at the target, and the partitions proven here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plan_names_the_backup() {
+    let (db, _, _) = setup().await;
+    let target = super::backup::target(&db).await;
+    let held = async |dry_run: bool| {
+        let since_m = History::From(m_start());
+        let confirm = (!dry_run).then_some(M);
+        let doc = prune::before(db.store(), month(M), since_m, confirm, dry_run).await;
+        doc.unwrap().held
+    };
+    assert_eq!(held(true).await, None);
+
+    let collect = db.store().collect_lock().await.unwrap();
+    let at = super::backup::start();
+    let backup = super::backup::plan(at);
+    let id = run(db.store(), &target, backup).await.unwrap().id;
+    let partitions = super::backup::manifest(&target, &id).await.tables.len();
+    let partitions = u64::try_from(partitions).unwrap();
+    let want = |unproven| HeldDoc {
+        id: id.clone(),
+        until_ms: (at - at % 60 + 35 * 86_400) * 1000,
+        partitions,
+        unproven,
+    };
+    assert_eq!(held(true).await, Some(want(partitions)));
+    let v = super::verify::v();
+    let all = verify::run(db.store(), &target, Some(&id), Scope::All, &v);
+    let all = super::governor::with_go_ahead(&db, &collect, all).await;
+    assert!(all.unwrap().into_doc().unwrap().ok);
+    drop(collect);
+    for dry_run in [true, false] {
+        assert_eq!(held(dry_run).await, Some(want(0)));
+    }
+    super::backup::clean(&target).await;
 }
 
 // Property: with `since = "all"`, with a `since` before the month, without `--confirm` outside a dry run, with a

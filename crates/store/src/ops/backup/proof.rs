@@ -222,7 +222,7 @@ mod tests {
             piece: piece.to_owned(),
             at_ms,
             ok,
-            detail: (!ok).then(|| "checksum: 1 parts fail".to_owned()),
+            detail: (!ok).then(|| "checksum: part 202603_1_9_2: Checksum doesn't match".to_owned()),
         }
     }
 

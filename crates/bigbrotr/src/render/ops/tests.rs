@@ -437,7 +437,7 @@ fn damaged_restore() -> Value {
         json!({
             "ok": false, "tag": null,
             "damaged": [ { "table": "events", "partition": "202603", "name": "March 2026",
-                           "detail": "checksum: 1 parts fail", "instead": "2027-05-15T0911Z" } ]
+                           "detail": "checksum: part 202603_1_9_2: Checksum doesn't match", "instead": "2027-05-15T0911Z" } ]
         }),
     )
 }
@@ -518,6 +518,7 @@ fn before() -> Value {
     json!({
         "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
+        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0 },
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
     })
@@ -535,7 +536,9 @@ fn of_an_author() -> Value {
     let npub = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m";
     with(
         before(),
-        json!({ "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
+        json!({ "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112,
+                            "unproven": 70 },
+                "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),
     )
 }

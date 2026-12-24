@@ -331,10 +331,11 @@ impl Bring<'_> {
             .map_err(ch_error(format!("CHECK TABLE of the restored {}", e.table)))?;
         let bad: Vec<&(String, u8, String)> = parts.iter().filter(|(_, ok, _)| *ok == 0).collect();
         Ok(bad.first().map(|(part, _, message)| {
-            format!(
-                "checksum: {} parts fail, first {part}: {message}",
-                bad.len()
-            )
+            let fail = match bad.len() {
+                1 => "part ".to_owned(),
+                n => format!("{n} parts fail, first "),
+            };
+            format!("checksum: {fail}{part}: {message}")
         }))
     }
 }

@@ -10,6 +10,7 @@ reference pages are generated from the binary of that version when the site is b
 - [Metrics](reference/metrics.md): every metric that the roles export.
 - [JSON documents](reference/schemas.md): the JSON Schema of the `--json` output of each command.
 - [Data dictionary](reference/dictionary.md): the meaning of every field of these documents and of every column of the SQL views.
+- [Keep a backup, and restore it](backup.md): how to know that a backup is good, and what a restore does with one that is not.
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
 - [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, each one run in a test.
 - [Reference analyses](reference-analyses.md): eight queries that give the same rows on a record and on its export.

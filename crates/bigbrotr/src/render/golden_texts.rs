@@ -1137,8 +1137,8 @@ fn backup_list_in_a_pipe() {
     let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
     assert_eq!(
         backups(&doc, &PIPE),
-        "2027-05-16T0911Z\t—\t612004118\tdamaged\t71\t126\tevents March 2026\t—\n\
-         2027-05-15T0911Z\tpre-0.5.0\t604113802\tin_part\t12\t126\t—\ttake\n"
+        "2027-05-16T0911Z\t—\t612004118\t31\t4\tdamaged\t71\t126\t—\tevents March 2026: checksum: part 202603_1_9_2: Checksum doesn't match\n\
+         2027-05-15T0911Z\tpre-0.5.0\t604113802\t31\t28\tin_part\t12\t126\ttake\t—\n"
     );
     let quiet = Style { quiet: true, ..TTY };
     assert_eq!(
@@ -1449,6 +1449,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         events: Some(15_925_021),
         rows: 15_925_021,
         bytes: 12_300_000_000,
+        held: None,
         id: None,
         finished: Vec::new(),
         rebuilds: Vec::new(),
@@ -1487,6 +1488,7 @@ fn pruned_import() -> PruneDoc {
             .collect(),
         samples_months: Vec::new(),
         events: Some(3_103_208),
+        held: None,
         rows: 12_983_167,
         bytes: 2_100_000_000,
         id: Some(9),
