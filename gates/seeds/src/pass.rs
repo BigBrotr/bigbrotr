@@ -4,7 +4,8 @@
 //! The folder of the pass keeps what is done, each step after it ended: the candidates (`candidates.txt`), how many of
 //! them `relay add` asked, and the window. So a run can end anywhere, by Ctrl-C, an error or a restart of the host, and
 //! the same command goes on from there. No step does harm twice: `relay add` of a relay that is known changes nothing, and
-//! both files are written whole or not at all.
+//! both files are written whole or not at all. From its first step to its last a pass holds the record (scratch.rs), so no
+//! other pass and no `build` of this host works on it.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -162,7 +163,7 @@ impl Pass<'_> {
             ));
         }
         let installation = Installation::at(&self.folder)?;
-        build::may_build(self.ch).await?;
+        let hold = build::may_build(self.ch).await?;
         let mut running = self.running(&installation)?;
         let window = loop {
             if state.staging != running {
@@ -203,7 +204,8 @@ impl Pass<'_> {
 
         println!("pass: {}", outside.cdn(&ranges)?);
         let exclude = Exclude::read(&excluded)?;
-        let built = build::build(self.ch, window, &state.staging, &exclude, outside.now()).await;
+        let now = outside.now();
+        let built = build::build(self.ch, &hold, window, &state.staging, &exclude, now).await;
         let (text, summary) = built.map_err(|e| {
             format!(
                 "{e}\nThe same command reads the record of this window once more; for a new window remove \

@@ -6,12 +6,14 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 use bigbrotr_store::testkit::TempDb;
 use clickhouse::Client;
 
 use crate::list::{self, Exclude};
 use crate::pass::{self, Outside, Pass};
+use crate::scratch::{Hold, MARK, host};
 use crate::{build, file};
 
 /// The hand-computed list. a: 3 declaring authors, the most events of the tie at 3. m and b: 2 new authors each
@@ -594,27 +596,19 @@ pub async fn run() -> Result<String, String> {
     let now = 1_800_000_000;
     let staging =
         "/data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
-    // What a run that was killed while it measured left: this run drops it. The engine drops no table of more than 1 byte
-    // for this client, as it drops none of more than 50 GB for each other one.
-    let left = scratch(ch).await?;
-    for sql in [
-        format!("CREATE DATABASE {left}"),
-        format!(
-            "CREATE TABLE {left}.encrypted ENGINE = MergeTree ORDER BY number AS SELECT number FROM numbers(9)"
-        ),
-    ] {
-        ch.query(&sql).execute().await.map_err(|e| e.to_string())?;
-    }
+    let hold = build::may_build(ch).await?;
+    // The engine drops no table of more than 1 byte for this client, as it drops none of more than 50 GB for each other
+    // one.
     let small = ch
         .clone()
         .with_setting("max_table_size_to_drop", "1")
         .with_setting("max_partition_size_to_drop", "1");
-    let (text, summary) = build::build(&small, window, staging, &exclude, now).await?;
+    let (text, summary) = build::build(&small, &hold, window, staging, &exclude, now).await?;
     check_list(&text, &record, now, staging)?;
     leftover(ch).await?;
 
     // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
-    let (all, _) = build::build(ch, window, staging, &Exclude::default(), now).await?;
+    let (all, _) = build::build(ch, &hold, window, staging, &Exclude::default(), now).await?;
     for url in [RELAYS[18].1, RELAYS[19].1] {
         if !all.contains(&format!("{url}  # ")) {
             return Err(format!("build self-test: {url} breaks another rule too"));
@@ -634,7 +628,7 @@ pub async fn run() -> Result<String, String> {
             "the census measured 0 min",
         ),
     ] {
-        match build::build(ch, window, staging, &exclude, now).await {
+        match build::build(ch, &hold, window, staging, &exclude, now).await {
             Err(e) if e.contains(says) => {}
             other => {
                 return Err(format!(
@@ -644,7 +638,7 @@ pub async fn run() -> Result<String, String> {
             }
         }
     }
-    grows(ch, window, staging, &exclude, now).await?;
+    grows(ch, &hold, window, staging, &exclude, now).await?;
 
     // The reader user, with its real grants (migrations/clickhouse/0001_record.sql): it reads the record but may
     // not create the scratch database, so the run fails and an old file stays whole.
@@ -652,7 +646,7 @@ pub async fn run() -> Result<String, String> {
     let out = dir.join("seeds.txt");
     file::replace_text(&out, &text)?;
     let reader = db.clickhouse_as("reader");
-    match build::build(&reader, window, staging, &exclude, now).await {
+    match build::build(&reader, &hold, window, staging, &exclude, now).await {
         Err(e) if e.contains("scratch database") => {}
         other => {
             return Err(format!(
@@ -664,15 +658,150 @@ pub async fn run() -> Result<String, String> {
     if std::fs::read_to_string(&out).map_err(|e| e.to_string())? != text {
         return Err("build self-test: the old file changed".to_owned());
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     leftover(ch).await?;
+    fs::write(dir.join("excluded.txt"), EXCLUDED).map_err(|e| e.to_string())?;
+    alone(&db, hold, &dir).await?;
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(format!("build self-test ok: {summary}"))
+}
+
+/// One run at a time has the scratch database, and none drops one that is not proven to be a copy of this tool on this
+/// host: while a run measures, another one ends at once and leaves the copy; a killed run frees the record, and the next
+/// run drops its copy; a database of somebody else, or of a run of another host, stays with its rows. `dir` holds the list
+/// of the relays that asked to leave.
+async fn alone(db: &TempDb, hold: Hold, dir: &Path) -> Result<(), String> {
+    let ch = db.clickhouse();
+    let (name, lock) = (hold.name.clone(), hold.path.clone());
+    let says = |got: Result<Hold, String>, words: &[&str]| match got {
+        Err(e) if words.iter().all(|w| e.contains(w)) => Ok(()),
+        other => Err(format!(
+            "build self-test: want an error with {words:?}: {:?}",
+            other.map(|_| "a hold")
+        )),
+    };
+    let sql =
+        |sql: String| async move { ch.query(&sql).execute().await.map_err(|e| e.to_string()) };
+    says(
+        build::may_build(ch).await,
+        &["another run", "changed nothing"],
+    )?;
+    drop(hold);
+
+    // A run of its own process, stopped by a signal while it measures the first group: it holds the record and goes no
+    // further.
+    let mut first = Killed(process(db, dir)?);
+    let table =
+        "SELECT count() FROM system.tables WHERE database = {n:String} AND name = 'encrypted'";
+    loop {
+        let table = ch.query(table).param("n", name.as_str());
+        if table.fetch_one::<u64>().await.map_err(|e| e.to_string())? > 0 {
+            break;
+        }
+        if let Some(status) = first.0.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!(
+                "build self-test: the first run was not seen at work, {status}"
+            ));
+        }
+    }
+    first.signal("STOP")?;
+    let copy = || async {
+        let mark =
+            "SELECT concat(toString(uuid), comment) FROM system.databases WHERE name = {n:String}";
+        let found = ch.query(mark).param("n", name.as_str());
+        found
+            .fetch_one::<String>()
+            .await
+            .map_err(|e| format!("the copy of the first run: {e}"))
+    };
+    let made = copy().await?;
+    says(
+        build::may_build(ch).await,
+        &["another run", &lock.display().to_string()],
+    )?;
+    if copy().await? != made || !made.contains(MARK) {
+        return Err("build self-test: the copy of a run at work changed".to_owned());
+    }
+    first.signal("KILL")?;
+    first.0.wait().map_err(|e| e.to_string())?;
+    if copy().await? != made {
+        return Err("build self-test: the killed run left no copy".to_owned());
+    }
+    drop(build::may_build(ch).await?);
+    leftover(ch).await?;
+
+    // Somebody else's: with no mark, with another comment, with the bare word; and that of a run of another host.
+    let here = host()?;
+    let of_run = format!("{MARK}: run 7 on not-{here} since 2027-01-19T18:00Z");
+    for (comment, words) in [
+        ("", ["no mark of this tool", "RENAME DATABASE"]),
+        ("a study", ["no mark of this tool", "RENAME DATABASE"]),
+        (MARK, ["no mark of this tool", "RENAME DATABASE"]),
+        (&of_run, ["is not of this host", &of_run[MARK.len() + 2..]]),
+    ] {
+        sql(format!("CREATE DATABASE {name} COMMENT '{comment}'")).await?;
+        let rows = "ENGINE = MergeTree ORDER BY number AS SELECT number FROM numbers(9)";
+        sql(format!("CREATE TABLE {name}.encrypted {rows}")).await?;
+        says(build::may_build(ch).await, &words)?;
+        let count = ch.query(&format!("SELECT count() FROM {name}.encrypted"));
+        let left: u64 = count.fetch_one().await.map_err(|e| e.to_string())?;
+        if left != 9 {
+            return Err(format!(
+                "build self-test: {comment:?} kept {left} of 9 rows"
+            ));
+        }
+        sql(format!("DROP DATABASE {name} SYNC")).await?;
+    }
+    // The file of a record that is no more.
+    fs::remove_file(&lock).map_err(|e| e.to_string())
+}
+
+/// `build` as a person starts it, on the record of `db`, in a process of its own.
+fn process(db: &TempDb, dir: &Path) -> Result<Child, String> {
+    let admin = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["build", "--window", "2027-01-11T18:00Z..2027-01-19T18:00Z"])
+        .args(["--bigbrotr-version", "0.3.0", "--commit", &"0".repeat(40)])
+        .arg("--exclude")
+        .arg(dir.join("excluded.txt"))
+        .arg("--out")
+        .arg(dir.join("killed.txt"))
+        .env(
+            "BIGBROTR_CLICKHOUSE_URL",
+            format!("{}/{}", admin.trim_end_matches('/'), db.name()),
+        )
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+/// A process that does not outlive its test.
+struct Killed(Child);
+
+impl Killed {
+    fn signal(&self, name: &str) -> Result<(), String> {
+        let pid = self.0.id().to_string();
+        let sent = Command::new("kill").args(["-s", name, &pid]).status();
+        match sent.map_err(|e| e.to_string())?.success() {
+            true => Ok(()),
+            false => Err(format!(
+                "build self-test: SIG{name} did not reach the first run"
+            )),
+        }
+    }
+}
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// A record that gets events while the groups are measured, as that of an installation at work: the four shares add up to
 /// 1, else the binary refuses the bytes of the list.
 async fn grows(
     ch: &Client,
+    hold: &Hold,
     window: (u64, u64),
     staging: &str,
     exclude: &Exclude,
@@ -690,7 +819,7 @@ async fn grows(
         Ok::<(), String>(())
     };
     let (text, _) = tokio::select! {
-        built = build::build(ch, window, staging, exclude, now) => built?,
+        built = build::build(ch, hold, window, staging, exclude, now) => built?,
         ended = more => return Err(format!("build self-test: the inserts ended: {ended:?}")),
     };
     let head = list::header(&text);
@@ -1096,6 +1225,17 @@ pub async fn pass() -> Result<String, String> {
     says(the_pass.run(&stage).await, "another pass runs")?;
     drop(lock);
     says(of_pass("work", &dir).run(&stage).await, "holds a pass on")?;
+    // One with a folder of its own, while another run works on the record.
+    let (hold, calls) = (Hold::take(db.clickhouse()).await?, had("calls"));
+    says(
+        of_pass("beside", &folder).run(&stage).await,
+        "another run of gates/seeds",
+    )?;
+    if had("calls") != calls {
+        return fail("a pass beside another one did something", &had("calls"));
+    }
+    let lock = hold.path.clone();
+    drop(hold);
 
     // The last run goes on in the same window and writes both files.
     let summary = the_pass.run(&stage).await?;
@@ -1132,5 +1272,6 @@ pub async fn pass() -> Result<String, String> {
     }
     fs::remove_dir_all(&dir).map_err(io)?;
     leftover(db.clickhouse()).await?;
+    fs::remove_file(&lock).map_err(io)?;
     Ok(format!("pass self-test ok: {summary}"))
 }

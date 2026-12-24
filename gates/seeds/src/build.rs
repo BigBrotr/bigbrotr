@@ -2,8 +2,8 @@
 //!
 //! It reads the ClickHouse record only: the registry copies `relays` and `relay_state_log`, `rounds`, `checks`,
 //! `sessions`, `sightings` and `events`. The one write is the scratch database of the bytes per kind group
-//! (docs/spec/data.md#kind-group-ids), which it drops at the end; so it needs a user that may create a database,
-//! never `reader`. The file is written whole after every read, or not at all.
+//! (docs/spec/data.md#kind-group-ids), which it drops at the end (scratch.rs); so it needs a user that may create a
+//! database, never `reader`. The file is written whole after every read, or not at all.
 //!
 //! The rounds of the census with status `ok` cover at least 90% of the window, else nothing is built: in a window in
 //! which the installation was stopped, its data was dropped or its canary failed, a relay would be judged by few rounds,
@@ -44,6 +44,7 @@ use serde::Deserialize;
 use crate::file;
 use crate::greedy::{self, Relay};
 use crate::list::{self, Exclude};
+use crate::scratch::{Hold, NO_DROP_LIMIT};
 
 /// The criteria line: the text of census.md#seeds.
 pub(crate) const CRITERIA: &str = "open+read answered >= 0.90 · history sessions ok, never violation or inconsistent · a verified \
@@ -144,7 +145,8 @@ pub async fn run(args: Args) -> Result<String, String> {
     let staging = staging(&args.staging, &version, &commit)?;
     let exclude = Exclude::read(&args.exclude)?;
     let ch = client(&url)?;
-    let (text, summary) = build(&ch, window, &staging, &exclude, file::now_s()).await?;
+    let hold = may_build(&ch).await?;
+    let (text, summary) = build(&ch, &hold, window, &staging, &exclude, file::now_s()).await?;
     file::replace_text(&out, &text)?;
     Ok(summary)
 }
@@ -174,14 +176,15 @@ pub(crate) fn admin(dir: &Path, address: &str) -> Result<Client, String> {
         .with_database("bigbrotr"))
 }
 
-/// Whether `ch` can do what `build` does last: the scratch database is made and dropped, so that a login that may not and
-/// a disk with no room are known before the hours of a window.
-pub(crate) async fn may_build(ch: &Client) -> Result<(), String> {
-    let (_, scratch) = databases(ch).await?;
-    make(ch, &scratch).await?;
+/// The hold on the record of `ch` for a `build`, when `ch` can do what `build` does last: the scratch database is made and
+/// dropped, so that a login that may not, a database in the way and a disk with no room are known before the hours of a
+/// window. No other run of this host works on the record until the hold is dropped.
+pub(crate) async fn may_build(ch: &Client) -> Result<Hold, String> {
+    let hold = Hold::take(ch).await?;
+    hold.make(ch).await?;
     let room = room(ch).await;
-    drop_scratch(ch, &scratch).await?;
-    room
+    hold.discard(ch).await?;
+    room.map(|()| hold)
 }
 
 /// A client of `http://[user[:password]@]host[:port]/database`. Errors never repeat the URL: it holds a password.
@@ -269,6 +272,7 @@ struct Out {
 /// Reads the record of the window and returns the file and the summary line.
 pub(crate) async fn build(
     ch: &Client,
+    hold: &Hold,
     (from, to): (u64, u64),
     staging: &str,
     exclude: &Exclude,
@@ -545,7 +549,7 @@ pub(crate) async fn build(
     let listed_events: Vec<u64> = list.iter().map(|&i| input[i].events).collect();
     let numbers = greedy::lines(&firsts, &listed_events, events);
 
-    let bytes = bytes(ch).await?;
+    let bytes = bytes(ch, hold).await?;
 
     let days = (to - from) as f64 / 86_400.0;
     let mut text = String::new();
@@ -636,31 +640,14 @@ struct Bytes {
 /// Each group's rows copied into a scratch table with the DDL of `events` (`CREATE TABLE … AS`, in wide parts),
 /// merged with `OPTIMIZE FINAL`, and the bytes on disk of its active parts over its rows. The scratch database is dropped at
 /// the end, also after an error.
-async fn bytes(ch: &Client) -> Result<Bytes, String> {
-    let (db, scratch) = databases(ch).await?;
-    make(ch, &scratch).await?;
-    let result = measure(ch, &db, &scratch).await;
-    let dropped = drop_scratch(ch, &scratch).await;
+async fn bytes(ch: &Client, hold: &Hold) -> Result<Bytes, String> {
+    hold.make(ch).await?;
+    let result = measure(ch, &hold.record, &hold.name).await;
+    let dropped = hold.discard(ch).await;
     let measured = result?;
     dropped?;
     Ok(measured)
 }
-
-/// The database of the record, and the scratch database beside it: one name for one record, as `backup verify` has, so
-/// the next run drops what a run that was killed while it measured left on the installation. That of a test goes with its
-/// record (`pair_of_database` of the testkit of store).
-async fn databases(ch: &Client) -> Result<(String, String), String> {
-    let record: String = ch
-        .query("SELECT currentDatabase()")
-        .fetch_one()
-        .await
-        .map_err(|e| format!("database: {e}"))?;
-    let scratch = format!("{record}_seeds");
-    Ok((record, scratch))
-}
-
-/// The engine refuses to drop a table of more than 50 GB without it, and the copy of a group can be larger.
-const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// Whether the disk of the record has room for the copies of `measure` above the history guard, so that they stop nothing
 /// on the installation (docs/spec/flow.md#disk). A copy has its texts in two columns more, and `OPTIMIZE` writes it once
@@ -696,25 +683,6 @@ async fn room(ch: &Client) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-async fn make(ch: &Client, scratch: &str) -> Result<(), String> {
-    drop_scratch(ch, scratch).await?;
-    let made = ch.query(&format!("CREATE DATABASE {scratch}"));
-    made.execute().await.map_err(|e| {
-        format!(
-            "the scratch database of the bytes per kind group (a user that may create one): {e}"
-        )
-    })
-}
-
-async fn drop_scratch(ch: &Client, scratch: &str) -> Result<(), String> {
-    let drop = ch.query(&format!(
-        "DROP DATABASE IF EXISTS {scratch} SYNC {NO_DROP_LIMIT}"
-    ));
-    drop.execute()
-        .await
-        .map_err(|e| format!("drop the scratch database {scratch}: {e}"))
 }
 
 async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> {

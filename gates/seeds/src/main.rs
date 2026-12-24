@@ -10,6 +10,7 @@ mod greedy;
 mod installation;
 mod list;
 mod pass;
+mod scratch;
 
 use std::process::ExitCode;
 

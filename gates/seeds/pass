@@ -15,7 +15,8 @@
 #   - the ClickHouse of the installation on a port of this host (--clickhouse, by default that of staging,
 #     127.0.0.1:28123) and secrets/ch_admin in its folder, which this user can read. The admin creates and drops one
 #     database bigbrotr_seeds beside the record, and changes nothing in the record. A run that is killed while the bytes
-#     per kind are measured leaves it, and the next run drops it;
+#     per kind are measured leaves it, and the next run drops it: only one that its comment says is of this tool and of
+#     this host. Any other database of that name stays, and the run ends and says what to do;
 #   - free disk for 4 times the table events above the history guard of the installation, looked at before anything
 #     starts and before the copies;
 #   - this checkout with the commit that the installation runs (git fetch), git, curl and cargo;
@@ -24,8 +25,9 @@
 #     window.
 #
 # It can end at any point and be started again: the same command goes on where it was, from the folder --work
-# (/work/scratch/gates/seeds/pass). After the end it does nothing more; a new pass begins when that folder is gone. Two at
-# a time: the second one ends at once. Six hours outlive a terminal, so run it in tmux.
+# (/work/scratch/gates/seeds/pass). After the end it does nothing more; a new pass begins when that folder is gone. Of two
+# passes on one installation, or a pass and a build, the second one ends at once. Six hours outlive a terminal, so run it
+# in tmux.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${BB_CACHE_DIR:-/work/cache}/target-seeds}
