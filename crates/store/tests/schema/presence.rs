@@ -817,6 +817,34 @@ async fn presence_reads_large_prune_lists() {
     }
 }
 
+// Property: the rows that a presence read takes do not grow with the checks: after 500,000 more connection rows of
+// collect on the relays of the record, the answer is the same and the read takes less than a tenth of them. Source of
+// truth: `read_rows` of ClickHouse's own `system.query_log`, and the answer before the rows.
+#[tokio::test]
+async fn presence_reads_no_check_rows() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let before = presence_of(&db, E1, AT).await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+             SELECT 'open', 11, 11, fromUnixTimestamp64Milli({S0} + number), 0, 1, 128, 'fail' FROM numbers(500000)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(presence_of(&db, E1, AT).await, before);
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query LIKE 'SELECT relay, presence, reason, %presence_of(%' ORDER BY event_time_microseconds",
+            2,
+        )
+        .await;
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read[1] < 50_000, "{read:?}");
+}
+
 // Property (hostile): an id that the record does not hold gives no row, also when its first 8 bytes are those of a
 // stored event: the id cut by one byte, one byte longer, with another last byte, and the 8 bytes alone. The whole id
 // keeps its answer. An event with the same 8 bytes whose body was removed is still found by its own locator row beside
