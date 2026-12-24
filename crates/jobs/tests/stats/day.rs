@@ -128,7 +128,7 @@ const DIRECT: [(&str, &str); 4] = [
         "SELECT lower(hex(substring(e.pubkey, 1, 8))), p.r, p.i, count()
          FROM (SELECT created_at, id, if(relay = 3, 1, relay) AS r, min(ins) AS i FROM sightings WHERE relay != 4 GROUP BY ALL) AS p
          INNER JOIN (SELECT DISTINCT id, pubkey, kind FROM events) AS e ON e.id = p.id
-         WHERE p.i >= {D} AND e.kind != 1059 GROUP BY ALL ORDER BY ALL",
+         WHERE p.i >= {D} AND e.kind NOT IN (445, 1059) GROUP BY ALL ORDER BY ALL",
     ),
 ];
 
