@@ -162,10 +162,10 @@ async fn live_goes_on_while_announcers_wait() {
 }
 
 // Property: a copy of history that waits for no `wanted` row is stored while the two others that ask PostgreSQL wait:
-// the runner, in the read of the sweep, and the stage, in the insert of A's need ids. The tap holds A's need list and
-// the one copy of the paged relay P until the test holds a lock on `wanted` that lets nothing pass. Race: the copy comes
-// once both wait. Source of truth: `pg_locks`, which says that both still wait after the copy; `sightings`, read with
-// SQL of this test.
+// the runner, in a read of its plan step (that of the sweep or that of the rows of a refetch, by where the lock finds
+// it), and the stage, in the insert of A's need ids. The tap holds A's need list and the one copy of the paged relay P
+// until the test holds a lock on `wanted` that lets nothing pass. Race: the copy comes once both wait. Source of truth:
+// `pg_locks`, which says that both still wait after the copy; `sightings`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_goes_on_while_the_others_wait() {
     let db = TempDb::new().await;
@@ -202,13 +202,11 @@ async fn history_goes_on_while_the_others_wait() {
         .batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let (insert, sweep) = (
-        "INSERT INTO wanted",
-        "SELECT id, relay, at, attempts, job FROM wanted",
-    );
+    // Only the runner reads these columns.
+    let (insert, read) = ("INSERT INTO wanted", "SELECT id, relay, at, attempts");
     role.release(a);
-    role.until("the insert and the read of the sweep wait", || async {
-        held_by_lock(&db, insert).await && held_by_lock(&db, sweep).await
+    role.until("the insert and a read of the runner wait", || async {
+        held_by_lock(&db, insert).await && held_by_lock(&db, read).await
     })
     .await;
 
@@ -217,7 +215,7 @@ async fn history_goes_on_while_the_others_wait() {
         !sightings_of(&db, &e.id).await.is_empty()
     })
     .await;
-    assert!(held_by_lock(&db, insert).await && held_by_lock(&db, sweep).await);
+    assert!(held_by_lock(&db, insert).await && held_by_lock(&db, read).await);
     db.postgres().batch_execute("COMMIT").await.unwrap();
     role.stop().await;
 }
