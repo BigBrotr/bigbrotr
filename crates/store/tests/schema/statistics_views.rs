@@ -835,8 +835,8 @@ async fn v010_graph_views() {
     write_run(6, 10, 0, 0).await;
     let ranked = |run_id: u32, by: u32| {
         format!(
-            "INSERT INTO rank VALUES ({run_id}, {}, 1, 0.625, 100, 1, {by}, 77, 3, 2, 1, 1, 4), \
-             ({run_id}, {}, 0, 0.375, 0, 2, 0, {NONE}, 0, 0, 0, 0, 0)",
+            "INSERT INTO rank VALUES ({run_id}, 0, {}, 1, 0.625, 100, 1, {by}, 77, 3, 2, 1, 1, 4), \
+             ({run_id}, 1, {}, 0, 0.375, 0, 2, 0, {NONE}, 0, 0, 0, 0, 0)",
             key(2),
             key(1)
         )

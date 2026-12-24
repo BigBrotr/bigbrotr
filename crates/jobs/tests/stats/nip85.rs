@@ -68,7 +68,8 @@ async fn write(rig: &Rig, view: &View, run: u32, as_of: i32, keys: &[Key]) {
         .chain([&below])
         .zip(1..)
         .map(|((key, rank, followers, first), position)| {
-            format!("({run}, unhex('{key}'), {position}, 0.1, {rank}, {position}, {followers}, {first}, 1, 2, 3, 4, 5)")
+            let below = u8::from(position > keys.len());
+            format!("({run}, {below}, unhex('{key}'), {position}, 0.1, {rank}, {position}, {followers}, {first}, 1, 2, 3, 4, 5)")
         })
         .collect();
     let rows = rows.join(", ");
@@ -267,8 +268,9 @@ async fn what_waits_signs_nothing() {
     try_sign(&rig, &on, after(D)).await.unwrap_err();
     assert_eq!(all().await, BTreeMap::new());
     let row = hex32(0xb0, 1);
-    let row =
-        format!("INSERT INTO rank VALUES (2, unhex('{row}'), 2, 0.1, 7, 2, 10, 5, 1, 2, 3, 4, 5)");
+    let row = format!(
+        "INSERT INTO rank VALUES (2, 0, unhex('{row}'), 2, 0.1, 7, 2, 10, 5, 1, 2, 3, 4, 5)"
+    );
     rig.ch(&row).await;
     assert_eq!(sign(&rig, &on, D).await.unwrap().assertions, 2);
 

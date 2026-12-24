@@ -2,6 +2,8 @@
 //! power iteration, the scale 0 to 100, and the seeded walks that estimate the rank from one key. The job and serve
 //! read and write; this module only computes, and its result is the same for any number of threads.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -356,7 +358,21 @@ pub struct OutGraph {
     targets: Rows,
 }
 
+impl AsRef<OutGraph> for OutGraph {
+    fn as_ref(&self) -> &OutGraph {
+        self
+    }
+}
+
 impl OutGraph {
+    /// The bytes of the graph of `nodes` nodes and `edges` edges: the offsets and the ends.
+    pub fn bytes(nodes: u64, edges: u64) -> u64 {
+        nodes
+            .saturating_add(1)
+            .saturating_add(edges)
+            .saturating_mul(4)
+    }
+
     /// The graph of `nodes` nodes. `edges` ascend by (source, target) and no edge is given twice.
     pub fn from_pairs(
         nodes: u32,
@@ -415,6 +431,28 @@ pub struct Visits {
 }
 
 impl Visits {
+    /// The bytes of the counters of one estimate over a graph of `nodes` nodes.
+    pub fn bytes(nodes: u64) -> u64 {
+        nodes.saturating_mul(8)
+    }
+
+    /// The first `limit` nodes by position: the most visits first, equal visits by number, which is the byte order of
+    /// the keys. A node that no walk visited has no place.
+    pub fn first(&self, limit: usize) -> Vec<u32> {
+        // The last of the kept ones on top, so the memory is that of the answer and not of the graph.
+        let mut kept = BinaryHeap::with_capacity(limit.min(self.counts.len()) + 1);
+        for (node, &count) in (0..).zip(&self.counts) {
+            if count > 0 {
+                kept.push((Reverse(count), node));
+                if kept.len() > limit {
+                    kept.pop();
+                }
+            }
+        }
+        let kept = kept.into_sorted_vec().into_iter();
+        kept.map(|(_, node)| node).collect()
+    }
+
     /// The estimated score of a node: its visits over all visits.
     #[allow(clippy::as_conversions)] // visits are far below 2⁵³, so both are exact
     pub fn score(&self, node: u32) -> f64 {
@@ -423,14 +461,17 @@ impl Visits {
 }
 
 /// `walks` walks from `source` over the graph of `run`, on at most `threads` threads. A walk is fixed by the key, the
-/// run and its own number, and the counters are integers, so any split of the walks gives the same counts.
+/// run and its own number, and the counters are integers, so any split of the walks gives the same counts. `go_on` is
+/// asked before each walk: at `false` the walks end, with no counts (`None`), so nobody pays for an answer that nobody
+/// waits for.
 pub fn walks(
     graph: &OutGraph,
     source: Source,
     run: u32,
     walks: NonZeroU32,
     threads: NonZeroUsize,
-) -> Result<Visits, GraphError> {
+    go_on: impl Fn() -> bool + Sync,
+) -> Result<Option<Visits>, GraphError> {
     let walks = walks.get();
     let nodes = graph.targets.offsets.len() - 1;
     if index(source.node) >= nodes {
@@ -439,13 +480,16 @@ pub fn walks(
     let seed = walk_seed(&source.key, run);
     let counts: Vec<AtomicU64> = (0..nodes).map(|_| AtomicU64::new(0)).collect();
     let part = index(walks).div_ceil(threads.get());
-    std::thread::scope(|scope| {
+    let is_whole = std::thread::scope(|scope| {
         let running: Vec<_> = (0..walks)
             .step_by(part)
             .map(|first| {
-                let counts = &counts;
+                let (counts, go_on) = (&counts, &go_on);
                 scope.spawn(move || {
                     for number in (first..walks).take(part) {
+                        if !go_on() {
+                            return false;
+                        }
                         let mut draws = SplitMix64(walk_start(seed, number));
                         graph.walk(
                             source.node,
@@ -455,14 +499,18 @@ pub fn walks(
                             },
                         );
                     }
+                    true
                 })
             })
             .collect();
-        running.into_iter().for_each(joined);
+        running.into_iter().all(joined)
     });
+    if !is_whole {
+        return Ok(None);
+    }
     let counts: Vec<u64> = counts.into_iter().map(AtomicU64::into_inner).collect();
     let total = counts.iter().sum();
-    Ok(Visits { counts, total })
+    Ok(Some(Visits { counts, total }))
 }
 
 /// The first 8 bytes, little-endian, of SHA-256 of the tag, the source key and the run, 4 bytes big-endian (step 3).
@@ -631,6 +679,6 @@ fn walk_rules() {
     let source = Source { node: 1, key };
     let around = graph(3, &[(1, 1)]);
     let (many, threads) = (NonZeroU32::new(500).unwrap(), NonZeroUsize::MIN);
-    let visits = walks(&around, source, 1, many, threads).unwrap();
-    assert_eq!(visits.counts, [0, lengths.sum(), 0]);
+    let visits = walks(&around, source, 1, many, threads, || true).unwrap();
+    assert_eq!(visits.unwrap().counts, [0, lengths.sum(), 0]);
 }

@@ -1,7 +1,12 @@
-//! The runs of the ranking, for a reader that needs the newest ones only (docs/spec/statistics.md#rank).
+//! The runs of the ranking, for a reader that needs the newest ones only, and the way of the edges of a run into a graph
+//! in memory (docs/spec/statistics.md#rank).
 
 use bigbrotr_core::PubKey;
+use bigbrotr_core::rank::Edge;
+use clickhouse::query::RowCursor;
 use serde::Deserialize;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::{Error, Store, ch_error};
 
@@ -62,5 +67,86 @@ impl Store {
             floor: r.floor,
             service_key: PubKey(r.service_key),
         }))
+    }
+}
+
+/// The edges of one message to the thread of a graph, and the messages that wait: 2 MB at most.
+const CHUNK: usize = 65_536;
+const CHUNKS: usize = 4;
+
+/// A thread of its own that makes a graph of the edges as the engine gives them: the arrays of the graph are the only
+/// copy.
+pub struct Edges<T> {
+    give: mpsc::Sender<Vec<Edge>>,
+    thread: JoinHandle<T>,
+}
+
+impl<T: Send + 'static> Edges<T> {
+    /// `work` gets the edges of every `take`, `count` in all, and its answer is that of `end`. When the reads fail and
+    /// this goes, its edges end early, and nobody waits for it.
+    pub fn start(count: usize, work: impl FnOnce(Arriving) -> T + Send + 'static) -> Edges<T> {
+        let (give, chunks) = mpsc::channel(CHUNKS);
+        let edges = Arriving {
+            chunks,
+            chunk: Vec::new().into_iter(),
+            left: count,
+        };
+        let thread = tokio::task::spawn_blocking(move || work(edges));
+        Edges { give, thread }
+    }
+
+    /// Gives every row of `pairs`, a source and a target, to the thread.
+    pub async fn take(
+        &self,
+        pairs: &mut RowCursor<(u32, u32)>,
+    ) -> Result<(), clickhouse::error::Error> {
+        let mut chunk = Vec::with_capacity(CHUNK);
+        let mut open = true;
+        while open {
+            let pair = pairs.next().await?;
+            open = pair.is_some();
+            chunk.extend(pair.map(|(source, target)| Edge { source, target }));
+            if chunk.len() == CHUNK || !open {
+                let full = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK));
+                // The thread takes no more edges when it ended with an error, which `end` gives.
+                open &= self.give.send(full).await.is_ok();
+            }
+        }
+        Ok(())
+    }
+
+    /// What the thread made of the edges.
+    pub async fn end(self) -> T {
+        drop(self.give);
+        match self.thread.await {
+            Ok(made) => made,
+            Err(end) => std::panic::resume_unwind(end.into_panic()),
+        }
+    }
+}
+
+/// The edges as the engine sends them.
+pub struct Arriving {
+    chunks: mpsc::Receiver<Vec<Edge>>,
+    chunk: std::vec::IntoIter<Edge>,
+    left: usize,
+}
+
+impl Iterator for Arriving {
+    type Item = Edge;
+
+    fn next(&mut self) -> Option<Edge> {
+        loop {
+            if let Some(edge) = self.chunk.next() {
+                self.left = self.left.saturating_sub(1);
+                return Some(edge);
+            }
+            self.chunk = self.chunks.blocking_recv()?.into_iter();
+        }
+    }
+
+    /// The count of the graph: its memory is reserved once.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, None)
     }
 }

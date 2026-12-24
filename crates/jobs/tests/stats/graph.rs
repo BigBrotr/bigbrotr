@@ -18,7 +18,7 @@ pub(crate) fn open(kind: u16) -> String {
 /// The edges of the graph at the cut `cut` (docs/spec/statistics.md#rank).
 fn at_cut(cut: i32) -> String {
     format!(
-        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM follows_at(cut = {cut}) ORDER BY src, dst"
+        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM named_at(kind = 3, cut = {cut}) ORDER BY src, dst"
     )
 }
 

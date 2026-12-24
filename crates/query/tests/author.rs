@@ -12,26 +12,33 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, PresenceWord, Stored, UnknownReason,
+    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, PresenceWord, RankState, Stored,
+    UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
-use bigbrotr_core::{EventId, Kind, Level, PubKey};
+use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
 use bigbrotr_query::{EventRelayFilter, Query, ReadError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
+use serde_json::json;
 
-use common::{ANSWER, budget, database, done, query, query_storing, rebuild, run, too_broad};
+use common::{
+    ANSWER, budget, database, done, maintain_says, query, query_storing, rebuild, run, too_broad,
+};
 use fixture::{Rec, Ss, instant};
 
 /// The insert day 2026-12-09, the last closed one.
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 8] = [
+    "author_counts",
     "author_kind",
     "author_relay",
     "current",
     "deletion",
+    "list_span",
     "relay_declared",
     "write_relay_span",
 ];
@@ -1480,9 +1487,12 @@ async fn parts_and_their_words() {
         "follows",
         "relay_list",
         "found_on",
+        "counts",
+        "follows_change",
     ]
     .map(|field| (field, MissingWord::NotMeasured));
     assert_eq!(missing(&doc), not_measured);
+    assert_eq!((doc.rank, doc.rank_state), (None, Some(RankState::NoSeeds)));
 
     close(&db, D).await;
     let doc = author(&q, A).await;
@@ -1527,7 +1537,9 @@ async fn parts_and_their_words() {
         missing(&doc),
         [
             ("follows", MissingWord::NotCollected),
-            ("relay_list", MissingWord::NotMeasured)
+            ("relay_list", MissingWord::NotMeasured),
+            ("counts.followers", MissingWord::NotCollected),
+            ("follows_change", MissingWord::NotCollected),
         ]
     );
 
@@ -1570,6 +1582,269 @@ async fn months_over_the_budget() {
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);
+}
+
+/// What the job writes of the lists of `author` of the kind `kind` that hold one after the other: `(created_at, id, the
+/// named keys, insert day)`, no list without a row of its own.
+async fn named(db: &TempDb, kind: u16, author: [u8; 32], versions: &[(u64, u8, &[[u8; 32]], u16)]) {
+    let from = |i: usize| versions.get(i).map_or(u64::MAX, |version| version.0);
+    let mut rows = Vec::new();
+    for (i, (at, id, keys, ins)) in versions.iter().enumerate() {
+        rows.push((ZERO, *at, *id, from(i + 1), *ins));
+        for key in *keys {
+            let names = |j: usize| {
+                versions
+                    .get(j)
+                    .is_some_and(|version| version.2.contains(key))
+            };
+            if i > 0 && names(i - 1) {
+                continue; // the span goes on
+            }
+            let end = (i + 1..=versions.len()).find(|j| !names(*j)).unwrap();
+            rows.push((*key, *at, *id, from(end), *ins));
+        }
+    }
+    let author = hex::encode(author);
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(target, at, id, to, ins)| {
+            let target = hex::encode(target);
+            format!(
+                "({kind}, unhex('{target}'), unhex('{author}'), {at}, unhex(repeat('{id:02x}', 32)), {to}, {ins}, 1, {D}, 0)"
+            )
+        })
+        .collect();
+    run(
+        db,
+        &format!("INSERT INTO list_span VALUES {}", rows.join(", ")),
+    )
+    .await;
+}
+
+const ZERO: [u8; 32] = [0; 32];
+
+/// The row of `key` in `author_counts` for the insert day `ins`: the first `created_at`, posts, replies, reactions and
+/// reports received, reports sent.
+async fn counted(db: &TempDb, key: [u8; 32], ins: u16, [first, counts @ ..]: [u64; 6]) {
+    let counts = counts.map(|n| n.to_string()).join(", ");
+    let key = hex::encode(key);
+    let sql =
+        format!("INSERT INTO author_counts VALUES (unhex('{key}'), {ins}, {first}, {counts})");
+    run(db, &sql).await;
+}
+
+// Property (`author::rank_and_counts`): a key of the graph has its rank, score and position with the run, and the counts
+// that the run took; a key outside it has `not_in_graph` with the counts at the cut of the run, and no follower. Both
+// have the public mutes at that cut, not those of today. With no seeds, and with seeds before the first run and over the
+// bound, the counts are those of the last closed day, with the followers of today, and the state says why there is no
+// rank. A count of a kind that is not stored has its word. Source of truth: the rows written here, counted by hand, and
+// `named_at`, the view that the ranking reads, at every cut.
+#[tokio::test]
+async fn rank_and_counts() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    let [b, c, f, g] = [[0xbb; 32], [0xcc; 32], [0xf1; 32], [0xf2; 32]];
+    for (n, key) in [(1, A), (2, b), (3, c), (4, f), (5, g)] {
+        event(&db, n, key, 1, ago(9), TAGS).await;
+    }
+    rebuild_by_author(&db).await;
+    // F names A and B from the day 5 before D, and B alone from the day before D; G names B since that day.
+    let day = |days: u16| D - days;
+    for kind in [3, 10_000] {
+        named(
+            &db,
+            kind,
+            f,
+            &[
+                (ago(5), 0x31, &[A, b], day(5)),
+                (ago(1), 0x32, &[b], day(1)),
+            ],
+        )
+        .await;
+        named(
+            &db,
+            kind,
+            g,
+            &[(ago(5), 0x33, &[], day(5)), (ago(1), 0x34, &[b], day(1))],
+        )
+        .await;
+    }
+    counted(&db, A, day(3), [500, 7, 2, 40, 3, 1]).await;
+    counted(&db, b, day(3), [900, 1, 1, 10, 0, 0]).await;
+    counted(&db, b, day(1), [800, 4, 2, 5, 2, 1]).await;
+    close(&db, D).await;
+
+    let none = query(&db).await;
+    let q = query(&db).await.ranking(true);
+    let numbers = |doc: &AuthorDoc| {
+        let c = doc.counts.clone().unwrap();
+        let known = [
+            c.followers,
+            c.muted_by,
+            c.reports_recd,
+            c.reports_sent,
+            c.notes,
+            c.replies,
+            c.reactions_recd,
+            c.first_created_at,
+        ];
+        (c.as_of, known.map(|n| n.unwrap_or(u64::MAX)))
+    };
+    let of_today = [
+        (A, [0, 0, 3, 1, 9, 2, 40, 500]),
+        (b, [2, 2, 2, 1, 8, 3, 15, 800]),
+        (c, [0, 0, 0, 0, 0, 0, 0, u64::MAX]),
+    ];
+    for (key, expected) in of_today {
+        let doc = author(&none, key).await;
+        assert_eq!(numbers(&doc), ("2026-12-09".to_owned(), expected));
+        assert_eq!((doc.rank, doc.rank_state), (None, Some(RankState::NoSeeds)));
+        let doc = author(&q, key).await;
+        assert_eq!(numbers(&doc).1, expected);
+        assert_eq!(doc.rank_state, Some(RankState::NoConvergedRun));
+        assert_eq!(doc.missing.0, []);
+    }
+    let over = json!({"as_of": "2026-12-09", "nodes": 6, "edges": 9, "need_bytes": 180, "bound_bytes": 100});
+    let over = json!({"state": "over_memory_bound", "in_force": null, "last": null, "over": over});
+    maintain_says(&db, &over).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.rank_state, Some(RankState::OverTheMemoryBound));
+    assert_eq!(numbers(&doc).1, of_today[0].1);
+
+    // the run read the graph two days before D
+    let key = |pubkey, score, rank| Ranked {
+        pubkey,
+        score,
+        rank,
+    };
+    let keys = vec![key(f, 0.2, 0), key(A, 0.5, 100), key(b, 0.3, 0)];
+    let ranking = Ranking {
+        as_of: day(2),
+        ..Ranking::of(41, keys, vec![(f, A), (f, b)])
+    };
+    ranking.write(&db).await;
+    run(
+        &db,
+        &format!(
+            "ALTER TABLE rank UPDATE first_ca = 500, posts = 7, replies = 2, reactions_recd = 40, reports_recd = 3, \
+             reports_sent = 1 WHERE pubkey = unhex('{}') SETTINGS mutations_sync = 2",
+            hex::encode(A)
+        ),
+    )
+    .await;
+    let doc = author(&q, A).await;
+    assert_eq!(
+        numbers(&doc),
+        ("2026-12-07".to_owned(), [1, 1, 3, 1, 9, 2, 40, 500])
+    );
+    let rank = doc.rank.unwrap();
+    assert_eq!(
+        (rank.rank, rank.score, rank.position, doc.rank_state),
+        (100, 0.5, 1, None)
+    );
+    let run_of = &rank.run;
+    assert_eq!(
+        (run_of.run, run_of.as_of.as_str(), run_of.converged),
+        (41, "2026-12-07", true)
+    );
+    assert_eq!(
+        (
+            run_of.nodes,
+            run_of.listed,
+            run_of.dangling,
+            run_of.edges,
+            run_of.passes
+        ),
+        (3, 1, 2, 2, 41)
+    );
+    let seed = nip19::encode(&nip19::Input::Author(PubKey(f)));
+    assert_eq!(run_of.seeds, [seed]);
+    // not in the graph: the counts of the days up to the cut
+    counted(&db, c, day(3), [700, 1, 0, 0, 0, 0]).await;
+    counted(&db, c, day(1), [600, 1, 0, 0, 0, 0]).await;
+    let doc = author(&q, c).await;
+    assert_eq!(
+        (&doc.rank, doc.rank_state),
+        (&None, Some(RankState::NotInTheGraph))
+    );
+    assert_eq!(
+        numbers(&doc),
+        ("2026-12-07".to_owned(), [0, 0, 0, 0, 1, 0, 0, 700])
+    );
+    // the run of an earlier file, whose seeds are gone
+    assert_eq!(author(&none, A).await.rank_state, Some(RankState::NoSeeds));
+
+    // a newer run for each later cut
+    for days in (0..=6).rev() {
+        let ranking = Ranking {
+            run: 60 - u32::from(days),
+            as_of: day(days),
+            ..ranking.clone()
+        };
+        ranking.write(&db).await;
+        for key in [A, b] {
+            let sql = format!(
+                "SELECT count() FROM named_at(kind = 10000, cut = {}) WHERE target = unhex('{}')",
+                day(days),
+                hex::encode(key)
+            );
+            let of_the_view: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+            let counts = author(&q, key).await.counts.unwrap();
+            assert_eq!(counts.muted_by, Some(of_the_view), "{days} days before");
+        }
+    }
+}
+
+// Property (`author::follows_change`): the followers gained and lost in the 30 days up to the last closed day. A
+// follower is gained when a list names the key and the list before it did not, never by a first list, and lost by the
+// next list, an empty one too; a list before the window counts in neither, and one follower can count in both. Source of
+// truth: the counts of the fixture of docs/spec/statistics.md#list-span (B 1 and 1, C 0 and 1, D 1 and 1), and the
+// edges of the window counted by hand.
+#[tokio::test]
+async fn follows_change() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    let key = |n: u8| [n; 32];
+    let [a, b, c, d, e, f, z] = [1, 11, 12, 13, 5, 6, 0x77].map(key);
+    for (n, key) in [(1, b), (2, c), (3, d), (4, z)] {
+        event(&db, n, key, 1, ago(20), TAGS).await;
+    }
+    rebuild_by_author(&db).await;
+    let versions: [(u64, u8, &[[u8; 32]], u16); 3] = [
+        (ago(9), 0x41, &[b, c], D - 9),
+        (ago(8), 0x42, &[b, d], D - 8),
+        (ago(7), 0x43, &[], D - 7),
+    ];
+    named(&db, 3, a, &versions).await;
+    named(
+        &db,
+        3,
+        e,
+        &[(ago(9), 0x44, &[f], D - 9), (ago(8), 0x45, &[f, b], D - 6)],
+    )
+    .await;
+    named(&db, 3, f, &[(ago(9), 0x46, &[c], D - 9)]).await;
+    // Z: a gain one second before the window and a loss at its first second; the first second after it counts not
+    let from = start(29);
+    let edges: [(u64, u8, &[[u8; 32]], u16); 5] = [
+        (from - 9, 0x51, &[], D - 30),
+        (from - 1, 0x52, &[z], D - 30),
+        (from, 0x53, &[], D - 29),
+        (start(0) + DAY - 1, 0x54, &[z], D),
+        (start(0) + DAY, 0x55, &[], D),
+    ];
+    named(&db, 3, key(7), &edges).await;
+    close(&db, D).await;
+
+    let q = query(&db).await;
+    for (key, gained, lost) in [(b, 1, 1), (c, 0, 1), (d, 1, 1), (z, 1, 1)] {
+        let change = author(&q, key).await.follows_change.unwrap();
+        let expected = ("2026-11-09", gained, lost);
+        assert_eq!(
+            (change.since.as_str(), change.gained, change.lost),
+            expected
+        );
+    }
 }
 
 /// `by_author` from the stored events, as maintain rebuilds it.

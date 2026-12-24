@@ -101,7 +101,8 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let collect = crate::relay::collect(config);
     let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
-    Query::new(store, coordination, collect, kinds, source).await
+    let core = Query::new(store, coordination, collect, kinds, source).await?;
+    Ok(core.ranking(!config.rank.seeds.is_empty()))
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.
@@ -125,8 +126,9 @@ pub(crate) fn about(config: &Config) -> About {
         web: serves(Surface::Web),
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
+        relay: false,
         nip85: config.rank.publish.enabled,
-        has_seeds: !config.rank.seeds.is_empty(),
+        nip85_relays: !config.rank.publish.relays.is_empty(),
     }
 }
 

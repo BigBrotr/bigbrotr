@@ -3,6 +3,8 @@
 //! last that is whole in all of them. The outbox check is one statement (`sql/outbox.sql`), so a day that closes beside
 //! it changes no part of it alone.
 
+mod graph;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -30,11 +32,13 @@ const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 8] = [
+    "author_counts",
     "author_kind",
     "author_relay",
     "current",
     "deletion",
+    "list_span",
     "relay_declared",
     "write_relay_span",
 ];
@@ -88,7 +92,8 @@ impl Query {
         let author = Author::of(self, pubkey, rest);
         let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
-        let mut doc = doc.await.map_err(refused)?;
+        let (mut doc, day) = doc.await.map_err(refused)?;
+        author.place(day, refused).await?.into_document(&mut doc);
         // Last, so that a count that takes the time of the request takes it from no other part.
         match author.months(doc.gift_wrap_key).await.map_err(refused)? {
             Ok(months) => doc.months = Some(months),
@@ -142,8 +147,12 @@ impl<'a> Author<'a> {
         }
     }
 
-    /// The document without `months`.
-    async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
+    /// The document without `months` and the parts of the graph (`place`), and its last closed insert day.
+    async fn document(
+        &self,
+        pubkey: String,
+        as_of_ms: i64,
+    ) -> Result<(AuthorDoc, Option<u16>), LookupError> {
         let stored = self.stored().await?;
         let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
@@ -212,7 +221,7 @@ impl<'a> Author<'a> {
             .map_err(|word| missing.push(("found_on", word)))
             .ok();
 
-        Ok(AuthorDoc {
+        let doc = AuthorDoc {
             format: AuthorFormat::V1,
             pubkey,
             profile,
@@ -236,7 +245,8 @@ impl<'a> Author<'a> {
                     .collect(),
             ),
             as_of_ms,
-        })
+        };
+        Ok((doc, day))
     }
 
     /// Why no current version of `kind` is known, for `missing`; none when the author has no stored one.

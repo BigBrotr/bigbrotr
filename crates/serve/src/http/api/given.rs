@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
-use bigbrotr_query::{By as CoverageBy, Requires, Sort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
@@ -38,6 +38,16 @@ sets! {
         coordinate, `naddr1…` or `kind:pubkey:d` with each `:` as it is or as `%3A`.", text())];
     /// `{pubkey}`.
     Author = [part("pubkey", "Author", "The key of the author: 64 hex characters, `npub1…` or `nprofile1…`.", text())];
+    /// The keys of the ranking.
+    Ranked = [
+        query("pubkey", "Key", "One key, in any form of a key: its item and the run.", text()),
+        query("min_rank", "Least rank", "The least scaled rank of an item: 0 to 100.", whole(0, 100)),
+        query("from", "From", "The key to rank from, in any form of a key: the answer is an estimate by walks over the \
+            follow graph of the run. Beside it only `limit`, up to 1000.", text()),
+        ParameterBuilder::from(limit(1)).schema(Some(ObjectBuilder::new().schema_type(Type::Integer)
+            .minimum(Some(1)).maximum(Some(MOST_ESTIMATED)).default(Some(json!(DEFAULT_LIMIT))))).build(),
+        cursor(),
+    ];
     /// `{relay}`.
     OneRelay = [part("relay", "Relay", "The relay: its scheme, a `/`, its host and its path, as `wss/relay.example`; or \
         its URL in one percent-encoded part.", text())];

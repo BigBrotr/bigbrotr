@@ -5,7 +5,7 @@ SELECT (SELECT count() FROM rank_targets) + row_number() OVER (ORDER BY target R
        target, followers
 FROM (
   SELECT target, count() AS followers
-  FROM follows_at(cut = {cut:UInt16})
+  FROM named_at(kind = 3, cut = {cut:UInt16})
   WHERE target BETWEEN unhex({p:String}) AND unhex({q:String})
   GROUP BY target)
 SETTINGS optimize_aggregation_in_order = 1

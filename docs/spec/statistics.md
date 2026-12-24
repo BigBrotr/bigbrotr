@@ -2525,15 +2525,15 @@ A personalized PageRank over the follow graph, from the seed keys that the user 
 **The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the version rows of `list_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day that `list_span` and `author_counts` both hold. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions; an import of a later day does not change it, because the future rule reads the pairs known by the first insert day of a version ([#follow-span](#follow-span)).
 
 ```sql
--- lists_at(cut): the winner of each author at the cut; known = 0: it is stored at meta, or no version competes.  T = (cut + 1) × 86400
+-- lists_at(kind = 3, cut): the winner of each author at the cut; known = 0: it is stored at meta, or no version competes.  T = (cut + 1) × 86400
 SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
 FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)), t_from < T AND ins <= {cut}) AS win
       FROM bigbrotr.list_span FINAL WHERE kind = 3 AND target = toFixedString('', 32) GROUP BY author);
 
--- follows_at(cut): the edges of the graph at the cut
+-- named_at(kind = 3, cut): the edges of the graph at the cut
 SELECT f.target, f.author
 FROM bigbrotr.list_span AS f FINAL                                             -- kind = 3 AND target != the zero key
-LEFT JOIN (SELECT *, 1 AS hit FROM lists_at(cut = {cut})
+LEFT JOIN (SELECT *, 1 AS hit FROM lists_at(kind = 3, cut = {cut})
            WHERE author IN (SELECT author FROM bigbrotr.list_span              -- a version after the cut
                             WHERE kind = 3 AND target = toFixedString('', 32) AND (t_from >= T OR ins > {cut}))) AS w
   ON w.author = f.author
@@ -2542,7 +2542,7 @@ WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
          w.known = 1 AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list));
 ```
 
-Both are views of the database `bigbrotr`, the one place of the rule. The winner of an author with no version after the cut is its current list, so its edges are its open rows. Only the authors with a later version, those of one day at the usual cut, need the state of the past: the read is one pass over the table, and the join holds these authors alone.
+Both are views of the database `bigbrotr`, the one place of the rule, for a kind of list: 3 gives the graph, 10000 the public mutes that the author document counts at the cut of its run ([api.md#res-author](api.md#res-author)). The winner of an author with no version after the cut is its current list, so its edges are its open rows. Only the authors with a later version, those of one day at the usual cut, need the state of the past: the read is one pass over the table, and the join holds these authors alone.
 
 **The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
 
@@ -2618,6 +2618,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in full
   run            UInt32 CODEC(ZSTD(3)),
+  below          UInt8 CODEC(ZSTD(3)),                  -- 1: the score is not above 1/n
   pubkey         FixedString(32) CODEC(ZSTD(3)),
   node           UInt32 CODEC(ZSTD(3)),                 -- the node number: position of the key in byte order
   score          Float64 CODEC(ZSTD(3)),
@@ -2629,9 +2630,10 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
   replies        UInt64 CODEC(ZSTD(3)),
   reactions_recd UInt64 CODEC(ZSTD(3)),
   reports_recd   UInt64 CODEC(ZSTD(3)),
-  reports_sent   UInt64 CODEC(ZSTD(3))
-) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+  reports_sent   UInt64 CODEC(ZSTD(3)),
+  INDEX node node TYPE minmax GRANULARITY 1
+) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.rank_edges (               -- the graphs of the same 2 runs
   run    UInt32 CODEC(ZSTD(3)),
@@ -2673,6 +2675,8 @@ CREATE TABLE bigbrotr.rank_scores (
   position UInt32
 ) ENGINE = MergeTree ORDER BY node SETTINGS storage_policy = 'derived';
 ```
+
+The keys above 1/n come first in `rank`, those of `floor`: 1.2% of the keys on the test corpus (measured). They are what a page of the ranking and the signing of the assertions read, so neither grows with the graph. A key is found by its bytes in both parts of the order, and a node by the index, because in each part the nodes follow the keys.
 
 Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), each after its rows of `part_snapshot`, so `doctor` takes none for a lost part, and then `rank_slice` and `rank_edges_slice`, which lie on the disks of the record. `rank_runs` is never truncated or rebuilt; the backup copies the three tables with the record. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 

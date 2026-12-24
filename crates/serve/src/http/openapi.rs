@@ -8,7 +8,7 @@ use utoipa::openapi::path::{HttpMethod, Operation, Paths};
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
-use utoipa::openapi::{AllOfBuilder, ObjectBuilder};
+use utoipa::openapi::{AllOfBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
@@ -29,6 +29,19 @@ pub(super) fn answer(format: &str) -> Response {
         }
         None => answer.build(),
     }
+}
+
+/// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
+pub(super) fn either(formats: [String; 2]) -> Response {
+    let names = formats.iter().filter_map(|format| name_of(format));
+    let one = names.fold(OneOfBuilder::new(), |one, name| {
+        one.item(Ref::from_schema_name(name))
+    });
+    let content = ContentBuilder::new().schema(Some(Schema::from(one)));
+    ResponseBuilder::new()
+        .description(formats.join(" or "))
+        .content("application/json", content.build())
+        .build()
 }
 
 /// An answer with this document: the golden file of its type, which a test holds equal to it.
@@ -153,7 +166,7 @@ fn problems(
         (
             path.contains('{')
                 || takes("relay")
-                || group == "resolve"
+                || matches!(group, "resolve" | "rank")
                 || *method == HttpMethod::Post,
             ProblemType::NotFound,
         ),
@@ -168,6 +181,7 @@ fn problems(
         (names_event, ProblemType::IndexIncomplete),
         (searches, ProblemType::SearchBuilding),
         (group == "stats", ProblemType::StatisticsUnavailable),
+        (group == "rank", ProblemType::RankUnavailable),
         (access == RouteAccess::Public, ProblemType::Busy),
         (
             group != "config" && !group.is_empty(),

@@ -331,7 +331,8 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.stats.author_volume/1` | how many authors signed an event of a kind, a NIP or a family, per month | `bigbrotr stats author-volume` (v0.4) | `GET /v1/stats/author-volume` | page ([Statistics](#res-stats)) |
 | `bigbrotr.stats.arrival_spread/1`, `.spot_checks/1`, `.deletion_compliance/1`, `.no_holder_left/1`, `.selective_absence/1` | one analytics question | `bigbrotr stats arrival-spread`, `spot-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` (v0.8) | `GET /v1/stats/…` | page ([Statistics](#res-stats)) |
 | `bigbrotr.stats.relay_reach/1`, `.zaps/1` | relay reach; zap receipt amounts | `bigbrotr stats relay-reach`, `zaps` (v0.10) | `GET /v1/stats/relay-reach`, `/v1/stats/zaps` | page ([Statistics](#res-stats)) |
-| `bigbrotr.rank/1` | the newest converged ranking run and its keys; or an estimate from one key by walks | `bigbrotr rank`, `bigbrotr rank --from <key>` (v0.10) | `GET /v1/rank`, `GET /v1/rank?from=<pubkey>` | page ([Rank](#res-rank)) |
+| `bigbrotr.rank/1` | the newest converged ranking run and its keys | `bigbrotr rank`, `bigbrotr rank <pubkey>` (v0.10) | `GET /v1/rank` | page ([Rank](#res-rank)) |
+| `bigbrotr.rank_estimate/1` | the ranking from one key, estimated by walks over the graph of that run | `bigbrotr rank --from <key>` (v0.10) | `GET /v1/rank?from=<pubkey>` | object ([Rank](#res-rank)) |
 | `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks); `bigbrotr relay check <url>` (v0.5: the rows of that run) | `GET /v1/relays/{relay}/-/checks` | page |
 | `bigbrotr.nip11/1` | the NIP-11 versions of one relay | `bigbrotr relay show <url> --nip11` | `GET /v1/relays/{relay}/-/nip11` | page |
 | `bigbrotr.relay_counts/1` | relays per state, health, network or country | `bigbrotr relay list --count-by <field>` (`state`, `health`, `network` or `country`; v0.6) | `GET /v1/relays/counts` | object |
@@ -395,7 +396,6 @@ Release: v0.2 (`status`); v0.3 (`event`, `relays`, `relay`, `sessions`, `checks`
 |---|---|---|---|
 | `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | a view takes the names with the issue that builds it |
 | an item of `delay` per bucket | one item per month and kind, with its headline numbers and the histogram in `buckets` ([Statistics](#res-stats), "One item, one month and kind") | `bigbrotr.stats.delay/1` | #746 |
-| `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) | #893 |
 | `target`, `author`, `list`, `ins` of `list_span`, in an export | `follows(followed, follower)`; `followed`, `follower`, `list_id`, `insert_day` | [Export files](#export) (v0.10) | #898 |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
@@ -1333,11 +1333,11 @@ Release: v0.4 (the core, the CLI); v0.6 (HTTP).
 
 ```json
 {
-  "format": "bigbrotr.rank/1",
+  "format": "bigbrotr.rank_estimate/1",
+  "meaning": "The personalized PageRank from this one key, estimated by walks over the graph of the run: the median relative error of a score is 0.5% at 0.001 or more and 5.4% from 0.00001 (measured on the test corpus graph).",
   "from": "3bf0c63f…aefa459d",
-  "method": "estimate by 1000000 walks",
-  "error": "median relative error of the score 0.5% at scores of 0.001 or more, 5.4% from 0.00001 (measured on the test corpus graph)",
   "run": { "run": 412, "as_of": "2026-12-09", "nodes": 6728225, "edges": 50676898 },
+  "walks": 1000000,
   "visits": 6657805,
   "items": [ { "pubkey": "3bf0c63f…aefa459d", "position": 1, "rank": 100, "score": 0.1783 },
              { "pubkey": "82341f88…fbfbe6a2", "position": 2, "rank": 78, "score": 0.0094 }, … ]

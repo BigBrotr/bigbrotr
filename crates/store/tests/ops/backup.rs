@@ -2772,7 +2772,7 @@ pub(crate) async fn ranking_run(db: &TempDb, run: u32, converged: bool) {
     )];
     if converged {
         sql.push(format!(
-            "INSERT INTO rank SELECT {run}, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
+            "INSERT INTO rank SELECT {run}, number, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
              number + 1, {run}, 77, 3, 2, 1, 1, 4 FROM numbers(2)",
             n = 1 + run % 2
         ));
