@@ -630,7 +630,7 @@ async fn one_slot_has_one_statement() {
     acknowledge(&db, &[T0 * 1_000 + 7]).await;
     let q = query(&db).await;
     let f = filter(&format!(r#"{{"authors": ["{A1}"]}}"#));
-    in_a_slot(async {
+    let in_turn = in_a_slot(async {
         let doc = get(&q, 1).await;
         assert_eq!(doc.deletion_request.unwrap().id, id(2));
         assert_eq!(doc.references.unwrap().cited_by_notes, 1);
@@ -644,8 +644,8 @@ async fn one_slot_has_one_statement() {
         q.event_marked(&found).await.unwrap();
         q.event_seen(&found, 5).await.unwrap();
         q.author(&PubKey(bytes(A1)), ANSWER).await.unwrap();
-    })
-    .await;
+    });
+    Box::pin(in_turn).await;
     let two = in_a_slot(async move {
         let count = || q.count(&f, None, ANSWER);
         tokio::join!(count(), count())
