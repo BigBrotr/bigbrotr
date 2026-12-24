@@ -9,7 +9,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, thousands,
+    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted,
+    thousands,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -173,12 +174,17 @@ pub(super) async fn events(
             }),
         }
     };
+    let behind = match total {
+        None | Some(Total::Collected(_)) => None,
+        Some(_) => Some(q.behind(&asked.filter, few).await?.said(None)),
+    };
     let asked = Shown {
         own: &own,
         address: &address,
         filter: &filter,
         is_first,
         total,
+        behind,
         later,
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
@@ -627,6 +633,8 @@ struct Shown<'a> {
     filter: &'a Filter,
     is_first: bool,
     total: Option<Total>,
+    /// How complete `total` is, in the words of a count.
+    behind: Option<String>,
     later: Option<Later>,
 }
 
@@ -645,6 +653,7 @@ struct EventsPage<'a> {
     table: Html,
     list: &'a EventsDoc,
     total: &'a Option<Total>,
+    behind: Option<&'a str>,
     later: &'a Option<Later>,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
@@ -668,6 +677,7 @@ impl<'a> EventsPage<'a> {
             filter,
             is_first,
             total,
+            behind,
             later,
         } = asked;
         let json = base.context.json(address.to(JSON, &[], &[]));
@@ -709,6 +719,7 @@ impl<'a> EventsPage<'a> {
             form,
             list,
             total,
+            behind: behind.as_deref(),
             later,
         }
     }
@@ -911,7 +922,8 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     })
 }
 
-/// `“note” is not a kind: a number from 0 to 65535`: the reason of the core names the place of a value, a page has it.
+/// `“note” is not a kind: a number from 0 to 65535`. The core shows a value that is short and can be no secret, else its
+/// place in the list; the one who wrote it reads it on his page in both cases.
 fn sentence(address: &Address, error: &ProblemField) -> Html {
     #[derive(Template)]
     #[template(
@@ -935,20 +947,26 @@ fn sentence(address: &Address, error: &ProblemField) -> Html {
             false => vec![value],
         })
         .collect::<Vec<&str>>();
-    let at = error.reason.strip_prefix("value ");
-    let at = at.and_then(|rest| rest.split_once(" is not "));
-    let (value, reason) = match at {
-        Some((at, what)) => {
-            let at = at.parse().ok().and_then(|at: usize| values.get(at));
-            (at.copied(), format!("is not {what}"))
-        }
-        None => {
-            let of_value = error.reason.starts_with("not ");
-            let verb = if of_value { "is " } else { "" };
-            let value = values.first().copied().filter(|_| of_value);
-            (value, format!("{verb}{}", error.reason))
-        }
+    let of_shown = values.iter().find_map(|value| {
+        let of = |shown: &str| error.reason.strip_prefix(shown);
+        let rest = quoted(value).and_then(|shown| of(&shown)).or(of(value))?;
+        let reason = rest.trim_start_matches([':', ' ']);
+        (reason.len() < rest.len()).then(|| (Some(*value), reason.to_owned()))
+    });
+    let of_place = || {
+        let (at, what) = error
+            .reason
+            .strip_prefix("value ")?
+            .split_once(" is not ")?;
+        let value = at.parse().ok().and_then(|at: usize| values.get(at));
+        Some((value.copied(), format!("is not {what}")))
     };
+    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(|| {
+        let of_value = error.reason.starts_with("not ");
+        let verb = if of_value { "is " } else { "" };
+        let value = values.first().copied().filter(|_| of_value);
+        (value, format!("{verb}{}", error.reason))
+    });
     let unknown = !field.is_empty() && !is_field(field);
     Html::of(&Sentence {
         href: is_there.then(|| format!("#f-{}", escape(field))),
@@ -1091,6 +1109,7 @@ mod tests {
             filter: &filter,
             is_first: !address.has("cursor"),
             total,
+            behind: Some("stored here so far; 1 of 3 relays read for this time".to_owned()),
             later: None,
         };
         Html::of(&EventsPage::new(Page::default(), &asked, form, &doc)).to_string()
@@ -1222,7 +1241,7 @@ mod tests {
             (
                 "relay=nos%20lol",
                 "f-relay",
-                "<code>nos lol</code> is not a relay URL",
+                "<code>nos lol</code> is not a relay, as nos.lol or wss://nos.lol",
             ),
             (
                 "kind=1",

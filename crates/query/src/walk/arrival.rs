@@ -258,9 +258,7 @@ impl Reads<'_> {
         out: &mut Arrivals,
     ) -> Result<(), ReadError> {
         let want = usize::from(f.limit);
-        if f.relay.is_some() {
-            self.relay = self.relay_addresses(f).await?;
-        }
+        self.find_relay(f).await?;
         // Read once: an epoch that ends while the request runs is for the next one.
         let Some(end) = self.q.end_of_walk().await? else {
             // no epoch yet: the start of the data

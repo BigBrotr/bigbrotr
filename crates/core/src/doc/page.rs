@@ -19,7 +19,7 @@ pub trait Costed {
 
 /// `costed!(EventsDoc: page.cost)`: where a document has it.
 macro_rules! costed {
-    ($($doc:ident: $($at:ident).+),+ $(,)?) => {
+    ($($doc:ident: $($at:tt).+),+ $(,)?) => {
         $(impl $crate::doc::Costed for $doc {
             fn cost_mut(&mut self) -> &mut $crate::doc::Cost {
                 &mut self.$($at).+

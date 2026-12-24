@@ -11,7 +11,7 @@ mod normalize;
 #[cfg(test)]
 mod tests;
 
-use bigbrotr_core::doc::{self as d, RelayState, Sought};
+use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Axis, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
@@ -96,7 +96,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         let read = async |cursor: Option<&str>| {
             core.relays(&filter, limit(&args.page), cursor, Budget::OPERATOR)
                 .await
-                .map_err(|e| unread(&e))
+                .map_err(|e| Failure::read(&e))
         };
         if is_csv {
             return out.csv(&args.page, read, |page| page.next.as_ref()).await;
@@ -116,7 +116,7 @@ fn counts(filter: &RelayFilter, by: RelaysBy, config: &config::Config, out: &Out
     };
     with_core(config, out, async |core| {
         let doc = core.relay_counts(filter, by, Budget::OPERATOR).await;
-        let doc = doc.map_err(|e| unread(&e))?;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
         Ok(out.document(&doc, |style| render::relay::counts(&doc, style)))
     })
 }
@@ -130,7 +130,7 @@ fn candidates(page: &Page, out: &Out) -> u8 {
             async |cursor| {
                 core.candidates(limit(page), cursor, Budget::OPERATOR)
                     .await
-                    .map_err(|e| unread(&e))
+                    .map_err(|e| Failure::read(&e))
             },
             |page| page.next.as_ref(),
             render::relay::candidates,
@@ -301,7 +301,10 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let (limit, budget) = (limit(&args.page), Budget::OPERATOR);
     if let Some(file) = file {
-        let relay = core.relay(url, budget).await.map_err(|e| unread(&e))?;
+        let relay = core
+            .relay(url, budget)
+            .await
+            .map_err(|e| Failure::read(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
@@ -345,35 +348,12 @@ pub(crate) async fn shown(
             .await
             .map(|p| Shown::Nip11(Box::new(p)))
     };
-    shown.map_err(|e| unread(&e))
+    shown.map_err(|e| Failure::read(&e))
 }
 
 /// The items of one page, as the core takes them.
 fn limit(page: &Page) -> u16 {
     page.limit.unwrap_or(DEFAULT_LIMIT)
-}
-
-/// The failure of a read of the core.
-fn unread(e: &ReadError) -> Failure {
-    match e {
-        ReadError::NoRelay { url } => not_in_registry(url),
-        ReadError::RelayWaits { url } => {
-            let said = e.problem();
-            let fix = vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))];
-            Failure::not_found(Sought::Relay, said.title, said.detail, fix)
-        }
-        e => Failure::read(e),
-    }
-}
-
-/// The failure for a URL that the registry does not hold.
-fn not_in_registry(url: &RelayUrl) -> Failure {
-    Failure::not_found(
-        Sought::Relay,
-        "not found: no relay with this URL in the registry".into(),
-        format!("{} is no relay of the registry", inert_line(url.as_str())),
-        vec![format!("bigbrotr relay add {}", shell_word(url.as_str()))],
-    )
 }
 
 /// Runs `work` on a coordination connection of `BIGBROTR_POSTGRES_URL`: a user transition writes PostgreSQL only.
@@ -629,7 +609,7 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
     let (relay, state, changed) = match unblocked {
         Unblocked::Dormant(relay) => (relay, RelayState::Dormant, true),
         Unblocked::NotBlocked { relay, state } => (relay, state, false),
-        Unblocked::NoRelay => return not_in_registry(&url).print(out),
+        Unblocked::NoRelay => return Failure::no_relay(&url).print(out),
     };
     let doc = UnblockDoc {
         format: UnblockFormat::V1,

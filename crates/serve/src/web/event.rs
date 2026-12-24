@@ -295,9 +295,12 @@ async fn on(
     match doc.await {
         Ok(doc) => Ok(doc.items.into_iter().next()),
         // collect did not read it up to that instant
-        Err(ReadError::NotFound {
-            what: Sought::Relay,
-        }) => Ok(None),
+        Err(
+            ReadError::NotFound {
+                what: Sought::Relay,
+            }
+            | ReadError::RelayWaits { .. },
+        ) => Ok(None),
         Err(e) => Err(e),
     }
 }

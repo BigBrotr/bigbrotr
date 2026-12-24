@@ -136,10 +136,8 @@ impl Query {
         // before the reads: they have every request of the epochs up to there
         let as_of = self.store.w_ms().await.map_err(LookupError::Store)?;
         let stored = stored(&doc.event);
-        let (rows, now) = tokio::try_join!(
-            self.read::<Row>(&stored, "marks of the event", rest),
-            self.deletion(&doc.event, rest),
-        )?;
+        let rows: Vec<Row> = self.read(&stored, "marks of the event", rest).await?;
+        let now = self.deletion(&doc.event, rest).await?;
         let was = |what: &str| rows.iter().any(|(w, id, _)| w == what && id.is_empty());
         let Some((_, _, expired)) = rows.iter().find(|(what, ..)| what == "expired") else {
             // a prune took the event after the lookup, and nothing is known of its marks

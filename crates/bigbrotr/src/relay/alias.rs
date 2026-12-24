@@ -13,7 +13,6 @@ use bigbrotr_store::coordination::Coordination;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{not_in_registry, unread};
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_named};
 use crate::config::Config;
 use crate::login::User;
@@ -113,7 +112,7 @@ impl Wanted {
     async fn question(&self, core: &Query) -> Result<String, Failure> {
         let relay = async |url: &RelayUrl| {
             let relay = core.relay(url, Budget::OPERATOR).await;
-            relay.map_err(|e| unread(&e))
+            relay.map_err(|e| Failure::read(&e))
         };
         let address = relay(&self.url).await?;
         let to = match &self.target {
@@ -158,7 +157,7 @@ impl Wanted {
         let (relay, was) = match decision.map_err(failed)? {
             Decision::Written { relay, was } => (relay, was),
             Decision::Refused(refusal) => return Err(self.unchanged(refusal)),
-            Decision::NoRelay(url) => return Err(not_in_registry(&url)),
+            Decision::NoRelay(url) => return Err(Failure::no_relay(&url)),
         };
         // A decision that takes back one that no version holds yet leaves the loaded map as it is.
         let map = canon::compute(&canon::registry(store).await.map_err(failed)?);

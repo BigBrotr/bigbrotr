@@ -88,19 +88,25 @@ impl CountCoverage {
     }
 }
 
-impl CountDoc {
-    /// What stands behind the number in every text: `stored here so far; 1 of 427 relays read for this month`.
-    pub fn said(&self) -> String {
-        let stored = match &self.complete_to {
+/// What stands behind a number of stored events: how many relays gave their history of its time. `Err`: the word for no
+/// answer; `None` for a filter with ids or coordinates, which asks for no time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behind(pub Result<CountCoverage, Option<MissingWord>>);
+
+impl Behind {
+    /// The words of it in every text: `stored here so far; 1 of 427 relays read for this month`. `complete_to`: the last
+    /// day of a number from a statistics table.
+    pub fn said(&self, complete_to: Option<&str>) -> String {
+        let stored = match complete_to {
             Some(day) => format!("stored here up to {day}"),
             None => "stored here so far".to_owned(),
         };
-        let read = self.coverage.map(|c| match c.relays_collected {
-            0 => "no relay was read since then".to_owned(),
-            all => format!(
+        let read = match self.0 {
+            Ok(c) if c.relays_collected == 0 => "no relay was read since then".to_owned(),
+            Ok(c) => format!(
                 "{} of {} relays read for this {}{}",
                 thousands(c.relays_covered),
-                thousands(all),
+                thousands(c.relays_collected),
                 c.of(),
                 if c.low_coverage {
                     " (low coverage)"
@@ -108,14 +114,24 @@ impl CountDoc {
                     ""
                 }
             ),
-        });
-        let word = |(field, word): &(String, MissingWord)| match word {
-            _ if field != "coverage" => None,
-            MissingWord::NotCollected => Some("the history of this time is not collected"),
-            _ => Some("how many relays gave it is not known"),
+            Err(None) => return stored,
+            Err(Some(MissingWord::NotCollected)) => {
+                "the history of this time is not collected".to_owned()
+            }
+            Err(Some(_)) => "how many relays gave it is not known".to_owned(),
         };
-        let read = read.or_else(|| self.missing.0.iter().find_map(word).map(str::to_owned));
-        read.map_or(stored.clone(), |read| format!("{stored}; {read}"))
+        format!("{stored}; {read}")
+    }
+}
+
+impl CountDoc {
+    /// What stands behind the number, in words.
+    pub fn said(&self) -> String {
+        let word = || {
+            let mut words = self.missing.0.iter();
+            words.find_map(|(field, word)| (field == "coverage").then_some(*word))
+        };
+        Behind(self.coverage.ok_or_else(word)).said(self.complete_to.as_deref())
     }
 }
 

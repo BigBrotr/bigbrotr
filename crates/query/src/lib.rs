@@ -57,7 +57,7 @@ pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
     Sort,
 };
-pub use bigbrotr_store::reading::RowCount;
+pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
@@ -272,8 +272,8 @@ impl Query {
     }
 
     /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
-    /// beside its rows, where the exact number (`count`) would read every row of the filter. `None`: no kind of `f` is
-    /// stored.
+    /// beside its rows, with what stands behind it (`behind`), where the exact number (`count`) would read every row of
+    /// the filter. `None`: no kind of `f` is stored.
     pub async fn count_to(
         &self,
         f: &Filter,
@@ -333,16 +333,18 @@ impl Query {
                 doc.missing = not_collected("count");
             } else {
                 let reads = walk::Reads::new(self, plan, budget, question);
-                let beside = self.beside_count(f, doc.as_of_ms, Rest::of(budget));
-                let (counted, beside) = tokio::join!(reads.count(f, by, path), beside);
-                // the refusal of the count itself says what fits
-                let (counted, beside) = (counted?, beside?);
+                let rest = Rest::of(budget);
+                // In turn, as a request has one slot. The cut costs a few milliseconds, and how complete the count is has
+                // the time that the count leaves, so no number is refused for what stands beside it.
+                let now = self.cut_of_now(doc.as_of_ms, rest).await?;
+                let counted = reads.count(f, by, path).await?;
+                let behind = self.behind_in(f, rest).await?;
                 doc.count = Some(counted.count);
                 doc.basis = counted.basis;
                 doc.items = counted.items;
                 doc.plan = counted.plan.as_str().to_owned();
-                doc.coverage = beside.coverage.ok();
-                if let Err(Some(word)) = beside.coverage {
+                doc.coverage = behind.0.ok();
+                if let Err(Some(word)) = behind.0 {
                     doc.missing.0.push(("coverage".to_owned(), word));
                 }
                 let denominator =
@@ -354,10 +356,8 @@ impl Query {
                 let (at, cut) = match &counted.cut {
                     Some((day, cut)) => (format!("insert day {day}"), cut),
                     // no epoch is acknowledged
-                    None if doc.as_of_ms == 0 => {
-                        ("the start of this record".to_owned(), &beside.cut)
-                    }
-                    None => (at_second(doc.as_of_ms), &beside.cut),
+                    None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), &now),
+                    None => (at_second(doc.as_of_ms), &now),
                 };
                 doc.cite = Some(cut.cite_count(&f.words(), &at, denominator, &f.command(by)));
                 (doc.complete_to, doc.cut) = counted.cut.unzip();

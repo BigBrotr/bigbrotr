@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::CallerLimits;
-use bigbrotr_query::{Budget, Installation, Query, RowCount, meta};
+use bigbrotr_query::{Budget, Installation, Query, RowCount, in_a_slot, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
@@ -254,7 +254,7 @@ impl Caller {
         let (first, second) = (Box::pin(first), Box::pin(second));
         async move {
             match self.visit.shares.spare(self.has_token()) {
-                Some(_spare) => tokio::join!(first, second),
+                Some(_spare) => tokio::join!(first, in_a_slot(second)),
                 None => (first.await, second.await),
             }
         }

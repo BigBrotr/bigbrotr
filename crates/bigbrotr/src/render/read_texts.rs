@@ -1089,7 +1089,7 @@ fn words_of_what_is_missing() {
     let text = of_author(&doc, &TTY);
     assert!(text.contains("\nevents     1,840 published\n"), "{text}");
     let missing = "missing    found on: not recorded
-           marked, months: over the budget of the request
+           marked, months: over budget
 ";
     assert!(text.contains(missing), "{text}");
     let quiet = Style { quiet: true, ..TTY };

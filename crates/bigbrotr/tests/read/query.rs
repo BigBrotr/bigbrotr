@@ -346,7 +346,7 @@ async fn query_ends_at_now() {
     );
     let flags = words.iter().position(|w| *w == "--since").unwrap();
     let (later, said) = shown(&[&["query"], &words[flags..flags + 4]].concat());
-    assert!(later.starts_with("2100-01-01 00:00:00\t"), "{later:?}");
+    assert!(later.contains("\t2100-01-01 00:00:00\t"), "{later:?}");
     assert_eq!((later.lines().count(), said.as_str()), (1, ""));
     assert_eq!(shown(&["query", "--kinds", "1", "--quiet"]).1, "");
     let (_, on_terminal) = terminal::run(&["query", "--kinds", "1"], "", |command| {

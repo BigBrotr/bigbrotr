@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
+    Cost, Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
     NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Question, StatsPage,
 };
 use clickhouse::Row as ChRow;
@@ -13,6 +13,7 @@ use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
 use super::frame::{Frame, Origin, Reads, Start, Tables, kept_months};
 use super::months::{Row, broken, list, not_recorded};
+use crate::cost::costed;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -55,6 +56,7 @@ pub async fn no_holder_left(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<NoHolderLeftDoc, ReadError> {
+    costed(budget, async {
     ask.range.check()?;
     let kinds = unrestricted(&ask.kinds)?;
     let mut filter = Filter::default();
@@ -118,6 +120,9 @@ pub async fn no_holder_left(
         page: StatsPage {
             next,
             plan: "stats.no_holder_left".to_owned(),
+                cost: Cost::default(),
         },
     })
+    })
+    .await
 }

@@ -270,7 +270,8 @@ async fn relays_by_url() {
 }
 
 // Property (`http::resolve_knows_candidates`): the registry, a candidate of the census and a URL that nobody named are
-// three answers, and the document, the page of the box and the relay document give the same one; a relay with a secret
+// three answers, and the document, the page of the box, the relay document, the lists and the count of the events of a
+// relay and its coverage give the same one; a relay with a secret
 // path is a URL that nobody named for a reader without the scope `ops`, also as a candidate. The CLI prints the title of
 // the same refusal (`show_says_why_a_relay_is_not_read`). Source of truth: docs/spec/web.md#home and the rows written here.
 #[tokio::test]
@@ -294,7 +295,16 @@ async fn resolve_knows_candidates() {
         let doc = answer_to(addr, &format!("/v1/resolve?q={given}"), token).await;
         let path = url.replacen("://", "/", 1);
         let relay = answer_to(addr, &format!("/v1/relays/{path}"), token).await;
-        for answer in [&doc, &relay] {
+        let mut answers = vec![doc, relay];
+        for path in [
+            "/v1/events?relay",
+            "/v1/events?sort=arrived_ms&relay",
+            "/v1/events/count?relay",
+            "/v1/coverage?relay",
+        ] {
+            answers.push(answer_to(addr, &format!("{path}={given}"), token).await);
+        }
+        for answer in &answers {
             assert_eq!(answer.status, status, "{url}: {}", answer.text());
             if status == 404 {
                 assert_eq!(answer.json()["title"], title, "{url}");
@@ -304,8 +314,12 @@ async fn resolve_knows_candidates() {
         let says = page.text().contains("census has not checked this URL yet");
         assert_eq!(says, title == waits, "{url}: {}", page.text());
         assert_eq!(page.status, if status == 200 { 303 } else { 404 }, "{url}");
+        let list = asked(addr, &format!("/events?relay={given}"), token).await;
+        assert_eq!(list.status, status, "{url}: {}", list.text());
+        let says = list.text().contains("waits for its first check");
+        assert_eq!(says, title == waits, "{url}: {}", list.text());
         // the page has the text of its reader in the box, and no document repeats it
-        let is_told = [&doc, &relay].iter().any(|a| a.text().contains(key));
+        let is_told = answers.iter().any(|a| a.text().contains(key));
         assert!(!is_told || token == OPS, "{url}");
     }
 }

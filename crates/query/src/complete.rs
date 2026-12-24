@@ -1,9 +1,9 @@
 //! What stands beside the number of a count (docs/spec/api.md#counts): how many relays gave their history of its time, and
-//! the line to cite it with. The reads run beside the count, so they take no time of it.
+//! the line to cite it with.
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CountCoverage, Cut, MissingWord, Sought};
+use bigbrotr_core::doc::{Behind, CountCoverage, Cut, MissingWord, Sought};
 use bigbrotr_store::coverage;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::{Engine, migrations};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::filter::Filter;
-use crate::{Query, ReadError};
+use crate::{Budget, Query, ReadError};
 
 /// What an answer rests on beside its rows, at an instant.
 #[derive(Default, clickhouse::Row, Deserialize)]
@@ -37,56 +37,52 @@ impl Ground {
     }
 }
 
-/// How complete a count is, and the cut that its line names.
-pub(crate) struct Beside {
-    pub(crate) coverage: Result<CountCoverage, Option<MissingWord>>,
-    pub(crate) cut: Cut,
-}
-
 impl Query {
-    /// `at_ms`: the time of the data. A read that does not fit half of the time of `rest` leaves its number out, never the
-    /// count.
-    pub(crate) async fn beside_count(
-        &self,
-        f: &Filter,
-        at_ms: i64,
-        rest: Rest,
-    ) -> Result<Beside, ReadError> {
-        let half = rest.half();
+    /// What stands behind a number of the stored events of `f`, for a page that has the number from its rows or from
+    /// `count_to`; `count` has it in its document. A read that does not fit `budget` is `over_budget`.
+    pub async fn behind(&self, f: &Filter, budget: Budget) -> Result<Behind, ReadError> {
+        self.behind_in(f, Rest::of(budget)).await
+    }
+
+    /// `behind` in what is left of the time of a request.
+    pub(crate) async fn behind_in(&self, f: &Filter, rest: Rest) -> Result<Behind, ReadError> {
+        match rest.within(self.covered(f, rest)).await {
+            Ok(coverage) => Ok(Behind(coverage)),
+            Err(e) if e.limit().is_some() => Ok(Behind(Err(Some(MissingWord::OverBudget)))),
+            Err(e) => Err(refused(
+                e,
+                Sought::Relay,
+                Some(rest.budget),
+                vec![USE_SQL.to_owned()],
+            )),
+        }
+    }
+
+    /// The cut that the line of a count names. `at_ms`: the time of the data.
+    pub(crate) async fn cut_of_now(&self, at_ms: i64, rest: Rest) -> Result<Cut, ReadError> {
         let sql = Ground::sql("now64(3)");
-        let (coverage, ground) = tokio::join!(
-            half.within(self.covered(f, half)),
-            half.within(self.read::<Ground>(&sql, "ground of a count", half)),
-        );
-        let refused = |e| {
+        let ground = self.read::<Ground>(&sql, "ground of a count", rest);
+        let ground = rest.within(ground).await;
+        let ground = ground.map_err(|e| {
             refused(
                 e,
                 Sought::Relay,
                 Some(rest.budget),
                 vec![USE_SQL.to_owned()],
             )
-        };
-        let coverage = match coverage {
-            Ok(coverage) => coverage,
-            Err(e) if e.limit().is_some() => Err(Some(MissingWord::OverBudget)),
-            Err(e) => return Err(refused(e)),
-        };
-        let ground = ground.map_err(refused)?.into_iter().next();
-        let ground = ground.unwrap_or_default();
+        })?;
+        let ground = ground.into_iter().next().unwrap_or_default();
         let schema = migrations::list(Engine::ClickHouse).last();
         let day = i32::try_from(at_ms.div_euclid(86_400_000)).unwrap_or(0);
-        Ok(Beside {
-            coverage,
-            cut: Cut {
-                as_of: date(day),
-                source: self.source.clone(),
-                canon: ground.canon,
-                canon_removed: None,
-                imports: ground.imports,
-                config_hash: ground.config_hash,
-                schema: schema.map_or(0, |m| m.version),
-                software: env!("CARGO_PKG_VERSION").to_owned(),
-            },
+        Ok(Cut {
+            as_of: date(day),
+            source: self.source.clone(),
+            canon: ground.canon,
+            canon_removed: None,
+            imports: ground.imports,
+            config_hash: ground.config_hash,
+            schema: schema.map_or(0, |m| m.version),
+            software: env!("CARGO_PKG_VERSION").to_owned(),
         })
     }
 

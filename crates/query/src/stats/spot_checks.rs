@@ -2,7 +2,7 @@
 //! ids that a relay announced and those that it said not to have are two shares, never one.
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ClaimedAbsentAnswers, MIN_ANSWERS, Missing, Question, SpotChecks,
+    AnnouncedAnswers, ClaimedAbsentAnswers, Cost, MIN_ANSWERS, Missing, Question, SpotChecks,
     SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
     StatsPage,
 };
@@ -16,6 +16,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables, canonical};
 use super::months::{broken, list};
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
 use super::relay::is_collected;
+use crate::cost::costed;
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
 
@@ -85,68 +86,73 @@ pub async fn spot_checks(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SpotChecksDoc, ReadError> {
-    ask.range.check()?;
-    let mut filter = Filter::default();
-    filter.range(&ask.range);
-    if let Some(url) = &ask.relay {
-        filter.relay("relay", url);
-    }
-    filter.read("min_answers", &ask.min_answers, &MIN_ANSWERS);
-    let sort = match ask.sort {
-        SpotCheckSort::NotServedShare => None,
-        SpotCheckSort::ServedShare => Some("served_share"),
-        SpotCheckSort::Relay => Some("relay"),
-    };
-    if let Some(sort) = sort {
-        filter.word(format!("sort {sort}"));
-        filter.arg("--sort", sort);
-    }
-
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let mut frame: Frame<3> = Frame::open(r, Question::SpotChecks, asked, &TABLES, start).await?;
-    let relay = match &ask.relay {
-        Some(url) => Some(canonical(r, url).await?.0),
-        None => None,
-    };
-    let mut found = answers(r, ask, relay, &frame).await?;
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|a| frame.next([a.rank, a.relay.into(), a.month.into()]));
-    if let Some(id) = relay.filter(|_| found.is_empty()) {
-        frame.is_collected = is_collected(r, id).await?;
-    }
-
-    let min = ask.min_answers;
-    let item = |a: Answers| {
-        let ((s, n, u), (cs, cn, cu)) = (a.announced, a.claimed_absent);
-        SpotChecks {
-            relay: a.url,
-            month: month_name(a.month),
-            announced: AnnouncedAnswers::new(s, n, u, min),
-            claimed_absent: ClaimedAbsentAnswers::new(cs, cn, cu, min),
+    costed(budget, async {
+        ask.range.check()?;
+        let mut filter = Filter::default();
+        filter.range(&ask.range);
+        if let Some(url) = &ask.relay {
+            filter.relay("relay", url);
         }
-    };
-    let items = found.into_iter().map(item).collect();
-    let mut missing = Missing::default();
-    let items = frame.known(q, items, ("items", &[]), &mut missing);
-    let params = SpotChecksParams { min_answers: min };
-    let doc = SpotChecksDoc::try_from(SpotChecksDocFields {
-        format: SpotChecksFormat::V1,
-        meaning: SpotChecksMeaning::Sentence,
-        params,
-        items: list(VIEW, items)?,
-        missing,
-        complete: frame.complete(),
-        citation: frame.citation_with(&params)?,
-        page: StatsPage {
-            next,
-            plan: "stats.spot_checks".to_owned(),
-        },
-    });
-    Ok(q.give(doc.map_err(broken(VIEW))?))
+        filter.read("min_answers", &ask.min_answers, &MIN_ANSWERS);
+        let sort = match ask.sort {
+            SpotCheckSort::NotServedShare => None,
+            SpotCheckSort::ServedShare => Some("served_share"),
+            SpotCheckSort::Relay => Some("relay"),
+        };
+        if let Some(sort) = sort {
+            filter.word(format!("sort {sort}"));
+            filter.arg("--sort", sort);
+        }
+
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let mut frame: Frame<3> =
+            Frame::open(r, Question::SpotChecks, asked, &TABLES, start).await?;
+        let relay = match &ask.relay {
+            Some(url) => Some(canonical(r, url).await?.0),
+            None => None,
+        };
+        let mut found = answers(r, ask, relay, &frame).await?;
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|a| frame.next([a.rank, a.relay.into(), a.month.into()]));
+        if let Some(id) = relay.filter(|_| found.is_empty()) {
+            frame.is_collected = is_collected(r, id).await?;
+        }
+
+        let min = ask.min_answers;
+        let item = |a: Answers| {
+            let ((s, n, u), (cs, cn, cu)) = (a.announced, a.claimed_absent);
+            SpotChecks {
+                relay: a.url,
+                month: month_name(a.month),
+                announced: AnnouncedAnswers::new(s, n, u, min),
+                claimed_absent: ClaimedAbsentAnswers::new(cs, cn, cu, min),
+            }
+        };
+        let items = found.into_iter().map(item).collect();
+        let mut missing = Missing::default();
+        let items = frame.known(q, items, ("items", &[]), &mut missing);
+        let params = SpotChecksParams { min_answers: min };
+        let doc = SpotChecksDoc::try_from(SpotChecksDocFields {
+            format: SpotChecksFormat::V1,
+            meaning: SpotChecksMeaning::Sentence,
+            params,
+            items: list(VIEW, items)?,
+            missing,
+            complete: frame.complete(),
+            citation: frame.citation_with(&params)?,
+            page: StatsPage {
+                next,
+                plan: "stats.spot_checks".to_owned(),
+                cost: Cost::default(),
+            },
+        });
+        Ok(q.give(doc.map_err(broken(VIEW))?))
+    })
+    .await
 }
 
 /// The answers of the page of `frame`, and one more when others follow. The ids of a deletion request are of another

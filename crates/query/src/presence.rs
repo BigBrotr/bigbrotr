@@ -149,7 +149,9 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        self.complete(&mut doc, rest).await.map_err(refused)?;
+        Box::pin(self.complete(&mut doc, rest))
+            .await
+            .map_err(refused)?;
         Ok(doc)
     }
 
@@ -175,18 +177,15 @@ impl Query {
         found.map_err(|e| refused(e, Sought::Coordinate, Some(rest.budget), fix()))
     }
 
-    /// Fills what the lookup leaves out of its document: the marks and the references, read at one time.
+    /// Fills what the lookup leaves out of its document: the marks, then the references. In turn, as a request has one
+    /// slot (`reading::in_a_slot`).
     pub(crate) async fn complete(&self, doc: &mut EventDoc, rest: Rest) -> Result<(), LookupError> {
         let periods = rest.within(self.periods(rest)).await?;
-        let id = doc.event.id.clone();
-        let references = async {
-            match self.can_count(&periods) {
-                Err(word) => Ok(Err(word)),
-                Ok(()) => self.references(&id, rest).await,
-            }
+        rest.within(self.mark(doc, &periods, rest)).await?;
+        let references = match self.can_count(&periods) {
+            Err(word) => Err(word),
+            Ok(()) => self.references(&doc.event.id, rest).await?,
         };
-        let marks = rest.within(self.mark(doc, &periods, rest));
-        let ((), references) = tokio::try_join!(marks, references)?;
         match references {
             Ok(found) => doc.references = Some(found),
             Err(word) => doc.missing.0.push(("references".to_owned(), word)),
@@ -253,9 +252,13 @@ impl Query {
         costed(budget, async {
             let limit = rows(limit)?;
             let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-            lookup::event_relays(door, id, at, now_ms, filter, limit, after)
-                .await
-                .map(|doc| self.give(doc))
+            let read = lookup::event_relays(door, id, at, now_ms, filter, limit, after).await;
+            if let (Err(LookupError::NoRelay), EventRelayFilter::Relay(url)) = (&read, filter)
+                && self.waits(url).await?
+            {
+                return Err(ReadError::RelayWaits { url: url.clone() });
+            }
+            read.map(|doc| self.give(doc))
                 .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
         })
         .await

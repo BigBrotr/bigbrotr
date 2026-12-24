@@ -71,10 +71,8 @@ pub async fn deletions(
             unknown.or(of_deletion),
             unknown.or(of_deletion).or(of_current),
         );
-        let (targets, marked) = tokio::join!(
-            within_budget(no_targets, targets(r)),
-            within_budget(no_marked, marked(r)),
-        );
+        let targets = within_budget(no_targets, targets(r)).await;
+        let marked = within_budget(no_marked, marked(r)).await;
         let mut part = |field: &str, word: Option<MissingWord>| {
             missing.0.extend(word.map(|word| (field.to_owned(), word)));
         };

@@ -60,7 +60,8 @@ pub use author::{
     OutboxError, OutboxReason, Profile, RankState,
 };
 pub use count::{
-    CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount,
+    Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
+    KindCount,
 };
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,

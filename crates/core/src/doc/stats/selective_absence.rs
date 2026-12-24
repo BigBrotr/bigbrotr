@@ -12,9 +12,11 @@ use super::{
     AnalyticsError, Items, MonthRow, NotRecorded, PageItem, SelectiveAbsenceMeaning, same_share,
     share, sum,
 };
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(SelectiveAbsenceFormat, "bigbrotr.stats.selective_absence/1");
+costed!(SelectiveAbsenceDoc: page.cost);
 
 /// A page of the expected events missing on each relay per month and kind, the (author, kind) cells of those items
 /// that pass the read thresholds, and the other explanations of a missing event.

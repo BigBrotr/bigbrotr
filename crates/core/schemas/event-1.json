@@ -536,11 +536,6 @@
           "description": "The count does not fit the budget of the request.",
           "type": "string",
           "const": "over_budget"
-        },
-        {
-          "description": "The job that says it runs once a day and has not closed the day.",
-          "type": "string",
-          "const": "not_yet"
         }
       ]
     },

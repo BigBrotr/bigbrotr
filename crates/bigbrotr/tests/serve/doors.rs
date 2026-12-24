@@ -163,9 +163,6 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     record::ch(db, health).await;
     let batch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 6, 0)";
     db.postgres().execute(batch, &[]).await.unwrap();
-    // with no census no health is known
-    let census = "INSERT INTO role_status VALUES ('census', now() + interval '10 minutes', 'running', now(), '{}')";
-    db.postgres().execute(census, &[]).await.unwrap();
     let seen: Vec<i64> = db
         .clickhouse()
         .query(&format!(
@@ -211,7 +208,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("SELECT count() FROM bb.event WHERE pubkey = '{author}'"),
             page(
                 format!("/events?authors={author}"),
-                "5 stored here so far".to_owned(),
+                "5 events match, stored here so far".to_owned(),
             ),
         ),
         of(
@@ -223,7 +220,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("SELECT count() FROM bb.event WHERE pubkey = '{author}' AND kind = 1"),
             page(
                 format!("/events?authors={author}&kinds=1"),
-                "3 stored here so far".to_owned(),
+                "3 events match, stored here so far".to_owned(),
             ),
         ),
         of(

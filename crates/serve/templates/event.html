@@ -18,7 +18,7 @@
 {%- if kind.is_restricted() %}
 <p class="cap">Relays serve this kind only to the keys it names, so its absence cannot be shown.</p>
 {%- else if self.not_asked() > 0 %}
-<p class="cap">{{ fmt::number(self.not_asked()) }} relays not asked yet: this installation reads the past of one relay after the other.</p>
+<p class="cap">{{ fmt::number(self.not_asked()) }} {% if self.not_asked() == 1 %}relay was{% else %}relays were{% endif %} not asked for the time of this event, so nobody knows here whether they have it.</p>
 {%- endif %}
 {%- endif %}
 {%- endif %}

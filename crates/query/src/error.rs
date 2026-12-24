@@ -334,6 +334,9 @@ impl ReadError {
                     Sought::Nip11 => {
                         "this relay never gave a NIP-11 document with this sha256".to_owned()
                     }
+                    Sought::Relay => {
+                        "collect read no relay with this URL up to this instant".to_owned()
+                    }
                     what => format!(
                         "no {} with this reference, and the index is complete",
                         what.as_str()

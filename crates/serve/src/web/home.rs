@@ -512,9 +512,9 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         ));
     }
     Some(note(
-        "This installation has just started",
+        "No day is counted here yet",
         vec![fmt::said(&format!(
-            "The numbers on this page are what it has so far, not yet numbers of the network. The first whole day is \
+            "The numbers on this page are what this installation has so far, not yet numbers of the network. A day is \
              counted after midnight UTC: come back at {at} UTC."
         ))],
     ))

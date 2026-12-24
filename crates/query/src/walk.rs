@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
+use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::RelayUrl;
@@ -1036,9 +1036,7 @@ impl<'q> Reads<'q> {
         want: Option<usize>,
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
-        if f.relay.is_some() && self.relay.is_empty() {
-            self.relay = self.relay_addresses(f).await?;
-        }
+        self.find_relay(f).await?;
         match plan::fixed(f) {
             Some(Plan::IdIndex) => take(self.by_ids(f, page).await?),
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
@@ -1675,13 +1673,23 @@ impl<'q> Reads<'q> {
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
     }
 
-    /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its
-    /// canonical relay. A URL that the registry does not hold is `404`, and so is one whose secret path the core hides.
-    async fn relay_addresses(&self, f: &Filter) -> Result<Vec<u32>, ReadError> {
-        if self.q.hides_paths && f.relay.as_ref().is_some_and(RelayUrl::secret_path) {
-            return Err(ReadError::NotFound {
-                what: Sought::Relay,
-            });
+    /// Finds the relay of `f`, once for a request.
+    async fn find_relay(&mut self, f: &Filter) -> Result<(), ReadError> {
+        if let Some(url) = &f.relay
+            && self.relay.is_empty()
+        {
+            self.relay = self.relay_addresses(f, url).await?;
+        }
+        Ok(())
+    }
+
+    /// The registry ids of every address of the relay `url` of `f`: the addresses that the relay map counts as its
+    /// canonical relay. A URL that the registry does not hold is `404`, which says whether it waits for its first check,
+    /// and so is one whose secret path the core hides.
+    async fn relay_addresses(&self, f: &Filter, url: &RelayUrl) -> Result<Vec<u32>, ReadError> {
+        let unknown = || Err(ReadError::NoRelay { url: url.clone() });
+        if self.q.hides_paths && url.secret_path() {
+            return unknown();
         }
         let canonical = "dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)";
         let ids: Vec<u32> = self
@@ -1694,9 +1702,7 @@ impl<'q> Reads<'q> {
             )
             .await?;
         if ids.is_empty() {
-            return Err(ReadError::NotFound {
-                what: Sought::Relay,
-            });
+            return self.q.known(unknown()).await;
         }
         Ok(ids)
     }

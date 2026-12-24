@@ -10,12 +10,14 @@ use super::{
     AnalyticsError, DeletionComplianceMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem,
     sum,
 };
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
     "bigbrotr.stats.deletion_compliance/1"
 );
+costed!(DeletionComplianceDoc: page.cost);
 
 /// A page of what each relay did with the targets of the deletion requests it received, with `told` as the
 /// denominator and `unknown` beside the three classes.

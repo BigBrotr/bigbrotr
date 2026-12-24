@@ -31,7 +31,8 @@ pub(crate) enum NormalizeFormat {
 pub(crate) struct Normalized {
     /// The text as it was given.
     pub(crate) input: String,
-    /// Null when rejected.
+    /// The canonical form; null when rejected.
+    #[serde(rename = "relay")]
     pub(crate) url: Option<String>,
     /// `clearnet`, `tor`, `i2p` or `loki`; null when rejected.
     pub(crate) network: Option<String>,

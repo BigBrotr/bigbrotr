@@ -211,8 +211,9 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "events",
-            r#"query {"kinds":[1]} --limit 1"#,
-            "/v1/events?kinds=1&limit=1".to_owned(),
+            // for a person the command ends its list at now, and the API at the end that it is told
+            r#"query {"kinds":[1],"until":4102444800} --limit 1"#,
+            "/v1/events?kinds=1&until=4102444800&limit=1".to_owned(),
             "/items/0/event/id",
             event.into(),
         ),

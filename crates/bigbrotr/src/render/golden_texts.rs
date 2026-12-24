@@ -832,7 +832,7 @@ fn relay_sockets_in_a_pipe_and_with_no_status() {
     assert_eq!(
         shown.lines().take(4).collect::<Vec<_>>(),
         [
-            "URL              STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
+            "RELAY            STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
             "wss://a.example  ◌ active  unknown  —                 —  —",
             "wss://b.example  ● active  up       connected         0  —",
             "2 matching",

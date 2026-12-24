@@ -3,7 +3,7 @@
 //! inside it adds the rows that the engine read, so no path of a lookup can leave its rows out.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use clickhouse::error::{Error, Result};
@@ -14,6 +14,15 @@ use serde::Serialize;
 
 tokio::task_local! {
     static COUNT: RowCount;
+    /// Whether a statement runs in the slot of the request (`in_a_slot`).
+    static BUSY: Arc<AtomicBool>;
+}
+
+/// Runs `reads` in a slot of the reader. ClickHouse takes as many statements of a user as `serve` has slots for it, and
+/// refuses one more, so the reads of one slot run one statement at a time: two of them at once are a fault of the code,
+/// which a debug build stops at.
+pub async fn in_a_slot<F: Future>(reads: F) -> F::Output {
+    BUSY.scope(Arc::default(), reads).await
 }
 
 /// The rows of a statement with no answer, for each microsecond that it ran (start value): 20 M a second, the rate of
@@ -37,9 +46,10 @@ impl RowCount {
         }
     }
 
-    /// Runs `request` and counts its statements. They have to run in its own task: a spawned one is not counted.
+    /// Runs `request` in one slot and counts its statements. They have to run in its own task: a spawned one is not
+    /// counted.
     pub async fn over<F: Future>(&self, request: F) -> F::Output {
-        COUNT.scope(self.clone(), request).await
+        in_a_slot(COUNT.scope(self.clone(), request)).await
     }
 
     /// Runs `read`, which is all or a part of a request, and gives its rows and its time beside it. Each statement of it
@@ -72,15 +82,25 @@ impl RowCount {
 struct Sent {
     sql: String,
     count: Option<RowCount>,
+    slot: Option<Arc<AtomicBool>>,
     at: Instant,
     answered: Option<u64>,
 }
 
 impl Sent {
     fn now(sql: String) -> Sent {
+        let slot = BUSY.try_with(Arc::clone).ok();
+        let is_busy = slot
+            .as_ref()
+            .is_some_and(|s| s.swap(true, Ordering::Relaxed));
+        debug_assert!(
+            !is_busy,
+            "a second statement at one time in one slot: {sql}"
+        );
         Sent {
             sql,
             count: COUNT.try_with(Clone::clone).ok(),
+            slot,
             at: Instant::now(),
             answered: None,
         }
@@ -94,6 +114,9 @@ impl Sent {
 
 impl Drop for Sent {
     fn drop(&mut self) {
+        if let Some(slot) = &self.slot {
+            slot.store(false, Ordering::Relaxed);
+        }
         let ms = self.at.elapsed().as_millis();
         tracing::debug!(rows = self.answered, ms, "{}", self.sql);
         let Some(count) = &self.count else { return };

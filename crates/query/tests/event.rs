@@ -5,11 +5,11 @@
 
 mod common;
 
-use bigbrotr_core::doc::{EventDoc, EventRequest, Marks, MissingWord, References};
+use bigbrotr_core::doc::{EventDoc, EventRequest, GroupBy, Marks, MissingWord, References};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
-use bigbrotr_query::Query;
+use bigbrotr_query::{Query, in_a_slot};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -612,6 +612,41 @@ async fn known_again_after_a_refetch() {
             assert_eq!(is_known, known, "{record}\n{jobs:?}");
         }
     }
+}
+
+// Property: the reads of one request run one statement at a time, in the one slot that it has: the event with its marks
+// and its references, a count with its coverage and its citation, a list with the marks of its items, an author. Source of
+// truth: `reading::in_a_slot`, which stops at a second statement; that it does is seen with two counts at once.
+#[tokio::test]
+async fn one_slot_has_one_statement() {
+    let db = database().await;
+    let rows = [
+        (1, 1, A1, AT, "[]".to_owned()),
+        (2, 5, A1, AT + 1, format!("[['e', '{}']]", id(1))),
+        (3, 1, A2, AT + 2, format!("[['e', '{}']]", id(1))),
+    ];
+    events(&db, &rows).await;
+    acknowledge(&db, &[T0 * 1_000 + 7]).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"authors": ["{A1}"]}}"#));
+    in_a_slot(async {
+        let doc = get(&q, 1).await;
+        assert_eq!(doc.deletion_request.unwrap().id, id(2));
+        assert_eq!(doc.references.unwrap().cited_by_notes, 1);
+        for by in [None, Some(GroupBy::Kind)] {
+            let doc = q.count(&f, by, ANSWER).await.unwrap();
+            assert_eq!(doc.count, Some(2));
+        }
+        let doc = q.events(&f, None, ANSWER).await.unwrap();
+        assert_eq!(doc.items.unwrap().len(), 2);
+        q.author(&PubKey(bytes(A1)), ANSWER).await.unwrap();
+    })
+    .await;
+    let two = in_a_slot(async move {
+        let count = || q.count(&f, None, ANSWER);
+        tokio::join!(count(), count())
+    });
+    assert!(tokio::spawn(two).await.unwrap_err().is_panic());
 }
 
 // Property: a request of the author that came with its event, or a second later, marks the event at once: before the job

@@ -41,7 +41,7 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        let whole = self.complete(&mut doc, Rest::of(SQL)).await;
+        let whole = Box::pin(self.complete(&mut doc, Rest::of(SQL))).await;
         whole.map_err(refused)?;
         Ok(doc)
     }
