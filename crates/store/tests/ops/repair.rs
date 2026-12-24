@@ -581,3 +581,49 @@ async fn broken_derived_part() {
     );
     assert_eq!(states(&db, Locator::Tags).await, ok("ok"));
 }
+
+// Property (#2744): after a start, a broken part of a statistics table queues its rebuild and leaves its state
+// `rebuilding` in both engines, with the last day that it had, by which its rebuild copies the rows of a removed month;
+// the row of another table stays, and a table with no row gets none. Source of truth: docs/spec/data.md#unclean-stop,
+// step 2, the rows written here.
+#[tokio::test]
+async fn broken_statistics_part() {
+    let db = TempDb::new().await;
+    commit(&db, 1, &synthetic_at(6, BASE), D).await;
+    let now = at(noon(D));
+    repair::run(db.store(), "boot-a", now).await.unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon_removed, kept_months, state, updated) VALUES \
+             ('kind_day', 20000, 3, 2, '{202401}', 'ok', now()), ('relay_day', 20000, 3, NULL, '{}', 'ok', now())",
+        )
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-12-01', 1, 20000, 1)",
+        "INSERT INTO author_day (day, pk8) VALUES ('2026-12-01', 'abcdefgh')",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    for table in ["kind_day", "author_day"] {
+        let reason = break_a_part(&db, table).await;
+        assert!(reason.starts_with("broken"), "{table}: {reason}");
+    }
+    start_back(&db, 3).await;
+    let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+    assert_eq!(check.queued, ["rebuild:author_day", "rebuild:kind_day"]);
+    let sql = "SELECT concat_ws(' ', tbl, done_ins, epoch, canon_removed, kept_months, state) FROM derived ORDER BY tbl";
+    let held = db.postgres().query(sql, &[]).await.unwrap();
+    let held: Vec<String> = held.iter().map(|r| r.get(0)).collect();
+    let row = "20000 3 2 {202401} rebuilding";
+    assert_eq!(
+        held,
+        [
+            format!("kind_day {row}"),
+            "relay_day 20000 3 {} ok".to_owned()
+        ]
+    );
+    let sql = "SELECT concat(toString(tbl), ' ', toString(done_ins), ' ', toString(state)) FROM derived_state FINAL";
+    let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    assert_eq!(copied, ["kind_day 20000 rebuilding"]);
+}

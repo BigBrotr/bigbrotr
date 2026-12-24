@@ -9,6 +9,7 @@ transitions nothing new in 6 partitions
 samples     2 of 2 partitions copied
             whole 202705
             what is new in 202704
+room        96.61 GB used · 903.39 GB free · about 114.90 GB in 30 days
 postgres    14 tables · 41,204 rows · 1.2 MB
 config      bigbrotr.toml, .env (no secrets)
 manifest    31 pieces · 4 of them from earlier backups

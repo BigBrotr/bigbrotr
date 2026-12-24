@@ -142,7 +142,7 @@ pub struct SetupGap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SetupId {
-    /// No backup target.
+    /// `none`: no backup target. `off`: a check refuses each backup before it starts, as after a restore.
     Backup,
     /// No `notify_url`.
     Notify,

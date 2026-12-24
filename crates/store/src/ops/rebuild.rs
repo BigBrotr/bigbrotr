@@ -483,6 +483,41 @@ pub(super) async fn queue_statistics(
     Ok(Statistics { queued, unknown })
 }
 
+/// What an event left of a statistics table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Left {
+    /// No row: the load of a backup, which holds none of these tables. The table holds no day either, so nobody takes
+    /// the numbers of an empty table for those of the day of the backup.
+    Nothing,
+    /// Some rows: the engine set a part aside. The day stays: a rebuild copies the rows of a removed month as those up to
+    /// that day (docs/spec/statistics.md#rebuild, step 5).
+    Rows,
+}
+
+/// Marks each of the statistics `tables` `rebuilding` in the transaction `pg` of the event that took rows of it: until
+/// its rebuild ends, no job writes a day into it, and none makes a headline or a ranking from it. Returns the rows for
+/// `copy_state`. A table with no row is new: nothing reads it, and its first rebuild makes it.
+pub(super) async fn statistics_lost(
+    pg: &impl GenericClient,
+    tables: &[String],
+    left: Left,
+) -> Result<Vec<Derived>, Error> {
+    let mut rows = Vec::new();
+    for tbl in tables {
+        let Some(mut row) = derived::get(pg, tbl).await? else {
+            continue;
+        };
+        (row.state, row.updated) = (State::Rebuilding, SystemTime::now());
+        if left == Left::Nothing {
+            (row.done_ins, row.canon_removed) = (0, None);
+            row.kept_months.clear();
+        }
+        derived::put(pg, &row).await?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 /// The `derived` row of `tbl` with `state`, now. For a locator the row holds only `state`: with no row, a first one.
 async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Result<Derived, Error> {
     let updated = SystemTime::now();

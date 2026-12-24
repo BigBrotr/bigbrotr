@@ -2,4 +2,5 @@ $ bigbrotr restore pre-0.5.0 --dry-run
 Restore backup 2027-05-16T0911Z (pre-0.5.0, 112 partitions, 2.10 TB)
 into clickhouse 26.8.59.11 and postgres 18.1
 Both are empty ✓
+Every file of the backup is at the target ✓
 stop     do not stop: a restore starts again at zero: run it in tmux

@@ -7,13 +7,16 @@ use bigbrotr_core::unix_ms;
 
 use super::{BackupState, Finding, Severity, VerifyState};
 use crate::ops::backup::manifests;
+use crate::ops::backup::owner::Own;
+use crate::ops::backup::piece::Pieces;
 use crate::ops::backup::target::Target;
 use crate::ops::backup::verify::{cycle_of, late};
 use crate::pg::rows::job::Cycle;
 use crate::{Error, Store, pg_error};
 
-/// What `doctor` read of the backup: the section, and a problem when a proof failed or the target cannot be read, or
-/// else when a proof is late.
+/// What `doctor` read of the backup: the section, and the first of these: the target cannot be read, it is of another
+/// installation (a warning: every record is in that state after a restore, until a person chooses), the newest backup
+/// lacks a file there, a proof failed, a proof is late.
 pub(super) struct Read {
     pub(super) state: BackupState,
     pub(super) finding: Option<Finding>,
@@ -43,15 +46,14 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
         Err(e) => Err(e),
     };
     let finding = match filled {
-        Ok((Some(detail), _)) => Some(Finding {
-            key: "backup.verify".to_owned(),
-            severity: Severity::Problem,
+        Ok((Some((key, detail, fix)), _)) => Some(Finding {
+            key: key.to_owned(),
+            severity: match key {
+                NOT_OURS => Severity::Warning,
+                _ => Severity::Problem,
+            },
             detail,
-            fix: vec![
-                "bigbrotr backup run: the next backup starts a new base for that partition now"
-                    .to_owned(),
-                "bigbrotr backup verify: proves it again".to_owned(),
-            ],
+            fix,
         }),
         Ok((None, cycle)) => cycle
             .and_then(|cycle| late(&cycle, unix_ms(SystemTime::now())))
@@ -77,12 +79,18 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     Read { state, finding }
 }
 
-/// Fills `state`; returns the detail of the failed proofs of the newest backup, if any, and what the proofs say of it.
+const NOT_OURS: &str = "backup.installation";
+
+/// The key, the detail and the fix of a finding.
+type Problem = (&'static str, String, Vec<String>);
+
+/// Fills `state`; returns the first problem of the target or of the newest backup, if any, and what the proofs say of
+/// it.
 async fn fill(
     store: &Store,
     target: &Target,
     state: &mut BackupState,
-) -> Result<(Option<String>, Option<Cycle>), Error> {
+) -> Result<(Option<Problem>, Option<Cycle>), Error> {
     let pg = store.postgres();
     state.verify.last_failure_ms = pg
         .query_one(
@@ -92,10 +100,15 @@ async fn fill(
         .await
         .map_err(pg_error("read backup_proof"))?
         .get(0);
+    let owner = Own::read(pg).await?.at(target).await?;
+    let not_ours = owner.refusal().map(|(what, fix)| {
+        let detail = format!("{what}: this one makes no backup until you choose");
+        (NOT_OURS, detail, vec![fix])
+    });
     // Read through this process alone: no write of the named collection, which only a holder of the job lock writes.
     let (all, _) = manifests(target).await?;
-    let Some(m) = all.last() else {
-        return Ok((None, None));
+    let Some(m) = all.last().filter(|_| not_ours.is_none()) else {
+        return Ok((not_ours, None));
     };
     state.last_ok_ms = m.started_ms();
     let now = cycle_of(pg, &all).await?;
@@ -104,6 +117,27 @@ async fn fill(
         state.verify.cycle_total = now.total;
         state.verify.last_proven_ms = now.proven_ms();
         state.verify.unproven = now.unproven;
+    }
+    let again = || {
+        vec![
+            "bigbrotr backup run: the next backup starts a new base for that partition now"
+                .to_owned(),
+            "bigbrotr backup verify: proves it again".to_owned(),
+        ]
+    };
+    let there = Pieces::read(target).await?;
+    let gone: Vec<String> = m
+        .tables
+        .iter()
+        .filter_map(|e| there.missing(m, e))
+        .collect();
+    if let Some(first) = gone.first() {
+        let more = match gone.len() - 1 {
+            0 => String::new(),
+            n => format!(", and {n} more"),
+        };
+        let detail = format!("backup {} does not restore as a whole: {first}{more}", m.id);
+        return Ok((Some(("backup.files", detail, again())), now));
     }
     // A failed proof of a piece or a file that the newest backup still names: a restore of it would fail there.
     let named: Vec<((String, String), String)> = m.pieces().collect();
@@ -130,12 +164,13 @@ async fn fill(
         })
         .collect();
     let failed = (!failed.is_empty()).then(|| {
-        format!(
+        let detail = format!(
             "backup {} does not restore: the proof of {} failed: {}",
             m.id,
             failed.len(),
             failed.join(", ")
-        )
+        );
+        ("backup.verify", detail, again())
     });
     Ok((failed, now))
 }
