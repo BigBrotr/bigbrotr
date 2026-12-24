@@ -213,11 +213,11 @@ async fn hidden_events_cost_no_body() {
         }
         costs
     };
-    let before = costs(&unknown).await;
+    let before = Box::pin(costs(&unknown)).await;
     hide("more", 10_000).await;
     let hidden = common::direct(&db, &format!("kind = 1059 AND created_at = {T0} + 100007")).await;
-    let after = costs(&hidden[0]).await;
-    assert_eq!(costs(&unknown).await[2], after[2]);
+    let after = Box::pin(costs(&hidden[0])).await;
+    assert_eq!(Box::pin(costs(&unknown)).await[2], after[2]);
     for ((what, before), (_, after)) in before.iter().zip(&after) {
         assert!(
             *after <= before + 2_000,

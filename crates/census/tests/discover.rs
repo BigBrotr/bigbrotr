@@ -290,7 +290,7 @@ async fn cut_import_stops_no_pass() {
         .unwrap();
     let new = |n| BTreeMap::from([(Network::Clearnet, n)]);
 
-    let dry = pass(&reader, None, None, T0).await.unwrap();
+    let dry = pass(&reader, None, None, None, T0).await.unwrap();
     assert_eq!(dry.new, new(1));
     assert_eq!(written(&census, T0).await.new, new(1));
     let entered = async || candidates(&db, "%.example.com").await;
@@ -298,7 +298,7 @@ async fn cut_import_stops_no_pass() {
 
     let release = "DELETE FROM open_epoch";
     db.postgres().batch_execute(release).await.unwrap();
-    let dry = pass(&reader, None, None, T0).await.unwrap();
+    let dry = pass(&reader, None, None, None, T0).await.unwrap();
     assert_eq!(dry.new, new(2));
     assert_eq!(written(&census, T0).await.new, new(2));
     let ended = (1..4).map(|ago| format!("wss://d{ago}.example.com"));
