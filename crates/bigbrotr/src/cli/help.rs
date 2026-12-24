@@ -20,7 +20,10 @@ on your own machine.";
 
 /// The commands of the first help, in the order in which a person meets them.
 const GROUPS: [(&str, &[&str]); 8] = [
-    ("Start", &["init", "status", "doctor", "config check"]),
+    (
+        "Start",
+        &["init", "status", "doctor", "config check", "meta"],
+    ),
     (
         "Configure",
         &[
@@ -91,6 +94,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("status collect", &[("status collect", "")]),
+    (
+        "meta",
+        &[("meta", "what a citation of this installation names")],
+    ),
     ("status history", &[("status history", "")]),
     ("status relays", &[("status relays", "")]),
     ("status census", &[("status census", "")]),
@@ -334,6 +341,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("schema config", &[("schema config", "")]),
     ("schema alerts", &[("schema alerts", "")]),
     ("schema docs", &[("schema docs", "")]),
+    ("schema openapi", &[("schema openapi", "")]),
     ("collect", &[("collect --config bigbrotr.toml", "")]),
     ("census", &[("census --config bigbrotr.toml", "")]),
     ("serve", &[("serve --config bigbrotr.toml", "")]),

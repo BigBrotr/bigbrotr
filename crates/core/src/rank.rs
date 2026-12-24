@@ -244,6 +244,16 @@ impl Scores {
             .map(|&score| u32::from(above_uniform(score, n)))
             .sum()
     }
+
+    /// The nodes by position: the largest score first, equal scores by number, which is the byte order of the keys.
+    pub fn order(&self) -> Vec<u32> {
+        let mut nodes: Vec<u32> = (0..).take(self.scores.len()).collect();
+        nodes.sort_unstable_by(|&a, &b| {
+            let of = |node| self.scores[index(node)];
+            of(b).total_cmp(&of(a)).then(a.cmp(&b))
+        });
+        nodes
+    }
 }
 
 /// The run stopped at its last pass with the L1 change still at `Stop::below` or more: it has no scores.
@@ -265,8 +275,14 @@ impl fmt::Display for NotConverged {
 
 impl std::error::Error for NotConverged {}
 
-/// The personalized PageRank from the seeds of `graph`, the same bytes for any `threads`.
-pub fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores, NotConverged> {
+/// The personalized PageRank from the seeds of `graph`, the same bytes for any `threads`. `go_on` is asked before each
+/// pass: at `false` the run ends there, with no scores, so a role that stops never waits for a whole computation.
+pub fn power(
+    graph: &Graph,
+    stop: Stop,
+    threads: NonZeroUsize,
+    mut go_on: impl FnMut() -> bool,
+) -> Result<Scores, NotConverged> {
     let mut before = vec![0.0; graph.out_degrees.len()];
     for &seed in &graph.seeds {
         before[index(seed)] = 1.0 / float(graph.seeds.len());
@@ -286,6 +302,12 @@ pub fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores,
     let mut after = vec![0.0; before.len()];
     let mut l1 = f64::INFINITY;
     for passes in 1..=stop.passes {
+        if !go_on() {
+            return Err(NotConverged {
+                passes: passes - 1,
+                l1,
+            });
+        }
         let sums = graph.pass(&before, dangling, &mut after, threads);
         std::mem::swap(&mut before, &mut after);
         (l1, dangling) = (sums.change, sums.dangling);

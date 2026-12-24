@@ -5,8 +5,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The eleven statuses with the numbers of the `status` `Enum8` of `sessions` (docs/spec/data.md#sessions); the
-/// documents write the name of the value.
+// docs/spec/data.md#sessions.
+/// The eleven statuses with the numbers of the `status` `Enum8` of `sessions`; the documents write the name of the
+/// value. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]

@@ -80,7 +80,8 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
     }
 }
 
-/// The read parameters of `relay-reach` (docs/spec/api.md#res-stats).
+// docs/spec/api.md#res-stats.
+/// The read parameters of `relay-reach`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayReachParams {
     /// The window: this many closed days; start value 30.
@@ -103,7 +104,9 @@ pub struct RelayReach {
     pub network: Network,
     /// The days of the window.
     pub days: u32,
+    /// The seconds in which the relay answered.
     pub reachable_s: u64,
+    /// The seconds in which the relay could not be reached from this installation.
     pub unreachable_s: u64,
     /// Not judged: health or round outcome `unknown`, or the census did not run.
     pub unknown_s: u64,

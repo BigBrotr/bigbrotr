@@ -29,7 +29,9 @@ const NAME_MAX: usize = 32;
 pub(crate) struct NewDoc {
     format: NewFormat,
     ok: bool,
+    /// The name of the token.
     name: String,
+    /// The token itself. It is shown once.
     secret: String,
     /// `read` or `ops`.
     scope: String,
@@ -69,6 +71,7 @@ enum ListFormat {
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct TokenItem {
+    /// The name of the token.
     name: String,
     /// The rows that its requests may read in a minute; `null`: no limit.
     rows_per_minute: Option<u64>,

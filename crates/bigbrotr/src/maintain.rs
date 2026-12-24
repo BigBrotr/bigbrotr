@@ -8,8 +8,13 @@ pub(crate) mod lag;
 mod search;
 mod tick;
 
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::rank::Stop;
+use bigbrotr_core::sign::Nip85Secret;
+use bigbrotr_jobs::graph::View;
+use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
@@ -22,7 +27,8 @@ use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
-use jobs::Jobs;
+use crate::machine;
+use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
 
@@ -57,15 +63,18 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         }
     };
     let seeds = config::seeds::Seeds::load();
+    let (start, mut keys) =
+        match config::start(&global.config, config::Service::Maintain, seeds, out) {
+            Ok(started) => started,
+            Err(code) => return code,
+        };
     let config::Start {
         config,
         derived,
         loaded,
         ..
-    } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
-        Ok((start, _)) => start,
-        Err(code) => return code,
-    };
+    } = start;
+    let secret = keys.nip85();
     // maintain reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
@@ -86,7 +95,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        let given = (courier, handles.lag);
+        let given = (secret, courier, handles.lag);
         match runtime.block_on(run(&config, derived, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -117,7 +126,7 @@ async fn run(
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
-    (courier, lag): (Courier, Lag),
+    (secret, courier, lag): (Option<Nip85Secret>, Courier, Lag),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -139,6 +148,7 @@ async fn run(
         clickhouse_share: derived.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;
+    let rank = ranking(config, &derived, secret);
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
@@ -172,8 +182,12 @@ async fn run(
             pg.to_owned(),
             checked,
             facts,
-            (config.keep.clone(), config.quiet_hour),
-            config.search.enabled.then(|| config.search.kinds.runs()),
+            Settings {
+                keep: config.keep.clone(),
+                quiet_hour: config.quiet_hour,
+                rank,
+                search: config.search.enabled.then(|| config.search.kinds.runs()),
+            },
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.
@@ -196,6 +210,32 @@ async fn run(
     m.stop(SystemTime::now()).await;
     tracing::info!("maintain stopped");
     Ok(how)
+}
+
+/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it
+/// (docs/spec/config.md#shares), and a quarter of the cores of the machine: `cores` does not bind maintain
+/// (docs/spec/config.md#cores). `secret` is there with `[rank.publish]` on. `None`: no seeds.
+fn ranking(
+    config: &config::Config,
+    derived: &config::Derived,
+    secret: Option<Nip85Secret>,
+) -> Option<View> {
+    let seeds = config.rank.seeds.clone();
+    (!seeds.is_empty()).then(|| View {
+        seeds,
+        publish: secret.map(|secret| Publishing {
+            secret,
+            relays: config.rank.publish.relays.clone(),
+            controller: crate::key::identity_npub(crate::env),
+            name: config.identity.name.clone(),
+        }),
+        bound: derived.split.maintain - config::MAINTAIN,
+        threads: usize::try_from(machine::cores() / 4)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .unwrap_or(NonZeroUsize::MIN),
+        stop: Stop::RUN,
+    })
 }
 
 /// The work before the first job: each `running` action of `prune_log` runs its next steps to `done`. An action that

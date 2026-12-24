@@ -6,12 +6,14 @@
   "type": "object",
   "properties": {
     "bytes_written": {
+      "title": "Bytes written",
       "description": "The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "config": {
+      "title": "Config",
       "description": "The config files, paths under the backup's folder.",
       "type": "array",
       "items": {
@@ -19,40 +21,58 @@
       }
     },
     "elapsed_s": {
+      "title": "Elapsed",
+      "description": "The seconds that the run took.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "expiry_after": {
+      "title": "Expiry after",
+      "description": "What one expiry step removed.",
       "$ref": "#/$defs/Expired"
     },
     "expiry_before": {
+      "title": "Expiry before",
+      "description": "What one expiry step removed.",
       "$ref": "#/$defs/Expired"
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/RunFormat"
     },
     "id": {
+      "title": "ID",
+      "description": "The id of the backup: its start in UTC, to the minute.",
       "type": "string"
     },
     "ok": {
+      "title": "OK",
+      "description": "The command found nothing wrong: its exit status is 0.",
       "type": "boolean"
     },
     "pieces": {
+      "title": "Pieces",
       "description": "The pieces that the manifest names, and how many of them earlier backups wrote.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "pieces_shared": {
+      "title": "Pieces shared",
+      "description": "Those of the pieces that earlier backups wrote.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "postgres": {
+      "title": "PostgreSQL",
+      "description": "The tables of PostgreSQL that were copied.",
       "$ref": "#/$defs/PostgresDone"
     },
     "tables": {
+      "title": "Tables",
       "description": "The record tables in the order they were copied.",
       "type": "array",
       "items": {
@@ -60,12 +80,15 @@
       }
     },
     "tag": {
+      "title": "Tag",
+      "description": "The tag of the backup; null with none.",
       "type": [
         "string",
         "null"
       ]
     },
     "target": {
+      "title": "Target",
       "description": "The target without credentials or query.",
       "type": "string"
     }
@@ -92,18 +115,21 @@
       "type": "object",
       "properties": {
         "backups": {
+          "title": "Backups",
           "description": "Complete backups outside the kept set.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "incomplete": {
+          "title": "Incomplete",
           "description": "Folders of backups that never wrote their manifest.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "pieces": {
+          "title": "Pieces",
           "description": "Pieces that no kept manifest names.",
           "type": "integer",
           "format": "uint64",
@@ -120,17 +146,22 @@
       "type": "object",
       "properties": {
         "bytes": {
+          "title": "Bytes",
           "description": "Compressed bytes written.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "rows": {
+          "title": "Rows",
+          "description": "The rows that were copied.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "tables": {
+          "title": "Tables",
+          "description": "The tables that were copied.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -152,6 +183,7 @@
       "type": "object",
       "properties": {
         "bases": {
+          "title": "Bases",
           "description": "The partitions copied whole, and as an increment on the piece of the newest complete manifest.",
           "type": "array",
           "items": {
@@ -159,18 +191,23 @@
           }
         },
         "increments": {
+          "title": "Increments",
+          "description": "The partitions that were copied as a difference from an earlier piece.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "partitions": {
+          "title": "Partitions",
           "description": "The partitions that the manifest names for the table.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
+          "title": "Table",
+          "description": "The name of the table.",
           "type": "string"
         }
       },

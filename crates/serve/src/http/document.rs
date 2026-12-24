@@ -2,14 +2,20 @@
 //! asks again.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use bigbrotr_core::doc::Named;
 use serde::Serialize;
 use serde_json::value::RawValue;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::Response as Described;
 
 use super::front::{AS_OF, OfACut};
+use super::openapi;
 use super::problem::Problem;
 
 /// The keys of a document that change while its facts stay: the `etag` leaves them out. The last two are keys of a
@@ -22,33 +28,54 @@ pub struct Document<T>(pub T);
 
 impl<T: Serialize> IntoResponse for Document<T> {
     fn into_response(self) -> Response {
-        let written = serde_json::to_vec(&self.0).and_then(|body| {
-            let facts = facts(&body)?;
-            Ok((body, facts))
-        });
-        let Ok((
-            body,
-            Facts {
-                etag,
-                as_of,
-                of_a_cut,
-            },
-        )) = written
-        else {
-            return Problem::internal().into_response();
-        };
-        let mut response = Response::new(Body::from(body));
-        let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        headers.extend(HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v)));
-        headers.extend(as_of.map(|ms| (AS_OF, HeaderValue::from(ms))));
-        if of_a_cut {
-            response.extensions_mut().insert(OfACut);
-        }
-        response
+        written(serde_json::to_vec(&self.0))
+    }
+}
+
+/// A JSON object that is written already.
+#[derive(Clone)]
+pub(super) struct Text(pub(super) Arc<str>);
+
+impl IntoResponse for Text {
+    fn into_response(self) -> Response {
+        written(Ok(self.0.as_bytes().to_vec()))
+    }
+}
+
+fn written(body: serde_json::Result<Vec<u8>>) -> Response {
+    let answer = body.and_then(|body| {
+        let facts = facts(&body)?;
+        Ok((body, facts))
+    });
+    let Ok((
+        body,
+        Facts {
+            etag,
+            as_of,
+            of_a_cut,
+        },
+    )) = answer
+    else {
+        return Problem::internal().into_response();
+    };
+    let mut response = Response::new(Body::from(body));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.extend(HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v)));
+    headers.extend(as_of.map(|ms| (AS_OF, HeaderValue::from(ms))));
+    if of_a_cut {
+        response.extensions_mut().insert(OfACut);
+    }
+    response
+}
+
+/// What `/openapi.json` and the index of the routes say of a handler that returns this document.
+impl<T: Named> IntoResponses for Document<T> {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        BTreeMap::from([("200".to_owned(), openapi::answer(&T::format()).into())])
     }
 }
 

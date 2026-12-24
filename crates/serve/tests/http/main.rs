@@ -1,5 +1,5 @@
-//! The HTTP surface over a socket and the engines of compose.yaml (docs/spec/api.md). A resource joins later: here
-//! each route is a probe that uses the shared rules as a resource does.
+//! The HTTP surface over a socket and the engines of compose.yaml (docs/spec/api.md): the shared rules on probe routes
+//! (`http`), and the resources of `/v1` (`api`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -12,5 +12,10 @@ mod record;
 mod world;
 
 mod access;
+mod api;
 mod http;
+mod index;
+mod lists;
+mod openapi;
 mod problem;
+mod recorded;

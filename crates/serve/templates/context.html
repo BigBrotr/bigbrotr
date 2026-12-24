@@ -1,0 +1,25 @@
+<section class="ctx" aria-label="This installation and its data"><div class="wrap"><span class="v">
+{%- match context.reader -%}
+{%- when Reader::Token { .. } -%}
+BigBrotr <span class="d">{{ version }}</span>
+{%- if let Some(hash) = context.config_shown() %}&nbsp;· config <span class="d">{{ hash }}</span>{% endif -%}
+{%- when Reader::Visitor -%}
+{%- if let Some(name) = context.name -%}<b>{{ name }}</b>&nbsp;· a BigBrotr installation{%- else -%}A BigBrotr installation{%- endif -%}
+{%- when Reader::Stranger -%}
+A BigBrotr installation
+{%- endmatch -%}
+{%- match data -%}
+{%- when Data::None -%}
+{%- when Data::NotYet -%}&nbsp;· no data yet
+{%- when Data::Of(at) -%}&nbsp;· data as of {{ at }}
+{%- endmatch -%}
+{%- if let Reader::Visitor = context.reader && context.leads("/about") %}&nbsp;· <a href="/about">About</a>{% endif -%}
+</span>
+{%- match context.reader -%}
+{%- when Reader::Token { ops, .. } -%}
+<span class="who">{% if *ops %}<a class="verdict" href="/status">status {{ context.verdict_shown() }}{% if let Some(reason) = context.reason() %} <span class="d">{{ reason }}</span>{% endif %}</a>· operator {% endif %}<form class="out" action="/logout" method="post"><button>log out</button></form></span>
+{%- when Reader::Stranger -%}
+<span class="who">private mode</span>
+{%- when Reader::Visitor -%}
+{%- endmatch -%}
+</div></section>

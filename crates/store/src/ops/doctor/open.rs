@@ -30,6 +30,7 @@ pub(super) const TIME: Duration = Duration::from_secs(5);
 pub struct InvariantsPart {
     /// The acknowledged epochs of the open insert days.
     pub epochs: u64,
+    /// Those of them that were checked.
     pub epochs_checked: u64,
     /// The events of these epochs whose body and sightings were looked up.
     pub events_checked: u64,

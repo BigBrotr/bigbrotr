@@ -1,0 +1,19 @@
+{
+  "format": "bigbrotr.nip11/1",
+  "relay": "wss://relay.example.com",
+  "items": [
+    {
+      "sha256": "1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1",
+      "first_fetched_ms": 1796302803000,
+      "last_fetched_ms": 1796824803000
+    },
+    {
+      "sha256": "b7e2409c5d18f36a2c9e7b1d4f0a8356c1e9d27b5a4f8063e2d1c7b9a5f40e38",
+      "first_fetched_ms": 1793538003000,
+      "last_fetched_ms": 1796299203000
+    }
+  ],
+  "next": null,
+  "plan": "checks",
+  "as_of_ms": 1796825200000
+}

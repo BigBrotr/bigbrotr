@@ -1,0 +1,29 @@
+{%- macro kinds(list) -%}
+{%- for kind in list %}
+<section class="prob" id="{{ kind.name }}" aria-labelledby="h-{{ kind.name }}">
+  <div class="head"><h2 id="h-{{ kind.name }}">{{ kind.name }}</h2><span class="st">{{ kind.status }}</span></div>
+  <p class="say">{{ kind.when }}</p>
+  <dl class="facts"><dt>What to do</dt><dd class="w">{{ kind.next }}</dd></dl>
+</section>
+{%- endfor %}
+{%- endmacro -%}
+{%- macro index(list) -%}
+<ul>{% for kind in list %}<li><a href="#{{ kind.name }}"><span class="m">{{ kind.status }}</span><span class="p">{{ kind.name }}</span></a></li>{% endfor %}</ul>
+{%- endmacro -%}
+<header class="ahead">
+  <ol class="crumbs" aria-label="Where this page is"><li><a href="/docs">HTTP API</a></li><li aria-current="page">Error types</li></ol>
+  <h1>Error types</h1>
+  <p class="lede">Every error is one of these types. The <code>type</code> of an error is <code>/docs/problems#&lt;type&gt;</code>, its entry on this page. The command line prints the same document with <code>--json</code> when a command fails.</p>
+  <ul class="inline pagefacts"><li><code>application/problem+json</code>, RFC 9457, schema <code>bigbrotr.problem/1</code></li></ul>
+</header>
+<details class="side aidx">
+  <summary><span><b>Types</b></span><span class="open"></span></summary>
+  <nav aria-label="Error types" class="cols">
+    <div><p class="grp">Answers of the API</p>{% call index(answers) %}{% endcall %}</div>
+    <div><p class="grp">Only of a command</p>{% call index(commands) %}{% endcall %}</div>
+  </nav>
+</details>
+<div class="abody">
+{% call kinds(answers) %}{% endcall %}
+{% call kinds(commands) %}{% endcall %}
+</div>

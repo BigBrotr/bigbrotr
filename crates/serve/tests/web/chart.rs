@@ -5,6 +5,7 @@ use axum::routing::get as on_get;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{MissingWord, Window};
 use bigbrotr_core::session::Status;
+use bigbrotr_query::missing::label;
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
@@ -12,7 +13,7 @@ use bigbrotr_serve::web::chart::{
     Ranking, Series, Share, Tables, Value, Whole, band_lines, bands, columns, cumulative,
     health_strip, meter, meter_bar, multiples, ranked, series, sparklines, stacked, timeline,
 };
-use bigbrotr_serve::web::{Html, fmt, state};
+use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value as Json;
 
@@ -20,6 +21,24 @@ use crate::common::{bare, get, start};
 use crate::markup::{Tag, tags};
 
 const TOP: f64 = 24.0;
+
+/// What a drawing says in its attributes.
+impl Tag {
+    /// The padding of a drawing on one side, `pl-` or `pr-`: a class of the stylesheet for each.
+    pub(crate) fn padding(&self, side: &str) -> u32 {
+        let mut classes = self.get("class").unwrap_or_default().split(' ');
+        classes
+            .find_map(|c| c.strip_prefix(side))
+            .map_or(0, |v| v.parse().unwrap())
+    }
+
+    /// A length in pixels.
+    pub(crate) fn px(&self, name: &str) -> f64 {
+        self.get(name).map_or(0.0, |v| {
+            v.parse().unwrap_or_else(|e| panic!("{name}={v}: {e}"))
+        })
+    }
+}
 
 fn frame(id: &str) -> Frame<'_> {
     Frame {
@@ -944,7 +963,7 @@ fn same_marks_as_reference() {
 // crosses a gap", "a time with no data is hatched and named" and the two meanings of a hatch in docs/spec/web.md#charts.
 #[test]
 fn gap_is_hatched() {
-    let unrecorded = state::label(MissingWord::NotRecorded);
+    let unrecorded = label(MissingWord::NotRecorded);
     assert_eq!(unrecorded, "not recorded");
     let mut values = whole(&[5.0, 6.0, 0.0, 0.0, 7.0, 8.0, 9.0]);
     values[2] = Value::None(unrecorded);
