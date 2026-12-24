@@ -294,6 +294,7 @@ services:
     image: caddy:2.11.9@sha256:0d3a…8c55
     profiles: [proxy]
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+    mem_limit: 256m                 # start value; Caddy keeps its heap below it
     read_only: true
     tmpfs: ["/config:size=1m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
     environment: {BIGBROTR_DOMAIN: "${BIGBROTR_DOMAIN:-}"}   # a new name makes the container again; never ":?": Compose reads every service, active or not
@@ -302,8 +303,10 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    volumes: ["./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "./local/caddy:/etc/caddy/local:ro",
-              "${BIGBROTR_DATA}/caddy:/data"]
+    volumes:                        # config env makes all three; a missing one stops the start, and no folder of root takes its place
+      - {type: bind, source: ./deploy/caddy/Caddyfile, target: /etc/caddy/Caddyfile, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./local/caddy, target: /etc/caddy/local, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${BIGBROTR_DATA}/caddy", target: /data, bind: {create_host_path: false}}
     restart: unless-stopped
 networks:
   default: &net                     # facts of the host from .env; a change makes the network again: #network
@@ -412,7 +415,7 @@ How a role finds a secret. The engine passwords and the cookie key are files wit
 | `backup_credentials` | migrate (it looks for the backup before an upgrade), maintain, cli (S3 key id and secret, one line: `<key id> <secret>`) | the operator | it lives in the storage provider's account. ClickHouse also keeps it, in plain text, in the data folder ([Backup](#backup)): give this credential access to the backup bucket only | v0.3 |
 | `notify_url`, `heartbeat_url` | maintain, each only when its file exists ([Monitoring](#monitoring)) | the operator, with an editor or from standard input | no: the receiver's account holds it | v0.3 |
 
-A missing `ch_reader_public` or `serve_cookie_key` is written by `config env`, mode 0600: an upgrade can need it, and a new one breaks nothing. Every other secret of `init` is an error of `config env` and `config check`, which names each missing file and `bigbrotr init --secrets`: Docker starts no service whose secret file is not there, and a new password of an engine that has data has more steps (below).
+A missing `ch_reader_public` or `serve_cookie_key` is written by `config env`, mode 0600: an upgrade can need it, and a new one loses nothing. A serve that runs has read the old file at its start: after a new one, `docker compose restart serve`, else anonymous requests get `503` (a new password) and the open cookies go on (a new key). Every other secret of `init` is an error of `config env` and `config check`, which names each missing file and `bigbrotr init --secrets`: Docker starts no service whose secret file is not there, and a new password of an engine that has data has more steps (below).
 
 The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secrets](security.md#secrets)) holds under Compose by construction. Compose delivers each secret by bind-mounting the file into the container, and the `cli` sees the bind-mounted install folder, so the file keeps its host owner and mode. `init` runs as the operator's uid and writes `BIGBROTR_UID` and `BIGBROTR_GID` into `.env` (as root it gives the files to uid 65532 and writes that one: [Run as root](#root)); every BigBrotr service runs as `"${BIGBROTR_UID}:${BIGBROTR_GID}"`. So the role and the file owner are the same uid, the mode can be 0600, and the operator reads the files without `sudo`. A CI case runs the release Compose as a non-root host user with real secret files and checks that each role starts and reads its secret ([Exit tests](#exit-tests)).
 
@@ -1016,7 +1019,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | An upgrade stops at `migrate` | `migrate` exit 1: roles still hold the schema lock after 300 s | maintain was cancelling a long backup or verify step; the old roles run on | `docker compose up -d` again a few minutes later ([Upgrade](#upgrade)) |
 | Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; the census signs again after one or two rounds with the right clock, and announces each relay after its next check |
 | Generated files stale, or the configuration not applied | `status`, `config check`, a warning of `doctor` | `bigbrotr.toml`, `.env`, the list of files in `secrets/`, `ch_admin` or, from v0.4, `identity_key` changed after the last `config env`; or `config env` ran and `docker compose up -d` did not | `bigbrotr config env`, then `docker compose up -d` ([config.md#reload](config.md#reload)) |
-| A role does not start: `bind source path does not exist` | `docker compose up -d` or `docker compose restart` | a file of `deploy/roles/`, or the folder `deploy/config/`, was deleted by hand while a container named it; or a new release needs a secret file that is not there yet (`secrets/ch_reader_public`, `secrets/serve_cookie_key`) | `bigbrotr config env`, then `docker compose up -d` |
+| A role does not start: `bind source path does not exist` | `docker compose up -d` or `docker compose restart` | a file of `deploy/roles/`, or the folder `deploy/config/`, was deleted by hand while a container named it; or a new release needs a secret file that is not there yet (`secrets/ch_reader_public`, `secrets/serve_cookie_key`); or `COMPOSE_PROFILES` got `proxy` and `config env` did not run after it (`deploy/caddy/Caddyfile`) | `bigbrotr config env`, then `docker compose up -d` |
 | `compose file "deploy/compose.yaml" … is invalid: … no such file or directory` | every `docker compose` command and `./bigbrotr` exit 1 | `deploy/` was deleted, and `COMPOSE_FILE` in `.env` names its file | `COMPOSE_FILE=compose.yaml ./bigbrotr config env`, which writes `deploy/` again, then `docker compose up -d` (measured with Compose v5.8.1: the value of the shell wins over the line of `.env`) |
 | `required variable BIGBROTR_MEM_… is missing a value: run bigbrotr config env` | every `docker compose` command and `./bigbrotr` exit 1, `./bigbrotr config env` too | the block of `config env` in `.env` was deleted or cut, and Compose reads the memory limits from it | in the install folder: delete what is left of the block, with its marks, then `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 -c bigbrotr.toml config env` (with your version), which needs no Compose and writes the block again, then `docker compose up -d` (test: `generated::a_lost_block_comes_back`) |
 | `not applied` stays after both commands | `status`, `config check` | a file of `deploy/roles/` was changed by hand and its role started on it: `config env` wrote the file again, and the name did not change, so Compose made no container again | `docker compose restart <role>`: the role reads its file again ([config.md#reload](config.md#reload)) |

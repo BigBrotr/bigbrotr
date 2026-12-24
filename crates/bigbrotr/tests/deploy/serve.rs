@@ -72,11 +72,21 @@ fn serve_starts(release: &Release) {
 /// Property: the four steps of docs/spec/deploy.md#public, with the internal CA of Caddy in place of a public
 /// certificate, give an anonymous client that trusts that CA the pages and the API on the public name, `401` on
 /// the operator view, and no `/metrics`; Caddy runs as the operator with the one capability that its binary needs, and
-/// serve does not warn of a missing proxy. Sources of truth: `docker inspect`, the answers over HTTPS.
+/// serve does not warn of a missing proxy. With the profile on and no `config env` after it Caddy does not start, and
+/// Docker makes no folder of root in its place. Sources of truth: `docker inspect`, the answers over HTTPS.
 fn public_behind_proxy(release: &Release) {
     let lines = format!("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN={NAME}\n");
     release.write_env(&["COMPOSE_PROFILES", "BIGBROTR_DOMAIN"], &lines);
     set_access(release, "public");
+    let early = release.compose(&["up", "-d", "proxy"]);
+    let why = String::from_utf8_lossy(&early.stderr);
+    assert!(
+        !early.status.success() && why.contains("bind source path does not exist"),
+        "{why}"
+    );
+    for folder in ["deploy/caddy", "local/caddy", "data/caddy"] {
+        assert!(!release.dir.join(folder).exists(), "{folder}");
+    }
     release.bigbrotr(&["config", "env"]);
     fs::write(release.dir.join("local/caddy/tls.caddy"), "tls internal\n").unwrap();
     release.up();
