@@ -242,12 +242,13 @@ async fn months(rig: &Rig) {
     let session = Session::open(rig.job()).await.unwrap();
     let names = ["overlap", "seen_only_here", "replication_month"];
     let tables = monthly::tables().unwrap();
-    for table in tables.into_iter().filter(|t| names.contains(&t.name)) {
+    for table in tables.iter().filter(|t| names.contains(&t.name)) {
         rig.checkpoint(table.name, LAST, "ok").await;
-        for month in monthly::due(rig.job(), &session, table).await.unwrap() {
-            let ran = monthly::run(rig.job(), &session, table, month, ONE).await;
-            ran.unwrap().unwrap();
-        }
+    }
+    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        let ran = monthly::run(rig.job(), &session, &tables, month, ONE).await;
+        let ran = ran.unwrap();
+        assert!(ran.failed.is_empty() && ran.busy.is_empty(), "{ran:?}");
     }
 }
 

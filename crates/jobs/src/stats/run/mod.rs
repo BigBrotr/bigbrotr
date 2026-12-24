@@ -25,7 +25,7 @@ use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::pg_failed;
-pub(in crate::stats) use sliced::{Cut, Statement, halves, in_parts};
+pub(in crate::stats) use sliced::{Cut, Statement, halves, in_parts, is_over_memory};
 pub use sliced::{Sliced, sliced};
 pub use slices::{Counts, Slice, count, slices};
 
@@ -54,6 +54,9 @@ pub struct Limits {
     /// most keys; the uses of the others count together (docs/spec/statistics.md#day-tags).
     pub least_keys: u64,
     pub most_values: u64,
+    /// One pass of the day job takes the insert days that wait together, up to this many rows; at least one day
+    /// (docs/spec/statistics.md#day-job).
+    pub pass: u64,
 }
 
 impl From<u64> for Limits {
@@ -62,6 +65,7 @@ impl From<u64> for Limits {
             k,
             least_keys: 3,
             most_values: 1_000,
+            pass: k.saturating_mul(32),
         }
     }
 }

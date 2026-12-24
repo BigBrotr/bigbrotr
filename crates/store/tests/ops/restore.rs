@@ -491,9 +491,11 @@ async fn backup_verify_restores_counts() {
     assert_eq!(doc.orphans_removed, 0);
     assert_eq!(doc.scrub.checked, 40);
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
-    let healthy = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
+    let every_day = doctor::Args {
+        full: true,
+        ..doctor::Args::waiting(Duration::ZERO)
+    };
+    let healthy = doctor::run_with(b.store(), every_day).await.unwrap();
     assert_eq!(healthy.parts, None);
     let report = OpsReport::Doctor(Box::new(healthy));
     assert_eq!(report.exit_code(), 0, "{report:?}");
@@ -883,10 +885,13 @@ async fn rows_written_during_the_backup() {
 
     // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
     // (docs/spec/deploy.md#restore, step 9).
+    // Every day: no day job has stored a check of the closed ones.
     let doctor = async || {
-        doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-            .await
-            .unwrap()
+        let args = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
+        doctor::run_with(b.store(), args).await.unwrap()
     };
     let after = doctor().await;
     let report = OpsReport::Doctor(Box::new(after.clone()));
@@ -2007,7 +2012,10 @@ async fn locators_state_ends_by_whole_rebuild() {
         open
     };
     let warned = async || -> Vec<String> {
-        let args = doctor::Args::waiting(Duration::ZERO);
+        let args = doctor::Args {
+            full: true,
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
         let doc = doctor::run_with(b.store(), args).await.unwrap();
         assert!(doc.ok, "{:?}", doc.findings);
         let mut named = Vec::new();

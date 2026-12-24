@@ -160,6 +160,7 @@ fn largest_doctor() -> Value {
         problem(),
         json!({
             "events_kept_by_prune": MOST, "detached_parts": MOST,
+            "invariants_not_checked": { "from": "2027-05-15", "to": "2027-05-17" },
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
                         "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
             "data": { "exact": true, "events": MOST, "sightings": MOST, "relays_with_sightings": MOST,
@@ -644,6 +645,45 @@ backup\tlast_proven\t1809587400000
     assert!(
         judged.contains("error:\tinvariants\tevents_without_sighting\t6\n"),
         "{judged}"
+    );
+}
+
+// Property: the closed insert days that no pass has checked are named beside the counts, with no mark, one day and a
+// range, for people and in a pipe; the answer then says no record whole, and with no stored day the screen says that the
+// open days alone were checked. Source of truth: docs/spec/cli.md#doctor ("not checked").
+#[test]
+fn doctor_names_the_days_not_checked() {
+    let of = |from: &str, to: &str| {
+        let days = json!({ "invariants_not_checked": { "from": from, "to": to } });
+        with(healthy(), days)
+    };
+    let one = of("2027-05-17", "2027-05-17");
+    let text = doctor(&read(one.clone()), &TTY);
+    assert!(
+        text.contains("not checked insert day 2027-05-17\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Not checked yet: insert day 2027-05-17.") && !text.contains("whole"),
+        "{text}"
+    );
+    let text = doctor(&read(of("2027-05-15", "2027-05-17")), &TTY);
+    assert!(
+        text.contains("not checked insert days 2027-05-15 to 2027-05-17\n"),
+        "{text}"
+    );
+    let pipe = doctor(&read(one.clone()), &PIPE);
+    let row = "\ninvariants\tnot_checked\t2027-05-17\t2027-05-17\n";
+    assert!(pipe.contains(row), "{pipe}");
+    let mut none_stored = one;
+    none_stored
+        .as_object_mut()
+        .unwrap()
+        .remove("invariants_checked_to");
+    let text = doctor(&read(none_stored), &TTY);
+    assert!(
+        text.contains("the open insert days checked now") && !text.contains("every insert day"),
+        "{text}"
     );
 }
 
