@@ -525,10 +525,11 @@ mod status {
     use super::*;
 
     // Property: `status census --json` is `bigbrotr.status.census/1`, valid under the schema that `schema json
-    // status.census` prints, with the counts by state and health of the registry, the relays without the aliases, the
-    // aliases and the candidates; `ok` is false with no census and true with the start of the holding session while one
+    // status.census` prints, with the counts of the registry by state, each with no health because no census measures
+    // them, the relays without the aliases, the aliases and the candidates; it answers though no collect has written a
+    // row, with no verdict; `ok` is false with no census and true with the start of the holding session while one
     // holds the lock; the same counts read as the user `census`; the text has the v0.3 lines of status census, one per
-    // label, in their order. Source of truth: `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and
+    // label, in their order. Source of truth: `SELECT state, count(*) FROM relay GROUP BY 1` and
     // `backend_start` of `pg_stat_activity`, run here; the labels of the example of docs/spec/census.md#reading.
     #[tokio::test]
     async fn census_part_document() {
@@ -546,16 +547,15 @@ mod status {
         assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
         assert_eq!(doc["ok"], false);
         assert!(doc["running_since_ms"].is_null() && doc["round"].is_null());
-        let mut items: Vec<(String, String, u64)> = doc["relays"]
+        assert!(doc["verdict"].is_null(), "{}", doc["verdict"]);
+        let mut items: Vec<(String, u64)> = doc["relays"]
             .as_array()
             .unwrap()
             .iter()
             .map(|r| {
-                (
-                    r["state"].as_str().unwrap().to_owned(),
-                    r["health"].as_str().unwrap().to_owned(),
-                    r["relays"].as_u64().unwrap(),
-                )
+                assert!(r["health"].is_null(), "{r}");
+                let state = r["state"].as_str().unwrap().to_owned();
+                (state, r["relays"].as_u64().unwrap())
             })
             .collect();
         items.sort();
@@ -564,7 +564,7 @@ mod status {
             counts
                 .iter()
                 .filter(|c| (c.0 == "alias") == alias)
-                .map(|c| c.2)
+                .map(|c| c.1)
                 .sum()
         };
         let r = &doc["registry"];

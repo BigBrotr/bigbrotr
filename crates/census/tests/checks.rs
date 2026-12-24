@@ -1287,7 +1287,7 @@ mod cycle {
         let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
             .await
             .unwrap();
-        let doc = status::document(&read, &beside, Verdict::ok(), T0);
+        let doc = status::document(&read, &beside, Some(Verdict::ok()), T0);
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));
         assert_eq!((doc.dormant.addresses, doc.dormant.addresses_cdn), (0, 0));

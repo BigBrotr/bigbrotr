@@ -596,7 +596,12 @@ fn census_now(running: bool) -> CensusStatusDoc {
         }
         doc.active.refusing = 0;
         let value = "census does not run";
-        doc.verdict = role_verdict(Service::Census, VerdictState::Fail, "RoleDown", value);
+        doc.verdict = Some(role_verdict(
+            Service::Census,
+            VerdictState::Fail,
+            "RoleDown",
+            value,
+        ));
     }
     doc
 }
