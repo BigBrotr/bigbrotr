@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Limits;
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 
 /// The kinds of a reference, in the order of the columns.
 const REFS: [&str; 5] = ["reply", "quote", "reaction", "repost", "zap"];
@@ -13,27 +13,6 @@ const REPLY: usize = 0;
 const QUOTE: usize = 1;
 const REACTION: usize = 2;
 const REPOST: usize = 3;
-
-/// The same numbers on each run (SplitMix64).
-struct Numbers(u64);
-
-impl Numbers {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-
-    /// An id whose first 8 bytes are of no other event, as those of a hash.
-    fn id(&mut self) -> String {
-        (0..4).map(|_| format!("{:016x}", self.next())).collect()
-    }
-}
 
 /// An event that refers to `target` as `reference`. Only the tag of the target counts: `other` is the root of the thread,
 /// a mention, or the first of two e tags of a reaction.

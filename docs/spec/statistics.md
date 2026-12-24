@@ -34,7 +34,7 @@ Release: v0.4
 
 **Discovery.** The census reads the links in the events of day *d* itself, once the day is closed by this rule ([census.md#sources](census.md#sources)).
 
-**Order.** Let L be the last closed day. The job takes the oldest day first: day *x* is the lowest `done_ins + 1` of all tables, up to L. <a id="days-together"></a>One run makes one pass, for the days *x* to *y* that wait together: *y* is the last day that every table with `done_ins = x − 1` can take, not after the `done_ins` of a table that is ahead or left out, and the days have at most 32 K rows together in `batch`, or the pass has the one day *x* (start value). A pass costs one read of the months that its days touch, so ten waiting days cost about what one costs. For these days it builds the working tables once (the day pass below), then runs the step of every table whose `done_ins = x − 1`, each followed by its checkpoint with *y* ([#checkpoint](#checkpoint)). When more days wait, the run ends and `maintain` starts the next one after the other heavy job that is due, so a long catch-up holds back no backup. The result is that of one day at a time: a step file takes a range of insert days, as in a rebuild (tests `day::several_at_once`, `day::copy_equals_slices`); only `relay_lag`, `relay_first` and `relay_removal_month` read the lists and `current` as of *y*, as a rebuild does. The pass checks the invariants of its days too, with a position of their own, `invariant_day` ([data.md#write-chain](data.md#write-chain)): a day whose checks are stored is closed, so when the closure gives no day, L is the newest checked day. While a prune runs, the checks wait and the tables go on; a later pass fills the working tables for the checks alone. A table never runs a day at or below its `done_ins`, so a plain repeat of the job changes nothing. The steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `relay_lag` and `relay_first` after `write_relay_span`; `day_tags` is filled in the pass, so `facet_month`, `facet_day` and `cited_day` wait for no table. A table in state `rebuilding` is left out until its rebuild ends. <a id="whole-last"></a>The two tables made whole, `relay_declared` and `relay_list_stats`, are made once, at the end of the run after which no day waits: they need `write_relay_span`, `author_relay`, `current` and `author_day` at day L, and an answer for a day before L is never read.
+**Order.** Let L be the last closed day. The job takes the oldest day first: day *x* is the lowest `done_ins + 1` of all tables, up to L. <a id="days-together"></a>One run makes one pass, for the days *x* to *y* that wait together: *y* is the last day that every table with `done_ins = x − 1` can take, not after the `done_ins` of a table that is ahead or left out, and the days have at most 32 K rows together in `batch`, or the pass has the one day *x* (start value). A pass costs one read of the months that its days touch, so ten waiting days cost about what one costs. For these days it builds the working tables once (the day pass below), then runs the step of every table whose `done_ins = x − 1`, each followed by its checkpoint with *y* ([#checkpoint](#checkpoint)). When more days wait, the run ends and `maintain` starts the next one after the other heavy job that is due, so a long catch-up holds back no backup. The result is that of one day at a time: a step file takes a range of insert days, as in a rebuild (tests `day::several_at_once`, `day::copy_equals_slices`); only `relay_lag`, `relay_first` and `relay_removal_month` read the lists and `current` as of *y*, as a rebuild does. The pass checks the invariants of its days too, with a position of their own, `invariant_day` ([data.md#write-chain](data.md#write-chain)): a day whose checks are stored is closed, so when the closure gives no day, L is the newest checked day. While a prune runs, the checks wait and the tables go on; a later pass fills the working tables for the checks alone. A table never runs a day at or below its `done_ins`, so a plain repeat of the job changes nothing. The steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `relay_lag` and `relay_first` after `write_relay_span`; `zap_month` and `zap_signer_month` after `zap_invoice`; `day_tags` is filled in the pass, so `facet_month`, `facet_day` and `cited_day` wait for no table. A table in state `rebuilding` is left out until its rebuild ends. <a id="whole-last"></a>The two tables made whole, `relay_declared` and `relay_list_stats`, are made once, at the end of the run after which no day waits: they need `write_relay_span`, `author_relay`, `current` and `author_day` at day L, and an answer for a day before L is never read.
 
 **Lock.** The job holds the job lock `day_pass` while it uses the working tables; a rebuild uses them too and holds the same lock ([#rebuild](#rebuild)). The step of each table runs under the job lock `day:<table>` ([data.md#postgresql](data.md#postgresql)), which the roll-up of the table also takes ([#roll-up](#roll-up)); while another session holds it, the run leaves out that table and the tables that read it. One PostgreSQL session holds these locks and writes the checkpoints, and it never connects again: a run that lost its session writes no checkpoint. Each statement that fills a table is sent after the go-ahead, which can take hours, and after a proof on that session, so a run that lost the lock sends nothing into a table of the run that has it now. A statement that the engine works on when the session ends is neither waited for nor killed: its rows follow the table that it opened, and the other run drops that table before its own first fill ([#working-new](#working-new), [#in-place](#in-place)).
 
@@ -78,6 +78,10 @@ CREATE TABLE bigbrotr.day_bodies (
   level Enum8('meta' = 10, 'lean' = 20, 'full' = 30),
   tags Array(Array(String)),   -- only for kinds 0, 3, 5, 62, 10000-19999, 30000-39999; else []
   facets Array(Tuple(String, String)),  -- the (facet, value) pairs of the row (#day-tags); [] at meta, and in a rebuild whose tables read none
+  receipt Array(Tuple(          -- what a zap receipt states, one element (#zap-month); [] for every other event, at meta, and when no table asks for it
+    class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
+    msat    UInt64, invoice FixedString(16),
+    targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32))))),
   ver UInt32, ins UInt16
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
@@ -120,7 +124,11 @@ CREATE TABLE bigbrotr.day_new (
   fi UInt16,                   -- the first insert day of the event
   arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
-  facets Array(Tuple(String, String))  -- the (facet, value) pairs of the event (#day-tags); [] at meta, in a rebuild whose tables read none, and for every event before v0.8
+  facets Array(Tuple(String, String)),  -- the (facet, value) pairs of the event (#day-tags); [] at meta, in a rebuild whose tables read none, and for every event before v0.8
+  receipt Array(Tuple(          -- as in day_bodies
+    class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
+    msat    UInt64, invoice FixedString(16),
+    targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))))
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 -- The events of the pass that can break an invariant of the record (#day-faults)
@@ -138,6 +146,7 @@ INSERT INTO bigbrotr.day_bodies
 SELECT kind, pubkey, created_at, id, content_len, level,
        if(kind IN (0, 3, 5, 62) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999, tags, []),
        if(level = 'meta', [], arrayConcat({facets}, if({content} AND level = 'full', {content_facets}, []))),   -- #day-tags
+       {receipt},   -- of a kind 9735 with its tags, by the rules of #zap-month; else []
        ver, ins
 FROM bigbrotr.events
 WHERE ins BETWEEN {d1} AND {d2}
@@ -191,9 +200,9 @@ ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t ->
 INSERT INTO bigbrotr.day_new
 SELECT e.kind, e.pubkey, e.created_at, e.id, e.content_len, e.kept.1, e.kept.2, e.fi,
        if(de.x = 0, toDateTime64(toDate(e.fi) + 1, 3, 'UTC'), de.fs),
-       has({removed_ev}, mon(e.created_at)), e.kept.3
+       has({removed_ev}, mon(e.created_at)), e.kept.3, e.kept.4
 FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len,
-             argMax((level, tags, facets), ver) AS kept,     -- of the row that FINAL keeps
+             argMax((level, tags, facets, receipt), ver) AS kept,     -- of the row that FINAL keeps
              min(ins) AS fi
       FROM bigbrotr.day_bodies
       WHERE created_at >= {a} AND created_at <= {b}
@@ -221,7 +230,7 @@ Run on a fixture (ClickHouse 26.8.59.11; 60,000 events, 83,741 sighting rows, 11
 
 A failure before that statement leaves the table as it was, and the step runs again from the drop. A `<table>_next` kept from before a migration would not match the table: an attach from it is refused (code 122), and an exchange swaps the old columns in with no error (measured). An attach from an empty `<table>_next` changes nothing. A table that a day step attaches to has no partition key: on a table with one the engine refuses `ATTACH PARTITION tuple()` (code 248, "Wrong number of fields in the partition expression", measured), and the day would never go in place. Measured on ClickHouse 26.8.59.11: 3,000 reads during 300 partition replaces saw each time one whole version, and 3,000 reads during 300 attaches of a source of 3 parts never saw a part of it.
 
-<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
+<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says; that of `zap_month` and of `zap_signer_month`, whose rows are few beside those that a slice counts, runs once for all of them, and is cut in the same way. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
 
 <a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_known`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`; the ranking at the start and the end of a run: `rank_seeds`, `rank_targets`, `rank_follows`, `rank_nodes` and `rank_scores` ([#rank-steps](#rank-steps)).
 
@@ -325,15 +334,15 @@ Release: v0.3 (locators), v0.4 (statistics)
 <a id="rebuild"></a>
 ## Rebuilds
 
-A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`, and for `delay_first`; `day_pairs`, and `day_events` for `replication` and `relay_lag`, for the relay tables; the `facets` of `day_new` and `day_tags` for the tables of the facets (v0.8, [#day-tags](#day-tags)), and those `facets` alone for `author_counts` (v0.10). When several tables are due at once (a relay map reload), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
+A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`, and for `delay_first`; `day_pairs`, and `day_events` for `replication` and `relay_lag`, for the relay tables; the `facets` of `day_new` and `day_tags` for the tables of the facets (v0.8, [#day-tags](#day-tags)), and those `facets` alone for `author_counts` (v0.10); the `receipt` of `day_new` for the zap tables (v0.10). When every table of a fill reads some kinds alone, the copy of the bodies takes these kinds and no other: `deletion`, `cited_day` and the zap tables. When several tables are due at once (a relay map reload), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
 
 Rebuild of one table:
 
 1. In PostgreSQL: `state = 'rebuilding'`, `epoch = epoch + 1`. Reads keep reading the current table, its last good state, and say "rebuilding since T" with the day of that state: the documents answer `200` with `rebuilding` on every surface ([api.md#res-stats](api.md#res-stats)).
 2. `DROP TABLE IF EXISTS <table>_next`, then create it as the table ([#in-place](#in-place)).
 3. D = the last closed insert day at the start; the relay map is the loaded one.
-4. For each `created_at` month of the record that still has record rows and that step 5 does not copy: fill the working tables with the slices of the month, with no key filter and `ins ≤ D`, then run the step file of the table with `d1 = 0`, `d2 = D` into `<table>_next`. A month that step 5 copies holds what the table saw up to its old `done_ins`, so only the insert days after it are read for that table, with the key filter: they add its re-added counts. The tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. `author_relay` and `author_counts` have no `created_at` in their key, so two months can write one key: their months go into `<table>_part` ([#parts](#parts); `CREATE TABLE <table>_part AS <table> ENGINE = MergeTree ORDER BY` the key of the table), and one statement sums it by the key into `<table>_next`. The months of `delay_first` and `relay_lag` go into their `<table>_part` too, because each month is in slices and a burst of `delay_first` can have events of two months. `arrival_spread` and `relay_removal_month` read the record itself for the month, with no working table, into their `<table>_part` too ([#parts](#parts)); the months of `relay_removal_month` run when `current` and `deletion` are in place, because the causes read both whole.
-5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`; `id_checks` has the `asked_at` months that `samples` lost ([#id-checks](#id-checks)). Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step, for the months of the plan that a person confirmed: another removed month is copied ([cli.md#rebuild](cli.md#rebuild)). `active_authors` and `author_cohort` have a month and are made from `author_day`, so they copy nothing and lose a month when they are counted again after `author_day` lost it: the plan of `author_day` names them; what came again after the removal still counts in `readded` alone, as the day job counts it. The rebuild reads `prune_log` again after the last month: when a prune began meanwhile, it starts again from step 2, because the rows of a month can be gone before they were read. Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). A month that is still in the record is computed from the record as it is, and some tables read other months for it: `delay_first`, whose burst can lie in two months; a table that reads `write_relay_span`, as `relay_lag`, `seen_only_here` or `selective_absence`, whose list of the author can be older than the event; and `zap_month` and `zap_signer_month`, whose invoice can have its first receipt in another month. So after a removal their rows of the other months can change in a rebuild ([#delay-first](#delay-first), [#relay-lag](#relay-lag)). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied rows: the one of the rebuild before when it kept some too, else the `canon` of the table before this rebuild. It is NULL when step 5 copies no row, and never 0 for that: 0 is the map before the first alias decision ([data.md#canonical](data.md#canonical)). The cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) and `cited_day` have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; the comments of their `bb.*` views say so, the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
+4. For each `created_at` month of the record that still has record rows and that step 5 does not copy: fill the working tables with the slices of the month, with no key filter and `ins ≤ D`, then run the step file of the table with `d1 = 0`, `d2 = D` into `<table>_next`. A month that step 5 copies holds what the table saw up to its old `done_ins`, so only the insert days after it are read for that table, with the key filter: they add its re-added counts. The tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. `author_relay` and `author_counts` have no `created_at` in their key, so two months can write one key: their months go into `<table>_part` ([#parts](#parts); `CREATE TABLE <table>_part AS <table> ENGINE = MergeTree ORDER BY` the key of the table), and one statement sums it by the key into `<table>_next`. The months of `delay_first` and `relay_lag` go into their `<table>_part` too, because each month is in slices and a burst of `delay_first` can have events of two months. `arrival_spread` and `relay_removal_month` read the record itself for the month, with no working table, into their `<table>_part` too ([#parts](#parts)); the months of `relay_removal_month` run when `current` and `deletion` are in place, because the causes read both whole, and those of `zap_month` and `zap_signer_month` when `zap_invoice` is ([#zap-month](#zap-month)): one more walk of the months for the tables that wait.
+5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`; `id_checks` has the `asked_at` months that `samples` lost ([#id-checks](#id-checks)), and an invoice of `zap_invoice` the month of the receipt that counts. Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step, for the months of the plan that a person confirmed: another removed month is copied ([cli.md#rebuild](cli.md#rebuild)). `active_authors` and `author_cohort` have a month and are made from `author_day`, so they copy nothing and lose a month when they are counted again after `author_day` lost it: the plan of `author_day` names them; what came again after the removal still counts in `readded` alone, as the day job counts it. The rebuild reads `prune_log` again after the last month: when a prune began meanwhile, it starts again from step 2, because the rows of a month can be gone before they were read. Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). A month that is still in the record is computed from the record as it is, and some tables read other months for it: `delay_first`, whose burst can lie in two months; a table that reads `write_relay_span`, as `relay_lag`, `seen_only_here` or `selective_absence`, whose list of the author can be older than the event. So after a removal their rows of the other months can change in a rebuild ([#delay-first](#delay-first), [#relay-lag](#relay-lag)). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied rows: the one of the rebuild before when it kept some too, else the `canon` of the table before this rebuild. It is NULL when step 5 copies no row, and never 0 for that: 0 is the map before the first alias decision ([data.md#canonical](data.md#canonical)). The cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) and `cited_day` have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; the comments of their `bb.*` views say so, the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
 6. `EXCHANGE TABLES <table>_next AND <table>`, then drop the old table and `<table>_part`, `OPTIMIZE TABLE ... FINAL`. The drop and every `TRUNCATE` of a rebuild carry the drop settings of [data.md#drop-limits](data.md#drop-limits): `tags` passes the engine's 50 GB limit after about three full-density months (16.6 GB a month, measured, #523).
 7. `done_ins = D`, `canon` = the loaded map version (of a table made from other tables: the oldest `canon` of those with a relay column, when it is older, so the table stays due until they are rebuilt), `canon_removed` as in step 5, `state = 'ok'`. The daily job continues at D + 1.
 
@@ -398,7 +407,7 @@ A raise from `meta` to `lean` or `full` gives a row the tags that `meta` left ou
 | `cited_day` | kinds 1, 6, 7, 16, 1111 and 9735 (`e` and `q` tags), from the `facets` of `day_new` | marked for rebuild when K is one of them |
 | `facet_month` | the level of every kind, from `day_new` (v0.4); the tags of every kind and the content of the content kinds, from `day_tags` (v0.8) | marked for rebuild for any K, raised from `meta` or from `lean` |
 | `facet_day` | the tags of every kind, from `day_tags` (v0.8) | marked for rebuild for any K raised from `meta` |
-| `zap_invoice`, `zap_month`, `zap_signer_month` | kind 9735 (`bolt11`, `p`, `P` and `description` tags), from `day_new` (v0.10, [#zap-month](#zap-month)) | marked for rebuild when K is 9735 |
+| `zap_invoice`, `zap_month`, `zap_signer_month` | kind 9735 (`bolt11`, `p`, `e`, `P` and `description` tags), from the `receipt` of `day_new` (v0.10, [#zap-month](#zap-month)) | marked for rebuild when K is 9735 |
 | `tags` (locator) | every kind | no mark: the chain writes the locator rows of every body row it writes, a richer row of a stored id included ([data.md#locators](data.md#locators)) |
 
 A table added later that reads tags or content from `day_new` joins this table, in the issue that adds it.
@@ -2690,10 +2699,10 @@ Release: v0.10
 **Which receipts count.** A receipt counts when all of these hold, checked in SQL:
 
 1. Its `bolt11` tag gives a valid amount by the rule below.
-2. Its `description` tag parses as JSON of a kind 9734 event; the `p` tag of that request equals the `p` tag of the receipt; and the request's `amount` tag, when present, equals the invoice amount in msat.
-3. Its `bolt11` string (lower case) was not counted before: one invoice counts once, at the first receipt that names it (the smallest `(created_at, id)` of the insert day on which the invoice first appeared).
+2. Its `description` tag parses as a JSON object of a kind 9734 event; the `p` tag of that request equals the `p` tag of the receipt, a key; and each `amount` tag of the request, when there is one, equals the invoice amount in msat, digit by digit.
+3. No other receipt that passes 1 and 2 with the same `bolt11` string (lower case) came before it: one invoice counts once, at the first of its receipts by insert day, then `created_at`, then id. So a receipt that comes later never takes the place of one that counted, also when it is dated earlier, and one that fails 1 or 2 takes no invoice: else anybody could keep an invoice out with a bad copy.
 
-The receiver is the receipt's `p` tag, the zapped event its `e` tag, the stated sender the receipt's `P` tag, else the `pubkey` of the embedded request. A receipt that fails 1 or 2 counts in `invalid`; one that fails 3 counts in `repeated`.
+Of several tags with one name the first one is read, in the receipt and in the request. The receiver is the receipt's `p` tag, the zapped event its `e` tag, the stated sender the receipt's `P` tag, else the `pubkey` of the embedded request; a value that is not 64 lower-case hex characters names nobody. A receipt that fails 1 or 2 counts in `invalid`; one that fails 3 counts in `repeated`.
 
 **Classes counted apart.** A receipt that passes 1 to 3 goes into exactly one class, checked in this order; only `counts` enters `receipts`, `msat` and the median:
 
@@ -2705,8 +2714,9 @@ The receiver is the receipt's `p` tag, the zapped event its `e` tag, the stated 
 | `counts` | every other receipt | — |
 
 ```sql
--- the class of one receipt; msat by the amount rule; sender = P, else the pubkey of the request
-multiIf(msat IS NULL OR req_p != p OR (req_amount IS NOT NULL AND req_amount != msat), 'invalid',
+-- the class of one receipt but for the repeat; msat by the amount rule, 0: none; matches: rule 2 for the kind and the p tag;
+-- request_amounts: the values of the amount tags of the request; sender = P, else the pubkey of the request
+multiIf(msat = 0 OR NOT matches OR arrayExists(a -> a != toString(msat), request_amounts), 'invalid',
         msat > 1000000000, 'implausible',
         sender = p, 'self',
         pubkey = p, 'receiver_signed',
@@ -2715,30 +2725,24 @@ multiIf(msat IS NULL OR req_p != p OR (req_amount IS NOT NULL AND req_amount != 
 
 On a fixture of 8 receipts (a counted receipt, a self-zap, a receipt signed by the receiver, 2,000,000 sats, exactly 1,000,000 sats, a receipt with no `P`, a request whose `p` differs, a request whose `amount` differs) the classes are `counts`, `self`, `receiver_signed`, `implausible`, `counts`, `counts`, `invalid`, `invalid` (measured, ClickHouse 26.8.59.11).
 
-**Concentration of signers.** `zap_signer_month` counts the receipts that count per month and receipt `pubkey` (the LNURL server that signed). Every surface prints, beside the sums, the share of the receipts of the period signed by the 10 largest signers: 87% of the receipts of the test corpus come from 10 of 2,256 signers (measured), so the sums say more about those servers than about the network.
+**Concentration of signers.** `zap_signer_month` counts the receipts per month and receipt `pubkey` (the LNURL server that signed), each receipt in one row and in one of its counts. So its sums over a period are every receipt of it, also an `invalid` one that names no receiver, sender or event and has no row in `zap_month`, and `unknown`: the receipts stored at `meta`, whose tags were not kept. Every surface prints, beside the sums, the share of the receipts that count in the period (`receipts`, those of the sums) that the 10 largest signers signed: in the test corpus 10 of 1,662 signers signed 90% of the 4.79 M receipts that count, and 10 of 4,015 signers 87% of all 5.03 M (measured), so the sums say more about those servers than about the network.
 
 **The amount rule.** The amount is read from the human-readable part of the invoice (BOLT 11): the text before the last `1` of the string, which is the bech32 separator (the data part has no `1`). The string must be all lower or all upper case. The human-readable part must be `lnbc`, then an amount with no leading zero, then at most one multiplier: none = 10¹¹ msat (1 BTC), `m` = 10⁸, `u` = 10⁵, `n` = 10², `p` = 0.1 msat; a `p` amount that does not end in 0 is a fraction of a millisatoshi and invalid. Mainnet only: `lntb`, `lntbs` and `lnbcrt` do not match. An amount above 21,000,000 BTC is invalid. The checksum and the invoice signature are not checked: the receipt's truth already rests on its publisher. No Rust parser and no dependency: the job SQL holds the rule.
 
 ```sql
--- the msat of one bolt11 string s; NULL: no valid amount
+-- the msat of one bolt11 string s; 0: no valid amount. tenths: the amount in the unit p, 0.1 msat
 WITH if(s = lower(s) OR s = upper(s), lower(s), '') AS l,
-     position(l, '1') > 0 AS has_sep,
-     substring(l, 1, length(l) - position(reverse(l), '1')) AS hrp,
-     extract(hrp, '^lnbc([1-9][0-9]{0,19})[munp]?$') AS digits,
-     extract(hrp, '^lnbc[0-9]+([munp]?)$') AS mult,
-     toUInt128OrNull(digits) AS a,
-     multiIf(NOT has_sep OR digits = '', NULL,
-             mult = '', a * 100000000000, mult = 'm', a * 100000000, mult = 'u', a * 100000,
-             mult = 'n', a * 100, a % 10 = 0, intDiv(a, 10), NULL) AS m128
-SELECT if(m128 <= 2100000000000000000, toUInt64(m128), NULL) AS msat
+     substring(l, 1, length(l) - position(reverse(l), '1') + 1) AS head,        -- up to the separator, the last 1
+     extractGroups(head, '^lnbc([1-9][0-9]{0,19})([munp]?)1$') AS amount,
+     toUInt128OrZero(amount[1]) * transform(amount[2], ['', 'm', 'u', 'n'], [1000000000000, 1000000000, 1000000, 1000], 1) AS tenths
+SELECT if(tenths % 10 = 0 AND tenths <= 21000000000000000000, toUInt64(intDiv(tenths, 10)), 0) AS msat
 ```
 
 ```sql
-CREATE TABLE bigbrotr.zap_invoice (               -- the first receipt of each invoice: the repeat check
-  h         FixedString(32),                      -- sha256 of the bolt11 string, lower case
-  first     SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))),   -- (created_at, id)
-  first_ins SimpleAggregateFunction(min, UInt16)
-) ENGINE = AggregatingMergeTree ORDER BY h
+CREATE TABLE bigbrotr.zap_invoice (               -- the receipt that counts of each invoice: the repeat check
+  invoice FixedString(16),                        -- the 7 characters after the separator, then 9 bytes of the sha256 of the bolt11 string, lower case
+  first   SimpleAggregateFunction(min, Tuple(UInt16, UInt64, FixedString(8)))   -- (ins, created_at, the first 8 bytes of the id) of its first valid receipt
+) ENGINE = AggregatingMergeTree ORDER BY invoice
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -2761,21 +2765,37 @@ CREATE TABLE bigbrotr.zap_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
-CREATE TABLE bigbrotr.zap_signer_month (
-  month    UInt32,
-  signer   FixedString(32),                       -- the receipt's pubkey
-  ins      UInt16,
-  receipts UInt64                                 -- receipts of the class counts
+CREATE TABLE bigbrotr.zap_signer_month (          -- each receipt in one row and in one count
+  month       UInt32,
+  signer      FixedString(32),                    -- the receipt's pubkey
+  ins         UInt16,
+  receipts    UInt64,                             -- receipts of the class counts
+  invalid     UInt64,
+  repeated    UInt64,
+  implausible UInt64,
+  self_n      UInt64,
+  recv_n      UInt64,
+  unknown     UInt64                              -- receipts stored at meta: their tags are not known
 ) ENGINE = ReplacingMergeTree ORDER BY (month, signer, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 ```
 
-The step of day *d* reads the kind 9735 rows of `day_new` (from v0.10 `day_new.tags` holds kind 9735 too, so the table joins the level-raise rule of [#level-raise](#level-raise) for kind 9735), adds their invoices to `zap_invoice` (idempotent: `min`), and counts a receipt as the first of its invoice when the invoice's `first_ins` is *d* and its `(created_at, id)` is the smallest of that invoice among the receipts of day *d*. A re-run writes the same rows. The view `bb.zap_month` gives beside each sum the median of the concatenated `amounts` (nearest rank) and the counts of the other classes. Questions: q-84. Needs: `lean` or `full` for kind 9735. Tests: `zap_amount_vectors` (the vectors below, in ClickHouse), `zap_month_equals_direct` (a fixture with one invoice in two receipts, a request whose `p` differs, a request whose `amount` differs, a receipt with no `P`, a receipt of `lntb`, a self-zap, a receipt signed by the receiver, and an invoice of 2,000,000 sats).
+**The parse is done once.** The statement that copies the bodies ([#one-copy](#one-copy)) reads the tags of a receipt and writes what it states into the column `receipt`: its class but for the repeat, its amount, the key of its invoice and its targets. `day_new` takes it over, no step parses a text again, and no working table holds the tags of a receipt. The parse has no limit of its own: `max_event_size` bounds one receipt ([config.md#event-size](config.md#event-size)), a copy that does not fit is cut ([#slice-cut](#slice-cut)), and a text that is no JSON, or one nested deeper than the engine reads, is `invalid`.
+
+**The steps.** The one of `zap_invoice` adds a row for each valid receipt of the days; `min` keeps the first, so a day run again changes nothing. The ones of `zap_month` and `zap_signer_month` come after it. A valid receipt is the one that counts when its (`ins`, `created_at`, id) is the `first` of its invoice; else it is `repeated`. The insert day comes first in that order, so a later day never changes the answer for an earlier one: it is the same day by day, for several days in one pass, and when `zap_invoice` is days ahead. Both write one statement for the days, which is cut where it does not fit, through `<table>_part` ([#parts](#parts)).
+
+**The key of an invoice** begins with the time in it: the 7 characters after the separator are its timestamp in seconds (BOLT 11). So the invoices of a day lie together in the key, and a day reads the granules of its own invoices, not the table: measured on the 5.0 M invoices of the test corpus, the lookup of one day (4,786 receipts) read 2.0 MB with this key and the whole table, 335 MB, with a key of the SHA-256 alone and the whole id. The table takes 21 B an invoice, with that key 70 B. The 9 bytes of the hash after the time keep two invoices apart; a stranger who finds two of his own with one key makes one of them a repeat.
+
+**A rebuild** fills `zap_invoice` over every month before it counts the first one, because an invoice can have receipts in two months; then one walk of the months serves both counts. Alone they read the bodies of kind 9735 and no other. The invoices of a removed month are copied as its rows are: a receipt that comes later stays a repeat, and no row of another month changes. Only `bigbrotr rebuild zap_invoice --drop-removed` forgets them, and the next rebuild of the counts then takes a later receipt for the first. A raise of kind 9735 from `meta` marks the three tables ([#level-raise](#level-raise)).
+
+Measured on the 5.03 M receipts of the test corpus as one statement each (4 threads, own engine): the copy with its parse 35.6 s of CPU and 288 MiB, of which about 18 s are the parse, 3.6 µs a receipt; another event costs the copy 0.2 µs. `zap_invoice` 2.1 s and 195 MiB; `zap_month` 26.5 s and 1.95 GiB, so at the 0.80 GB of the jobs of a small host it runs in four parts; `zap_signer_month` 13.1 s and 807 MiB; the sum of `zap_month` 10.7 s and 391 MiB. For a day of 4,786 receipts the two counts took 37 and 38 ms of CPU and 14 and 12 MiB. A day with no receipt reads the column `kind` of `day_new`, and nothing of `zap_invoice`.
+
+The view `bb.zap_month` gives beside each sum the median of the concatenated `amounts` (nearest rank) and the counts of the other classes; `bb.zap_signer_month` gives each count per signer. Questions: q-84. Needs: `lean` or `full` for kind 9735. Tests: `zap_amount_vectors` (the vectors below, in ClickHouse), `zap_month_equals_direct` (1,000 receipts of every class over three months and three insert days, a third of them with an invoice that another one has: day by day, in one pass and in a rebuild), `zaps::one_invoice_in_two_months`, `zaps::text_of_a_stranger`, `zaps::an_invoice_of_a_removed_month`, `zaps::cut_where_it_does_not_fit`.
 
 | bolt11 (shortened after the separator) | msat | Class | Why |
 |---|---|---|---|
-| `lnbc1pvjluez…` | NULL | invalid | no amount |
+| `lnbc1pvjluez…` | 0 | invalid | no amount |
 | `lnbc21pvjluez…` | 200,000,000,000 | implausible | 2 BTC, no multiplier |
 | `lnbc20m1pvjluez…` | 2,000,000,000 | implausible | `m`: 2,000,000 sats |
 | `lnbc10m1pvjluez…` | 1,000,000,000 | counts | exactly 1,000,000 sats: the limit counts |
@@ -2783,15 +2803,15 @@ The step of day *d* reads the kind 9735 rows of `day_new` (from v0.10 `day_new.t
 | `lnbc2500u1pvjluez…` | 250,000,000 | counts | `u` |
 | `lnbc10n1pvjluez…` | 1,000 | counts | `n` |
 | `lnbc9678785340p1pwmna7l…` | 967,878,534 | counts | `p` ending in 0 (BOLT 11 test vector) |
-| `lnbc25p1pvjluez…` | NULL | invalid | `p` not ending in 0: a fraction of a msat |
+| `lnbc25p1pvjluez…` | 0 | invalid | `p` not ending in 0: a fraction of a msat |
 | `LNBC2500U1PVJLUEZ…` | 250,000,000 | counts | all upper case |
-| `lnBC2500u1pvjluez…` | NULL | invalid | mixed case |
-| `lntb20m1pvjluez…` | NULL | invalid | testnet |
-| `lnbcrt50u1pvjluez…` | NULL | invalid | regtest |
-| `lnbc0u1pvjluez…` | NULL | invalid | leading zero |
-| `lnbc2500x1pvjluez…` | NULL | invalid | unknown multiplier |
-| `lnbc999999999999999999991pv…` | NULL | invalid | above 21,000,000 BTC |
-| `hello`, empty, `lnbc` | NULL | invalid | garbage |
+| `lnBC2500u1pvjluez…` | 0 | invalid | mixed case |
+| `lntb20m1pvjluez…` | 0 | invalid | testnet |
+| `lnbcrt50u1pvjluez…` | 0 | invalid | regtest |
+| `lnbc0u1pvjluez…` | 0 | invalid | leading zero |
+| `lnbc2500x1pvjluez…` | 0 | invalid | unknown multiplier |
+| `lnbc999999999999999999991pv…` | 0 | invalid | above 21,000,000 BTC |
+| `hello`, empty, `lnbc` | 0 | invalid | garbage |
 
 Every row is measured with the amount rule and the class rule in ClickHouse 26.8.59.11 (the class of a valid amount assumes a request that matches and a sender other than the receiver).
 

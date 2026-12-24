@@ -762,6 +762,14 @@ impl Rebuild<'_> {
             })
             .collect();
         let first_of_month = of_month.first().map(|table| table.name);
+        // One walk of the months is enough for the tables that wait for others filled by months.
+        let after_months: Vec<&'static Step> = (wanted.iter())
+            .filter_map(|table| match table {
+                Table::Day(step) if step.after_months() => Some(*step),
+                _ => None,
+            })
+            .collect();
+        let first_after = after_months.first().map(|step| step.table);
         for &table in wanted {
             let name = table.name();
             let before = table.after().iter().copied().chain(table.step());
@@ -774,11 +782,13 @@ impl Rebuild<'_> {
                     }
                     continue;
                 }
-                (_, Some(failed)) => Err(not_built(failed)),
-                (Table::Day(step), None) if step.after_months() => {
-                    self.by_month(&[step], &old, &mut report).await?;
+                (Table::Day(step), _) if step.after_months() => {
+                    if first_after == Some(name) {
+                        self.by_month(&after_months, &old, &mut report).await?;
+                    }
                     continue;
                 }
+                (_, Some(failed)) => Err(not_built(failed)),
                 (Table::Day(step), None) => self.by_step(step, step.after, &old[name]).await,
                 (Table::Month(table), None) => {
                     self.monthly(&[table], &old, &mut report).await?;
@@ -927,6 +937,7 @@ impl Rebuild<'_> {
                         self.job,
                         self.session,
                         &working,
+                        &kinds(&tables),
                         days,
                         seconds,
                         self.limits.k,
@@ -1335,6 +1346,16 @@ impl Rebuild<'_> {
             not_counted,
         })
     }
+}
+
+/// The kinds of the events that the tables of one fill read in the working tables; none: every kind.
+fn kinds(tables: &[&Filled]) -> Vec<u16> {
+    let of_pass = || tables.iter().filter(|table| !table.step.pass.is_empty());
+    if of_pass().any(|table| table.step.kinds().is_empty()) {
+        return Vec::new();
+    }
+    let kinds: BTreeSet<u16> = of_pass().flat_map(|t| t.step.kinds()).copied().collect();
+    kinds.into_iter().collect()
 }
 
 /// Whether the months of `steps` are those of `samples`.

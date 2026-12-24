@@ -288,11 +288,11 @@ const TYPES: &[(&str, &str)] = &[
 
 /// The columns of a view whose type is not the one of `TYPES`: the state of a derived table is never missing, the id of
 /// a session is its number, an open session has no end, and `bb.session` keeps the enums of its table; the content of a
-/// day is a sum, and so are the unknown targets of a month; only imports brought the events of some relays; a key can
-/// have reactions and no event; a list itself has a row, and the newest list has no end; the removals of a month are
-/// counts, a census counts in one of two scopes, and a declared retention is the text of a document; a value left out of
-/// a facet has no number of events; a group of `author_volume_month` has one of its three names; a headline has a name and
-/// a number.
+/// day is a sum, and so are the unknown targets and the unknown receipts of a month; only imports brought the events of
+/// some relays; a key can have reactions and no event; a list itself has a row, and the newest list has no end; the
+/// removals of a month are counts, a census counts in one of two scopes, and a declared retention is the text of a
+/// document; a value left out of a facet has no number of events; a group of `author_volume_month` has one of its three
+/// names; a headline has a name and a number.
 const OTHER_TYPES: &[(&str, &str, &str)] = &[
     ("author_counts", "first_created_at", "Nullable(UInt64)"),
     ("author_volume_month", "kind", "Nullable(UInt16)"),
@@ -325,6 +325,7 @@ const OTHER_TYPES: &[(&str, &str, &str)] = &[
     ("write_relay_span", "url", "Nullable(String)"),
     ("write_relay_span", "relay", "Nullable(String)"),
     ("write_relay_span", "t_to", "Nullable(UInt64)"),
+    ("zap_signer_month", "unknown", "UInt64"),
 ];
 
 /// Values for the parameters of each lookup view.

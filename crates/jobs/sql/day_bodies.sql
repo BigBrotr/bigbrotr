@@ -3,7 +3,7 @@
 -- created_at with the ids {i} to {j}. No grouping: each row of a key is a row here. {bodies}: with false the tags are
 -- not read. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
 -- sends: with {content} true the kinds whose content is read, with {content} false every other kind, and then no
--- content is read.
+-- content is read. With {receipts} true a zap receipt has what it states. {kinds}: only these kinds; none: every kind.
 INSERT INTO day_bodies_slice
 WITH
   -- the events that an event refers to: the parent of a note or a comment by its marker, else its last e tag (NIP-10,
@@ -11,7 +11,39 @@ WITH
   arrayFilter(t -> t[1] IN ('e', 'q') AND match(t[2], '^[0-9a-f]{64}$'),
               if({facets:Bool} AND kind IN (1, 6, 7, 16, 1111, 9735), tags, [])) AS refs,
   arrayFilter(t -> t[1] = 'e', refs) AS cites,
-  multiIf(kind = 7, '+', kind IN (6, 16), 'x', kind = 9735, 'z', 'r') AS letter
+  multiIf(kind = 7, '+', kind IN (6, 16), 'x', kind = 9735, 'z', 'r') AS letter,
+
+  -- What a zap receipt states, and its class but for the repeat, which only zap_invoice knows
+  -- (docs/spec/statistics.md#zap-month). Each step gives its values a name, because the engine computes a lambda again at
+  -- each use of its value.
+  (list, name) -> arrayFirst(t -> t[1] = name, list)[2] AS first_of,
+  text -> if(match(text, '^[0-9a-f]{64}$'), text, '') AS key_of,
+  -- its first tag of each name
+  arrayMap(list -> (first_of(list, 'bolt11'), first_of(list, 'description'),
+                    key_of(first_of(list, 'p')), key_of(first_of(list, 'e')), key_of(first_of(list, 'P'))),
+           if({receipts:Bool} AND kind = 9735 AND level != 'meta', [tags], [])) AS receipt_1,
+  -- the invoice in lower case, mixed case is none; head: up to its last 1, which ends the readable part; the request,
+  -- which has to be an object, because the engine reads an array by position
+  arrayMap((bolt11, description, p, e, sender) -> (
+      if(bolt11 = lower(bolt11) OR bolt11 = upper(bolt11), lower(bolt11), ''),
+      length(bolt11) - position(reverse(bolt11), '1') + 1,
+      JSONExtract(if(match(description, '^\\s*\\{'), description, ''),
+                  'Tuple(kind String, pubkey String, tags Array(Array(String)))'),
+      p, e, sender), receipt_1) AS receipt_2,
+  arrayMap((invoice, head, request, p, e, sender) -> (
+      invoice, head, extractGroups(substring(invoice, 1, head), '^lnbc([1-9][0-9]{0,19})([munp]?)1$'),
+      request.1 = '9734', first_of(request.3, 'p'), arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'amount', request.3)),
+      p, e, if(sender = '' AND request.1 = '9734', key_of(request.2), sender)), receipt_2) AS receipt_3,
+  -- the amount in tenths of a millisatoshi, the unit p
+  arrayMap((invoice, head, amount, is_request, request_p, request_amounts, p, e, sender) -> (
+      invoice, head,
+      toUInt128OrZero(amount[1])
+        * transform(amount[2], ['', 'm', 'u', 'n'], [1000000000000, 1000000000, 1000000, 1000], 1),
+      is_request AND p != '' AND request_p = p, request_amounts, p, e, sender), receipt_3) AS receipt_4,
+  -- in millisatoshi, at most 21,000,000 BTC; 0: no valid amount
+  arrayMap((invoice, head, tenths, matches, request_amounts, p, e, sender) -> (
+      invoice, head, if(tenths % 10 = 0 AND tenths <= 21000000000000000000, toUInt64(intDiv(tenths, 10)), 0),
+      matches, request_amounts, p, e, sender), receipt_4) AS receipt_5
 SELECT kind, pubkey, created_at, id, content_len, level,
        if({bodies:Bool} AND (kind IN (0, 3, 5, 62) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),
           tags, []),
@@ -49,9 +81,17 @@ SELECT kind, pubkey, created_at, id, content_len, level,
             startsWith(content, ':') AND endsWith(content, ':'), 'custom', lengthUTF8(content) <= 8, 'short', 'other'))], []),
        if(kind != 7 AND position(content, 'nsec1') > 0 AND match(content, 'nsec1[02-9ac-hj-np-z]{58}'), [('nsec', 'form')], [])),
        []))),
+       arrayMap((invoice, head, msat, matches, request_amounts, p, e, sender) -> (
+         multiIf(msat = 0 OR NOT matches OR arrayExists(a -> a != toString(msat), request_amounts), 'invalid',
+                 msat > 1000000000, 'implausible', sender = p, 'self', lower(hex(pubkey)) = p, 'receiver_signed', 'counts'),
+         msat,
+         toFixedString(concat(substring(invoice, head + 1, 7), substring(SHA256(invoice), 1, 9)), 16),
+         arrayMap(t -> (t.1, toFixedString(unhex(t.2), 32)),
+                  arrayFilter(t -> t.2 != '', [('p', p), ('e', e), ('P', sender)]))), receipt_5) AS receipt,
        ver, ins
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
+  AND (empty({kinds:Array(UInt16)}) OR kind IN {kinds:Array(UInt16)})
   AND if(NOT {facets:Bool}, true,
          if({content:Bool}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023)))
