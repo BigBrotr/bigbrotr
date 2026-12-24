@@ -515,15 +515,15 @@ def _author_days():
 AUTHOR_DAYS = _author_days()
 AUTHORS_JSON = "/v1/stats/authors?period=month&since=2025-12&until=2026-12"
 AUTHORS_CLI = "authors --period month --since 2025-12 --until 2026-12"
-AUTHORS_MEANING = ("Keys with an event whose <code>created_at</code> is in the period, a kind 1059 gift wrap left out: "
+AUTHORS_MEANING = ("Keys with an event whose <code>created_at</code> is in the period, the kinds of one-time keys left out: "
                    "exact counts per day, week and month.")
 AUTHORS_HOW = [
-    f"A key counts once in a period when a stored event of it, other than a kind {d(1059)} gift wrap, has its "
+    f"A key counts once in a period when a stored event of it, of another kind than {d(445)} and {d(1059)}, has its "
     "<code>created_at</code> in that period. A key is not a person: a relay monitor and a zap server sign events too.",
     "The day, the week and the month are three counts, each exact. A month is not the sum of its days: a key that "
     "signed on ten days counts once in the month. A week starts on Monday, UTC.",
-    f"The gift-wrap keys are counted apart: each gift wrap (kind {d(1059)}) is signed by a fresh random key, so a key "
-    "whose every event is a gift wrap is not an author.",
+    f"The one-time keys are counted apart: each group message (kind {d(445)}) and each gift wrap (kind {d(1059)}) is "
+    "signed by a fresh random key, so a key with no other event is not an author.",
     COVERAGE_HOW,
     "These counts keep only their last state: a month read today holds the keys of the events that arrived since.",
     OTHER_HERE,
@@ -545,7 +545,7 @@ def authors_answer():
     return (W.provisional("q-110", "q-111") + answer([
         dict(label=f"Keys that signed an event, {d(S.MONTH)}", num=n(S.ACTIVE_MONTH),
              lines=[W.change(S.ACTIVE_MONTH / AUTHORS[PREV] - 1, d(PREV), n(AUTHORS[PREV])),
-                    f"{n(212_400)} wrote a note{SEP}{n(38_100)} new"]),
+                    f"{n(274_002)} on two days or more{SEP}{n(212_400)} wrote a note{SEP}{n(38_100)} new"]),
         dict(label=f"The same, week {d(wk[0])}", num=n(wk[2]),
              lines=[W.change(wk[2] / prev_wk[2] - 1, d(prev_wk[0]), n(prev_wk[2])), f"from Monday {W.day(wk[1])}"]),
         dict(label=f"The same, {W.day(S.DAY)}", num=n(S.ACTIVE_DAY),
@@ -557,7 +557,7 @@ def authors_answer():
 def authors_page():
     months = chart_block("per-month", "Keys per month", "stats-authors-month", denom=denom(S.MONTH),
                          aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d('2026-12')}",
-                         post=f'<p class="denom">{n(S.GIFT_WRAP_KEYS)} gift-wrap keys are counted apart.</p>')
+                         post=f'<p class="denom">{n(S.ONE_TIME_KEYS)} one-time keys are counted apart.</p>')
     weeks = chart_block("per-week", "Keys per week, the last five weeks", "stats-authors-week", span=6,
                         aside="ISO weeks, Monday first, UTC")
     days = chart_block("per-day", "Keys per day, last 30 days", "stats-authors-day", span=12,
@@ -569,7 +569,7 @@ def authors_page():
                         note="No <code>as_of</code>: these counts keep only their last state.")
     return qpage("stats-authors.html", "/stats/authors", "How many keys signed an event?", "keys",
                  json=AUTHORS_JSON, cli=f"bigbrotr stats {AUTHORS_CLI}",
-                 facts=["by <code>created_at</code>", "exact counts", "gift-wrap keys apart"],
+                 facts=["by <code>created_at</code>", "exact counts", "one-time keys apart"],
                  answer_=authors_answer(), meaning_=AUTHORS_MEANING,
                  main=[months, form],
                  details=[days, weeks, coverage_block(AUTHORS, "Keys", AUTHORS_JSON, so_far=AUTHORS_DEC)], how=AUTHORS_HOW,
@@ -1107,7 +1107,7 @@ def catalogue():
         ("size", "/stats/events?group=family", "Which kinds of event, by NIP and family?",
          f"reactions {W.pct(H.FAMILIES[0][2] / CM['events'])}{SEP}notes {W.pct(H.FAMILIES[1][2] / CM['events'])} ({m})", None, "", "q-109"),
         ("keys", "/stats/authors", "How many keys signed an event?",
-         f"{n(keys[S.MONTH])} in {m}; {n(S.ACTIVE_DAY)} on {day}; gift-wrap keys apart", "stats-spark-keys",
+         f"{n(keys[S.MONTH])} in {m}; {n(S.ACTIVE_DAY)} on {day}; one-time keys apart", "stats-spark-keys",
          W.change(keys[S.MONTH] / keys[PREV] - 1), None),
         ("keys", "/stats/authors-per-kind", "How many keys use each kind?",
          f"kind {d(1)}: {n(212_400)} keys{SEP}kind {d(7)}: {n(301_118)} keys ({m})", None, "", "q-110"),
