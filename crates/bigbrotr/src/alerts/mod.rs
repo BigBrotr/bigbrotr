@@ -234,8 +234,8 @@ pub(crate) struct Inputs {
     /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, and while
     /// the collection guard holds the subscriptions closed.
     pub(crate) live: Option<(u64, u64)>,
-    /// The role state of collect is `paused`: the collection guard holds its live subscriptions closed. `None` for a
-    /// collect that does not tick.
+    /// The role state of collect is `paused` by the collection guard, which holds its live subscriptions closed. `None`
+    /// for a collect that does not tick: one that is late, that a prune has wait, or that is stopped.
     pub(crate) paused: Option<bool>,
     /// `lag.live_p95_s` of the part of collect.
     pub(crate) live_lag_p95_s: Option<f64>,
@@ -1086,8 +1086,11 @@ pub(crate) fn inputs(
         .collect();
     let collect_doc = view.as_ref().and_then(|v| v.doc.roles.collect.as_ref());
     let paused = collect_doc.and_then(|c| match c.state {
+        // A prune has it wait, and its row says nothing of the guard until it goes on.
+        RoleState::Paused if c.held_by.as_deref() == Some(PRUNE) => None,
         RoleState::Paused => Some(true),
-        RoleState::Running | RoleState::Stopped => Some(false),
+        RoleState::Running => Some(false),
+        // Also a clean stop at the guard, as that of a restart: live has not gone on.
         _ => None,
     });
     let open = rows

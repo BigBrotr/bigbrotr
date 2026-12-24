@@ -422,6 +422,11 @@ async fn collection_paused_is_critical() {
                 _ => "14 GB free, live starts again above 14 GB",
             };
             assert_eq!(verdict.value.as_deref(), Some(value));
+            // A restart of collect at the guard: a clean stop is no end of the pause.
+            reader.stop_collect().await.unwrap();
+            m.tick(at(now + 10_000)).await;
+            assert_eq!(firing(&db).await, ["CollectionPaused"], "tick {tick}");
+            assert!(posts.try_recv().is_err(), "tick {tick}");
         } else {
             assert_eq!(
                 (role, verdict.state),
@@ -1271,6 +1276,9 @@ async fn a_prune_is_no_alert() {
         .await
         .unwrap();
     let life = Waiting::open(db.store(), "collect").await.unwrap();
+    // The first tick of the prune: the last row of collect, with its live open, is still new.
+    m.tick(at(NOW + 10_000)).await;
+    assert_eq!(firing(&db).await, Vec::<String>::new());
     let during = NOW + 6 * 60_000;
     m.tick(at(during)).await;
     beat.recv().await.unwrap();
