@@ -224,7 +224,7 @@ pub(crate) async fn every_table(rig: &Rig) {
 /// Three insert days with a row for every table, as the day job and the jobs of the month end left them, and those rows:
 /// an event with no sighting, a late sighting of an old event, a second address of a relay and a local row that came
 /// after an imported one are in them.
-async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
+pub(crate) async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
     let rig = rig().await;
     every_table(&rig).await;
     // The day job counts a spread eight days after the first live arrival, so it begins with that day. The days

@@ -327,8 +327,8 @@ async fn run(
             // resumes as after a start.
             Outcome::Paused(sign) => {
                 // No tick sets them until the resume: every live copy is acknowledged, and no relay has an actor.
-                handles.bigbrotr.live_lag_seconds.set(0.0);
-                handles.bigbrotr.relays_without_live.set(0);
+                handles.collect.live_lag_seconds.set(0.0);
+                handles.collect.relays_without_live.set(0);
                 tokio::select! {
                     sign = gone_after_free(|| connect(ch, pg), sign) => waiting = sign,
                     how = signals.next() => {
@@ -453,7 +453,7 @@ impl Inputs<'_> {
         let account = memory::Account::new(self.setup.room);
         let (hub, toward, checks) = admit::Hub::new();
         let hub = hub.with_account(account.clone());
-        let board = rows::Board::counting(handles.bigbrotr.spot_checks.clone());
+        let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let (want, announcers) = admit::wanted_of(of_stage);
@@ -513,7 +513,7 @@ impl Inputs<'_> {
             net: handles.net.clone(),
             map: map_of_flow,
             account,
-            gauges: handles.bigbrotr.clone(),
+            gauges: handles.collect.clone(),
             verify,
         };
         let flow = tokio::spawn(

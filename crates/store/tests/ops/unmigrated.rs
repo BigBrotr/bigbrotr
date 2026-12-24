@@ -117,6 +117,7 @@ async fn doctor(store: &Store) -> (u8, Vec<(String, Vec<String>)>) {
         full: false,
         strict: false,
         report: false,
+        probe: false,
         facts: Default::default(),
     }
     .run(store)

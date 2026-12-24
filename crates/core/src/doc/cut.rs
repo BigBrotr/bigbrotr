@@ -6,13 +6,15 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::problem::Instead;
+
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
     /// The last insert day included, `YYYY-MM-DD`.
     pub as_of: String,
     pub source: Source,
-    /// The version of the relay map that the tables were built with.
+    /// The version of the relay map that the tables were built with; for the reach of the relays the newest one.
     pub canon: u32,
     /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
     /// kept.
@@ -118,6 +120,33 @@ impl Question {
             | Question::SpotChecks
             | Question::Zaps
             | Question::Summary => true,
+        }
+    }
+}
+
+impl Question {
+    /// What answers in place of a question that keeps only its last state, asked at an earlier insert day ("Where it is
+    /// not" of docs/spec/api.md#cut): the SQL recipe that counts it from the record, or the section of its table, never a
+    /// recipe of another question.
+    pub fn instead(self) -> Instead {
+        match self {
+            Question::Authors => Instead::Recipe(12),
+            Question::Overlap => Instead::Recipe(13),
+            Question::AuthorVolume => Instead::Methods("/docs/methods#author-volume-month"),
+            Question::Replication(_) => Instead::Methods("/docs/methods#replication-month"),
+            Question::DeletionCompliance => Instead::Methods("/docs/methods#deletion-compliance"),
+            Question::NoHolderLeft => Instead::Methods("/docs/methods#no-holder-left"),
+            Question::SelectiveAbsence => Instead::Methods("/docs/methods#selective-absence"),
+            Question::RelayReach => Instead::Methods("/docs/methods#relay-reach"),
+            Question::Summary => Instead::Methods("/docs/methods#headline-log"),
+            Question::Events
+            | Question::Cited
+            | Question::Delay
+            | Question::Deletions
+            | Question::Relay
+            | Question::ArrivalSpread
+            | Question::SpotChecks
+            | Question::Zaps => Instead::Methods("/docs/methods#reads"),
         }
     }
 }

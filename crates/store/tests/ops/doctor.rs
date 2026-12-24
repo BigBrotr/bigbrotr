@@ -38,6 +38,7 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
         full: true,
         strict: false,
         report: false,
+        probe: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -261,6 +262,7 @@ async fn epoch_during_the_run_is_no_fault() {
             full: true,
             strict: false,
             report: false,
+            probe: false,
             facts: Default::default(),
         }
         .run(&doctor_store)
@@ -2914,6 +2916,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
         full: true,
         strict: false,
         report: false,
+        probe: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -3413,6 +3416,7 @@ async fn strict_counts_warnings() {
             full: false,
             strict,
             report: false,
+            probe: false,
             facts: Default::default(),
         }
         .run(db.store())

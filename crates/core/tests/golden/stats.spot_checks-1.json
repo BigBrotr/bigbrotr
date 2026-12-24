@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.spot_checks/1",
-  "meaning": "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
+  "meaning": "\"Answers to id checks\": what a relay did when this installation asked it for one event by its id.",
   "params": {
     "min_answers": 20
   },
@@ -15,10 +15,10 @@
         "not_served_share": 0.04
       },
       "claimed_absent": {
-        "served": 3,
-        "not_served": 297,
+        "served": 30,
+        "not_served": 270,
         "not_checkable": 40,
-        "served_share": 0.01
+        "served_share": 0.1
       }
     },
     {

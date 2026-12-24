@@ -185,7 +185,7 @@ fn moves(log: &str) -> BTreeMap<i64, (i64, String)> {
         })
         .map(|l| {
             (
-                l["relay"].as_i64().unwrap(),
+                l["relay_id"].as_i64().unwrap(),
                 (l["from"].as_i64().unwrap(), l["to"].to_string()),
             )
         })

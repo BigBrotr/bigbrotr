@@ -12,7 +12,7 @@ use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
-use super::frame::{Frame, Reads, Start, Tables};
+use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cursor::hex32;
 use crate::{Budget, Query, ReadError};
 
@@ -21,7 +21,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &[],
     monthly: &[],
     by_run: None,
-    sightings: false,
+    origin: Origin::Record,
 };
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -145,6 +145,18 @@
         }
       ]
     },
+    "probe": {
+      "title": "Probe",
+      "description": "The speed of this host against the need of the configured relays; only with `--probe`, which measures it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostProbe"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "prune": {
       "title": "Prune",
       "description": "The `prune` or `keep` action that is `running` in `prune_log`; absent when none is.",
@@ -411,6 +423,83 @@
         "free_ratio"
       ]
     },
+    "DiskSpeed": {
+      "description": "The synced writes of 4 KiB, one after the other, that the disk of the data folder took.",
+      "type": "object",
+      "properties": {
+        "best_per_s": {
+          "title": "Best per",
+          "description": "The synced writes a second in the best half second of the probe.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "longest_ms": {
+          "title": "Longest",
+          "description": "The longest write, in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "needed_per_s": {
+          "title": "Needed per",
+          "description": "The least that BigBrotr runs on. An HDD gives less.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "others_per_s": {
+          "title": "Others per",
+          "description": "The operations a second of other programs on the same disk meanwhile; `null`: Linux does not count them for this file system.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "title": "State",
+          "description": "What the numbers say of the disk.",
+          "$ref": "#/$defs/DiskState"
+        },
+        "synced_writes_per_s": {
+          "title": "Synced writes per",
+          "description": "The count of the writes over the sum of their times.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "synced_writes_per_s",
+        "needed_per_s",
+        "state",
+        "best_per_s",
+        "longest_ms",
+        "others_per_s"
+      ]
+    },
+    "DiskState": {
+      "description": "The speed of the disk against the need. An open list.",
+      "oneOf": [
+        {
+          "description": "It gives the least that BigBrotr runs on, or more.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "Under the need while other programs use the disk: this says nothing about the disk itself.",
+          "type": "string",
+          "const": "busy"
+        },
+        {
+          "description": "Under the need, as an HDD is: not supported.",
+          "type": "string",
+          "const": "too_slow"
+        }
+      ]
+    },
     "DoctorFormat": {
       "type": "string",
       "enum": [
@@ -488,6 +577,55 @@
         "severity",
         "detail",
         "fix"
+      ]
+    },
+    "HostProbe": {
+      "description": "The speed of this host against the need of the configured relays. A part that is `null` was not measured.",
+      "type": "object",
+      "properties": {
+        "disk": {
+          "title": "Disk",
+          "description": "The disk of the data folder; null when it was not measured.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskSpeed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "title": "Memory",
+          "description": "The memory of the host; null when Linux does not say it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRoom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "not_measured": {
+          "title": "Not measured",
+          "description": "What the probe did not measure, each with its reason.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "processor": {
+          "title": "Processor",
+          "description": "The processor, for the checks of the signatures.",
+          "$ref": "#/$defs/ProcessorSpeed"
+        }
+      },
+      "required": [
+        "disk",
+        "processor",
+        "memory",
+        "not_measured"
       ]
     },
     "Invariants": {
@@ -578,6 +716,41 @@
         "events_checked"
       ]
     },
+    "MemoryRoom": {
+      "description": "The memory of this host, and what the configured relays need of it.",
+      "type": "object",
+      "properties": {
+        "available_bytes": {
+          "title": "Available",
+          "description": "The memory that programs can still take, as Linux counts it (`MemAvailable`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "needed_bytes": {
+          "title": "Needed",
+          "description": "The computed need of the configured relays with the text index; `null` with no valid configuration file.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "title": "Total",
+          "description": "All the memory of the host.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "total_bytes",
+        "available_bytes",
+        "needed_bytes"
+      ]
+    },
     "NotChecked": {
       "description": "Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.",
       "type": "object",
@@ -619,6 +792,44 @@
       "required": [
         "snapshot_ms",
         "uncovered"
+      ]
+    },
+    "ProcessorSpeed": {
+      "description": "The signature checks that a core of this host does in a second.",
+      "type": "object",
+      "properties": {
+        "collect_per_s": {
+          "title": "Collect per",
+          "description": "The checks a second with the cores that collect may use; `null` with no valid configuration file, as the need.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "needed_per_s": {
+          "title": "Needed per",
+          "description": "The new events a second of the configured relays, live and from history at `bandwidth`: each has one check.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "signatures_per_core_per_s": {
+          "title": "Signatures per core per",
+          "description": "The checks a second of one core.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "signatures_per_core_per_s",
+        "collect_per_s",
+        "needed_per_s"
       ]
     },
     "PruneInProgress": {
