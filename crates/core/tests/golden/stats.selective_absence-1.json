@@ -27,18 +27,7 @@
   "items": [
     {
       "month": "2026-11",
-      "relay": "wss://relay.example.com",
-      "kind": 1,
-      "expected": 50000,
-      "refused_or_never": 1200,
-      "removed": 50,
-      "audited": 40000,
-      "missing_share": 0.025,
-      "stated_limit": null,
-      "missing": {}
-    },
-    {
-      "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://paid.example.net",
       "kind": 1,
       "expected": 800,
@@ -46,6 +35,7 @@
       "removed": 0,
       "audited": 0,
       "missing_share": 0.8,
+      "authors_standing_out": 0,
       "stated_limit": {
         "payment_required": true,
         "restricted_writes": false,
@@ -55,6 +45,21 @@
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
+      "relay": "wss://relay.example.com",
+      "kind": 1,
+      "expected": 50000,
+      "refused_or_never": 1200,
+      "removed": 50,
+      "audited": 40000,
+      "missing_share": 0.025,
+      "authors_standing_out": 1,
+      "stated_limit": null,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.org",
       "kind": 30023,
       "expected": 0,
@@ -62,6 +67,7 @@
       "removed": 0,
       "audited": 0,
       "missing_share": null,
+      "authors_standing_out": 0,
       "stated_limit": null,
       "missing": {}
     }

@@ -5,33 +5,41 @@
   "items": [
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.com",
       "kind": 1,
       "told": 4120,
       "still_served": 12,
       "still_announced": 301,
       "removed": 3650,
-      "unknown": 157
+      "unknown": 157,
+      "missing": {}
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.com",
       "kind": 1059,
       "told": 88,
       "still_served": 0,
       "still_announced": 0,
       "removed": 0,
-      "unknown": 88
+      "unknown": 88,
+      "missing": {}
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.net",
       "kind": 1,
       "told": 980,
-      "still_served": 0,
+      "still_served": null,
       "still_announced": 640,
       "removed": 102,
-      "unknown": 238
+      "unknown": 238,
+      "missing": {
+        "still_served": "not_measured"
+      }
     }
   ],
   "missing": {},

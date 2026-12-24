@@ -19,7 +19,8 @@
       "checks": 1391,
       "open_p50_ms": 96,
       "read_p50_ms": 140,
-      "latency_values": 1389
+      "open_values": 1389,
+      "read_values": 1388
     },
     {
       "relay": "wss://relay.example.com",
@@ -33,7 +34,8 @@
       "checks": 1390,
       "open_p50_ms": 104,
       "read_p50_ms": 150,
-      "latency_values": 1387
+      "open_values": 1387,
+      "read_values": 1386
     },
     {
       "relay": "wss://new.example.net",
@@ -47,7 +49,8 @@
       "checks": 3,
       "open_p50_ms": 210,
       "read_p50_ms": 260,
-      "latency_values": 3
+      "open_values": 3,
+      "read_values": 3
     },
     {
       "relay": "wss://refusing.example.net",
@@ -61,7 +64,8 @@
       "checks": 1388,
       "open_p50_ms": null,
       "read_p50_ms": null,
-      "latency_values": 0
+      "open_values": 0,
+      "read_values": 0
     }
   ],
   "missing": {},
@@ -82,7 +86,7 @@
     "schema": 8,
     "software": "0.10.0"
   },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --days 30 --min-checks 5 --network clearnet",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --network clearnet",
   "next": null,
   "plan": "stats.relay_reach"
 }

@@ -5,12 +5,14 @@
   "items": [
     {
       "month": "2026-09",
+      "as_of": null,
       "kind": null,
       "events": null,
       "none_left": null,
       "caused": null,
       "not_audited": null,
       "missing": {
+        "as_of": "not_recorded",
         "kind": "not_recorded",
         "events": "not_recorded",
         "none_left": "not_recorded",
@@ -20,6 +22,7 @@
     },
     {
       "month": "2026-10",
+      "as_of": "2026-11-30",
       "kind": 1,
       "events": 8810204,
       "none_left": 388,
@@ -28,6 +31,7 @@
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "kind": 1,
       "events": 9104331,
       "none_left": 412,
@@ -36,6 +40,7 @@
     },
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "kind": 7,
       "events": 15220456,
       "none_left": 1033,
@@ -68,7 +73,7 @@
     "schema": 8,
     "software": "0.8.0"
   },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · as of insert days 2026-11-30 to 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
   "next": null,
   "plan": "stats.no_holder_left"
 }

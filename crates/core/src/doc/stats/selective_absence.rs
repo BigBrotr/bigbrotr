@@ -25,10 +25,12 @@ pub struct SelectiveAbsenceDoc {
     pub params: SelectiveAbsenceParams,
     /// The cells of the items of this page with at least 20 expected events on at least 5 distinct `created_at`
     /// days whose missing share is at least `params.author_share` while the share of their item is below
-    /// `params.relay_share`.
-    pub authors: Items<AuthorCell>,
+    /// `params.relay_share`: of each item the 1,000 with the most missing events at most, and `authors_standing_out` of the
+    /// item says how many there are. In the order of the items, the most missing events first. Null as `items`.
+    pub authors: Option<Items<AuthorCell>>,
     pub explanations: Explanations,
-    pub items: Items<SelectiveAbsenceItem>,
+    /// The oldest month first, then by relay and kind. Null with its word in `missing` when none is known.
+    pub items: Option<Items<SelectiveAbsenceItem>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -64,6 +66,8 @@ pub enum SelectiveAbsenceItem {
 pub struct SelectiveAbsenceFields {
     /// `YYYY-MM` of `created_at`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     /// Canonical.
     pub relay: String,
     pub kind: u16,
@@ -78,6 +82,9 @@ pub struct SelectiveAbsenceFields {
     /// `(refused_or_never + removed) / expected`, the share that `params.relay_share` bounds; null when `expected`
     /// is 0.
     pub missing_share: Option<f64>,
+    /// The authors whose cell passes the two read thresholds; 0 when the share of the item is not below
+    /// `params.relay_share`.
+    pub authors_standing_out: u64,
     /// The limit of condition 5 that the relay's current NIP-11 document states, read at request time; null when it
     /// states none, or with `not_measured` in `missing` when the census does not run.
     pub stated_limit: Option<StatedLimit>,
@@ -136,6 +143,19 @@ impl TryFrom<SelectiveAbsenceFields> for SelectiveAbsence {
     }
 }
 
+impl SelectiveAbsenceDoc {
+    /// The relay of each item that was counted, and of each author cell.
+    pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let items = self.items.iter_mut().flat_map(Items::iter_mut);
+        let items = items.filter_map(|item| match item {
+            SelectiveAbsenceItem::Counted(row) => Some(&mut row.0.relay),
+            SelectiveAbsenceItem::NotRecorded(_) => None,
+        });
+        let cells = self.authors.iter_mut().flat_map(Items::iter_mut);
+        items.chain(cells.map(|cell| &mut cell.0.relay))
+    }
+}
+
 impl PageItem for SelectiveAbsenceItem {
     type Key = (String, u16);
 
@@ -150,6 +170,7 @@ impl PageItem for SelectiveAbsenceItem {
 impl MonthRow for SelectiveAbsence {
     const NAME: &'static str = "SelectiveAbsence";
     const COLUMNS: &'static [&'static str] = &[
+        "as_of",
         "relay",
         "kind",
         "expected",
@@ -157,6 +178,7 @@ impl MonthRow for SelectiveAbsence {
         "removed",
         "audited",
         "missing_share",
+        "authors_standing_out",
         "stated_limit",
     ];
 }

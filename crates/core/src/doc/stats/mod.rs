@@ -40,7 +40,7 @@ mod zaps;
 
 pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
-    KBand, SpreadBounds, SpreadBucket,
+    KBand, SpreadBounds, SpreadBucket, SpreadEvents,
 };
 pub use author_volume::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, ByParams, VolumeBucket, top_shares,
@@ -64,11 +64,12 @@ pub use index::{
     StatsIndexDoc, StatsIndexFormat,
 };
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, Counted, DelayMeaning,
-    DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
-    GROUP_MIN_SHARED, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
-    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
-    StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,
+    AUTHOR_SHARE, ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, Counted,
+    DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
+    GROUP_MIN_SHARED, MIN_ANSWERS, MIN_CHECKS, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS,
+    REACH_DAYS, RELAY_SHARE, RelayMeaning, RelayReachMeaning, ReplicationMeaning,
+    SelectiveAbsenceMeaning, SpotChecksMeaning, StatsQuestion, Theme, ZapsMeaning,
+    built as questions_of_the_build,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
@@ -375,6 +376,13 @@ pub trait PageItem {
 )]
 #[schemars(inline)]
 pub struct Items<I>(Vec<I>);
+
+impl<I> Items<I> {
+    /// The items, to write one in place: its key stays its own.
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, I> {
+        self.0.iter_mut()
+    }
+}
 
 impl<I> std::ops::Deref for Items<I> {
     type Target = [I];

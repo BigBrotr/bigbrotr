@@ -51,6 +51,17 @@ impl From<RelayReachDoc> for RelayReachDocFields {
     }
 }
 
+impl RelayReachDoc {
+    /// The relay of each item.
+    pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.0
+            .items
+            .iter_mut()
+            .flatten()
+            .map(|item| &mut item.relay)
+    }
+}
+
 impl TryFrom<RelayReachDocFields> for RelayReachDoc {
     type Error = AnalyticsError;
 
@@ -85,7 +96,7 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayReachParams {
     /// The window: this many closed days; start value 30.
-    pub days: u32,
+    pub days: u64,
     /// A `reachable_share` needs at least this many checks; start value 5.
     pub min_checks: u64,
     /// The one network of the items; absent when the answer has every network.
@@ -103,7 +114,7 @@ pub struct RelayReach {
     /// The latencies of two relays compare only inside one network.
     pub network: Network,
     /// The days of the window.
-    pub days: u32,
+    pub days: u64,
     /// The seconds in which the relay answered.
     pub reachable_s: u64,
     /// The seconds in which the relay could not be reached from this installation.
@@ -117,12 +128,14 @@ pub struct RelayReach {
     pub reachable_share: Option<f64>,
     /// The census `open` checks of the window that ran.
     pub checks: u64,
-    /// The median of the census `open` times; null with no value.
+    /// The nearest-rank median of the census `open` times; null with no value.
     pub open_p50_ms: Option<u32>,
-    /// The median of the times from the REQ to the first EVENT or EOSE; null with no value.
+    /// The nearest-rank median of the times from the REQ to the first EVENT or EOSE; null with no value.
     pub read_p50_ms: Option<u32>,
-    /// The values of the medians.
-    pub latency_values: u64,
+    /// The `open` times that `open_p50_ms` is the median of.
+    pub open_values: u64,
+    /// The times that `read_p50_ms` is the median of.
+    pub read_values: u64,
 }
 
 impl RelayReach {
