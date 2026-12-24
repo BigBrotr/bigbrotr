@@ -1622,7 +1622,7 @@ On the merged test corpus month 2026-03 (157 M rows): `id` 2.79, `first_seen` 1.
 
 Relay ids at import are given in descending order of sightings, so the busy relays have small ids.
 
-<a id="codec-rule"></a>**Every column of a record table names its codec** in the DDL of this file and in its migration: a measured codec (the tables above, `transitions`, `retention`, `prune_kept`, the `String` and array columns of the small tables), the `ZSTD(3)` of the statistics tables (`rank`, `rank_runs`), or `CODEC(LZ4)`, which is ClickHouse's default codec written out, so that `system.columns.compression_codec` names it and the test `every_column_names_a_codec` can read it. `LZ4` means "default", and its reason is one of these:
+<a id="codec-rule"></a>**Every column of a record table names its codec** (an `ALIAS` column is not stored and has none) in the DDL of this file and in its migration: a measured codec (the tables above, `transitions`, `retention`, `prune_kept`, the `String` and array columns of the small tables), the `ZSTD(3)` of the statistics tables (`rank`, `rank_runs`), or `CODEC(LZ4)`, which is ClickHouse's default codec written out, so that `system.columns.compression_codec` names it and the test `every_column_names_a_codec` can read it. `LZ4` means "default", and its reason is one of these:
 
 | Tables | Why the default |
 |---|---|

@@ -126,13 +126,13 @@ async fn sums(rig: &Rig) -> Vec<String> {
     out
 }
 
-/// `n` events of the insert day `D` with `tags` tags each, the second and the author of each one by its `number`, seen
-/// on two relays. The ids end in zero bytes.
-async fn heavy(rig: &Rig, n: u64, tags: u64, second: &str, author: &str) {
+/// `n` events of the insert day `D` with a tag each, the second and the author of each one by its `number`, seen on two
+/// relays. The ids end in zero bytes.
+async fn heavy(rig: &Rig, n: u64, second: &str, author: &str) {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
          SELECT 1, toFixedString(char({author}), 32), {second}, toFixedString(unhex(hex(sipHash128(number))), 32), \
-                arrayMap(x -> ['p', hex(sipHash128(number, x))], range({tags})), 1, 'full', {D} FROM numbers({n})"
+                [['p', hex(sipHash128(number, 1))]], 1, 'full', {D} FROM numbers({n})"
     ))
     .await;
     rig.ch(&format!(
@@ -150,44 +150,38 @@ async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
         .map(|_| ())
 }
 
-// Property: a day whose bodies do not fit one statement gives the working tables of the pass with no limit, though each
+// Property: a day whose pairs do not fit one statement gives the working tables of the pass with no limit, though each
 // cut falls inside the events of one author and of both relays, and some inside one second: the whole slice fails with
-// code 241, and the statements that end well name parts that do not overlap and hold each event once. Source of truth:
-// the pass with no limit, the number of the events written here, and `system.query_log`.
+// code 241, and the statements that end well name parts that do not overlap and hold each pair once. Source of truth:
+// the pass with no limit, the number of the pairs written here, and `system.query_log`.
 #[tokio::test]
 async fn slice_over_the_limit_is_cut() {
     let rig = Rig::new().await;
     heavy(
         &rig,
-        6_000,
-        100,
+        60_000,
         &format!("{T} + 3600 * (number % 3)"),
         "number % 2 + 1",
     )
     .await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = sums(&rig).await;
-    let uncut = sent(&rig, "day_new", 2).await.len();
-    assert_eq!(uncut, 2);
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+    assert_eq!(uncut, 1);
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    let store = limited(&rig, &memory(20_000_000)).await;
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", uncut + 5).await;
-    // The last send of a pass is that of the kinds whose content is not read, and no event here has one.
-    let ([.., others], [first, rest @ .., last]) = sent.split_at(uncut) else {
+    let sent = sent(&rig, "day_pairs", uncut + 5).await;
+    let [first, rest @ ..] = &sent[uncut..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(
-        [(others.code, others.rows), (last.code, last.rows)],
-        [(0, 0); 2]
-    );
     assert_eq!(first.code, 241);
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
     assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
-    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 6_000);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 120_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert!(
@@ -196,31 +190,27 @@ async fn slice_over_the_limit_is_cut() {
     );
 }
 
-// Property: 5,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
+// Property: 40,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
 // slice does not fit: its parts are ranges of the ids that leave none between them. Source of truth: the pass with no
 // limit, and `system.query_log`.
 #[tokio::test]
 async fn one_second_is_cut_by_id() {
     let rig = Rig::new().await;
-    heavy(&rig, 5_000, 100, "18446744073709551615", "1").await;
+    heavy(&rig, 40_000, "18446744073709551615", "1").await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = sums(&rig).await;
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    let store = limited(&rig, &memory(20_000_000)).await;
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", 6).await;
-    let [_, others, first, rest @ .., last] = &sent[..] else {
+    let sent = sent(&rig, "day_pairs", 5).await;
+    let [_, first, rest @ ..] = &sent[..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(
-        [(others.code, others.rows), (last.code, last.rows)],
-        [(0, 0); 2]
-    );
     assert_eq!(first.code, 241);
     let done = rest.iter().filter(|s| s.code == 0);
-    assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 5_000);
+    assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 80_000);
     let slices: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert_eq!((slices[0].i, slices[slices.len() - 1].j), (LOWEST, HIGHEST));

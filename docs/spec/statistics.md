@@ -122,6 +122,13 @@ CREATE TABLE bigbrotr.day_new (
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
   facets Array(Tuple(String, String))  -- the (facet, value) pairs of the event (#day-tags); [] at meta, in a rebuild whose tables read none, and for every event before v0.8
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+-- The events of the pass that can break an invariant of the record (#day-faults)
+CREATE TABLE bigbrotr.day_faults (
+  created_at UInt64, id FixedString(32),
+  has_body UInt8,              -- 1: a body with no sighting on d1..d2; 0: a sighting with no body
+  ins UInt16                   -- the first insert day of that row in d1..d2
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 ```
 
 First the copy, for all `created_at` at once, and `day_known` for the slices of 8 K rows; then per slice `[{a}, {b}]` the pairs, the changes and the new events. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins BETWEEN {d1} AND {d2} AND created_at >= {a} AND created_at <= {b})`; a rebuild leaves it out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
@@ -417,6 +424,39 @@ These tables need the whole set of relays of each event of a month, so one job b
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the one with the oldest run of a table first, and every table that is due for it. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
 - <a id="month-events"></a>**One read of the month serves every table.** A run takes one month and every table that is due for it, so all of them have one `as_of`. It first copies the body rows of M once, in one streaming statement, into `month_bodies`, whose key is that of a slice, as the pass of a day does ([#one-copy](#one-copy)). From it and `sightings` it fills the working table `month_events`: one row per event of M with a sighting up to *d*, with all that a table asks of an event; an event with no body up to *d* has the zero key as its author, and the tables that ask for an author leave it out: its facts, whether a newer version, a request or its expiration covers it ([#removal-causes](#removal-causes)), the write relays of its author at `created_at` ([#write-relay-span](#write-relay-span)), and an array of its copies, one per canonical relay seen holding it, each with the way it came, its first time, whether an audit of that relay asked for it, and the cause of a removal in force. The fill goes in slices `[{a}, {b}]` of `created_at`, each with at most K ÷ 8 events ([#slices](#slices); start value: a row of the statement is an event with its copies, about 5, and the facts joined to it, about 2.8 KB on a month of the corpus, where K counts 400 B). A slice is exact, because all sightings of an event share its `created_at`. Then each table is one statement over `month_events` with no `GROUP BY` per event, so its memory follows its result cells. Two tables join rows of other tables to the events and go slice by slice, `selective_absence` and `deletion_compliance`; the second also reads the requests that it finds by their keys, which can lie in another month. Both tables are made new at the start of a run and at its end ([#working-new](#working-new)), under the job lock `month_events`. Test `month::one_read_for_all`.
+
+  ```sql
+  CREATE TABLE bigbrotr.month_bodies (     -- working table of the month: its body rows, one row for each row of events
+    kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32), content_len UInt32,
+    tags Array(Array(String)),             -- the d and expiration tags, and the p tags of a gift wrap
+    ver UInt32, ins UInt16
+  ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+  CREATE TABLE bigbrotr.month_events (     -- working table of the month: one row per event with a sighting up to d
+    created_at UInt64, id FixedString(32), kind UInt16,
+    pubkey FixedString(32),                -- 32 zero bytes: no body row
+    size UInt32,                           -- bytes of the content
+    d String,                              -- the d tag of an addressable event
+    named Array(FixedString(32)),          -- the keys in the p tags of a gift wrap
+    restricted UInt8,                      -- 1: a relay serves the kind only to a party
+    superseded UInt8,                      -- 1: a version that is not the current one
+    deleted UInt8,                         -- 1: its author asked to delete it, or it is a request to vanish
+    vanished Array(UInt32),                -- the canonical relays that its author vanished from at or after it; 0: every relay
+    expires UInt64,                        -- Unix seconds; 0: never
+    list_known UInt8,                      -- 1: the relay list of the author at created_at is held with its tags
+    write_relays Array(UInt32),            -- the canonical relays that this list names to write
+    first DateTime64(3, 'UTC'),            -- its first sighting anywhere
+    copies Array(Tuple(                    -- one per canonical relay seen holding it
+      relay UInt32,
+      given UInt8,                         -- 1: a copy came from there, by any source
+      served UInt8,                        -- 1: to this installation
+      audited UInt8,                       -- 1: an ok audit of the relay asked for it after its first sighting there
+      since DateTime64(3, 'UTC'),          -- that sighting
+      own Array(DateTime64(3, 'UTC')),     -- the first time of each method that gave it to this installation
+      removed Enum8('' = 0, 'retention' = 1, 'superseded' = 2, 'deleted' = 3, 'expired' = 4, 'unexplained' = 5)))  -- the cause of a removal in force
+  ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+  ```
+
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)): M waits for it only when `overlap` ran for M or is due too, because with no pair every relay would be a group of one. What a run reads beside the record (the stored set of `overlap`, the content groups) it reads once. The fill reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 cut-not-kept` ([api.md#cut](api.md#cut)).
 - <a id="monthly-whole"></a>**The whole tables of the month end.** `author_cohort` ([#author-cohort](#author-cohort)) and `author_dist` ([#author-dist](#author-dist)) need every month, or the whole record, of each author. The job computes each of them whole, in chunks, on the first closed day after a month ends, and puts it in place with one exchange ([#in-place](#in-place)); a run that stops starts again from its first chunk. The day is the lowest `done_ins` of the tables that it reads, and it is the `as_of` of the run; the checkpoint of the job row `whole:<table>` has the last month that had ended then, so a new installation computes them on its first closed day, and none runs twice for one month. A run holds the locks `rebuild:<table>` and `day:<table>` of each table that it reads, so no day goes in between two chunks: the day job leaves those tables out until the run ends ([#day-job](#day-job)). It does not start while one of them is `failed` or `rebuilding`: that table can hold a part of a day. It reads their `epoch` before the first chunk and after the last one: when a rebuild began in between, the chunks can be of two states of a table, so nothing goes in place and the table stays due. Between two runs they are up to a month old, and their `as_of` says so. They take no part in the re-run rule above.
@@ -906,6 +946,18 @@ CREATE TABLE bigbrotr.list_span (
 ) ENGINE = ReplacingMergeTree(written, gone) ORDER BY (kind, target, author, t_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.list_versions (   -- working table of the step (#changed-authors); not read by any surface
+  kind       UInt16,           -- 3, 10000 or 10002 (write_relay_span)
+  author     FixedString(32),
+  now        UInt8,            -- 1: the state with every version; 0: the state before the insert days of the step
+  created_at UInt64,
+  id         FixedString(32),
+  ins        UInt16,           -- insert day of the version
+  tags_known UInt8,            -- 0: the version is stored at meta, so what it names is not known
+  n          UInt32,           -- place among the versions of the author that hold; from 2147483650, two apart: one that holds for no time
+  t_to       UInt64            -- created_at of the next competing version of the author; 18446744073709551615: none
+) ENGINE = MergeTree ORDER BY (kind, author, now, n) SETTINGS storage_policy = 'derived';
 ```
 
 **A span is unbroken.** The versions of an author are in the order of the current state ([data.md#current-state](data.md#current-state)); a row holds for a run of versions next to each other that all name the key, not for one version. A client that sends its whole list again for each new follow writes one new row and not one per follow. Measured on 1/64 of the authors of the test corpus, kind 3: 1,947,870 rows with one per version and key, 829,308 with one per span, 797,183 of them open. So the history costs 4% beside the current state (about 53 M rows for the test corpus and not 125 M, estimate, × 64), and one table holds both. Beside the spans each version has one row of its own with the zero key: it can never be a named key (no secp256k1 point has x = 0, because 7 is not a square modulo the field prime), it lies at the start of the key order of its kind, and it lets an empty list end every span of its author.

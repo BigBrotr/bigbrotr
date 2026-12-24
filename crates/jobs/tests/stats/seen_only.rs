@@ -190,7 +190,9 @@ async fn seen_only_here_reruns() {
 
     let later = D + 1;
     rig.write(&[
-        list(&author, START, 1, &[&["r", A]]).seen(1, "req", T, later),
+        Ev::new(10_002, &author, START, &hex32(0x77, 1), later)
+            .seen(2, "req", T, later)
+            .tag(&["r", A]),
         ev(2, D).unseen().seen(2, "req", T + DAY, later),
         ev(3, D).unseen().seen(1, "req", T + DAY, later),
         ev(4, later),

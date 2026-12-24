@@ -314,7 +314,7 @@ async fn slices_of_k_events() {
     }
 }
 
-// Property: a month whose slice did not fit one statement gives the rows of the month in one slice, also with a cut
+// Property: a month whose events did not fit one statement gives the rows of the month in one slice, also with a cut
 // inside one second that holds nine of ten events. Source of truth: the month in one slice, the number of the events
 // written here, and `system.query_log`.
 #[tokio::test]
@@ -322,8 +322,8 @@ async fn cut_slices_equal_one() {
     let rig = rig().await;
     let a = u64::try_from(NOVEMBER).unwrap() * DAY;
     let event = format!(
-        "{a} + if(number % 10 > 0, 90000, number * 4) AS created_at, \
-         toFixedString(unhex(hex(sipHash128(number))), 32) AS id FROM numbers(600000)"
+        "{a} + if(number % 10 > 0, 90000, number * 12) AS created_at, \
+         toFixedString(unhex(hex(sipHash128(number))), 32) AS id FROM numbers(200000)"
     );
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
@@ -340,8 +340,8 @@ async fn cut_slices_equal_one() {
     assert_eq!(
         one,
         [
-            format!("1 202611 600000 {D}"),
-            format!("2 202611 600000 {D}")
+            format!("1 202611 200000 {D}"),
+            format!("2 202611 200000 {D}")
         ]
     );
 
@@ -356,7 +356,7 @@ async fn cut_slices_equal_one() {
     .await;
     assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
     assert_eq!(rig.read(ROWS).await, one);
-    let sent = sent(&rig, TABLE.name, 5).await;
+    let sent = sent(&rig, "month_events", 5).await;
     assert_eq!((sent[0].code, sent[1].code), (0, 241));
     let done = sent[1..].iter().filter(|s| s.code == 0);
     let done: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
