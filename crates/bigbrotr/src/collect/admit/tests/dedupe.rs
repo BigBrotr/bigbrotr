@@ -354,7 +354,7 @@ async fn provenance_pruned_beside_a_running_role() {
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
 
-    let (read, _) = reads_at_start(&Arc::new(db.store_as("collect").await));
+    let (read, _) = reads_at_start(db.store_as("collect").await);
     let known = HashSet::from([e.id]);
     assert_eq!(read(vec![Key::of(e)], Vec::new()).await.0, known);
     let action = prune::Action::Provenance {

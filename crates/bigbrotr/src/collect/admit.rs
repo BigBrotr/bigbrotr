@@ -708,8 +708,11 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
     }
 }
 
-/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers.
-pub(super) fn reads_of(store: Arc<Store>, provenance: Provenance) -> (Read, Listed) {
+/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers. They take the
+/// store whole: each asks PostgreSQL for a running import, and its one connection answers in the order asked, so a long
+/// read of the history runner or a `wanted` row that waits would hold every copy of history, and its bytes with it.
+pub(super) fn reads_of(store: Store, provenance: Provenance) -> (Read, Listed) {
+    let store = Arc::new(store);
     let of_listed = Arc::clone(&store);
     let failed = "known read failed; read again after the wait";
     let read: Read = Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
@@ -731,10 +734,10 @@ pub(super) fn reads_of(store: Arc<Store>, provenance: Provenance) -> (Read, List
     (read, listed)
 }
 
-/// The reads of a stage whose test starts it on `store`, as the role starts its own.
+/// The reads of a stage whose test starts it, as the role starts its own.
 #[cfg(test)]
-pub(super) fn reads_at_start(store: &Arc<Store>) -> (Read, Listed) {
-    reads_of(Arc::clone(store), Provenance::All)
+pub(super) fn reads_at_start(store: Store) -> (Read, Listed) {
+    reads_of(store, Provenance::All)
 }
 
 /// The `wanted` write and read of the role, each sent again until PostgreSQL answers. They take the store whole: its

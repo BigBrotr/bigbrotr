@@ -188,7 +188,6 @@ async fn guard_closes_subscriptions() {
         acks_tx,
         tokio::sync::mpsc::unbounded_channel().0,
     ));
-    let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
     let shares = Shares::new(
         Sample {
@@ -199,7 +198,7 @@ async fn guard_closes_subscriptions() {
     );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-    let (read, listed) = admit::reads_at_start(&store);
+    let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
         read,
         listed,
@@ -1140,7 +1139,7 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
-        let (read, listed) = admit::reads_at_start(&store);
+        let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,

@@ -382,7 +382,7 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
-            let of_stage = connect(ch, pg).await?;
+            let of_stage = (connect(ch, pg).await?, connect(ch, pg).await?);
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
@@ -466,8 +466,9 @@ impl Inputs<'_> {
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
-        let (want, announcers) = admit::wanted_of(of_stage);
-        let (read, listed) = admit::reads_of(Arc::clone(&store), self.logged.provenance);
+        let (of_known, of_wanted) = of_stage;
+        let (want, announcers) = admit::wanted_of(of_wanted);
+        let (read, listed) = admit::reads_of(of_known, self.logged.provenance);
         let admission = admit::Admission {
             read,
             listed,

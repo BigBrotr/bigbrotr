@@ -168,7 +168,7 @@ impl<'a> Harness<'a> {
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-        let (read, listed) = admit::reads_at_start(&store);
+        let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,

@@ -170,8 +170,7 @@ impl Run {
         clock: Arc<dyn chain::Clock>,
         hub: Option<Hub>,
     ) -> Run {
-        let store = Arc::new(db.store_as("collect").await);
-        let (role_read, listed) = reads_at_start(&store);
+        let (role_read, listed) = reads_at_start(db.store_as("collect").await);
         let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
         let read: Read = Arc::new(move |keys, refetched| {
@@ -2556,7 +2555,7 @@ async fn need_split() {
             added
         })
     });
-    let (read, listed) = reads_at_start(&store);
+    let (read, listed) = reads_at_start(db.store_as("collect").await);
     let mut s = Stage::new(
         items,
         Admission {
@@ -2700,9 +2699,8 @@ async fn an_unsure_copy_beside_a_raise() {
 
     let (items, mut rows) = mpsc::channel(64);
     let (hub, _toward, _) = Hub::new();
-    let store = Arc::new(db.store_as("collect").await);
     let (want, announcers) = wanted_of(db.store_as("collect").await);
-    let (read, listed) = reads_at_start(&store);
+    let (read, listed) = reads_at_start(db.store_as("collect").await);
     let mut s = Stage::new(
         items,
         Admission {

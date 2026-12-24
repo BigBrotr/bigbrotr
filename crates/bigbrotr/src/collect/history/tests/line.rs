@@ -160,6 +160,67 @@ async fn live_goes_on_while_announcers_wait() {
     assert_eq!(live_ends(&db, s).await.len(), 1, "the clean stop only");
 }
 
+// Property: a copy of history that waits for no `wanted` row is stored while the two others that ask PostgreSQL wait:
+// the runner, in the read of the sweep, and the stage, in the insert of A's need ids. The tap holds A's need list and
+// the one copy of the paged relay P until the test holds a lock on `wanted` that lets nothing pass. Race: the copy comes
+// once both wait. Source of truth: `pg_locks`, which says that both still wait after the copy; `sightings`, read with
+// SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_goes_on_while_the_others_wait() {
+    let db = TempDb::new().await;
+    let (_net, mut asked) =
+        announcers_and_source(&db, hidden(&[1; 5]), &[Hostile::AdvertisePopular]).await;
+    let a = asked[0].0;
+    let e = synthetic(1).remove(0);
+    let paged = bigbrotr_replay::Server::spawn(Config {
+        corpus: vec![e.clone()],
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    asked.extend(relays(&db, &paged).await);
+    let p = asked.last().unwrap().0;
+    let wiring = Wiring {
+        hold_from: vec![(a, Trigger::Need), (p, Trigger::Copy(e.id))],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &asked, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("A's need list and P's copy held", || async {
+        let held = &tapped.lock().unwrap().held_from;
+        [a, p]
+            .iter()
+            .all(|of| held.iter().any(|(relay, _)| relay == of))
+    })
+    .await;
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let (insert, sweep) = (
+        "INSERT INTO wanted",
+        "SELECT id, relay, at, attempts, job FROM wanted",
+    );
+    role.release(a);
+    role.until("the insert and the read of the sweep wait", || async {
+        held_by_lock(&db, insert).await && held_by_lock(&db, sweep).await
+    })
+    .await;
+
+    role.release(p);
+    role.until("the sighting of P's copy", || async {
+        !sightings_of(&db, &e.id).await.is_empty()
+    })
+    .await;
+    assert!(held_by_lock(&db, insert).await && held_by_lock(&db, sweep).await);
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    role.stop().await;
+}
+
 /// More than any statement of the runner but the read of the rows of a session with more than 3,000 wanted ids, which
 /// has 32 B for each.
 const LARGE: u64 = 100_000;
