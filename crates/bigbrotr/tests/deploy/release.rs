@@ -129,7 +129,7 @@ fn sources() -> Vec<(String, String)> {
 }
 
 /// Whether the `release-build` job of `ci` runs the release tests: one step with the command and the three variables, before
-/// the step that pushes the image.
+/// the step that hands the image over to the job which publishes it.
 fn release_step(ci: &str) -> Result<(), String> {
     let job: Vec<&str> = ci
         .lines()
@@ -165,12 +165,12 @@ fn release_step(ci: &str) -> Result<(), String> {
             return Err(format!("the step of `{COMMAND}` does not set {name}"));
         }
     }
-    let push = steps
+    let save = steps
         .iter()
-        .position(|s| s.contains("docker push"))
-        .ok_or("no step of release-build pushes the image")?;
-    if test > push {
-        return Err(format!("`{COMMAND}` runs after the push of the image"));
+        .position(|s| s.contains("docker save"))
+        .ok_or("no step of release-build hands the image over")?;
+    if test > save {
+        return Err(format!("`{COMMAND}` runs after the image was handed over"));
     }
     Ok(())
 }
@@ -208,7 +208,7 @@ fn names_unset(out: &Output, unset: &[&str]) -> bool {
 }
 
 // Property: every ignored test of crates/ and gates/ runs in one tier: a release test of the target deploy, which the
-// release-build job runs with --ignored before it pushes the image, or a quarantined test outside it. Each release
+// release-build job runs with --ignored before it hands the image over, or a quarantined test outside it. Each release
 // test, run from this test binary as that job runs it but with both variables unset, fails and names one of them;
 // with one variable set and the other unset, it names the unset one (the restricted case), and the runs go at once
 // (the race case: the variables are each child's own, never set in this process). Source of truth:
@@ -268,7 +268,7 @@ fn release_tests_run_in_release_build_only() {
 
 // Property: the guard finds each hostile case: a bare ignore or another reason outside deploy, a release test in another
 // target, a quarantine inside deploy, the release-build step without --ignored, without a variable, in another job or
-// after the push; and a test that reads neither variable (a real one of this binary) or a name that runs no test is not
+// after the image is handed over; and a test that reads neither variable (a real one of this binary) or a name that runs no test is not
 // a named failure. Source of truth: docs/spec/code.md#release-build-tests.
 #[test]
 fn release_guard_finds_each_hostile_case() {
@@ -323,14 +323,14 @@ fn release_guard_finds_each_hostile_case() {
         );
     }
 
-    // A fixture of ci.yml: release-build runs the release tests between its build and its push.
+    // A fixture of ci.yml: release-build runs the release tests between its build and the step that hands the image over.
     let step = format!(
         "      - env:\n          {IMAGE}: i\n          {BINARY}: b\n          {FILES}: f\n        run: {COMMAND}\n"
     );
-    let push = "      - run: docker push i\n";
+    let save = "      - run: docker save i\n";
     let ci = format!(
         "jobs:\n  gate:\n    steps:\n      - run: cargo build\n  release-build:\n    steps:\n      - run: docker build\n\
-         {step}{push}  long:\n    steps:\n      - run: cargo audit\n"
+         {step}{save}  long:\n    steps:\n      - run: cargo audit\n"
     );
     assert_eq!(release_step(&ci), Ok(()));
     let moved = ci.replacen(&step, "", 1);
@@ -351,10 +351,10 @@ fn release_guard_finds_each_hostile_case() {
             moved.replacen("  release-build:", &format!("{step}  release-build:"), 1),
         ),
         (
-            "after the push",
-            moved.replacen(push, &format!("{push}{step}"), 1),
+            "after the image is handed over",
+            moved.replacen(save, &format!("{save}{step}"), 1),
         ),
-        ("no push", ci.replacen(push, "", 1)),
+        ("no image handed over", ci.replacen(save, "", 1)),
     ] {
         assert!(release_step(&text).is_err(), "{hostile}: {text}");
     }
@@ -481,8 +481,9 @@ fn job(ci: &str, name: &str) -> String {
         .fold(String::new(), |all, l| all + l + "\n")
 }
 
-// Property: the two test builds and the run of the release Compose are jobs of a push run alone, each writes or reads
-// what docs/spec/code.md#artefacts names, a failed one is reported, and no job of a train waits for one. Sources of
+// Property: the two test builds, the build for aarch64, the image of both machines and the run of the release Compose are
+// jobs of a push run alone, each writes or reads what docs/spec/code.md#artefacts names, a failed one is reported, and no
+// job of a train waits for one. The image of a push is published by the job that takes the two images that passed. Sources of
 // truth: that section, and the ci.yml of this checkout. (`gate` is the status that tools/merge-train writes: no job.)
 #[test]
 fn candidate_jobs() {
@@ -506,9 +507,29 @@ fn candidate_jobs() {
             ],
         ),
         (
+            "arm64",
+            &[
+                "runs-on: ubuntu-26.04-arm",
+                "loopback-check \"$IMAGE\"",
+                "install-check \"$IMAGE\" candidate release/bigbrotr",
+                "name: image-arm64",
+                "name: bigbrotr-linux-arm64",
+            ],
+        ),
+        (
+            "candidate",
+            &[
+                "needs: [release-build, arm64]",
+                "pattern: image-*",
+                "release-index \"$STORE\" \"$REPOSITORY\" \"$TAG\"",
+                "release-publish \"$STORE\" \"$REPOSITORY\" \"$TAG\"",
+                "name: candidate\n",
+            ],
+        ),
+        (
             "release-compose",
             &[
-                "needs: release-build",
+                "needs: candidate",
                 "stack::secrets_readable_under_compose",
                 "stack::backup_to_an_object_store",
             ],
@@ -536,5 +557,61 @@ fn candidate_jobs() {
             assert!(!waits.contains(name), "{train} waits for {name}");
         }
     }
-    assert!(job(&ci, "release-build").contains("name: candidate\n"));
+    let build = job(&ci, "release-build");
+    assert!(build.contains("name: image-amd64\n"));
+    assert!(!build.contains("ghcr.io"), "release-build publishes");
+    let (every_job, _) = ci.split_once("\njobs:\n").unwrap();
+    assert!(
+        !every_job.contains("packages: write"),
+        "a job that runs the code of every dependency can write an image"
+    );
+}
+
+// Property: of release.yml only the job "release" can publish and sign, and it compiles nothing: the jobs that run the code
+// of every dependency have a token that reads. Each action is pinned by its commit, and the last job checks the files
+// with the commit that they were made from. Source of truth: docs/spec/security.md#supply-chain.
+#[test]
+fn release_jobs() {
+    let release = read(".github/workflows/release.yml");
+    assert!(
+        release.contains("\npermissions: {}\n"),
+        "a permission of every job"
+    );
+    let writes = |name: &str| -> Vec<String> {
+        job(&release, name)
+            .lines()
+            .filter_map(|l| {
+                l.split('#')
+                    .next()?
+                    .trim()
+                    .strip_suffix(": write")
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    assert_eq!(writes("check"), Vec::<String>::new());
+    assert_eq!(writes("build"), Vec::<String>::new());
+    assert_eq!(
+        writes("release"),
+        ["contents", "packages", "id-token", "attestations"]
+    );
+    // GitHub shows a draft release only to a token that writes.
+    assert_eq!(writes("verify"), ["contents"]);
+    let compiles = |name: &str| {
+        ["docker build ", "cargo "]
+            .iter()
+            .any(|tool| job(&release, name).contains(tool))
+    };
+    assert!(compiles("build"));
+    assert!(!compiles("release") && !compiles("verify"));
+    for line in release.lines().filter_map(|l| l.split("uses: ").nth(1)) {
+        let commit = line
+            .split_once('@')
+            .map(|(_, c)| c.split(' ').next().unwrap());
+        assert!(
+            commit.is_some_and(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+            "an action with no commit: {line}"
+        );
+    }
+    assert!(job(&release, "verify").contains("release-verify files \"$VERSION\" \"${commit[@]}\""));
 }

@@ -34,7 +34,8 @@ use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, SETUP, STALE_MS, WAITS, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
+    setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -278,7 +279,7 @@ impl Maintain<'_> {
     /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
     async fn verdict(&mut self, now: SystemTime) -> VerdictState {
         let rows = status::read(&mut self.coordination, now).await.ok();
-        rows.and_then(|rows| status::build(&rows, &self.derived, unix_ms(now)).ok())
+        rows.and_then(|rows| status::build(&rows, &self.derived.limits(), unix_ms(now)).ok())
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
@@ -523,6 +524,7 @@ impl Maintain<'_> {
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
+        self.jobs.clock(inputs.clock_offset_s);
         let held_ms = now_ms - self.locked_ms;
         if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
             return Ok(None);
@@ -550,8 +552,9 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced,
-    /// the heavy migration that is not done and the text index. A write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
+    /// heavy migration that is not done, the last runs of the ranking and the text index. A write that fails is written
+    /// at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         if let Err(e) = self.write_status(now, state).await {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
@@ -563,11 +566,12 @@ impl Maintain<'_> {
         let next = self.jobs.next(unix_ms(now));
         fields.insert("next".into(), serde_json::json!(next));
         let (notify, heartbeat) = self.courier.on();
-        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat);
+        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.jobs.ranks());
         fields.insert(SETUP.into(), serde_json::json!(gaps));
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         let index = self.jobs.text_index().flatten();

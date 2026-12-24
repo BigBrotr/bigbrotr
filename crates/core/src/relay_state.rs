@@ -30,8 +30,9 @@ pub const REFUSES_MS: i64 = 7 * DAY_MS;
 /// the last answered round, and a failed round after it (start value).
 pub const LIMITED_503_MS: i64 = 7 * DAY_MS;
 
-/// The one rule for a run of refused rounds, as every surface names it (docs/spec/census.md#refusals): `words`. A relay
-/// with no run has no word: `None`.
+// docs/spec/census.md#refusals.
+/// The one rule for a run of refused rounds, as every surface names it: `words`. A relay with no run has no word:
+/// `None`. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Words {
@@ -107,14 +108,16 @@ impl ChangeReason {
     }
 }
 
-/// The failed checks of a relay (docs/spec/census.md#failing): "2 of 3 checks failed since 14:05". A relay that fails now
-/// and then stays `up`, and this says it.
+// docs/spec/census.md#failing.
+/// The failed checks of a relay: "2 of 3 checks failed since 14:05". A relay that fails now and then stays `up`, and this
+/// says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Failing {
+    /// The checks from `since_ms` on that failed.
     pub failed: u32,
     /// The checks from `since_ms` on that the relay answered or failed; the refused ones are in `refused`.
     pub checks: u32,
-    /// The first failed check of the last 24 h.
+    /// The first failed check of the last 24 h, in Unix milliseconds.
     pub since_ms: i64,
 }
 
@@ -136,8 +139,8 @@ impl Failing {
 #[derive(Clone, Copy, Debug)]
 pub struct Standing<'a> {
     pub state: RelayState,
-    /// The word that the surface shows: `unknown` also when the census says nothing now.
-    pub health: Health,
+    /// The word that the surface shows: `unknown` also when the census says nothing now, none with the census off.
+    pub health: Option<Health>,
     /// The URL of the target of an alias.
     pub copy_of: Option<&'a str>,
     /// The first failed round of a relay with no answer since.
@@ -161,7 +164,7 @@ pub fn sentence(s: &Standing<'_>) -> String {
         _ => {}
     }
     match (s.state, s.health) {
-        (RelayState::Active, Health::Up) => s.failing.map_or_else(
+        (RelayState::Active, Some(Health::Up)) => s.failing.map_or_else(
             || "it answers".to_owned(),
             |f| {
                 let checks = if f.checks == 1 { "check" } else { "checks" };
@@ -172,7 +175,8 @@ pub fn sentence(s: &Standing<'_>) -> String {
                 )
             },
         ),
-        (RelayState::Active, Health::Unknown) => "not known yet".to_owned(),
+        (RelayState::Active, Some(Health::Unknown)) => "not known yet".to_owned(),
+        (RelayState::Active, None) => "its health is not measured by this installation".to_owned(),
         _ => s.silent_since_ms.map_or_else(
             || "it does not answer".to_owned(),
             |since| format!("it does not answer since {}", utc(since)),
@@ -187,8 +191,8 @@ fn utc(ms: i64) -> String {
     format!("{day} {:02}:{:02} UTC", minute / 60, minute % 60)
 }
 
-/// The closed reason list of a `checks` row (docs/spec/census.md#check-result); serde names them as the `reason`
-/// column stores them.
+// docs/spec/census.md#check-result.
+/// The closed reason list of a `checks` row; serde names them as the `reason` column stores them. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckReason {

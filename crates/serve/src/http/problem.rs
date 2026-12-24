@@ -1,18 +1,24 @@
 //! An error on its way to the reader (docs/spec/api.md#errors). A handler or an extractor gives a `Problem`; the front
 //! layer (`front`) writes it, because only it knows the id of the request.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Quota, Sought};
 use bigbrotr_query::ReadError;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::Response as Described;
 
 use super::share::{BUSY_RETRY_S, Standing};
 
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
 /// starts the rebuild of a marked day at its next tick.
 const INDEX_RETRY_S: u32 = 60;
+/// The way on from `token-required` that only a serve with the pages has.
+pub(super) const LOG_IN: &str = "log in at /login";
 
 /// One error of docs/spec/api.md#errors. `?` in a handler makes it from a `ReadError` of the query core.
 #[derive(Debug)]
@@ -59,7 +65,7 @@ impl Problem {
             ProblemType::TokenRequired,
             "A token is required",
             "this request has no valid token, and this resource needs one",
-            &["send Authorization: Bearer <token>", "log in at /login"],
+            &["send Authorization: Bearer <token>", LOG_IN],
         )
     }
 
@@ -126,7 +132,7 @@ impl Problem {
     }
 
     /// `500 internal`: a fault of this process.
-    pub(super) fn internal() -> Problem {
+    pub(crate) fn internal() -> Problem {
         Problem::new(
             ProblemType::Internal,
             "An internal fault",
@@ -195,6 +201,13 @@ impl From<ReadError> for Problem {
             ReadError::Store(e) if e.is_busy() => problem.again_in(BUSY_RETRY_S),
             _ => problem,
         }
+    }
+}
+
+/// The problems of an operation come from its place (`openapi::placed`).
+impl IntoResponses for Problem {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        BTreeMap::new()
     }
 }
 

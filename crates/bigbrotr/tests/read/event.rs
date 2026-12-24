@@ -191,3 +191,59 @@ mod event_relays {
         );
     }
 }
+
+// Property: `event` reads the file, because it says which counts and marks this installation can know; with none it
+// exits 2, names the file and prints no document. The signed event (`--raw`) and the relays (`--relays`) hold nothing of
+// the file, so they are printed without one. The document has the counts of the core. Source of truth:
+// docs/spec/api.md#res-event (`references`, `marks`), docs/spec/cli.md#exit-codes, and the rows written here.
+#[tokio::test]
+async fn the_document_needs_the_file() {
+    let (db, env) = pages::installed(1, record::now_ms()).await;
+    let now = u64::try_from(record::now_ms() / 1000).unwrap();
+    let ev = |n: u64, kind: u16, tags: Vec<Vec<String>>| Ev {
+        id: record::hex_of(1, n),
+        pubkey: record::hex_of(2, n),
+        kind,
+        created_at: now - 7_200 + n,
+        tags,
+        content: String::new(),
+    };
+    let old = vec![vec!["expiration".into(), (now - 60).to_string()]];
+    let cited = ev(1, 1, old);
+    let reaction = ev(2, 7, vec![vec!["e".into(), cited.id.clone()]]);
+    for e in [&cited, &reaction] {
+        record::event(&db, e).await;
+        record::sighting(&db, e, 1, record::now_ms() - 2 * HOUR).await;
+    }
+    sessions_of_each(&db, 1, (now - 86_400, now), record::now_ms() - HOUR).await;
+    let doc: Value =
+        serde_json::from_str(&pages::printed(&["event", &cited.id, "--json"], &env)).unwrap();
+    assert_eq!(doc["marks"]["expired"], true, "{doc}");
+    assert_eq!(doc["references"]["reactions"], 1, "{doc}");
+    assert_eq!(doc["references"]["cited_by_notes"], 0, "{doc}");
+
+    let missing = "/work/no-such-folder/bigbrotr.toml";
+    let without: pages::Env = env
+        .iter()
+        .map(|(name, value)| match *name {
+            "BIGBROTR_CONFIG" => (*name, missing.to_owned()),
+            _ => (*name, value.clone()),
+        })
+        .collect();
+    let out = bigbrotr(&["event", &cited.id], &without, "");
+    let said = text(&out.stderr);
+    assert_eq!(
+        (out.status.code(), text(&out.stdout)),
+        (Some(2), String::new())
+    );
+    assert!(said.contains(missing), "{said}");
+    // no epoch of collect is here, whose end is the default instant
+    let at = now.to_string();
+    for (args, holds) in [
+        (&["--raw"][..], cited.pubkey.as_str()),
+        (&["--relays", "--at", &at], "wss://r001.example"),
+    ] {
+        let shown = pages::printed(&[&["event", &cited.id], args].concat(), &without);
+        assert!(shown.contains(holds), "{args:?}: {shown}");
+    }
+}

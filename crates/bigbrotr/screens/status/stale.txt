@@ -1,10 +1,10 @@
 $ bigbrotr status
 verdict   fail
           RoleDown: collect status row 3600 s old, census status row 3660 s old,
-          maintain status row 3720 s old
+          maintain status row 3720 s old, serve status row 3780 s old
           fix: docker compose up -d collect
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.6/setup
-bigbrotr 0.6.0 · up 58 d 2 h · config 5e1d07c2 · 2027-07-09 09:40 UTC
+bigbrotr 0.6.0 · config 5e1d07c2 · 2027-07-09 09:40 UTC
 collect   ○ stale     last tick 1 h ago, its last numbers:
                       0 of 1,812 relays answer · 1,641 connect now
                       159 are down · 9 wait · 3 refuse
@@ -13,6 +13,9 @@ collect   ○ stale     last tick 1 h ago, its last numbers:
 census    ○ stale     last tick 1 h 1 min ago, its last numbers:
                       last check 4 min ago
           fix: docker compose up -d census
+serve     ○ stale     last tick 1 h 3 min ago, its last numbers:
+                      127.0.0.1:7070 private · 1,204 requests
+          fix: docker compose up -d serve
 maintain  ○ stale     last tick 1 h 2 min ago, its last numbers:
                       next: backup in 12 min · verify in 42 min
           fix: docker compose up -d maintain

@@ -28,7 +28,8 @@ impl Default for Settings {
     }
 }
 
-/// Who may read (docs/spec/config.md#access-modes).
+// docs/spec/config.md#access-modes.
+/// Who may read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Every request needs a token.

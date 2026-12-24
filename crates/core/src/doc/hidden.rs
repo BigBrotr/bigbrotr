@@ -2,8 +2,8 @@
 //! `ops` token. What an event holds stays as its author signed it.
 
 use super::{
-    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, OverlapDoc, RelayDoc,
-    RelaysDoc, SessionsDoc, StatsRelayDoc,
+    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, Nip11VersionDoc,
+    Nip11VersionsDoc, OverlapDoc, RelayDoc, RelaysDoc, SessionsDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -59,6 +59,18 @@ impl NamesRelays for ChecksDoc {
 }
 
 impl NamesRelays for SessionsDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
+impl NamesRelays for Nip11VersionsDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
+impl NamesRelays for Nip11VersionDoc {
     fn hide_paths(&mut self) {
         hide(&mut self.relay);
     }

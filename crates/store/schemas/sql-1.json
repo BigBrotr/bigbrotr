@@ -2,10 +2,11 @@
   "$id": "bigbrotr.sql/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SqlDoc",
-  "description": "`bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement\n(docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed as\nthe rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`\nand of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.",
+  "description": "The rows of one statement, one item for each row, whose keys are the columns in the order of the statement; `next` is always null.",
   "type": "object",
   "properties": {
     "estimate": {
+      "title": "Estimate",
       "description": "With `--dry-run`: what the statement would read; it did not run.",
       "anyOf": [
         {
@@ -17,9 +18,12 @@
       ]
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/SqlFormat"
     },
     "items": {
+      "title": "Items",
       "description": "One object per row; empty with `--out` and `--dry-run`.",
       "type": "array",
       "items": {
@@ -28,6 +32,7 @@
       }
     },
     "next": {
+      "title": "Next",
       "description": "Always `null`: one statement is one page.",
       "type": [
         "string",
@@ -35,9 +40,12 @@
       ]
     },
     "ok": {
+      "title": "OK",
+      "description": "The command found nothing wrong: its exit status is 0.",
       "type": "boolean"
     },
     "out": {
+      "title": "Out",
       "description": "With `--out`: the file written.",
       "anyOf": [
         {
@@ -61,36 +69,46 @@
       "type": "object",
       "properties": {
         "limits": {
+          "title": "Limits",
+          "description": "The limits of the profile `bb_reader` for one statement.",
           "$ref": "#/$defs/Limits"
         },
         "marks": {
+          "title": "Marks",
+          "description": "The index marks of these parts that the statement reads.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "parts": {
+          "title": "Parts",
+          "description": "The data parts that the statement reads.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "rows": {
+          "title": "Rows",
           "description": "At most: a `LIMIT` can stop the read before.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "slow": {
+          "title": "Slow",
           "description": "The statement reads the events or the sightings with no kind and no `created_at` range: add both.",
           "type": "boolean"
         },
         "subquery_rows": {
+          "title": "Subquery rows",
           "description": "The rows that the subqueries of the statement read to make this estimate.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "tables": {
-          "description": "One item per table that it would read, by name. ClickHouse estimates no read of `numbers()` or of a `system`\ntable, and a `count()` that it answers from the metadata of a table reads no row: neither gives an item.",
+          "title": "Tables",
+          "description": "One item per table that it would read, by name. ClickHouse estimates no read of `numbers()` or of a `system` table, and a `count()` that it answers from the metadata of a table reads no row: neither gives an item.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/TableEstimate"
@@ -108,22 +126,25 @@
       ]
     },
     "Limits": {
-      "description": "The limits of the profile `bb_reader` for one statement (docs/spec/api.md#sql-limits).",
+      "description": "The limits of the profile `bb_reader` for one statement.",
       "type": "object",
       "properties": {
         "max_memory_bytes": {
+          "title": "Max memory",
           "description": "`max_memory_usage`",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "max_result_bytes": {
+          "title": "Max result",
           "description": "`max_result_bytes`",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "max_time_ms": {
+          "title": "Max time",
           "description": "`max_execution_time`: a statement may raise it to 3,600 s.",
           "type": "integer",
           "format": "uint64",
@@ -147,21 +168,28 @@
       "type": "object",
       "properties": {
         "marks": {
+          "title": "Marks",
+          "description": "The index marks of these parts that the statement reads.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "parts": {
+          "title": "Parts",
+          "description": "The data parts of the table that the statement reads.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "rows": {
+          "title": "Rows",
+          "description": "The rows of the table that the statement reads.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
+          "title": "Table",
           "description": "With its database, as a statement names it.",
           "type": "string"
         }
@@ -178,15 +206,20 @@
       "type": "object",
       "properties": {
         "bytes": {
+          "title": "Bytes",
+          "description": "The bytes that were written.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "path": {
+          "title": "Path",
           "description": "As given to `--out`.",
           "type": "string"
         },
         "rows": {
+          "title": "Rows",
+          "description": "The rows that were written.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

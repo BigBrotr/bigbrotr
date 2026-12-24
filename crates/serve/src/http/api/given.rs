@@ -1,0 +1,305 @@
+//! The parameters of the routes as `/openapi.json` tells them (docs/spec/api.md#openapi): the name on the wire, the label
+//! for people, the meaning and the values. A handler names its sets in its annotation; the test
+//! `openapi::parameters_are_the_ones_read` compares them with what the handler takes.
+
+use bigbrotr_core::Method;
+use bigbrotr_core::doc::{
+    CheckType, CountBy, GroupBy, Health, Network, Period, PresenceWord, RelayScope, RelayState,
+    RelaysBy, words,
+};
+use bigbrotr_core::session::Status;
+use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
+use bigbrotr_query::{By as CoverageBy, Requires, Sort};
+use serde_json::{Value, json};
+use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
+use utoipa::openapi::schema::{
+    AdditionalProperties, ArrayBuilder, ObjectBuilder, SchemaType, Type,
+};
+use utoipa::openapi::{RefOr, Required, Schema};
+use utoipa::{IntoParams, PartialSchema, ToSchema};
+
+/// Each set of parameters as a type that an annotation can name.
+macro_rules! sets {
+    ($($(#[$doc:meta])* $set:ident = [$($given:expr),* $(,)?];)*) => {$(
+        $(#[$doc])*
+        pub(super) struct $set;
+
+        impl IntoParams for $set {
+            fn into_params(_: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
+                vec![$($given),*]
+            }
+        }
+    )*};
+}
+
+sets! {
+    /// `{id}` of an event.
+    EventId = [part("id", "Event", "The event: 64 hex characters, `note1…` or `nevent1…`; or the current version of a \
+        coordinate, `naddr1…` or `kind:pubkey:d` with each `:` as it is or as `%3A`.", text())];
+    /// `{pubkey}`.
+    Author = [part("pubkey", "Author", "The key of the author: 64 hex characters, `npub1…` or `nprofile1…`.", text())];
+    /// `{relay}`.
+    OneRelay = [part("relay", "Relay", "The relay: its scheme, a `/`, its host and its path, as `wss/relay.example`; or \
+        its URL in one percent-encoded part.", text())];
+    /// `{sha256}`.
+    Version = [part("sha256", "Version", "The SHA-256 of the document: 64 hex characters, as `versions[].sha256` gives \
+        it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
+    /// `limit` and `cursor`.
+    Paged = [limit(1), cursor()];
+    At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
+    /// `since`, `until` and `month` over the clock of this installation.
+    Between = [
+        query("since", "From", "The first instant, on the clock of this installation.", time()),
+        query("until", "To", "The last instant, itself included.", time()),
+        month(),
+    ];
+    /// The same over the days of `created_at`.
+    Days = [
+        query("since", "From", "The first day or month of `created_at`: `2026-11-28` or `2026-11`.", text()),
+        query("until", "To", "The last day or month of `created_at`, itself included.", text()),
+        month(),
+    ];
+    AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
+        numbers. Without it: the last complete day.",
+        ObjectBuilder::new().schema_type(Type::String).pattern(Some(r"^\d{4}-\d{2}-\d{2}$")).into())];
+    Kinds = [query("kinds", "Kinds", "The event kinds, 0 to 65535. Without it: every kind.", list(whole(0, 65_535)))];
+    Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
+    CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
+        one_of(words::<CountBy>()))];
+    /// Which relays, for a list and for a count.
+    Matching = [
+        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `url` every known \
+            one.", one_of(words::<RelayScope>())),
+        query("state", "State", "The states in the registry.", list(one_of(words::<RelayState>()))),
+        query("health", "Health", "The verdicts of the census.", list(one_of(words::<Health>()))),
+        query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
+        query("nip", "NIP", "A NIP that the relay has: as the census tested it where it tests the NIP, else as the relay \
+            says.", whole(0, 65_535)),
+        query("software", "Software", "The software that the relay names, in full.", text()),
+        query("requires", "Requires", "What the relay asks for before it serves.", one_of(words::<Requires>())),
+        query("country", "Country", "The countries of the addresses: two letters of ISO 3166.", list(text())),
+        query("url", "URL", "The one relay of this URL.", text()),
+        query("q", "Host", "A part of the host, in any case.", text()),
+    ];
+    RelayOrder = [query("sort", "Sort", "The field that orders the list, with its one direction. Without it: \
+        `events_30d`.", one_of(words::<Sort>()))];
+    CountedPer = [query("by", "Per", "What one number counts. Without it: `state`.", one_of(words::<RelaysBy>()))];
+    CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
+    SessionMethod = [query("method", "Method", "How collect read the relay.", one_of(words::<Method>()))];
+    Ended = [query("status", "Status", "How it ended.", one_of(words::<Status>()))];
+    /// The relays of one event: the ones with these words, or one relay.
+    Holders = [
+        query("presence", "Presence", "The presence words. Without it: `served` and `announced`.",
+            list(one_of(words::<PresenceWord>()))),
+        query("relay", "Relay", "The one relay of this URL, whatever its word; not beside `presence` or `cursor`.",
+            text()),
+    ];
+    CoverageOf = [
+        query("by", "Per", "What one item is about. Without it: `relay`.", one_of(words::<CoverageBy>())),
+        query("relay", "Relay", "The URL of the relay.", text()),
+        query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
+        query("state", "State", "The states of the relay in the registry.", list(one_of(words::<RelayState>()))),
+    ];
+    Overlap = [
+        query("relay", "Relay", "The URL of a relay: only its pairs.", text()),
+        query("relay_a", "First relay", "The URL of one relay of a pair; needs `relay_b`.", text()),
+        query("relay_b", "Second relay", "The URL of the other relay of the pair; needs `relay_a`.", text()),
+        query("group_containment", "Containment of a group", "The share of the events of the smaller relay that the \
+            other one has too, from which two relays are in one group: 0 to 1.",
+            ObjectBuilder::new().schema_type(Type::Number).minimum(Some(0.0)).maximum(Some(1.0)).into()),
+        query("group_min_shared", "Shared events of a group", "The least number of shared events of two relays in one \
+            group.", ObjectBuilder::new().schema_type(Type::Integer).minimum(Some(0)).into()),
+    ];
+    Identifier = [ParameterBuilder::from(query("q", "Identifier", "An id, a key, a coordinate, a NIP-19 text or the \
+        URL of a relay.", text())).required(Required::True).build()];
+    /// The events of a filter (docs/spec/api.md#query-encoding).
+    EventFilter = [
+        query("ids", "Ids", "The ids of events, each in any form of an event id.", list(text())),
+        ParameterBuilder::from(query("coordinates", "Coordinates", "The coordinates of replaceable events, `naddr1…` or \
+            `kind:pubkey:d`. In a URL repeat the parameter: a coordinate can hold a comma.", list(text())))
+            .explode(Some(true)).build(),
+        query("authors", "Authors", "The keys of the authors, each in any form of a key.", list(text())),
+        query("kinds", "Kinds", "The event kinds.", list(whole(0, 65_535))),
+        tags(),
+        query("since", "From", "The first `created_at`.", time()),
+        query("until", "To", "The last `created_at`, itself included.", time()),
+        month(),
+        query("relay", "Relay", "The URL of a relay: only the events that it gave.", text()),
+    ];
+    /// What only a list of events takes.
+    EventOrder = [
+        query("sort", "Sort", "The field that orders the list. Without it: `created_at`, the newest first; \
+            `arrived_ms` follows new data, the first that came first.",
+            one_of(EventSort::ALL.iter().map(|s| json!(s.as_str())).collect())),
+        query("arrived_since", "Arrived from", "The first arrival, on the clock of this installation; only with \
+            `sort=arrived_ms`.", time()),
+        query("arrived_until", "Arrived to", "The last arrival, itself included; only with `sort=arrived_ms`.", time()),
+    ];
+    /// The page of a list of events; a limit of 0 asks only for the state of the list.
+    EventPage = [limit(0), cursor()];
+    Cursor = [cursor()];
+    CountGroups = [query("by", "Per", "The groups that get a number of their own: the UTC days or months of \
+        `created_at`, or the kinds. Without it: only the one number.", one_of(words::<GroupBy>()))];
+    /// The limit of a list in a count, so the filter of a list can be asked as it is.
+    NoPage = [ParameterBuilder::from(limit(0)).description(Some("A count has no page: this changes nothing.")).build()];
+}
+
+/// The body of a query (docs/spec/api.md#query-encoding): the fields of the filter, each as its parameter is, and the
+/// tags by their own names.
+pub(super) struct FilterBody;
+
+impl PartialSchema for FilterBody {
+    fn schema() -> RefOr<Schema> {
+        let given = [
+            EventFilter::into_params(|| None),
+            EventOrder::into_params(|| None),
+        ];
+        let given = given.into_iter().flatten().chain([limit(0)]);
+        let mut body = ObjectBuilder::new();
+        for parameter in given.filter(|parameter| parameter.name != TAGS) {
+            let mut schema = parameter.schema.unwrap_or_else(text);
+            if let RefOr::T(Schema::Object(object)) = &mut schema {
+                object.description = parameter.description;
+            } else if let RefOr::T(Schema::Array(array)) = &mut schema {
+                array.description = parameter.description;
+            }
+            body = body.property(parameter.name, schema);
+        }
+        let mut values = ArrayBuilder::new().items(text());
+        values = values.title(Some("Tags"));
+        values = values.description(Some("The values of a tag, at its name `#t`."));
+        let tags = AdditionalProperties::RefOr(values.into());
+        body.additional_properties(Some(tags)).into()
+    }
+}
+
+impl ToSchema for FilterBody {}
+
+/// The name of the parameters of the tags, which have names of their own.
+const TAGS: &str = "tags";
+
+fn cursor() -> Parameter {
+    query(
+        "cursor",
+        "Cursor",
+        "The `next` of the page before, with the same filter.",
+        text(),
+    )
+}
+
+fn limit(least: u16) -> Parameter {
+    let schema = ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .minimum(Some(least))
+        .maximum(Some(MAX_LIMIT))
+        .default(Some(json!(DEFAULT_LIMIT)));
+    query(
+        "limit",
+        "Items per page",
+        "The most items of one page.",
+        schema.into(),
+    )
+}
+
+fn month() -> Parameter {
+    let schema = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .pattern(Some(r"^\d{4}-\d{2}$"));
+    query(
+        "month",
+        "Month",
+        "One month, `2026-11`, in place of `since` and `until`.",
+        schema.into(),
+    )
+}
+
+/// The filter on tags. No parameter of the OpenAPI format has a name with a hole, but an object whose keys become the
+/// parameters does the same.
+fn tags() -> Parameter {
+    let names = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .pattern(Some("^#[A-Za-z]$"));
+    let schema = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .title(Some("Tags"))
+        .property_names(Some(Schema::from(names)))
+        .additional_properties(Some(AdditionalProperties::RefOr(list(text()))));
+    ParameterBuilder::new()
+        .name(TAGS)
+        .parameter_in(ParameterIn::Query)
+        .description(Some(
+            "The values of a tag, by its letter: the parameter `#t`, written `%23t`. A value is never split at a comma: \
+             repeat the parameter.",
+        ))
+        .style(Some(ParameterStyle::Form))
+        .explode(Some(true))
+        .schema(Some(Schema::from(schema)))
+        .build()
+}
+
+/// A part of the path.
+fn part(name: &str, title: &str, meaning: &str, schema: RefOr<Schema>) -> Parameter {
+    ParameterBuilder::from(query(name, title, meaning, schema))
+        .parameter_in(ParameterIn::Path)
+        .required(Required::True)
+        .style(None)
+        .explode(None)
+        .build()
+}
+
+/// A parameter with its label as the title of its schema: the format gives a parameter none of its own. A list takes
+/// its values with commas.
+fn query(name: &str, title: &str, meaning: &str, mut schema: RefOr<Schema>) -> Parameter {
+    let is_list = matches!(&schema, RefOr::T(Schema::Array(_)));
+    match &mut schema {
+        RefOr::T(Schema::Object(object)) => object.title = Some(title.to_owned()),
+        RefOr::T(Schema::Array(array)) => array.title = Some(title.to_owned()),
+        _ => {}
+    }
+    ParameterBuilder::new()
+        .name(name)
+        .parameter_in(ParameterIn::Query)
+        .description(Some(meaning))
+        .required(Required::False)
+        .style(is_list.then_some(ParameterStyle::Form))
+        .explode(is_list.then_some(false))
+        .schema(Some(schema))
+        .build()
+}
+
+fn text() -> RefOr<Schema> {
+    ObjectBuilder::new().schema_type(Type::String).into()
+}
+
+/// A time value (docs/spec/api.md#time-values): a client of NIP-01 writes seconds, as a number.
+fn time() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(SchemaType::from_iter([Type::String, Type::Integer]))
+        .examples([
+            json!("2026-11-28"),
+            json!("2026-11-28T10:30:00Z"),
+            json!(1_796_083_200),
+            json!("24h"),
+        ])
+        .into()
+}
+
+fn whole(least: u16, most: u16) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .minimum(Some(least))
+        .maximum(Some(most))
+        .into()
+}
+
+/// One word of a closed list.
+fn one_of(words: Vec<Value>) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(words))
+        .into()
+}
+
+fn list(item: RefOr<Schema>) -> RefOr<Schema> {
+    ArrayBuilder::new().items(item).into()
+}

@@ -11,7 +11,7 @@ use crate::tokens::{Scope, Token};
 /// The cookie of a session: `name.expiry.mac`.
 const COOKIE: &str = "bigbrotr_session";
 /// The life of a session, in seconds (start value).
-const SESSION_S: u64 = 12 * 3600;
+pub(crate) const SESSION_S: u64 = 12 * 3600;
 
 /// The tokens in force and the MAC key of the cookies.
 pub struct Access {

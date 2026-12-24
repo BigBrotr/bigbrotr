@@ -1,0 +1,15 @@
+#!/bin/sh
+# release-publish STORE REPOSITORY TAG
+# Copies the two images of release-index, TAG-runtime and TAG, from the registry of this machine to REPOSITORY, byte for
+# byte: the digest that compose.yaml pins and that the tests saw is the digest that a user gets. TAG comes last: `init`
+# runs from it, and its compose.yaml names TAG-runtime.
+set -eu
+[ $# -eq 3 ] || { echo "usage: release-publish STORE REPOSITORY TAG" >&2; exit 2; }
+store=$1 repository=$2 tag=$3
+digest() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"; }
+for name in "$tag-runtime" "$tag"; do
+  here=$(digest "$store:$name")
+  docker buildx imagetools create --progress quiet --tag "$repository:$name" "$store@$here"
+  there=$(digest "$repository:$name")
+  [ "$there" = "$here" ] || { echo "release-publish: $repository:$name has the digest $there, not $here" >&2; exit 1; }
+done

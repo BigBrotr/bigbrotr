@@ -538,6 +538,36 @@ async fn count_over_the_budget() {
     }
 }
 
+// Property: a page of a search has at most 1 MiB of events, as every page, and the pages of a walk have each match once, the
+// newest first; also where no event of the newest page of bodies is on the `relay` of the filter. Source of truth:
+// docs/spec/api.md#pagination, and the 40 texts of 60 KB written here, of which the relay gave the 10 oldest.
+#[tokio::test]
+async fn page_ends_at_its_bytes() {
+    let texts = "arrayMap(i -> concat('gm ', repeat('x', 60000)), range(40))";
+    let (db, q) = searching(texts).await;
+    let relay = "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+                 VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')";
+    run(&db, relay).await;
+    let sightings = format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind \
+         FROM events WHERE created_at <= {T0} + 10"
+    );
+    run(&db, &sightings).await;
+    for (on_relay, n, least) in [("", 40, 3), (r#", "relay": "wss://r1.example.com""#, 10, 1)] {
+        let f = filter(&format!(r#"{{"search": "gm"{on_relay}, "limit": 500}}"#));
+        let pages = pages(&q, &f, ANSWER, 60).await;
+        for page in &pages {
+            assert_eq!(page.page.plan, "search");
+            let bytes = serde_json::to_vec(&page.items).unwrap().len();
+            assert!(bytes <= 1 << 20, "{bytes}");
+        }
+        let found: Vec<u64> = pages.iter().flat_map(numbers).collect();
+        assert_eq!(found, (1..=n).rev().collect::<Vec<u64>>(), "{on_relay}");
+        assert!(pages.len() >= least, "{}", pages.len());
+    }
+}
+
 // Property: a page of a word that every event of a large month holds keeps a small part of its rows in memory, for the
 // operator and for a reader without a token, who has 1 GB for a statement or less. An event that is stored twice is there
 // once, also where the reads of the bodies cut the rows of the index between its two rows. Source of truth:

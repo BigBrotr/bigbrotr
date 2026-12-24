@@ -238,7 +238,7 @@ const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
         "bigbrotr",
         NORMAL,
         // serde: toml and --json (#507, #549, #555); prometheus-client: the one registry (#593); sha2: the config_log
-        // hash (#1703); hex: the cookie key of serve (#791).
+        // hash (#1703); hex: the cookie key of serve (#791), and in tests the log markers (#647).
         &["hex", "prometheus-client", "serde", "serde_json", "sha2"],
     ),
     (

@@ -63,8 +63,9 @@ const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN
 /// The bytes served counts the sessions that ended in this span before the read (rule 3).
 const SERVED_MS: i64 = 86_400_000;
 
-/// A history session that ended `refused_age`, `refused_auth` or `refused_size`: a stop of the history of its relay
-/// at its top `t_to` (docs/spec/collect.md#history-asks). Times in Unix milliseconds.
+// docs/spec/collect.md#history-asks.
+/// A history session that ended `refused_age`, `refused_auth` or `refused_size`: a stop of the history of its relay at
+/// its top `t_to`. Times in Unix milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub status: Status,
