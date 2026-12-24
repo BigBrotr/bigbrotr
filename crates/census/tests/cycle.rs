@@ -757,6 +757,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         ("state", json!("running")),
         ("since_ms", json!(T0)),
         ("heartbeat_age_s", json!(0)),
+        // `status` compares the files of the role, the census does not
+        ("config_applied", Value::Null),
     ] {
         role[key] = value;
     }

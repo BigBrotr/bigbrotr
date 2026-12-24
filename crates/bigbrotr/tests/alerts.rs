@@ -78,8 +78,8 @@ fn unix_ms() -> i64 {
 }
 
 /// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
-/// its severity `warn` keeps the heartbeat. Its census was stopped by the operator, so it is not down.
-async fn collect_ticks(db: &TempDb) {
+/// its severity `warn` keeps the heartbeat.
+async fn governor_ticks(db: &TempDb) {
     let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
@@ -124,11 +124,16 @@ async fn collect_ticks(db: &TempDb) {
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
+}
+
+/// `governor_ticks`, beside a census that its operator stopped, so it is not down.
+async fn collect_ticks(db: &TempDb) {
+    governor_ticks(db).await;
     let census = RoleStatus {
         role: Role::Census,
-        at: now,
+        at: SystemTime::now(),
         state: State::Stopped,
-        since: now,
+        since: SystemTime::now(),
         fields: serde_json::Map::new(),
     };
     role_status::upsert(db.postgres(), &census).await.unwrap();

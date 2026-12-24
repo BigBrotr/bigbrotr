@@ -261,8 +261,8 @@ fn documented_types() -> BTreeSet<(String, u16)> {
 // the cases that this build can meet are met on the engines, by a request.
 #[tokio::test]
 async fn problem_types() {
-    /// The type that no code of this build reaches yet (a cut that a question does not keep), an engine that does not
-    /// answer, and one that answers with an error of its own.
+    /// The type that no code of this build reaches yet (a cut that a question does not keep), and an engine that does
+    /// not answer.
     #[utoipa::path(get, path = "/v1/probe/problem/{name}")]
     async fn problem(Path(name): Path<String>) -> Problem {
         match name.as_str() {
@@ -271,13 +271,6 @@ async fn problem_types() {
                 after_s: 5,
             })
             .into(),
-            "refused" => {
-                let source = clickhouse::error::Error::BadResponse(
-                    "Code: 241. DB::Exception: secret-of-the-record".to_owned(),
-                );
-                let at = "SELECT 1".to_owned();
-                ReadError::Store(bigbrotr_store::Error::ClickHouse { at, source }).into()
-            }
             _ => ReadError::CutNotKept {
                 as_of: "2026-12-09".to_owned(),
                 available: None,
@@ -355,13 +348,16 @@ async fn problem_types() {
         })
         .await,
         get(addr, "/v1/probe/problem/store").await,
-        get(addr, "/v1/probe/problem/refused").await,
     ];
     // a miss is no 404 while the index of a day is rebuilt
     marked_day::mark(db.postgres(), Locator::IdIndex, INS, SystemTime::now())
         .await
         .unwrap();
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+    // the engine refuses a read of a table that is gone
+    let gone = "DROP TABLE events SYNC";
+    db.clickhouse().query(gone).execute().await.unwrap();
+    answers.push(get(addr, "/v1/probe/events?kinds=1").await);
 
     let mut met = BTreeSet::new();
     for answer in &answers {

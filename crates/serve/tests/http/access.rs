@@ -829,8 +829,8 @@ async fn public_serves_the_record() {
             rows.join(", ")
         ),
         format!(
-            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
-             ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+             VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
              ('v', unhex('{gone}'), unhex('{gone}'), '', {})",
             AT + 9
         ),
