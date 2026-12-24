@@ -1,6 +1,6 @@
 //! `relay_health_day` (docs/spec/data.md#census-derived): one row per relay for each ended UTC day of the census checks.
-//! Its days are those of `checks.at`, not insert days, so it is no step of the day job (`day`): it runs after it, with a
-//! job lock and a checkpoint of its own. The outcomes of the rounds come from `core::relay_state`, the rule by which the
+//! Its days are those of `checks.at`, not insert days, so it is no step of the day job (`day`): it runs before it, with a
+//! job lock and a checkpoint of its own, and `relay_census_day`, a step of that job, reads it. The outcomes of the rounds come from `core::relay_state`, the rule by which the
 //! census judged them, over the stored rows; the other columns come from `sql/relay_health_day.sql`. A day is a function
 //! of the stored rows alone, so a day written again has the same rows.
 
@@ -22,7 +22,7 @@ use super::run::{self, Job, Session};
 use super::sql;
 use crate::Error;
 
-const TABLE: &str = "relay_health_day";
+pub(super) const TABLE: &str = "relay_health_day";
 /// The job lock, and the job row by which a broken part of the table asks for all its days again.
 const REBUILD: &str = "rebuild:relay_health_day";
 const DAY_MS: i64 = 86_400_000;

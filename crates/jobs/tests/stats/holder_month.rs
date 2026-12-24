@@ -12,7 +12,14 @@ const NAME: &str = "holder_month";
 
 const ROWS: &str = "\
 SELECT dim, key, position, sum(events), sum(notes), sum(on_one_relay), max(as_of) FROM holder_month \
-WHERE month = '2026-11-01' GROUP BY dim, key, position ORDER BY dim, key, position";
+WHERE month = '2026-11-01' AND dim IN ('rank', 'cover', 'no_other_host', 'no_other_network') \
+GROUP BY dim, key, position ORDER BY dim, key, position";
+
+/// The rows of the five dims that the census gives.
+const CENSUS_ROWS: &str = "\
+SELECT dim, key, position, sum(events), sum(notes), sum(on_one_relay), max(as_of) FROM holder_month \
+WHERE month = '2026-11-01' AND dim NOT IN ('rank', 'cover', 'no_other_host', 'no_other_network') \
+GROUP BY dim, key, position ORDER BY dim, key, position";
 
 /// The rows of November up to the insert day `D`, from the sets of relays of its events: relay 3 is an alias of 1, 4 a
 /// pseudo relay, and the restricted kinds are in the rank rows alone.
@@ -211,7 +218,7 @@ async fn month_replaced() {
     }
     let october = "SELECT *, _part FROM holder_month WHERE month = '2026-10-01' ORDER BY dim, key";
     let before = rig.read(october).await;
-    assert_eq!(before.len(), 4, "{before:?}");
+    assert_eq!(before.len(), 9, "{before:?}");
     let first = [
         "cover 1 1 2 2 2",
         "cover 9 2 1 1 1",
@@ -296,7 +303,7 @@ async fn months_at_the_edges() {
                  WHERE month = '2026-11-01' AND dim = 'rank'";
     assert_eq!(rig.read(by_id).await, ["1001 1001"]);
     let one_relay = "SELECT dim, key, position, events, notes, on_one_relay FROM holder_month \
-                     WHERE month = '2026-10-01' ORDER BY dim";
+                     WHERE month = '2026-10-01' AND key != 'relay:1' ORDER BY dim";
     let expected = [
         "cover 1 1 2 1 2",
         "no_other_host 1 0 2 1 2",
@@ -318,4 +325,222 @@ async fn months_at_the_edges() {
         .await;
     assert_eq!(after, before);
     assert!(before[0].ends_with(" 2"), "{before:?}");
+}
+
+/// An `open` check of the census to `relay` at the second `at`, answered from the address `ip` or failed.
+async fn open(rig: &Rig, relay: u32, at: u64, ip: Option<&str>, cdn: &str) {
+    let (status, ip) = ip.map_or(("fail", "NULL".to_owned()), |ip| ("ok", format!("'{ip}'")));
+    rig.ch(&format!(
+        "INSERT INTO checks (type, host, relay, at, round, method, status, ip, cdn) \
+         VALUES ('open', {relay}, {relay}, {at}, 1, 1, '{status}', {ip}, '{cdn}')"
+    ))
+    .await;
+}
+
+/// A `nip11` check of the census of `relay` at the second `at` that read a document of `key` and `software`.
+async fn document(rig: &Rig, relay: u32, at: u64, key: &str, software: &str) {
+    let sha256 = format!("unhex('{}')", hex32(0xd0, relay.into()));
+    rig.ch(&format!(
+        "INSERT INTO docs (sha256, body, facts, rule_version) \
+         VALUES ({sha256}, '{{\"pubkey\":\"{key}\"}}', '{{\"software\":\"{software}\"}}', 1)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO checks (type, host, relay, at, round, method, status, doc) \
+         VALUES ('nip11', {relay}, {relay}, {at}, 1, 1, 'ok', {sha256})"
+    ))
+    .await;
+}
+
+/// The AS and the country of three addresses, each from a database of its own, and the look-ups that found them: once,
+/// when the address or the edition was new.
+async fn addresses(rig: &Rig) {
+    rig.ch(
+        "INSERT INTO ip_info (ip, edition, asn, country) VALUES \
+         ('::ffff:192.0.2.1', 'AS 2026-10-01', 1, ''), ('::ffff:192.0.2.1', 'AS 2026-11-01', 100, ''), \
+         ('::ffff:192.0.2.1', 'Place 2026-10-01', NULL, 'XX'), ('::ffff:192.0.2.1', 'Place 2026-11-01', NULL, 'DE'), \
+         ('::ffff:192.0.2.5', 'AS 2026-10-01', 200, ''), ('::ffff:192.0.2.5', 'Place 2026-10-01', NULL, 'FR'), \
+         ('2001:db8::6', 'AS 2026-10-01', 200, ''), ('2001:db8::6', 'Place 2026-10-01', NULL, 'NL')",
+    )
+    .await;
+    rig.ch(
+        "INSERT INTO checks (type, host, relay, at, round, method, status, ip, ip_edition) \
+         SELECT if(asn IS NULL, 'geo', 'net'), 1, 0, toDateTime64(substring(edition, -10), 3, 'UTC'), 1, 1, 'ok', ip, edition \
+         FROM ip_info",
+    )
+    .await;
+}
+
+// Property: the events of a month in five more dims, each counted when every holder is in one group: relays 1 and 2 on
+// one address, 5 and 6 in one AS and two countries, 1 and 7 with one stated operator key, 8 on a CDN address, 9 with no
+// census row. The checks of relay 2 that failed after answered ones change nothing, nor does a row of collect or a newer
+// one of the alias 3 of relay 1; a stated key that is no key is no value, nor is a software that names the group of a relay, and a name of software is cut at 64
+// characters. The same rows in one slice and in many. Source of truth: the groups by hand and the holders of `sightings`.
+#[tokio::test]
+async fn census_dims_equal_direct() {
+    let rig = Rig::new().await;
+    more_relays(&rig).await;
+    addresses(&rig).await;
+    let (key, long) = (hex32(0xbb, 1), "s".repeat(300));
+    for relay in [1, 2] {
+        open(&rig, relay, T, Some("::ffff:192.0.2.1"), "").await;
+    }
+    open(&rig, 2, T + 60, None, "").await;
+    open(&rig, 3, T + 60, Some("::ffff:192.0.2.5"), "").await;
+    open(&rig, 5, T - DAY, Some("2001:db8::6"), "").await;
+    open(&rig, 5, T, Some("::ffff:192.0.2.5"), "").await;
+    open(&rig, 6, T, Some("2001:db8::6"), "").await;
+    open(&rig, 8, T, Some("::ffff:192.0.2.80"), "edge").await;
+    rig.ch(&format!(
+        "INSERT INTO checks (type, host, relay, at, method, status, ip) \
+         VALUES ('open', 1, 1, {T} + 90, 128, 'ok', '2001:db8::6'), ('nip11', 2, 2, {T} + 90, 1, 'fail', NULL)"
+    ))
+    .await;
+    document(&rig, 1, T, &key, "strfry").await;
+    document(&rig, 2, T, "no key", "strfry").await;
+    document(&rig, 7, T, &key, &long).await;
+    document(&rig, 8, T, "", &long).await;
+    document(&rig, 5, T, "", "relay:9").await;
+    mixed(&rig).await;
+    let sets: [&[u32]; 6] = [&[5, 6], &[6], &[5, 9], &[9], &[1, 2], &[2]];
+    let more = (900_001..).zip(sets);
+    let more: Vec<Ev> = more.map(|(n, relays)| on(1, START, n, relays)).collect();
+    rig.write(&more).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+
+    let cut = "s".repeat(64);
+    let groups: Vec<String> = [
+        ("address", 1, "192.0.2.1"),
+        ("address", 2, "192.0.2.1"),
+        ("address", 5, "192.0.2.5"),
+        ("address", 6, "2001:db8::6"),
+        ("address", 8, "cdn:edge"),
+        ("asn", 1, "100"),
+        ("asn", 2, "100"),
+        ("asn", 5, "200"),
+        ("asn", 6, "200"),
+        ("asn", 8, "cdn:edge"),
+        ("country", 1, "DE"),
+        ("country", 2, "DE"),
+        ("country", 5, "FR"),
+        ("country", 6, "NL"),
+        ("country", 8, "cdn:edge"),
+        ("operator", 1, &key),
+        ("operator", 7, &key),
+        ("software", 1, "strfry"),
+        ("software", 2, "strfry"),
+        ("software", 7, &cut),
+        ("software", 8, &cut),
+    ]
+    .iter()
+    .map(|(dim, relay, name)| format!("('no_other_{dim}', {relay}, '{name}')"))
+    .collect();
+    let direct = format!(
+        "WITH pairs AS ( \
+           SELECT DISTINCT id, kind, if(relay = 3, 1, relay) AS relay FROM sightings \
+           WHERE relay != 4 AND ins <= {D} AND kind NOT IN (4, 78, 1059, 30078) \
+             AND created_at >= {START} AND created_at < {START} + 30 * 86400), \
+         dims AS (SELECT arrayJoin(['address', 'asn', 'country', 'operator', 'software']) AS d), \
+         named AS (SELECT * FROM values('dim String, relay UInt32, name String', {})), \
+         held AS ( \
+           SELECT concat('no_other_', dims.d) AS dim, pairs.id AS id, any(pairs.kind) AS k, count() AS holders, \
+                  groupUniqArray(if(named.name = '', concat('relay:', toString(pairs.relay)), named.name)) AS names \
+           FROM pairs CROSS JOIN dims \
+           LEFT JOIN named ON named.relay = pairs.relay AND named.dim = concat('no_other_', dims.d) \
+           GROUP BY dim, id) \
+         SELECT dim, names[1] AS key, 0, count(), countIf(k = 1), countIf(holders = 1), {D} FROM held \
+         WHERE length(names) = 1 GROUP BY dim, key ORDER BY dim, key",
+        groups.join(", ")
+    );
+    let direct = rig.read(&direct).await;
+    // By hand, of the six events: 5 and 6 are in one AS, and in no other group of both; 5 and 9 share none.
+    for row in [
+        "no_other_asn 200 0 2 2 1",
+        "no_other_country NL 0 1 1 1",
+        "no_other_address 2001:db8::6 0 1 1 1",
+        "no_other_software relay:9 0 1 1 1",
+        "no_other_operator relay:2 0 1 1 1",
+    ] {
+        assert!(direct.contains(&format!("{row} {D}")), "{row}: {direct:?}");
+    }
+    for k in [ONE, 1_000] {
+        run(&rig, NAME, MONTH, k).await.unwrap();
+        assert_eq!(rig.read(CENSUS_ROWS).await, direct, "{k}");
+    }
+}
+
+// Property: two relays behind one CDN provider are one group of the three dims of an address, also with two addresses in
+// two countries: their event is in the row of the provider, and no country has a row. Source of truth:
+// docs/spec/statistics.md#holder-month.
+#[tokio::test]
+async fn cdn_is_one_group() {
+    let rig = Rig::new().await;
+    addresses(&rig).await;
+    open(&rig, 1, T, Some("::ffff:192.0.2.1"), "edge").await;
+    open(&rig, 2, T, Some("::ffff:192.0.2.5"), "edge").await;
+    rig.write(&[on(1, START, 1, &[1, 2])]).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    run(&rig, NAME, MONTH, ONE).await.unwrap();
+    assert_eq!(
+        rig.read(CENSUS_ROWS).await,
+        ["address", "asn", "country"].map(|dim| format!("no_other_{dim} cdn:edge 0 1 1 0 {D}"))
+    );
+}
+
+// Property: a relay with no value of a dim is a group of its own there: the event on two relays with no document is in
+// no row of the operator, the event on one of them alone in the row of that relay. Before the first round of the census
+// this holds for every dim. Source of truth: docs/spec/statistics.md#holder-month.
+#[tokio::test]
+async fn no_value_is_own_group() {
+    let rig = Rig::new().await;
+    rig.write(&[on(1, START, 1, &[1, 2]), on(1, START, 2, &[2])])
+        .await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    run(&rig, NAME, MONTH, ONE).await.unwrap();
+    assert_eq!(
+        rig.read(CENSUS_ROWS).await,
+        ["address", "asn", "country", "operator", "software"]
+            .map(|dim| format!("no_other_{dim} relay:2 0 1 1 1 {D}"))
+    );
+}
+
+// Property: a run counts with the groups of its time: after relay 1 moved to another address, a new run of the month
+// has its event in the group of the new address and no row of the old one. Source of truth: the checks written here.
+#[tokio::test]
+async fn groups_of_the_run() {
+    let rig = Rig::new().await;
+    addresses(&rig).await;
+    rig.write(&[on(1, START, 1, &[1])]).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    let address = "SELECT key, events FROM holder_month WHERE dim IN ('no_other_address', 'no_other_country') ORDER BY dim";
+    for (at, ip, expected) in [
+        (T, "::ffff:192.0.2.1", ["192.0.2.1 1", "DE 1"]),
+        (T + 60, "2001:db8::6", ["2001:db8::6 1", "NL 1"]),
+    ] {
+        open(&rig, 1, at, Some(ip), "").await;
+        run(&rig, NAME, MONTH, ONE).await.unwrap();
+        assert_eq!(rig.read(address).await, expected);
+    }
+}
+
+// Property: an address is the name of its group as it is written: two IPv6 addresses that hold `::ffff:` inside are two
+// groups, and only the prefix of a mapped IPv4 address is left out. Source of truth: the addresses written here, which
+// are one text without that part of each.
+#[tokio::test]
+async fn an_address_keeps_its_text() {
+    let rig = Rig::new().await;
+    open(&rig, 1, T, Some("2001:db8:1::ffff:23"), "").await;
+    open(&rig, 2, T, Some("2001:db8:12::ffff:3"), "").await;
+    rig.write(&[on(1, START, 1, &[1, 2]), on(1, START, 2, &[2])])
+        .await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    run(&rig, NAME, MONTH, ONE).await.unwrap();
+    let address =
+        "SELECT key, events, on_one_relay FROM holder_month WHERE dim = 'no_other_address'";
+    assert_eq!(rig.read(address).await, ["2001:db8:12::ffff:3 1 1"]);
 }

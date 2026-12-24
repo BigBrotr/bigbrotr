@@ -53,9 +53,9 @@ jobs:
     concurrency:
       group: pages-build-${{ inputs.test_tag }}
       cancel-in-progress: true
-    # About 1.5 x an estimate: the design check (two browsers, about 3 min), the tests of docs/guide (about 70 s on the
-    # development host), the image pull and one build per version; no run measured yet.
-    timeout-minutes: 15
+    # Measured on a runner on 2026-12-24: 4 min with no session of the guide. The three sessions take 7 min on the
+    # development host at a load of 60 and 18 min at a load of 110; the runner has to pull the engines too.
+    timeout-minutes: 40
     permissions:
       actions: read          # the artefacts of ci.yml runs
       contents: read
@@ -98,13 +98,17 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           docs/guide/test
-      - name: Each command of the guide parses, and each docs block runs on a fresh folder with the image dev-<sha>
+      - name: Each command of the guide parses, and the image dev-<sha> runs each docs block and each session of an installation
+        # Below the limit of the job: a job that its own limit cuts ends as cancelled, and the job "report" is silent.
+        timeout-minutes: 33
         env:
           IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ steps.ci.outputs.sha }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull "$IMAGE"
-          docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
+          GUIDE_SESSION_LOG="$RUNNER_TEMP/session.log" \
+            docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
+          grep '^== ' "$RUNNER_TEMP/session.log" || true   # how long each block took
       # A tag gets /docs/X.Y/ only when its name is vX.Y.0 (the regex of tag_version in docs/guide/guide.py) and its
       # tree has docs/guide/: the tags before the site have none. A tag whose binary is gone (no release file, and
       # the artefact of its push run is older than the 90 days that the repository keeps) gets a warning and no
