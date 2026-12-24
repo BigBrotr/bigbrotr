@@ -847,10 +847,10 @@ mod event_relays {
                 "{}",
                 e.id
             );
-            let all = walked(&q, &id, t, &words(&WORDS), 3).await;
+            let all = walked(&q, &id, t, &words(&WORDS), 500).await.concat();
             assert_eq!(
-                (&relays.items, relays.has_more),
-                (&all[0], all.len() > 1),
+                (&relays.items[..], relays.has_more),
+                (&all[..all.len().min(3)], all.len() > 3),
                 "{}",
                 e.id
             );
@@ -859,7 +859,7 @@ mod event_relays {
                 continue;
             }
             complete += 1;
-            let of = |relay: &str| all.iter().flatten().find(|i| i.relay == relay).cloned();
+            let of = |relay: &str| all.iter().find(|i| i.relay == relay).cloned();
             let want = [
                 (declared[0], None),
                 (declared[1], None),
@@ -876,6 +876,17 @@ mod event_relays {
             if complete > 1 {
                 continue;
             }
+            // the page after three relays goes on in the order of the list, here between two relays with a sighting
+            assert!(all[3].first_seen_ms.is_some());
+            let (mut two, mut after) = (Vec::new(), None::<String>);
+            for _ in 0..2 {
+                let every = words(&WORDS);
+                let page = q.event_relays(&id, instant(t), &every, 3, after.as_deref(), ANSWER);
+                let page = page.await.unwrap();
+                two.extend(page.items);
+                after = page.next;
+            }
+            assert_eq!(two, all[..6], "{}", e.id);
             let found = reader.event_found(&input, Some(t), ANSWER).await.unwrap();
             let shown = reader.event_seen(&found, 500).await.unwrap().relays;
             let pages = walked(&reader, &id, t, &words(&WORDS), 500).await;
