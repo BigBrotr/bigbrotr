@@ -978,9 +978,10 @@ def life_cycle_before(entries, start, evidence):
     None when no evidence was read (a time inside the run): then the last answered round lies anywhere between the
     newest answered row and the row after it (or start)."""
     at, _, st, h, o, _, _ = entries[-1]
-    # One or two failed rounds leave the health, and a refused round leaves their number: the log does not keep it.
+    # One or two failed rounds leave the health, and a refused round leaves their number; one unknown connection in a
+    # round stored ok does too. The log does not keep it.
     nfail = ((3,) if h == "down" else (0,) if st != "active" else (1, 2) if o == "failed" else
-             (0, 1, 2) if o == "refused" else (0,))
+             (0, 1, 2) if o in ("refused", "unknown") else (0,))
     run = (0, 1, 2) if st == "active" else (0,)
     # The last answered round: after the newest log row with outcome answered, before the row after it (or RUN_START).
     last = None
@@ -1409,6 +1410,9 @@ def self_test():
     assert judge_relay(rd, ok_c + fail_c, start_state("alias", "unknown", "")) == [[]], "an alias is never judged by a round"
     assert judge_relay(rd[:1], fail_c, st(health="up", nfail=(1, 2), last=(T - DAY_MS,) * 2)) == \
         [[], [(7, "active", "down", "failed", "")]], "one or two failed rounds: the log does not keep which"
+    before = lambda o: life_cycle_before([(0, None, "active", "up", o, "round", 1)], 1000, None)["nfail"]
+    assert [before(o) for o in ("answered", "limited", "failed", "refused", "unknown")] == \
+        [(0,), (0,), (1, 2), (0, 1, 2), (0, 1, 2)], "the failed rounds before the start that each outcome leaves open"
     # judge_log: rows with no round are taken as given, and the rounds around them are computed again.
     # Entries: (at, from, to, health, outcome, reason, round); RUN_START 0; rounds 1, 2, 4, 5 of rds (3 is unknown).
     rk = [r for r in rds if r[3] == "ok"]

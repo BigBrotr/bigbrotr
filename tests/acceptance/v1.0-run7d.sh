@@ -619,7 +619,7 @@ python3 - "$start" "$W" "$RUN_LOG/judge-rounds.tsv" "$RUN_LOG/judge-checks.tsv" 
 # days old or more -> dormant (refused-30d); a relay that leaves active gets health unknown.
 # Transitions that no round makes (validation, alias, block, unblock, operator) are taken from the log. Each relay
 # starts from its log before the judged rounds; a relay is judged when its run of failed rounds is known (health
-# down, or after an answered, limited or unknown round). A round within 1 h of a time limit (7 days, 30 days)
+# down, or after an answered or limited round). A round within 1 h of a time limit (7 days, 30 days)
 # is not counted when the two differ there, so a slice more or less on the limit is no difference.
 import sys, bisect
 start, W = int(sys.argv[1]), int(sys.argv[2])
@@ -648,9 +648,9 @@ def grouped(path):
             cur, buf = f[0], []
         buf.append(f)
     if buf: yield cur, buf
-def run_known(v):   # one or two failed rounds leave the health: after a failed or refused one the log does not say how many
+def run_known(v):   # one or two failed rounds leave the health: after a failed, refused or unknown one the log does not say how many
     return v["state"] == "dormant" or (v["state"] == "active" and (v["health"] == "down" or (
-        v["health"] in ("unknown", "up") and v["out"] not in ("failed", "refused"))))
+        v["health"] in ("unknown", "up") and v["out"] not in ("failed", "refused", "unknown"))))
 def judge(rid, raw_checks, raw_log):
     census, coll, live = {}, {}, set()
     for f in raw_checks:
