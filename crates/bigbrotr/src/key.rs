@@ -23,7 +23,7 @@ use serde::Serialize;
 use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
 use crate::date::{Date, unix_ms};
 use crate::render::screen::{Screen, WIDTH, width, words};
-pub(crate) use load::{KeyFile, Keys, Need, Needs, file_mode, identity};
+pub(crate) use load::{KeyFile, Keys, Need, Needs, file_mode, identity, identity_npub};
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;

@@ -1617,7 +1617,7 @@ async fn no_actor_ends_the_alert() {
 
 /// The lines of the log that this thread wrote since the last call, at `info` and above; the first call sets the
 /// subscriber of the process. A test here runs on one thread, so they are the lines of its ticks.
-fn log_lines() -> Vec<String> {
+pub(in crate::maintain) fn log_lines() -> Vec<String> {
     use std::cell::RefCell;
     use std::io::Write;
     use std::sync::Once;

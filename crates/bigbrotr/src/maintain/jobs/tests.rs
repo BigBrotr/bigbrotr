@@ -7,12 +7,14 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::doc::HeavyState;
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::rank::Stop;
+use bigbrotr_core::sign::{Nip85Secret, SecretKey};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{
     Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, verify,
 };
+use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
@@ -25,7 +27,7 @@ use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 use prometheus_client::registry::Registry;
@@ -33,7 +35,7 @@ use prometheus_client::registry::Registry;
 use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::maintain::tick::Maintain;
-use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
+use crate::maintain::tick::tests::{checked, log_lines, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
@@ -1429,21 +1431,21 @@ fn list(author: usize, created_at: u64, follows: &[usize]) -> Event {
 fn seed(seed: usize) -> View {
     View {
         seeds: vec![PubKey(keys()[seed].x_only_public_key().0.to_byte_array())],
-        service_key: None,
+        publish: None,
         bound: 1 << 30,
         threads: NonZeroUsize::MIN,
         stop: Stop::RUN,
     }
 }
 
-/// `working` at `now` with the day job and the ranking alone, and with only the two tables that a run of the
+/// `working` at `now` with the day job, the ranking and its signing alone, and with only the two tables that a run of the
 /// ranking reads, whole up to the last closed insert day: the other tables would cost the test most of its time.
 async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
     let jobs = TABLE
         .into_iter()
-        .filter(|job| ["statistics", "rank"].contains(&job.name));
+        .filter(|job| ["statistics", "rank", "nip85"].contains(&job.name));
     m.jobs = Jobs::new(
         jobs.collect::<Vec<Job>>().leak(),
         db.store_as(&name(db)).await,
@@ -1582,6 +1584,137 @@ async fn rank_daily_after_follow_span() {
     };
     assert_eq!(over.over, Some(need));
     assert_eq!(runs().await.len(), 3);
+}
+
+/// Every byte that a signing leaves in the database and in the status row, as text and in hex.
+async fn left_by_signing(db: &TempDb) -> String {
+    let sql = "SELECT concat_ws(' ', \
+                 (SELECT string_agg(o::text || convert_from(event, 'UTF8'), ' ') FROM own_events o), \
+                 (SELECT string_agg(j::text, ' ') FROM job j), \
+                 (SELECT string_agg(r::text, ' ') FROM role_status r))";
+    db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
+// maintain::nip85_after_converged_run_only, nip85_derived_not_logged. Property: with the publication on, the events of
+// the view are there right after a run that converged, and none before; while the clock of the host is off by more than
+// the bound nothing is signed, and the run is signed when the clock is right again; a run that does not converge signs
+// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret is in no
+// event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing, docs/spec/nip66.md#enable (60 s), the
+// fourth row of the derivation vectors, `own_events` read with SQL.
+#[tokio::test]
+async fn nip85_after_converged_run_only() {
+    let vectors = include_str!("../../../../core/tests/data/nip85-derivation.json");
+    let vectors: Value = serde_json::from_str(vectors).unwrap();
+    let vector = &vectors["rows"][3];
+    let bytes = |text: &Value| -> [u8; 32] {
+        hex::decode(text.as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    let bring = async |event: Event, n: i64| {
+        Box::pin(import_at(
+            &db,
+            day(n) + 12 * HOUR_MS,
+            [seen(&[event], relay)],
+        ))
+        .await;
+    };
+    let view = |stop: Stop| {
+        let seeds = vector["seeds"].as_array().unwrap().iter();
+        View {
+            seeds: seeds.map(|seed| PubKey(bytes(seed))).collect(),
+            publish: Some(Publishing {
+                secret: Nip85Secret::from_bytes(bytes(&vector["nip85_key"])),
+                relays: vec![canonical("wss://out.example.com").unwrap()],
+                controller: None,
+                name: None,
+            }),
+            bound: 1 << 30,
+            threads: NonZeroUsize::MIN,
+            stop,
+        }
+    };
+    let clock = async |now: i64, offset_s: i64| {
+        let row = RoleStatus {
+            role: Role::Census,
+            at: at(now),
+            state: State::Running,
+            since: at(now),
+            fields: json!({ "clock_offset_s": offset_s })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    };
+    let signed = async || -> (i64, i64) {
+        let sql = "SELECT count(*), coalesce(max(created_at), 0) FROM own_events";
+        let row = db.postgres().query_one(sql, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
+    log_lines();
+    bring(list(0, second(-1), &[1, 2]), -1).await;
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(Stop::RUN));
+
+    let now = day(0) + 15 * MINUTE_MS;
+    clock(now, -61).await;
+    assert_eq!(until_idle(&mut m, now).await.0, ["statistics", "rank"]);
+    assert_eq!(signed().await, (0, 0));
+    let now = now + 6 * MINUTE_MS;
+    clock(now, 60).await;
+    assert_eq!(until_idle(&mut m, now).await.0, ["nip85"]);
+    let one = signed().await;
+    assert_eq!(one.1, day(0) / 1000);
+    let keys = "SELECT count(*) FROM own_events WHERE pubkey = $1 AND addr <> '0:'";
+    let service = bytes(&vector["service_key"]);
+    let row = db
+        .postgres()
+        .query_one(keys, &[&&service[..]])
+        .await
+        .unwrap();
+    // The two seeds share a score far above 1/n; the three keys of the list have none.
+    assert_eq!((row.get::<_, i64>(0), one.0), (2, 3));
+
+    bring(list(1, second(0), &[0]), 0).await;
+    ended(&mut m).await;
+    let never = Stop {
+        below: 0.0,
+        passes: 1,
+    };
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(never));
+    let now = day(1) + 15 * MINUTE_MS;
+    clock(now, 0).await;
+    let (ran, now) = until_idle(&mut m, now).await;
+    assert_eq!(ran, ["statistics", "rank"]);
+    let (ran, _) = until_idle(&mut m, now + 6 * MINUTE_MS).await;
+    assert_eq!(ran, Vec::<&str>::new());
+    assert_eq!(signed().await, one);
+    let rank: RankStatus =
+        serde_json::from_value(status(&db).await.fields["rank"].clone()).unwrap();
+    assert_eq!((rank.state, rank.in_force), (RankSurface::Ready, Some(1)));
+    let last = rank.last.unwrap();
+    assert_eq!((last.run, last.passes, last.converged), (2, 1, false));
+    let firing = "SELECT string_agg(alert, ' ') FROM alert_state WHERE resolved_at IS NULL";
+    let firing: Option<String> = db.postgres().query_one(firing, &[]).await.unwrap().get(0);
+    assert!(!firing.unwrap_or_default().contains("ank"));
+
+    let text = left_by_signing(&db).await + &log_lines().join("\n");
+    assert!(
+        text.contains("the assertions of the ranking are signed"),
+        "{text}"
+    );
+    let secret = bytes(&vector["secret"]);
+    let nsec = nip19::nsec::encode(&SecretKey::from_bytes(secret).unwrap());
+    for byte_form in [hex::encode(secret), nsec] {
+        assert!(!text.to_lowercase().contains(&byte_form));
+    }
 }
 
 /// The rows of the statistics table `table` as a reader sees them, without the day of their last write.

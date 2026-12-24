@@ -5,6 +5,7 @@ use bigbrotr_core::doc::Document;
 
 pub mod graph;
 pub mod io;
+pub mod nip85;
 pub mod stats;
 
 /// The commands of this crate, which the binary flattens into its own.
@@ -85,6 +86,8 @@ pub enum Error {
     Graph(bigbrotr_core::rank::GraphError),
     /// Two reads of the graph at one cut gave two counts of its follows.
     GraphChanged,
+    /// No counter byte gives a service key of the view: no input is known for it.
+    NoServiceKey,
     Store(bigbrotr_store::Error),
 }
 
@@ -112,6 +115,9 @@ impl std::fmt::Display for Error {
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Graph(e) => write!(f, "the graph of the ranking: {e}"),
             Error::GraphChanged => f.write_str("the follows of the ranking changed during its run"),
+            Error::NoServiceKey => {
+                f.write_str("the NIP-85 secret gives no service key of the view")
+            }
             Error::Store(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -134,6 +140,7 @@ impl std::error::Error for Error {
             | Error::Waits { .. }
             | Error::NoTable { .. }
             | Error::GraphChanged
+            | Error::NoServiceKey
             | Error::LostLock { .. } => None,
         }
     }

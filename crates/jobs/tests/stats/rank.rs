@@ -26,10 +26,19 @@ fn view(seeds: &[String]) -> View {
     seeds.dedup();
     View {
         seeds,
-        service_key: None,
+        publish: None,
         bound: 1 << 30,
         threads: NonZeroUsize::MIN,
         stop: Stop::RUN,
+    }
+}
+
+/// Another `View` with the values of `view`.
+fn view_again(view: &View) -> View {
+    View {
+        seeds: view.seeds.clone(),
+        publish: None,
+        ..*view
     }
 }
 
@@ -361,7 +370,7 @@ async fn rank_no_output_without_convergence() {
             passes: 117,
             ..Stop::RUN
         },
-        ..view.clone()
+        ..view_again(&view)
     };
     let ended = run_k(&rig, &short, D + 1, ONE).await;
     let Some(Outcome::NotConverged(run)) = ended else {
@@ -426,7 +435,7 @@ async fn rank_over_bound_does_not_run() {
     assert_eq!(due(&rig, &view).await, None);
     let other = View {
         seeds: vec![key(&cycle[0].0)],
-        ..view.clone()
+        ..view_again(&view)
     };
     assert_eq!(due(&rig, &other).await, Some(D), "other seeds");
 

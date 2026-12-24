@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface};
+use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::graph::{self, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
+use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
@@ -79,6 +81,7 @@ enum Work {
     Keep,
     Statistics,
     Rank,
+    Nip85,
     Backup,
     BackupVerify,
     Locators,
@@ -96,8 +99,8 @@ enum Work {
 enum Every {
     /// Once a day at the hour for heavy jobs; a day that maintain missed is due at once.
     Day,
-    /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables and the ranking start then only when they
-    /// have work (`Jobs::wanted`).
+    /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables, the ranking and its publication start
+    /// then only when they have work (`Jobs::wanted`).
     Checks,
     /// At once, while there is work for it (`Jobs::exists`).
     Needed,
@@ -131,13 +134,14 @@ impl Job {
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most, one pass at a time, with the job that is due after them between two; then the ranking, minutes at
-/// most, which reads the last of these days; then the backup, before the jobs that can run for hours, and its verify after it. The marked days, seconds each, are before the whole rebuilds,
-/// so the marks of a whole locator wait for no more than the run of `locators` that goes on. `keep` waits for the
-/// go-ahead itself, but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that
+/// most, which reads the last of these days, and the seconds in which its assertions are signed; then the backup,
+/// before the jobs that can run for hours, and its verify after it. The marked days, seconds each, are before the whole
+/// rebuilds, so the marks of a whole locator wait for no more than the run of `locators` that goes on. `keep` waits for
+/// the go-ahead itself, but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that
 /// the guard holds. The rewrite of a heavy migration is the last heavy one: it runs one partition at a time for hours
 /// or days, and each other job that is due goes before the next one. `refetch` is last, as it is due again at the tick
 /// after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 14] = [
+pub(crate) const TABLE: [Job; 15] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -155,6 +159,10 @@ pub(crate) const TABLE: [Job; 14] = [
     Job {
         every: Every::Checks,
         ..daily("rank", Work::Rank)
+    },
+    Job {
+        every: Every::Checks,
+        ..daily("nip85", Work::Nip85)
     },
     daily("backup", Work::Backup),
     daily("backup_verify", Work::BackupVerify),
@@ -339,6 +347,8 @@ pub(crate) struct Jobs {
     refetch: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
+    /// How far the clock of the host is off, as a census that runs measured it.
+    clock_offset_s: Option<i64>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -378,8 +388,14 @@ impl Jobs {
             rewrites: None,
             refetch: false,
             ranking: None,
+            clock_offset_s: None,
             cancel: None,
         }
+    }
+
+    /// The offset of the clock that the tick read.
+    pub(crate) fn clock(&mut self, offset_s: Option<i64>) {
+        self.clock_offset_s = offset_s;
     }
 
     /// Whether a job runs now.
@@ -448,6 +464,11 @@ impl Jobs {
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
             Work::Refetch => self.refetch,
             Work::Rank => self.with.rank.is_some(),
+            Work::Nip85 => self
+                .with
+                .rank
+                .as_ref()
+                .is_some_and(|view| view.publish.is_some()),
             _ => true,
         }
     }
@@ -594,8 +615,9 @@ impl Jobs {
     }
 
     /// Whether a job that is due has work: a job of the statistics tables runs only while a day, or a rebuild, waits for
-    /// it, and the ranking only while the last day has no run. With none, and after a read that failed, it is asked again at its next check. The reads are on `store`, the
-    /// one of the tick.
+    /// it, the ranking only while the last day has no run, and its publication only while a run is not signed and the
+    /// clock is right. With none, and after a read that failed, it is asked again at its next check. The reads are on
+    /// `store`, the one of the tick.
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
         let asked = match job.work {
@@ -605,6 +627,7 @@ impl Jobs {
             },
             Work::Rebuilds => tables::due(of, now).await,
             Work::Rank => ranking_due(of, self.with.rank.as_ref()).await,
+            Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
         let wanted = asked.unwrap_or_else(|e| {
@@ -777,6 +800,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::Keep => removal(with, now).await,
         Work::Statistics => statistics(with, now).await,
         Work::Rank => rank(with).await,
+        Work::Nip85 => assertions(with, now).await,
         Work::Rebuilds => rebuilds(with, now).await,
         Work::Monthly => months(with).await,
         Work::Backup => {
@@ -1020,6 +1044,45 @@ async fn rank(with: &With) -> Result<End, Error> {
             "the graph of the ranking needs more memory than its bound: nothing is computed"
         ),
     }
+    Ok(End::Done)
+}
+
+/// Whether a run waits for its assertions, and the clock of the host, off by `offset_s`, may date them.
+async fn signing_due(
+    job: block::Job<'_>,
+    view: Option<&View>,
+    offset_s: Option<i64>,
+) -> Result<bool, Error> {
+    let Some(view) = view else {
+        return Ok(false);
+    };
+    let session = Session::open(job).await?;
+    let waits = nip85::due(job, &session, view).await?.is_some();
+    if waits && !may_sign(offset_s) {
+        tracing::warn!(
+            offset_s,
+            "the clock of this host is wrong: no assertion is signed"
+        );
+    }
+    Ok(waits && may_sign(offset_s))
+}
+
+/// The assertions of the newest run (docs/spec/nip85.md#signing).
+async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
+    let Some(view) = &with.rank else {
+        return Ok(End::Done);
+    };
+    let (job, mut session) = (with.job(&with.store), with.session().await?);
+    let Some(s) = nip85::sign(job, &mut session, view, now).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    tracing::info!(
+        run = s.run,
+        assertions = s.assertions,
+        deletions = s.deletions,
+        ended_views = s.ended,
+        "the assertions of the ranking are signed"
+    );
     Ok(End::Done)
 }
 

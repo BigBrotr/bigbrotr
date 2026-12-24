@@ -407,6 +407,7 @@ impl Maintain<'_> {
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
+        self.jobs.clock(inputs.clock_offset_s);
         let held_ms = now_ms - self.locked_ms;
         if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
             return Ok(None);

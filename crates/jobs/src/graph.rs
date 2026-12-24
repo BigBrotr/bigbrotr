@@ -19,6 +19,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::Error;
+use crate::nip85::Publishing;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{self, Cut, Job, Session, Statement, between, in_parts, may_start};
 use crate::stats::sql;
@@ -47,12 +48,12 @@ const CHUNKS: usize = 4;
 const BYTES: usize = 1 << 20;
 
 /// Whose point of view a run takes, and what it may use.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct View {
     /// In byte order, none twice, at least one.
     pub seeds: Vec<PubKey>,
-    /// The NIP-85 service key that publishes the run (docs/spec/nip85.md#service-key); `None`: publication is off.
-    pub service_key: Option<PubKey>,
+    /// `None`: no run is published.
+    pub publish: Option<Publishing>,
     /// The most memory of the graph, bytes (docs/spec/config.md#rank).
     pub bound: u64,
     pub threads: NonZeroUsize,
@@ -65,9 +66,15 @@ impl View {
         seeds_hash(&self.seeds)
     }
 
+    /// The key that signs the runs of the view (docs/spec/nip85.md#service-key); `None`: publication is off.
+    pub fn service_key(&self) -> Option<PubKey> {
+        let signer = self.publish.as_ref()?.signer(RANK_ALGORITHM, &self.hash());
+        signer.ok().map(|signer| signer.public_key())
+    }
+
     /// `rank_runs.service_key`.
     fn service(&self) -> [u8; 32] {
-        self.service_key.map_or([0; 32], |key| key.0)
+        self.service_key().map_or([0; 32], |key| key.0)
     }
 
     /// Whether `run` is a run of this view at `cut`.
@@ -335,12 +342,10 @@ impl Run<'_> {
 
         const ROWS: &str = "rank_rows";
         let rows: Vec<u64> = self.rows(ROWS, &[]).await?;
-        let rows = rows.iter().sum();
-        // A statement that groups its keys holds about 1 KB of each, one that looks them up a quarter of it at most.
-        let (parts, wide) = (parts(rows, self.k), parts(rows.div_ceil(4), self.k));
+        let parts = parts(rows.iter().sum(), self.k);
         let cut = [("cut", self.cut.into())];
-        self.fill(TARGETS, &wide, &cut).await?;
-        self.fill(FOLLOWS, &wide, &cut).await?;
+        self.fill(TARGETS, &parts, &cut).await?;
+        self.fill(FOLLOWS, &parts, &cut).await?;
         self.fill(NODES, &parts, &cut).await?;
         const COUNTS: &str = "rank_counts";
         let found: Vec<Found> = self.rows(COUNTS, &cut).await?;
@@ -354,7 +359,7 @@ impl Run<'_> {
 
         let run = rank_run::next(&self.session.pg).await?;
         let params = [("run", run.into()), ("cut", self.cut.into())];
-        self.fill(EDGES, &wide, &params[..1]).await?;
+        self.fill(EDGES, &parts, &params[..1]).await?;
         let (edges, _) = self.written(run).await?;
         if [found.followed, edges] != [found.edges; 2] {
             return Err(Error::GraphChanged);

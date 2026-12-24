@@ -11,7 +11,9 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::rank::Stop;
+use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
+use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
@@ -60,12 +62,17 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         }
     };
     let seeds = config::seeds::Seeds::load();
-    let config::Start {
-        config, derived, ..
-    } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
-        Ok((start, _)) => start,
+    let started = config::start(&global.config, config::Service::Maintain, seeds, out);
+    let (
+        config::Start {
+            config, derived, ..
+        },
+        mut keys,
+    ) = match started {
+        Ok(started) => started,
         Err(code) => return code,
     };
+    let secret = keys.nip85();
     // maintain reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
@@ -91,6 +98,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             global,
             &config,
             derived,
+            secret,
             (&ch, &pg),
             (courier, lag),
             since,
@@ -123,6 +131,7 @@ async fn run(
     global: &Global,
     config: &config::Config,
     derived: config::Derived,
+    secret: Option<Nip85Secret>,
     (ch, pg): (&str, &str),
     (courier, lag): (Courier, Lag),
     since: SystemTime,
@@ -147,7 +156,7 @@ async fn run(
         clickhouse_share: derived.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;
-    let rank = ranking(config, &derived);
+    let rank = ranking(config, &derived, secret);
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
@@ -203,12 +212,22 @@ async fn run(
 }
 
 /// Whose ranking maintain computes, and with how much: the bound that `memory` gives it
-/// (docs/spec/config.md#shares), and a quarter of the cores, as the statements of the jobs have. `None`: no seeds.
-fn ranking(config: &config::Config, derived: &config::Derived) -> Option<View> {
+/// (docs/spec/config.md#shares), and a quarter of the cores, as the statements of the jobs have. `secret` is there with
+/// `[rank.publish]` on. `None`: no seeds.
+fn ranking(
+    config: &config::Config,
+    derived: &config::Derived,
+    secret: Option<Nip85Secret>,
+) -> Option<View> {
     let seeds = config.rank.seeds.clone();
     (!seeds.is_empty()).then(|| View {
         seeds,
-        service_key: None,
+        publish: secret.map(|secret| Publishing {
+            secret,
+            relays: config.rank.publish.relays.clone(),
+            controller: crate::key::identity_npub(crate::env),
+            name: config.identity.name.clone(),
+        }),
         bound: derived.split.maintain - config::MAINTAIN,
         threads: NonZeroUsize::new(machine::cores() / 4).unwrap_or(NonZeroUsize::MIN),
         stop: Stop::RUN,
