@@ -2491,6 +2491,18 @@ fn never_ok_without_an_evaluation() {
         ..maintain(State::Idle, evaluated)
     };
     let first = "the first check comes in the first 30 s";
+    // maintain has no row yet, and collect started just now, or longer ago.
+    for (ago, state) in [
+        (30_000, VerdictState::Starting),
+        (30_001, VerdictState::Unknown),
+    ] {
+        let mut part = part(NOW);
+        part["since_ms"] = json!(NOW - ago);
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, state, "{ago}");
+    }
     let start = "docker compose up -d maintain";
     let log = "docker compose logs maintain --tail 50";
     for (row, value, fix) in [

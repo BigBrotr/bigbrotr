@@ -481,7 +481,8 @@ fn answered(release: &Release, args: &str, question: &str, answer: &[u8]) -> Opt
 }
 
 /// Property: a command that writes asks its question on the terminal of the person and reads the answer there: Ctrl-C
-/// ends it with 130 and changes nothing, the name of the relay does it. No container stays.
+/// ends it with 130 and changes nothing, the name of the relay does it. A caller that has closed its stdin gets its
+/// answers too. No container stays.
 fn a_question_on_a_terminal(release: &Release) {
     let block = "relay block wss://relay.example.com";
     let state = || -> Value {
@@ -496,6 +497,13 @@ fn a_question_on_a_terminal(release: &Release) {
         Some(0)
     );
     assert_eq!(state(), "blocked");
+    for args in ["status", "config check"] {
+        let closed = format!("./bigbrotr {args} <&-");
+        text(
+            &release.command("sh", &["-c", &closed]).output().unwrap(),
+            args,
+        );
+    }
     let name = format!("name={}-cli-run", release.project);
     assert_eq!(docker(&["ps", "--all", "--quiet", "--filter", &name]), "");
 }

@@ -78,7 +78,8 @@ if [ "$reads" = yes ] && [ "${state%%|*}" = 'running @made@' ] && @there@ &&
 fi
 
 # A command in a container of its own, with the terminal and the input of this one: a shell gives a command behind &
-# an empty stdin, so that of the person has a second number.
+# an empty stdin, so that of the person has a second number. A caller that has closed its own gets an empty one.
+{ true 5<&0; } 2>/dev/null || exec </dev/null
 exec 5<&0
 in_own() {
   own=$project-cli-run-$$-$(date +%s)

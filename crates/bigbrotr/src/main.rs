@@ -447,8 +447,9 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
 /// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, and the PostgreSQL user
-/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
-/// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
+/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in
+/// `migrations::migrate`: the test kit runs that for every test database, and SQL users are global on the shared engine
+/// (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = match machine(&cmd, global, out) {

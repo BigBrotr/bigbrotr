@@ -263,6 +263,10 @@ async fn out_of_live(
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
+/// How long `status` waits for the first row of a new installation: collect writes it in the seconds after its start,
+/// and `init` gives `docker compose up -d` and `status` as one block. Once it is there it stays.
+const FIRST_ROW: Duration = Duration::from_secs(10);
+
 /// What a run of `status` reads again at each screen of `--watch`.
 enum Source {
     /// The first screen and the parts that PostgreSQL alone gives, with the limits of the file.
@@ -419,8 +423,15 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let screens = async {
         let mut printed = false;
+        let start = tokio::time::Instant::now();
         loop {
             match source.read(&pg).await {
+                Err(Failed::Read(ReadError::Status {
+                    why: Unread::NoRow, ..
+                })) if start.elapsed() < FIRST_ROW => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
                 Ok(reading) => match reading.print(out, args.watch) {
                     Ok(0) if args.watch => printed = true,
                     Ok(code) | Err(code) => return code,

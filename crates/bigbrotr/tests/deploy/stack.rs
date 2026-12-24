@@ -741,10 +741,9 @@ fn secrets_readable_under_compose() {
         let file = release.dir.join("secrets/ch_reader");
         let away = release.dir.join("secrets/away");
         fs::rename(&file, &away).unwrap();
-        let out = release
-            .command("./bigbrotr", &["relay", "list"])
-            .output()
-            .unwrap();
+        // With `-c` in a container of its own, which reads the folder: the service `reader` has the file that it started with.
+        let own = ["-c", "/etc/bigbrotr/bigbrotr.toml", "relay", "list"];
+        let out = release.command("./bigbrotr", &own).output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         let status = release.command("./bigbrotr", &["status"]).output().unwrap();
         fs::rename(&away, &file).unwrap();
@@ -827,7 +826,13 @@ fn next_block_works_as_pasted() {
         )
     };
     let shown: Vec<String> = next.into_iter().map(paste).collect();
-    assert!(shown[1].starts_with("verdict\t"), "{}", shown[1]);
+    // The second command runs in the second after the first one: nothing is wrong, and nothing is unknown.
+    let verdict = shown[1].lines().next().unwrap().split('\t').nth(1);
+    assert!(
+        ["starting", "ok", "warn"].map(Some).contains(&verdict),
+        "{}",
+        shown[1]
+    );
     let running = release.compose(&["ps", "--services", "--status", "running"]);
     let running = text(&running, "ps");
     assert_eq!(
