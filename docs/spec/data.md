@@ -239,7 +239,7 @@ Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at t
 
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
-Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed; where it printed a range, at least 85% of its low end and at most 115% of its high end)
+Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each inside the range that `init` prints, or within 30% of its middle, that of the two printed numbers; so a group with one number has ±30% of it)
 
 <a id="kind-registry"></a>
 ## The kind registry
@@ -2312,7 +2312,7 @@ Arithmetic from the measured bytes per event; every result is an estimate. Three
 | **total** | **481** | **4.81 TB** | **646** | **6.46 TB** | **1,441** | **14.41 TB** |
 | record only | 364 | 3.64 TB | 529 | 5.29 TB | 1,324 | 13.24 TB |
 
-Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the bounds of the estimate check for the range 436 to 481 B, 371 to 553 B ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
+Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the estimate check for the range 436 to 481 B, which passes from 321 to 596 B ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
 
 At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 20 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 48 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
 

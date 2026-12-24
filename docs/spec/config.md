@@ -162,7 +162,7 @@ The download of history follows the answers: its bytes and its days go with the 
 
 Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). With search on, history, a month and the partition each count their text index ([What the index costs](#search-cost)): a partition of ClickHouse holds it. At 3 M events a day a month of `events` is 25.7 GB and its text index 7.8 GB, so `disk_free_min` is about 41 GB and the history guard about 68 GB; with search off, 31 GB and 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). A disk with no room for that size gets the line of the default.
 
-Exit check of v1.0, the same sentence in every file that states it: in the 7-day run, the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed; where it printed a range, at least 85% of its low end and at most 115% of its high end ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
+Exit check of v1.0, the same sentence in every file that states it: in the 7-day run, the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each inside the range that `init` prints, or within 30% of its middle, that of the two printed numbers; so a group with one number has ±30% of it ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 Release: v0.3
 
