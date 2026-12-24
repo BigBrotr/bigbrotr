@@ -92,7 +92,7 @@ fn first_pass(gaps: &[(u64, u64)]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    // A fixed seed: the same 256 cases at each run, so the gate cannot pass and fail on one commit (#1534).
+    // A fixed seed: the same 256 cases at each run, so the gate cannot pass and fail on one commit.
     #![proptest_config(ProptestConfig { cases: 256, rng_seed: RngSeed::Fixed(1534), ..ProptestConfig::default() })]
 
     #[test]
@@ -120,7 +120,7 @@ fn stored_page_by_old_events() {
     assert!(answer.is_page());
 }
 
-/// The smallest case that the random seed found (#1534): a stop of length 0 at 1 ms, then the stop at 2 ms that
+/// The smallest case that the random seed found: a stop of length 0 at 1 ms, then the stop at 2 ms that
 /// passes the limit at 10,003 ms. The session ends at 2 ms, not at the empty stop.
 #[test]
 fn empty_stop_is_no_first_stop() {
@@ -129,9 +129,9 @@ fn empty_stop_is_no_first_stop() {
     first_pass(&[(0, 5_000), (56_000, 0), (5, 0)]).unwrap();
 }
 
-/// A random seed found this case (#1534): a stop of 1,561 ms at 0, then the stop at 51,561 ms. The total reaches
+/// A random seed found this case: a stop of 1,561 ms at 0, then the stop at 51,561 ms. The total reaches
 /// 10 s at 60,000 ms and stays there while the first span leaves the window, up to 61,561 ms; it passes the limit
-/// 1 ms later. The old walk took one step per millisecond of that flat time, ran out of steps and answered early.
+/// 1 ms later. A walk with one step per millisecond of that flat time would run out of steps and answer early.
 #[test]
 fn flat_time_while_a_span_leaves() {
     first_pass(&[(0, 1_561), (50_000, 0)]).unwrap();

@@ -6,7 +6,9 @@
 //! When to run it (the hour for heavy jobs) and its cancel are maintain's.
 
 use std::cmp::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::unix_ms;
 
 use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
@@ -469,9 +471,7 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
 /// it counts from now.
 async fn keep_wait(store: &Store, left: bool) -> Result<(), Error> {
     let now = SystemTime::now();
-    let now_ms = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let now_ms = unix_ms(now);
     let mut fields = position(store).await?;
     let since = fields.remove(job::WAITS_SINCE).and_then(|v| v.as_i64());
     let kept = left.then(|| since.map_or(now_ms, |since| since.min(now_ms)));

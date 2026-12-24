@@ -35,7 +35,7 @@ pub use cdn::{CdnError, CdnRanges};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
-/// The default of the key `[resources] new_connections_per_second`, which `config` owns (#1828): the new connections
+/// The default of the key `[resources] new_connections_per_second`, which `config` owns: the new connections
 /// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
 /// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
 /// (`DECISIONS.md`, the row of the key).
@@ -1618,9 +1618,8 @@ mod tests {
     }
 
     /// A flood of refusals within one pause holds one pause end: memory grows with the ends the pause had, not
-    /// with the refusals a relay sends (the review of #1296 measured 78 B for each 19-byte `NOTICE` before). A
-    /// refusal that lengthens the pause adds its end once; the ends go at the pause end, with the gauge. Source of
-    /// truth: the count of refusals sent, by hand.
+    /// with the refusals a relay sends. A refusal that lengthens the pause adds its end once; the ends go at the pause
+    /// end, with the gauge. Source of truth: the count of refusals sent, by hand.
     #[test]
     fn refusal_flood_holds_one_end() {
         let clock = Arc::new(Hand::default());
