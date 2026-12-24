@@ -229,9 +229,9 @@ configs:
     content: |
       <clickhouse>
         <logger><level>warning</level></logger>
-        <query_log><ttl>event_time + INTERVAL 30 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></query_log>
-        <part_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></part_log>
-        <text_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></text_log>
+        <query_log><ttl>event_time + INTERVAL 30 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300</settings></query_log>
+        <part_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300</settings></part_log>
+        <text_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300</settings></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>
