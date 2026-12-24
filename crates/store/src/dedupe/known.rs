@@ -17,8 +17,7 @@ use crate::pg::Again;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The months in which `events` can hold a body that `sightings` has no row of.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Loose {
+struct Loose {
     /// A collect ran, or runs, with provenance `off`: any month.
     off: bool,
     /// The months, as partitions, whose sightings an operator took away.
@@ -32,9 +31,9 @@ struct Pruned {
 }
 
 impl Loose {
-    /// The loose months. A prune runs while collect is paused, so one read at each start holds for the run; only an import
-    /// comes and goes beside it (`importing`).
-    pub async fn read(store: &Store) -> Result<Loose, Error> {
+    /// The loose months now. A prune of provenance does not pause collect, but its row of `prune_log` is there before its
+    /// first drop: a read after that of the sightings has the month of each one that is gone.
+    async fn read(store: &Store) -> Result<Loose, Error> {
         // `prune_kept`, whose partitions are the same months, holds the events that `prune --import` kept with no
         // sighting.
         let row: Pruned = store
@@ -79,7 +78,6 @@ async fn importing(store: &Store) -> Result<bool, Error> {
 /// The ids of `keys` whose body is stored. With `provenance = "off"` only `events` says it.
 pub async fn stored(
     store: &Store,
-    loose: &Loose,
     provenance: Provenance,
     keys: &[Key],
 ) -> Result<HashSet<EventId>, Error> {
@@ -91,16 +89,15 @@ pub async fn stored(
             // Before the sightings: an import that begins later is one more writer beside this copy, as a relay is.
             let importing = importing(store).await?;
             for batch in keys.chunks(fallback::BATCH) {
-                known.extend(
-                    sighted(store, batch)
-                        .await?
-                        .into_iter()
-                        .map(|r| EventId(r.id)),
-                );
+                let at: Vec<_> = batch.iter().map(|k| (k.created_at, k.id)).collect();
+                let rows = sighted(store, &at).await?;
+                known.extend(rows.into_iter().map(|r| EventId(r.id)));
             }
-            let loose = |k: &Key| importing || loose.holds(k.created_at);
-            let lacks = |k: &&Key| !known.contains(&k.id) && loose(k);
-            left.extend(keys.iter().filter(lacks));
+            left.extend(keys.iter().filter(|k| !known.contains(&k.id)));
+            if !importing && !left.is_empty() {
+                let loose = Loose::read(store).await?;
+                left.retain(|k| loose.holds(k.created_at));
+            }
         }
     }
     let found = fallback::resolve(store, &left).await?;
@@ -108,36 +105,25 @@ pub async fn stored(
     Ok(known)
 }
 
-/// Those of `ids`, which a relay listed for `created_at` in `[from, to)`, whose body the record says is stored there. One
-/// that is stored and not found, in a loose month or with another `created_at`, is asked of the relay, and the known read
-/// of its copy finds it. With `provenance = "off"` the locator `id_index` says it.
+/// Those of `ids`, which a relay listed, whose body the record says is stored. A list has no `created_at`, so the locator
+/// `id_index` gives the seconds, and `sightings` says what is stored there: the locator keeps the row of a pruned body
+/// until its rebuild, and holds 8 bytes of an id. One that is stored and not found, in a loose month or with no row in
+/// the locator, is asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator
+/// alone says it.
 pub async fn known_ids(
     store: &Store,
     provenance: Provenance,
-    (from, to): (u64, u64),
     ids: &[EventId],
 ) -> Result<Vec<KnownId>, Error> {
     let mut known = Vec::new();
     for batch in ids.chunks(fallback::BATCH) {
-        match provenance {
-            Provenance::All => {
-                let data: Vec<u8> = batch.iter().flat_map(|id| id.0).collect();
-                let (bytes, fields) = bytes_of(&data);
-                let sql = format!(
-                    "SELECT created_at, id, any(kind) AS kind FROM sightings \
-                     WHERE created_at >= {from} AND created_at < {to} AND id IN ({bytes} \
-                     SELECT toFixedString(substring(bytes, n * 32 + 1, 32), 32) \
-                     FROM (SELECT arrayJoin(range(intDiv(length(bytes), 32))) AS n)) \
-                     GROUP BY created_at, id SETTINGS local_filesystem_read_method = 'pread'"
-                );
-                let rows = with_fields(store.clickhouse().query(&sql), &fields)
-                    .fetch_all::<Sighted>()
-                    .await
-                    .map_err(ch_error("known read of listed ids"))?;
-                known.extend(rows.into_iter().map(|r| r.known()));
-            }
-            Provenance::Off => known.extend(indexed(store, batch).await?),
+        let mut found = indexed(store, batch).await?;
+        if provenance == Provenance::All {
+            let at: Vec<_> = found.iter().map(|k| (k.created_at, k.id)).collect();
+            let rows = sighted(store, &at).await?;
+            found = rows.into_iter().map(Sighted::known).collect();
         }
+        known.extend(found);
     }
     Ok(known)
 }
@@ -159,17 +145,17 @@ impl Sighted {
     }
 }
 
-/// The ids of `keys` with a sighting. An id is the hash of its event, `created_at` in it, so a row with the id has the
+/// The ids of `keys`, each with its second, that have a sighting. An id is the hash of its event, `created_at` in it, so a row with the id has the
 /// second of the key. The seconds pick the marks, so the read never takes more of them than the keys
 /// have seconds, however wide the pages of a sparse relay are, and the ids pick the rows.
-async fn sighted(store: &Store, keys: &[Key]) -> Result<Vec<Sighted>, Error> {
+async fn sighted(store: &Store, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, Error> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
     let mut data = Vec::with_capacity(keys.len() * 40);
-    for k in keys {
-        data.extend_from_slice(&k.created_at.to_le_bytes());
-        data.extend_from_slice(&k.id.0);
+    for (created_at, id) in keys {
+        data.extend_from_slice(&created_at.to_le_bytes());
+        data.extend_from_slice(&id.0);
     }
     let (bytes, fields) = bytes_of(&data);
     let of = |part: &str| {

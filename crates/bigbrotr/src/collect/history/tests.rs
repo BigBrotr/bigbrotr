@@ -657,7 +657,7 @@ impl Role {
             governor::Neg::MayStart
         });
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-        let (read, listed) = admit::reads_at_start(&store).await;
+        let (read, listed) = admit::reads_at_start(&store);
         let admission = Admission {
             read,
             listed,

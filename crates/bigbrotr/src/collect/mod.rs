@@ -52,7 +52,6 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::known::Loose;
 use bigbrotr_store::dedupe::{Recent, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
@@ -266,7 +265,6 @@ struct Started {
     /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
     /// live subscription asks.
     gaps: Vec<(RelayId, Option<i64>)>,
-    loose: Loose,
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
@@ -403,7 +401,6 @@ impl Inputs<'_> {
             writer,
             schema,
             gaps,
-            loose,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
@@ -470,7 +467,7 @@ impl Inputs<'_> {
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let (want, announcers) = admit::wanted_of(of_stage);
-        let (read, listed) = admit::reads_of(Arc::clone(&store), loose, self.logged.provenance);
+        let (read, listed) = admit::reads_of(Arc::clone(&store), self.logged.provenance);
         let admission = admit::Admission {
             read,
             listed,
@@ -976,8 +973,7 @@ impl governor::Clock for Until {
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
-/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 reads the
-/// months whose sightings do not tell every stored id (`Loose`), also after the pause of a prune;
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 is an empty dedupe map;
 /// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
 /// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
 /// runs the same steps. After step 3 each start, a resume too, writes the
@@ -1015,7 +1011,6 @@ async fn start(
             ..logged.clone()
         })
         .await?;
-    let loose = Loose::read(&store).await?;
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
         store.relay_host(&url, "operator").await?;
@@ -1040,7 +1035,6 @@ async fn start(
         writer,
         schema,
         gaps,
-        loose,
     })
 }
 

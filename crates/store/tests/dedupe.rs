@@ -17,7 +17,7 @@ use bigbrotr_core::{
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
-use bigbrotr_store::dedupe::known::{Loose, known_ids, stored};
+use bigbrotr_store::dedupe::known::{known_ids, stored};
 use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, relay_ids, stored_ids};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
@@ -53,16 +53,11 @@ fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Adm
 /// The admission stage of collect for one copy of history, on the store side of docs/spec/collect.md#dedupe-map: a known
 /// id enters at once; one that the map lacks goes to the known read, then is known when its body is stored and new when
 /// it is not. The copy goes into the epoch with the answer.
-async fn stage(
-    map: &mut Recent,
-    (store, loose): (&Store, &Loose),
-    a: Admitted,
-    epoch: &mut Epoch,
-) -> Seen {
+async fn stage(map: &mut Recent, store: &Store, a: Admitted, epoch: &mut Epoch) -> Seen {
     let known = match map.lookup(&a.event().id) {
         Seen::Unsure => {
             let keys = [Key::of(a.event())];
-            let known = stored(store, loose, Provenance::All, &keys).await.unwrap();
+            let known = stored(store, Provenance::All, &keys).await.unwrap();
             !known.is_empty()
         }
         Seen::New | Seen::Known { .. } => false,
@@ -178,7 +173,7 @@ async fn false_first_copy_cannot_hide_the_real_one() {
     let mut epoch = testkit::epoch(1);
     let real = admit_by(&map, &e, relays[1], NOW_MS + 1).unwrap();
     assert_eq!(
-        stage(&mut map, (db.store(), &Loose::default()), real, &mut epoch).await,
+        stage(&mut map, db.store(), real, &mut epoch).await,
         Seen::New
     );
     w.commit(&sealed(epoch)).await.unwrap();
@@ -191,7 +186,7 @@ async fn false_first_copy_cannot_hide_the_real_one() {
     let again = admit_by(&map, &e, relays[2], NOW_MS + 3).unwrap();
     assert_eq!(again.check(), Check::Fingerprint);
     assert!(matches!(
-        stage(&mut map, (db.store(), &Loose::default()), again, &mut epoch).await,
+        stage(&mut map, db.store(), again, &mut epoch).await,
         Seen::Known { sig8: Some(_) }
     ));
     w.commit(&sealed(epoch)).await.unwrap();
@@ -460,13 +455,12 @@ async fn stored_id_is_never_new() {
         store_body_only(&db, old, 20_000).await;
         unsighted(&db, case, old).await;
         let collect = db.store_as("collect").await;
-        let loose = Loose::read(&collect).await.unwrap();
         let mut w = db.writer().await;
         let mut map = Recent::default();
         let mut epoch = testkit::epoch(1);
         for (e, known) in [(old, true), (new, false)] {
             let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
-            let seen = stage(&mut map, (&collect, &loose), a, &mut epoch).await;
+            let seen = stage(&mut map, &collect, a, &mut epoch).await;
             assert_eq!(matches!(seen, Seen::Known { .. }), known, "{case}: {e:?}");
         }
         w.commit(&sealed(epoch)).await.unwrap();
@@ -483,29 +477,25 @@ async fn stored_id_is_never_new() {
     let db = TempDb::new().await;
     let relays = relays(&db, 1).await;
     let collect = db.store_as("collect").await;
-    let loose = Loose::read(&collect).await.unwrap();
-    assert_eq!(loose, Loose::default());
     let mut epoch = testkit::epoch(1);
     let a = admit_by(&Recent::default(), old, relays[0], NOW_MS).unwrap();
-    let by = (&collect, &loose);
-    let seen = stage(&mut Recent::default(), by, a, &mut epoch).await;
+    let seen = stage(&mut Recent::default(), &collect, a, &mut epoch).await;
     assert_eq!(seen, Seen::New);
     db.writer().await.commit(&sealed(epoch)).await.unwrap();
     let keys = [Key::of(old), Key::of(new)];
-    let known = stored(&collect, &loose, Provenance::All, &keys)
-        .await
-        .unwrap();
+    let known = stored(&collect, Provenance::All, &keys).await.unwrap();
     assert_eq!(known, HashSet::from([old.id]));
     // One read after all these: every earlier one is in the log with it.
-    let off = stored(&collect, &loose, Provenance::Off, &keys).await;
+    let off = stored(&collect, Provenance::Off, &keys).await;
     assert_eq!(off.unwrap(), HashSet::from([old.id]));
     assert_eq!(key_reads(&db, 1).await, 1);
 }
 
 // Property: the known read names exactly the ids whose sighting is at the second of the key, each once, whatever the
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
-// list names the ids with a sighting in its range, with their second and kind; with provenance `off` it is by
-// `id_index`, for any second. Nothing asked reads nothing. Source of truth: SQL on `sightings` and `id_index`.
+// list names the ids with a sighting, with their second and kind; one with a row in `id_index` alone, as after a prune
+// of its month, is not known, but with provenance `off`, where that locator says it. Nothing asked reads nothing. Source
+// of truth: SQL on `sightings` and `id_index`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
     const FROM: u64 = 1_796_688_000;
@@ -560,33 +550,82 @@ async fn known_read_equals_the_record() {
         }
     }
     keys.push(keys[1]);
-    let loose = Loose::default();
-    let got = stored(&collect, &loose, Provenance::All, &keys).await;
+    let got = stored(&collect, Provenance::All, &keys).await;
     assert_eq!(got.unwrap(), want);
-    let nothing = stored(&collect, &loose, Provenance::All, &[]).await;
+    let nothing = stored(&collect, Provenance::All, &[]).await;
     assert!(nothing.unwrap().is_empty());
 
     let mut ids: Vec<EventId> = rows.iter().map(|(id, ..)| event_id(id)).collect();
     ids.push(EventId([9; 32]));
-    let range = (FROM + 10, FROM + 40);
+    let pruned = EventId([8; 32]);
+    ids.push(pruned);
+    let row = format!("INSERT INTO id_index VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
+    ch.query(&row).execute().await.unwrap();
     for provenance in [Provenance::All, Provenance::Off] {
-        let got = known_ids(&collect, provenance, range, &ids).await.unwrap();
+        let got = known_ids(&collect, provenance, &ids).await.unwrap();
         let mut got: Vec<(EventId, u64, u16)> = got
             .iter()
             .map(|k| (k.id(), k.created_at(), k.kind().0))
             .collect();
         got.sort_unstable();
-        let within = |at: u64| provenance == Provenance::Off || (range.0..range.1).contains(&at);
         let mut want: Vec<(EventId, u64, u16)> = rows
             .iter()
-            .filter(|(_, at, _)| within(*at))
             .map(|(id, at, kind)| (event_id(id), *at, *kind))
             .collect();
+        want.extend((provenance == Provenance::Off).then_some((pruned, FROM, 1)));
         want.sort_unstable();
         assert_eq!(got, want, "{provenance:?}");
-        let none = known_ids(&collect, provenance, range, &[]).await;
+        let none = known_ids(&collect, provenance, &[]).await;
         assert!(none.unwrap().is_empty());
     }
+}
+
+// Property: the read of a need list costs its ids, never the stretch of its piece: one stored id of a piece of a month reads some marks
+// of `sightings`, not the month. An id that `id_index` lacks is not known, so it is asked of the relay. Source of truth:
+// the rows that ClickHouse says it read, against the rows of the month.
+#[tokio::test]
+async fn need_list_reads_no_whole_month() {
+    // 2026-11, 1,000,000 ids over the whole month.
+    const FROM: u64 = 1_793_491_200;
+    const MONTH: u64 = 30 * 86_400;
+    let db = TempDb::new().await;
+    for (table, row) in [
+        (
+            "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
+            "at, SHA256(toString(number)), 1, 'live', 0, now64(3), 20796, 1",
+        ),
+        // The last id has no row.
+        (
+            "id_index",
+            "substring(SHA256(toString(number)), 1, 8), at, 1, 'abcd'",
+        ),
+    ] {
+        let last = if table == "id_index" { 1 } else { 0 };
+        let sql = format!(
+            "INSERT INTO {table} SELECT {row} \
+             FROM (SELECT number, {FROM} + number * {MONTH} DIV 1000000 AS at FROM numbers(1000000 - {last}))"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let ids: Vec<String> = db
+        .clickhouse()
+        .query("SELECT hex(SHA256(toString(arrayJoin([500000, 999999]))))")
+        .fetch_all()
+        .await
+        .unwrap();
+    let ids: Vec<EventId> = ids.iter().map(|id| event_id(id)).collect();
+    let collect = db.store_as("collect").await;
+    let got = known_ids(&collect, Provenance::All, &ids).await;
+    let got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
+    assert_eq!(got, ids[..1]);
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM sightings%'",
+            1,
+        )
+        .await;
+    assert!(read[0] < 100_000, "{read:?} rows of 1,000,000");
 }
 
 async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
@@ -605,7 +644,7 @@ async fn local_set_equals_the_record() {
     let mut w = db.writer().await;
     let mut epoch = testkit::epoch(1);
     let mut map = Recent::default();
-    let by = (db.store(), &Loose::default());
+    let by = db.store();
     for (i, e) in events.iter().enumerate().skip(1) {
         // Relay 0 serves every event, relay 1 every second one; relay 2 none.
         for (k, &r) in relays[..2].iter().enumerate() {
@@ -916,7 +955,7 @@ async fn known_id_writes_sighting_only() {
     let relays = relays(&db, 2).await;
     let e = synthetic(1).remove(0);
     let mut map = Recent::default();
-    let by = (db.store(), &Loose::default());
+    let by = db.store();
     let mut w = db.writer().await;
 
     let mut epoch = testkit::epoch(1);

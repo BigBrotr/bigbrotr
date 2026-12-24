@@ -171,7 +171,7 @@ impl Run {
         hub: Option<Hub>,
     ) -> Run {
         let store = Arc::new(db.store_as("collect").await);
-        let (role_read, listed) = reads_at_start(&store).await;
+        let (role_read, listed) = reads_at_start(&store);
         let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
         let read: Read = Arc::new(move |keys, refetched| {
@@ -1107,7 +1107,7 @@ async fn final_rows_wait_for_w() {
 
 /// The read of a need list in a stage with no engine: no body of it is stored.
 fn none_listed() -> Listed {
-    Arc::new(|_, _| Box::pin(async { Vec::new() }))
+    Arc::new(|_| Box::pin(async { Vec::new() }))
 }
 
 /// The admission of a stage with no engine: every known read finds nothing, and no `wanted` row is written.
@@ -2556,7 +2556,7 @@ async fn need_split() {
             added
         })
     });
-    let (read, listed) = reads_at_start(&store).await;
+    let (read, listed) = reads_at_start(&store);
     let mut s = Stage::new(
         items,
         Admission {
@@ -2702,7 +2702,7 @@ async fn an_unsure_copy_beside_a_raise() {
     let (hub, _toward, _) = Hub::new();
     let store = Arc::new(db.store_as("collect").await);
     let (want, announcers) = wanted_of(db.store_as("collect").await);
-    let (read, listed) = reads_at_start(&store).await;
+    let (read, listed) = reads_at_start(&store);
     let mut s = Stage::new(
         items,
         Admission {

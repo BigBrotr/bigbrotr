@@ -187,10 +187,17 @@ pub struct Coverage {
 
 impl Coverage {
     pub fn add(&mut self, s: &Closed) {
+        self.add_since(s, i64::MIN);
+    }
+
+    /// `add`, with the bytes of a session that ended at `oldest_ms` or later alone.
+    fn add_since(&mut self, s: &Closed, oldest_ms: i64) {
         if s.method != SessionMethod::Live {
             self.relays.entry(s.relay).or_default().add(s);
         }
-        self.ended.insert((s.ended_ms, s.id), (s.relay, s.bytes));
+        if s.ended_ms >= oldest_ms {
+            self.ended.insert((s.ended_ms, s.id), (s.relay, s.bytes));
+        }
     }
 
     /// What the sessions of `relay` say, with those of `more`: the ones whose epoch is not acknowledged yet.
@@ -277,6 +284,7 @@ impl Store {
     /// The coverage of every relay by the closed sessions of the record, with the bytes served up to `at`.
     pub async fn coverage(&self, at: SystemTime) -> Result<Coverage, Error> {
         let at_read = "read the coverage of the relays";
+        let oldest_ms = unix_ms(at).saturating_sub(SERVED_MS);
         // JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes `since` as a JSON integer.
         let mut rows = self
             .clickhouse()
@@ -288,16 +296,16 @@ impl Store {
                    toUnixTimestamp64Milli(ended) AS ended_ms, bytes \
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
             ))
-            .bind(unix_ms(at).saturating_sub(SERVED_MS))
+            .bind(oldest_ms)
             .fetch::<Row>()
             .map_err(ch_error(at_read))?;
         let mut coverage = Coverage::default();
         while let Some(row) = rows.next().await.map_err(ch_error(at_read))? {
+            // The read passes every session of the record: it holds the bytes of a day of them alone.
             if let Some(s) = row.closed() {
-                coverage.add(&s);
+                coverage.add_since(&s, oldest_ms);
             }
         }
-        coverage.served(at);
         Ok(coverage)
     }
 }

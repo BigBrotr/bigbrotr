@@ -22,7 +22,7 @@ use tokio::sync::watch;
 
 use crate::chain::Clock;
 use crate::dedupe::fallback::Key;
-use crate::dedupe::known::{Loose, stored};
+use crate::dedupe::known::stored;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
@@ -600,12 +600,11 @@ impl TempDb {
             id: EventId(b.id),
         };
         let keys: Vec<Key> = bodies.into_iter().map(key).collect();
-        let loose = Loose::read(&self.store).await.expect("the loose months");
-        let known = stored(&self.store, &loose, Provenance::All, &keys)
+        let known = stored(&self.store, Provenance::All, &keys)
             .await
             .expect("the known read");
         let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
-        assert!(lacks.is_empty(), "{loose:?} leaves out {lacks:?}");
+        assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
         let alone = ch
             .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
             .fetch_one::<u64>()

@@ -37,7 +37,7 @@ use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
-use bigbrotr_store::dedupe::known::{self, Loose};
+use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
@@ -87,12 +87,9 @@ pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>
 
 type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
 
-/// The known read of the ids that a relay listed for a stretch of time: those with a stored body. As `Read` else.
-pub(super) type Listed = Arc<
-    dyn Fn((u64, u64), Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>>
-        + Send
-        + Sync,
->;
+/// The known read of the ids that a relay listed: those with a stored body. As `Read` else.
+pub(super) type Listed =
+    Arc<dyn Fn(Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>> + Send + Sync>;
 
 /// A mark of W on its way to a place on the channel of live (`Stage::mark`).
 type Marking = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -711,24 +708,23 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
     }
 }
 
-/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers. `loose` says
-/// where an id with no sighting is asked of `events`.
-pub(super) fn reads_of(store: Arc<Store>, loose: Loose, provenance: Provenance) -> (Read, Listed) {
-    let (of_listed, loose) = (Arc::clone(&store), Arc::new(loose));
+/// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers.
+pub(super) fn reads_of(store: Arc<Store>, provenance: Provenance) -> (Read, Listed) {
+    let of_listed = Arc::clone(&store);
     let failed = "known read failed; read again after the wait";
     let read: Read = Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
-        let (store, loose) = (Arc::clone(&store), Arc::clone(&loose));
+        let store = Arc::clone(&store);
         Box::pin(async move {
-            let known = || known::stored(&store, &loose, provenance, &keys);
+            let known = || known::stored(&store, provenance, &keys);
             let known = retry(keys.len(), failed, known).await;
             let levels = || fallback::resolve_levels(&store, &refetched);
             (known, retry(refetched.len(), failed, levels).await)
         })
     });
-    let listed: Listed = Arc::new(move |within: (u64, u64), ids: Vec<EventId>| {
+    let listed: Listed = Arc::new(move |ids: Vec<EventId>| {
         let store = Arc::clone(&of_listed);
         Box::pin(async move {
-            let known = || known::known_ids(&store, provenance, within, &ids);
+            let known = || known::known_ids(&store, provenance, &ids);
             retry(ids.len(), failed, known).await
         })
     });
@@ -737,9 +733,8 @@ pub(super) fn reads_of(store: Arc<Store>, loose: Loose, provenance: Provenance) 
 
 /// The reads of a stage whose test starts it on `store`, as the role starts its own.
 #[cfg(test)]
-pub(super) async fn reads_at_start(store: &Arc<Store>) -> (Read, Listed) {
-    let loose = Loose::read(store).await.unwrap();
-    reads_of(Arc::clone(store), loose, Provenance::All)
+pub(super) fn reads_at_start(store: &Arc<Store>) -> (Read, Listed) {
+    reads_of(Arc::clone(store), Provenance::All)
 }
 
 /// The `wanted` write and read of the role, each sent again until PostgreSQL answers. They take the store whole: its
@@ -1746,7 +1741,7 @@ impl Stage {
                         list.ids.iter().filter(|id| !told(id)).copied().collect()
                     };
                     self.listing = Some(self.tag());
-                    let read = (self.listed)((list.window.t_from, list.window.t_to), left);
+                    let read = (self.listed)(left);
                     return Ok(Some(Box::pin(
                         async move { Answer::Listed(list, read.await) },
                     )));

@@ -199,7 +199,7 @@ async fn guard_closes_subscriptions() {
     );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-    let (read, listed) = admit::reads_at_start(&store).await;
+    let (read, listed) = admit::reads_at_start(&store);
     let admission = Admission {
         read,
         listed,
@@ -1086,7 +1086,7 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
-        let (read, listed) = admit::reads_at_start(&store).await;
+        let (read, listed) = admit::reads_at_start(&store);
         let admission = Admission {
             read,
             listed,
