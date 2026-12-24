@@ -149,8 +149,9 @@ pub use status::{
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     Imported, IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse,
     NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, StopReason,
-    TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
+    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    every_key_required,
 };
 
 /// One document type of core.

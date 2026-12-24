@@ -34,7 +34,7 @@ use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
     self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
-    setup_gaps,
+    WAITS_FOR_SPACE, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -458,9 +458,7 @@ impl Maintain<'_> {
             let written = match engine.of(disk::partitions(self.store)).await {
                 None => return self.coordination.growth_per_day(now).await,
                 Some(Ok(parts)) => {
-                    let bytes = parts
-                        .iter()
-                        .fold(0, |sum: u64, p| sum.saturating_add(p.bytes));
+                    let bytes = disk::table_bytes(&parts);
                     self.coordination.put_disk_day(now, bytes).await
                 }
                 Some(Err(e)) => Err(e),
@@ -583,8 +581,8 @@ impl Maintain<'_> {
     }
 
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, the last runs of the ranking and the text index. A write that fails is written
-    /// at the next tick.
+    /// heavy migration that is not done, a run that waits for space, the last runs of the ranking and the text index. A
+    /// write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         if let Err(e) = self.write_status(now, state).await {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
@@ -601,6 +599,8 @@ impl Maintain<'_> {
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        let space = self.jobs.waits_for_space();
+        fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
         fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));

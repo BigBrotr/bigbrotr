@@ -992,7 +992,7 @@ fn volume_exists(name: &str) -> bool {
 // that `docker inspect` names in the mounts of the container.
 #[test]
 fn a_temp_container_leaves_no_volume() {
-    let container = limited_container(RUNS_ON);
+    let container = limited_container(&[], RUNS_ON);
     let mounted = volumes(&container.0);
     assert_eq!(mounted.len(), 1, "{mounted:?}");
     assert!(volume_exists(&mounted[0]));
@@ -1078,28 +1078,48 @@ impl Drop for Events {
     }
 }
 
-/// A container of the PostgreSQL 18 image of compose.yaml with no restart policy (as in tests/load/compose.yaml) and
-/// a memory limit of 32 MiB with no swap, that runs `script` in `sh`.
-fn limited_container(script: &str) -> TempContainer {
-    let name = fresh_name();
-    TempContainer(docker(&[
-        "run",
-        "-d",
-        "--name",
-        &name,
-        "--restart",
-        "no",
-        "--memory",
-        "32m",
-        "--memory-swap",
-        "32m",
-        "--entrypoint",
-        "sh",
-        "postgres:18",
-        "-c",
-        script,
-    ]))
+/// A folder of the test that a container sees as `/shared`, removed at the end. The file `go` in it lets a main
+/// process that ends itself go on. The test writes it on the host, not through `docker exec`: the end of the main
+/// process kills every other process of the container, so an exec that has just written the file can still fail, with
+/// 137 and no message.
+struct Shared(std::path::PathBuf);
+
+impl Shared {
+    fn new() -> Shared {
+        let dir = std::env::temp_dir().join(fresh_name());
+        std::fs::create_dir(&dir).unwrap();
+        Shared(dir)
+    }
+
+    /// The value of `docker run --mount`.
+    fn mount(&self) -> String {
+        format!("type=bind,src={},dst=/shared,readonly", self.0.display())
+    }
+
+    fn go(&self) {
+        std::fs::write(self.0.join("go"), b"").unwrap();
+    }
 }
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A container of the PostgreSQL 18 image of compose.yaml with a memory limit of 32 MiB and no swap, that runs
+/// `script` in `sh`, with the `options` of `docker run`. With none of them it has no restart policy, as in
+/// tests/load/compose.yaml.
+fn limited_container(options: &[&str], script: &str) -> TempContainer {
+    let name = fresh_name();
+    let run = ["run", "-d", "--name", &name];
+    let limits = ["--memory", "32m", "--memory-swap", "32m"];
+    let main = ["--entrypoint", "sh", "postgres:18", "-c", script];
+    TempContainer(docker(&[&run, options, &limits, &main].concat()))
+}
+
+/// The restart policy of a container that Docker starts again after a failure.
+const RESTARTS: [&str; 2] = ["--restart", "on-failure"];
 
 // Property: a service whose main process the OOM killer ends during a step keeps its Id and start time and loses
 // its cgroup; it still counts as a memory error, also when Docker does not report OOMKilled, and also when it is
@@ -1110,9 +1130,12 @@ fn limited_container(script: &str) -> TempContainer {
 // /proc/vmstat across the step; a real container whose process reads /dev/zero as one line under 32 MiB.
 #[test]
 fn an_oom_killed_service_is_a_memory_error() {
-    // The process waits for the file /dev/shm/go, then holds a line of /dev/zero that never ends.
-    let container =
-        limited_container("while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero");
+    // The process waits for the file /shared/go, then holds a line of /dev/zero that never ends.
+    let shared = Shared::new();
+    let container = limited_container(
+        &["--mount", &shared.mount()],
+        "while [ ! -e /shared/go ]; do sleep 0.05; done; exec tail /dev/zero",
+    );
     let id = container.0.as_str();
     let start = stack::inspect("collect", id).unwrap();
     assert_eq!(
@@ -1131,7 +1154,7 @@ fn an_oom_killed_service_is_a_memory_error() {
     // The step: the process takes memory until the kernel kills it; its `die` event says it has ended.
     let kills = host_oom_kills();
     let mut events = Events::follow(id);
-    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    shared.go();
     let code = events.next("die");
     let end = stack::inspect("collect", id).unwrap();
     assert_eq!(
@@ -1161,8 +1184,9 @@ fn an_oom_killed_service_is_a_memory_error() {
         vec!["collect"]
     );
 
-    // Started again after the kill (#1368): the same Id and a new start. Its OOMKilled is not read: Docker clears it
-    // on the start, and a late OOM event of the kill can set it again.
+    // Started again after the kill (#1368): the same Id and a new start, which waits for the file as the first did.
+    // Its OOMKilled is not read: Docker clears it on the start, and a late OOM event of the kill can set it again.
+    std::fs::remove_file(shared.0.join("go")).unwrap();
     docker(&["start", id]);
     let again = stack::inspect("collect", id).unwrap();
     assert_eq!(again.id, start.id);
@@ -1179,11 +1203,15 @@ fn an_oom_killed_service_is_a_memory_error() {
 // Source of truth: a real container whose process exits with 137 and never nears its 32 MiB.
 #[test]
 fn a_self_exit_with_137_is_no_oom_kill_and_still_a_stop() {
-    let container = limited_container("while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exit 137");
+    let shared = Shared::new();
+    let container = limited_container(
+        &["--mount", &shared.mount()],
+        "while [ ! -e /shared/go ]; do sleep 0.05; done; exit 137",
+    );
     let id = container.0.as_str();
     let start = stack::inspect("collect", id).unwrap();
     let mut events = Events::follow(id);
-    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    shared.go();
     assert_eq!(events.next("die"), "137");
     let end = stack::inspect("collect", id).unwrap();
     assert_eq!(
@@ -1304,33 +1332,10 @@ fn oom_kill_counts_one_kill_once() {
     assert_eq!(oom::count(&on, &gone, &[], 0), 1);
 }
 
-/// A container of the PostgreSQL 18 image of compose.yaml with the restart policy `on-failure`, a memory limit of
-/// 32 MiB with no swap, that runs `script` in `sh`.
-fn restarting_container(script: &str) -> TempContainer {
-    let name = fresh_name();
-    TempContainer(docker(&[
-        "run",
-        "-d",
-        "--name",
-        &name,
-        "--restart",
-        "on-failure",
-        "--memory",
-        "32m",
-        "--memory-swap",
-        "32m",
-        "--entrypoint",
-        "sh",
-        "postgres:18",
-        "-c",
-        script,
-    ]))
-}
-
-/// The main process: on its first start it waits for /dev/shm/go, then holds a line of /dev/zero that never ends;
+/// The main process: on its first start it waits for /shared/go, then holds a line of /dev/zero that never ends;
 /// on a later start it runs on until `TERM`.
 const FIRST_START_ONLY: &str = "trap 'exit 0' TERM; if [ ! -e /first ]; then touch /first; \
-    while [ ! -e /dev/shm/go ]; do sleep 0.05; done; exec tail /dev/zero; fi; sleep 1000000 & wait";
+    while [ ! -e /shared/go ]; do sleep 0.05; done; exec tail /dev/zero; fi; sleep 1000000 & wait";
 /// A main process that runs on until `TERM`.
 const RUNS_ON: &str = "trap 'exit 0' TERM; sleep 1000000 & wait";
 
@@ -1341,14 +1346,18 @@ const RUNS_ON: &str = "trap 'exit 0' TERM; sleep 1000000 & wait";
 // oom_kill of /proc/vmstat across it; a real container with a restart policy under 32 MiB.
 #[test]
 fn oom_kill_counts_a_restarted_main_process() {
-    let container = restarting_container(FIRST_START_ONLY);
+    let shared = Shared::new();
+    let container = limited_container(
+        &[&RESTARTS[..], &["--mount", &shared.mount()]].concat(),
+        FIRST_START_ONLY,
+    );
     let id = container.0.as_str();
     let since = now_ms();
     let at_once = oom::Watch::start("collect", id, since).unwrap();
     let later = oom::Watch::start("collect", id, since).unwrap();
     let kills = host_oom_kills();
     let mut events = Events::follow(id);
-    docker(&["exec", id, "touch", "/dev/shm/go"]);
+    shared.go();
     assert_eq!(events.next("die"), "137");
     assert!(host_oom_kills() > kills, "the kernel's OOM killer ended it");
     assert_eq!(at_once.end(now_ms(), &[]).unwrap(), 1);
@@ -1357,7 +1366,7 @@ fn oom_kill_counts_a_restarted_main_process() {
     assert_eq!(state.status, "running");
     assert_eq!(later.end(now_ms(), &[]).unwrap(), 1);
 
-    let runs_on = restarting_container(RUNS_ON);
+    let runs_on = limited_container(&RESTARTS, RUNS_ON);
     let id = runs_on.0.as_str();
     let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
     assert_eq!(watch.end(now_ms(), &[]).unwrap(), 0);
@@ -1375,7 +1384,7 @@ fn oom_kill_counts_a_restarted_main_process() {
 // and a rise of oom_kill of /proc/vmstat across it; the StartedAt of the container, unchanged.
 #[test]
 fn oom_kill_counts_a_child_kill() {
-    let container = restarting_container(RUNS_ON);
+    let container = limited_container(&RESTARTS, RUNS_ON);
     let id = container.0.as_str();
     let start = stack::inspect("collect", id).unwrap();
     let watch = oom::Watch::start("collect", id, now_ms()).unwrap();
@@ -1400,7 +1409,7 @@ fn oom_kill_counts_a_child_kill() {
 // state of the container, running, after each.
 #[test]
 fn oom_kill_skips_a_start_the_harness_made() {
-    let container = restarting_container(RUNS_ON);
+    let container = limited_container(&RESTARTS, RUNS_ON);
     let id = container.0.as_str();
     let watch = oom::Watch::start("clickhouse", id, now_ms()).unwrap();
     let made = stack::stop_start("clickhouse", id, Duration::ZERO).unwrap();
@@ -2484,13 +2493,14 @@ impl Drop for TempStack {
 }
 
 /// The service `collect`: the PostgreSQL 18 image of compose.yaml with the restart policy `on-failure`. On the first
-/// start of its container it waits for /dev/shm/go, then exits with 1, once; every later start runs on until `TERM`.
-/// The product image has no shell, and `docker kill` starts no restart policy. A tmpfs holds the `VOLUME` of the
-/// image: a recreate hands an anonymous volume on to the new container, and then neither `rm -v` nor `down -v`
-/// removes it (docs/spec/code.md#own-engine).
+/// start of its container it waits for the file `go` in the folder of the test (`/shared`, as `Shared`), then exits
+/// with 1, once; every later start runs on until `TERM`. The product image has no shell, and `docker kill` starts no
+/// restart policy. A tmpfs holds the `VOLUME` of the image: a recreate hands an anonymous volume on to the new
+/// container, and then neither `rm -v` nor `down -v` removes it (docs/spec/code.md#own-engine).
 const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    restart: on-failure\n    \
-    tmpfs: [/var/lib/postgresql]\n    entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; \
-    if [ -e /once ]; then sleep 1000000 & wait; exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; \
+    tmpfs: [/var/lib/postgresql]\n    volumes: [\".:/shared:ro\"]\n    entrypoint: [\"sh\", \"-c\"]\n    \
+    command: [\"trap 'exit 0' TERM; \
+    if [ -e /once ]; then sleep 1000000 & wait; exit 0; fi; while [ ! -e /shared/go ]; do sleep 0.05; done; \
     touch /once; exit 1\"]\n";
 
 /// A Compose project of the test, of the compose file `text`, in a folder of its own.
@@ -2727,7 +2737,7 @@ fn every_start_of_a_service_changes_its_reading() {
     assert_eq!(volumes(&id), Vec::<String>::new());
 
     let mut events = Events::follow(&id);
-    docker(&["exec", &id, "touch", "/dev/shm/go"]);
+    std::fs::write(t.dir.join("go"), b"").unwrap();
     assert_eq!(events.next("die"), "1");
     events.next("start");
     let policy = reading(s, "collect").unwrap();

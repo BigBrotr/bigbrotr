@@ -555,6 +555,12 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
   facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
+  receipt     Array(Tuple(
+                class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
+                msat    UInt64,
+                invoice FixedString(16),
+                targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))
+              ))                                           COMMENT 'What a zap receipt (kind 9735) states, one element (docs/spec/statistics.md#zap-month); [] for every other event, at meta, and when no table asks for it.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
@@ -616,7 +622,13 @@ CREATE TABLE IF NOT EXISTS day_new (
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.',
+  receipt     Array(Tuple(
+                class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
+                msat    UInt64,
+                invoice FixedString(16),
+                targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))
+              ))                                           COMMENT 'What a zap receipt states, as in day_bodies.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 -- The new events of each key with each facet value, per day of created_at and kind: no event id
@@ -1375,12 +1387,12 @@ CREATE TABLE IF NOT EXISTS rank_scores (
 -- The zap tables of v0.10 (docs/spec/statistics.md#zap-month): the amounts that kind 9735 receipts state. A receipt is
 -- a claim of its publisher: nothing here is verified.
 
--- The first receipt of each invoice, so that an invoice counts once. No view reads it
+-- The receipt that counts of each invoice, so that an invoice counts once. No view reads it. The key begins with the
+-- time in the invoice, so the invoices of a day lie together, and a day reads few of the rows
 CREATE TABLE IF NOT EXISTS zap_invoice (
-  h         FixedString(32) COMMENT 'SHA-256 of the bolt11 string in lower case.',
-  first     SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))) COMMENT 'created_at and id of the first receipt.',
-  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'The first insert day of a receipt of the invoice.'
-) ENGINE = AggregatingMergeTree ORDER BY h
+  invoice FixedString(16) COMMENT 'The 7 characters after the separator of the invoice, its time in bech32, then 9 bytes of the SHA-256 of the invoice, both in lower case.',
+  first   SimpleAggregateFunction(min, Tuple(UInt16, UInt64, FixedString(8))) COMMENT 'Insert day, created_at and the first 8 bytes of the id of its first valid receipt, the lowest of the three.'
+) ENGINE = AggregatingMergeTree ORDER BY invoice
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1403,11 +1415,18 @@ CREATE TABLE IF NOT EXISTS zap_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- Each receipt in one row and in one of its counts, also a receipt that names nobody
 CREATE TABLE IF NOT EXISTS zap_signer_month (
-  month    UInt32 COMMENT 'Month of created_at of the receipt, YYYYMM.',
-  signer   FixedString(32) COMMENT 'The key that signed the receipts.',
-  ins      UInt16 COMMENT 'Insert day.',
-  receipts UInt64 COMMENT 'Receipts of the signer that count.'
+  month       UInt32 COMMENT 'Month of created_at of the receipt, YYYYMM.',
+  signer      FixedString(32) COMMENT 'The key that signed the receipts.',
+  ins         UInt16 COMMENT 'Insert day.',
+  receipts    UInt64 COMMENT 'Receipts that count, as in zap_month.',
+  invalid     UInt64 COMMENT 'Receipts with no valid amount or with a request that does not match.',
+  repeated    UInt64 COMMENT 'Receipts of an invoice that counted before.',
+  implausible UInt64 COMMENT 'Receipts above 1,000,000 sats.',
+  self_n      UInt64 COMMENT 'Receipts whose stated sender is the receiver.',
+  recv_n      UInt64 COMMENT 'Receipts that the receiver signed.',
+  unknown     UInt64 COMMENT 'Receipts stored at meta: with no tags, what they state is not known.'
 ) ENGINE = ReplacingMergeTree ORDER BY (month, signer, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
@@ -3201,7 +3220,7 @@ COMMENT 'The keys of the newest run of the ranking that converged, from the poin
 
 CREATE OR REPLACE VIEW bb.zap_month (
   month                 Date             COMMENT 'Month of created_at of the receipts, UTC, as its first day.',
-  target_type           Enum8('p' = 1, 'e' = 2, 'P' = 3) COMMENT 'What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types.',
+  target_type           Enum8('p' = 1, 'e' = 2, 'P' = 3) COMMENT 'What target is: p the receiver, e the zapped event, P the stated sender, which an anonymous zap does not have. A receipt has a row under each that it names: never add two types.',
   target                String           COMMENT 'The key or the event id, lower-case hex.',
   receipts              UInt64           COMMENT 'Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below.',
   msat                  UInt64           COMMENT 'The sum of the amounts that they state, millisatoshi.',
@@ -3228,18 +3247,26 @@ GROUP BY t.month, t.target_type, t.target
 COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.';
 
 CREATE OR REPLACE VIEW bb.zap_signer_month (
-  month    Date           COMMENT 'Month of created_at of the receipts, UTC, as its first day.',
-  signer   String         COMMENT 'The key that signed the receipts, lower-case hex.',
-  receipts UInt64         COMMENT 'Receipts of the signer that count, as in bb.zap_month.',
-  as_of    Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+  month                 Date           COMMENT 'Month of created_at of the receipts, UTC, as its first day.',
+  signer                String         COMMENT 'The key that signed the receipts, lower-case hex.',
+  receipts              UInt64         COMMENT 'Receipts of the signer that count, as in bb.zap_month.',
+  invalid               UInt64         COMMENT 'Receipts with no valid amount or with a request that does not match, also those that name no key.',
+  repeated              UInt64         COMMENT 'Receipts of an invoice that counted before.',
+  implausible           UInt64         COMMENT 'Receipts above 1,000,000 sats.',
+  self_count            UInt64         COMMENT 'Receipts whose stated sender is the receiver.',
+  receiver_signed_count UInt64         COMMENT 'Receipts that the receiver signed: signer is the receiver.',
+  unknown               UInt64         COMMENT 'Receipts stored with no tags (level meta): what they state is not known.',
+  as_of                 Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'zap_signer_month') AS done
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, lower(hex(t.signer)) AS signer,
-       sum(t.receipts) AS receipts, toDate(nullIf(done, 0)) AS as_of
+       sum(t.receipts) AS receipts, sum(t.invalid) AS invalid, sum(t.repeated) AS repeated, sum(t.implausible) AS implausible,
+       sum(t.self_n) AS self_count, sum(t.recv_n) AS receiver_signed_count, sum(t.unknown) AS unknown,
+       toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.zap_signer_month AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.signer
-COMMENT 'The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.';
+COMMENT 'The zap receipts by the key that signed them, each one in one row and in one count: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.';
 
 -- Lookup views: parametric, each hits a key. The id, author and value parameters are hex.
 

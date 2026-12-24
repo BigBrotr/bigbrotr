@@ -9,7 +9,7 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use super::lists;
-use super::pass::{COUNTED, EVENTS, FACETS, NEW, PAIRS, TAGS};
+use super::pass::{BODIES, COUNTED, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, TAGS};
 use crate::Error;
 use crate::stats::health;
 use crate::stats::run::place::Target;
@@ -48,6 +48,9 @@ enum Fill {
     /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
     /// fit one statement. The rows go into `<table>_part` (docs/spec/statistics.md#parts).
     Slices(&'static str),
+    /// One statement on `day_new` for a step whose rows are few beside those that a slice counts; it is cut in two where
+    /// it does not fit. The rows go into `<table>_part` too.
+    Cut(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
     /// One statement per class of `relay_list_stats`: `{class}`.
@@ -71,8 +74,8 @@ enum Fill {
 #[derive(Debug)]
 pub(in crate::stats) struct Step {
     pub(in crate::stats) table: &'static str,
-    /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` for the facets
-    /// of `day_new`.
+    /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` or `RECEIPTS`
+    /// for that column of `day_new`.
     pub(in crate::stats) pass: &'static [&'static str],
     /// The rows count canonical relays, or compare them, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
@@ -129,6 +132,17 @@ impl Step {
         }
     }
 
+    /// The kinds of the events that the step reads in the working tables, so a rebuild of such tables alone reads no other
+    /// body; none: every kind.
+    pub(in crate::stats) fn kinds(&self) -> &'static [u16] {
+        match self.table {
+            "deletion" => &[5, 62],
+            "cited_day" => &[1, 6, 7, 16, 1111, 9735],
+            _ if ZAPS.contains(&self.table) => &[9735],
+            _ => &[],
+        }
+    }
+
     /// Whether the rows of the table count the sightings of an event, so it loses a month with them; another table of
     /// `created_at` months loses it with the events.
     pub(in crate::stats) fn of_sightings(&self) -> bool {
@@ -136,7 +150,8 @@ impl Step {
     }
 
     /// Whether the months of the table wait for a table that is filled by months itself: `relay_removal_month`, whose
-    /// causes read the whole of `current` and `deletion`.
+    /// causes read the whole of `current` and `deletion`, and the counts of zap receipts, whose invoice can have its
+    /// first receipt in any month.
     pub(in crate::stats) fn after_months(&self) -> bool {
         let read = |step: &&Step| self.after.contains(&step.table);
         self.by_month() && STEPS.iter().filter(read).any(Step::by_month)
@@ -178,6 +193,12 @@ impl Step {
             "relay_first" => {
                 Some("AS relay_first ENGINE = MergeTree ORDER BY (relay, month, declared, ins)")
             }
+            "zap_month" => {
+                Some("AS zap_month ENGINE = MergeTree ORDER BY (month, target_type, target, ins)")
+            }
+            "zap_signer_month" => {
+                Some("AS zap_signer_month ENGINE = MergeTree ORDER BY (month, signer, ins)")
+            }
             _ => None,
         }
     }
@@ -205,6 +226,10 @@ impl Step {
     }
 }
 
+/// The tables of the zap receipts. The counts are right only beside the invoices of the same record, so a rebuild makes
+/// the three together (docs/spec/statistics.md#zap-month).
+pub(in crate::stats) const ZAPS: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
+
 /// The rows that one fill of a step writes, and where.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::stats) struct Rows<'a> {
@@ -230,6 +255,10 @@ const OF_WINDOW: &str = "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_mo
 /// Of a `month` that is a `Date`.
 pub(in crate::stats) const OF_DATE: &str =
     "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
+/// Of the receipt that counts for an invoice: a rebuild keeps the invoices that counted in a removed month, so another
+/// receipt of one of them stays a repeat.
+const OF_RECEIPT: &str =
+    "multiIf(first.2 < 1577836800, 0, first.2 >= 2208988800, 1, toYYYYMM(toDateTime(first.2)))";
 /// The month of the first day of a period of `active_authors`.
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
@@ -492,6 +521,33 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::File("author_counts"),
     },
     Step {
+        table: "zap_invoice",
+        pass: &[NEW, RECEIPTS],
+        relays: false,
+        month: Some(OF_RECEIPT),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("zap_invoice"),
+    },
+    Step {
+        table: "zap_month",
+        pass: &[NEW, RECEIPTS],
+        relays: false,
+        month: Some(OF_MONTH),
+        after: &["zap_invoice"],
+        place: Place::Attach,
+        fill: Fill::Cut("zap_month"),
+    },
+    Step {
+        table: "zap_signer_month",
+        pass: &[NEW, RECEIPTS],
+        relays: false,
+        month: Some(OF_MONTH),
+        after: &["zap_invoice"],
+        place: Place::Attach,
+        fill: Fill::Cut("zap_signer_month"),
+    },
+    Step {
         table: "relay_reach",
         pass: &[],
         // It keeps the address, as `relay_state_log` does.
@@ -596,7 +652,7 @@ async fn in_place(
         slices,
     };
     match (step.fill, step.part()) {
-        (Fill::Slices(_) | Fill::Range { .. }, Some(form)) => {
+        (Fill::Slices(_) | Fill::Cut(_) | Fill::Range { .. }, Some(form)) => {
             place::part(job.store, step.table, form).await?;
             fill(job, session, step, rows).await?;
             sum(job, session, step, limits).await?;
@@ -696,6 +752,17 @@ pub(in crate::stats) async fn fill(
                 sliced(job, session, fill, slice).await?;
             }
             Ok(())
+        }
+        Fill::Cut(file) => {
+            let fill = Sliced {
+                target: Target::Part(step.table),
+                sql: sql::load(file)?,
+                params: &days,
+                tables: &[BODIES],
+                days: rows.days,
+            };
+            let (a, b) = rows.seconds;
+            sliced(job, session, fill, Slice::new(a, b)).await
         }
         Fill::Periods(file) => {
             let every = [
@@ -829,7 +896,7 @@ pub(in crate::stats) async fn insert<T: Serialize>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::super::pass::{EVENTS, FACETS, NEW, PAIRS, TABLES, TAGS};
+    use super::super::pass::{EVENTS, FACETS, NEW, PAIRS, RECEIPTS, TABLES, TAGS};
     use super::{Fill, STEPS};
     use crate::stats::sql;
 
@@ -853,6 +920,8 @@ mod tests {
             ("relay_removal_month", "deletion"),
             ("relay_lag", "write_relay_span"),
             ("relay_first", "write_relay_span"),
+            ("zap_month", "zap_invoice"),
+            ("zap_signer_month", "zap_invoice"),
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
@@ -889,12 +958,15 @@ mod tests {
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
                 "author_counts" | "cited_day" => &[NEW, FACETS],
                 "delay_first" => &[PAIRS, EVENTS, NEW],
+                "zap_invoice" | "zap_month" | "zap_signer_month" => &[NEW, RECEIPTS],
                 _ => &read,
             };
             assert_eq!(step.pass, expected, "{}", step.table);
             assert!(read.iter().all(|t| step.pass.contains(t)), "{}", step.table);
             let facets = code.iter().any(|line| line.contains("facets")) || read.contains(&TAGS);
             assert_eq!(step.pass.contains(&FACETS), facets, "{}", step.table);
+            let receipts = code.iter().any(|line| line.contains("receipt"));
+            assert_eq!(step.pass.contains(&RECEIPTS), receipts, "{}", step.table);
         }
     }
 }

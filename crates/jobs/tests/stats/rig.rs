@@ -23,7 +23,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 29] = [
+pub(crate) const TABLES: [&str; 32] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -51,6 +51,9 @@ pub(crate) const TABLES: [&str; 29] = [
     "facet_day",
     "cited_day",
     "author_counts",
+    "zap_invoice",
+    "zap_month",
+    "zap_signer_month",
     "relay_list_stats",
     "relay_declared",
 ];
@@ -59,6 +62,27 @@ pub(crate) const A: &str = "wss://a.example";
 pub(crate) const B: &str = "wss://b.example";
 /// Another address of the relay `A`.
 pub(crate) const ALIAS: &str = "wss://alias.example";
+
+/// The same numbers on each run (SplitMix64).
+pub(crate) struct Numbers(pub(crate) u64);
+
+impl Numbers {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// An id whose first 8 bytes are of no other event, as those of a hash.
+    pub(crate) fn id(&mut self) -> String {
+        (0..4).map(|_| format!("{:016x}", self.next())).collect()
+    }
+}
 
 pub(crate) struct Rig {
     pub(crate) db: TempDb,
