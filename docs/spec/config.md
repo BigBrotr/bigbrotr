@@ -467,7 +467,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `canary` | array of URLs | relays that tell whether this machine's network is down | v0.3 |
+| `canary` | array of URLs, clearnet | relays that tell whether this machine's network is down | v0.3 |
 | `directories` | array of `{ name, url, path }` | external HTTP relay lists as a discovery source; `name` has 1 to 32 lower-case letters, digits, `.`, `-` or `_`, once in the list; `url` is an `http` or `https` URL of a public host with no user and no password, and `config check` prints only its host, because a query can hold a token; `path` is the JSON path to the URL list in the answer, as `$.relays[*].url` ([census.md#sources](census.md#sources)) | v0.5 |
 | `write_probe` | boolean | the write probe: retained, accepted, stored, signed by the probe key; the `h` slot every 6 h, 4 writes per relay per day with the daily `d` slot included ([census.md#write-probe](census.md#write-probe)) | v0.5 |
 | `geo_database` | path to a `.mmdb` file | country check | v0.5 |
@@ -893,6 +893,8 @@ traffic     live about 2.2 TB a month (estimate)
 estimate    about 481 B per event · history about 673 GB once
             then about 44 GB a month · history guard in about 5 years
             (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 exposed

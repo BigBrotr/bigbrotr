@@ -21,6 +21,7 @@ use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus, MemoryUse, RoleState,
     SetupGap, StatusDoc, VerdictState,
 };
+use bigbrotr_core::sign::may_sign;
 
 use super::form::{
     age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
@@ -342,12 +343,18 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     .into_iter()
     .flatten()
     .collect();
+    let clock = match c.clock_offset_s {
+        Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
+        Some(_) => None,
+        None => Some("clock offset unknown".to_owned()),
+    };
     vec![
         vec![format!(
             "last check {} ago",
             age_between(last, doc.as_of_ms)
         )],
         health,
+        clock.into_iter().collect(),
     ]
 }
 

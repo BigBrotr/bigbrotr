@@ -2,8 +2,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -52,7 +52,9 @@ impl chain::Clock for Going<'_> {
 #[derive(Clone)]
 pub(crate) struct Virtual {
     census: Manual,
-    start_ms: i64,
+    /// The time of `census` at the last look, and the milliseconds that it went on until then: a clock that is set back
+    /// takes none away.
+    seen: Arc<Mutex<(i64, u64)>>,
     waited_ms: Arc<AtomicU64>,
     longest: Duration,
 }
@@ -62,7 +64,7 @@ impl Virtual {
     pub(crate) fn new(census: &Manual) -> Virtual {
         Virtual {
             census: census.clone(),
-            start_ms: census.now(),
+            seen: Arc::new(Mutex::new((census.now(), 0))),
             waited_ms: Arc::default(),
             longest: Duration::MAX,
         }
@@ -81,8 +83,10 @@ impl Virtual {
 
 impl Clock for Virtual {
     fn now(&self) -> Duration {
-        let ms = u64::try_from(self.census.now() - self.start_ms).unwrap();
-        Duration::from_millis(ms + self.waited_ms.load(Ordering::SeqCst))
+        let mut seen = self.seen.lock().unwrap();
+        let now = self.census.now();
+        *seen = (now, seen.1 + u64::try_from(now - seen.0).unwrap_or(0));
+        Duration::from_millis(seen.1 + self.waited_ms.load(Ordering::SeqCst))
     }
 
     fn unix_ms(&self) -> i64 {

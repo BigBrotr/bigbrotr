@@ -22,6 +22,7 @@ pub(crate) mod size;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_net::dial::Guard;
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -41,7 +44,6 @@ use toml::de::{DeTable, DeValue};
 use crate::date::Date;
 use crate::init::answers::shown;
 use crate::key::{KeyFile, Needs};
-#[cfg(test)]
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
@@ -146,6 +148,15 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The dial guard of the installation (`Identity::guard`), which reaches Tor relays through `tor`.
+    pub(crate) fn guard(&self, engines: Vec<IpAddr>, tor: Option<Proxy>) -> Guard {
+        let guard = self.identity.guard(engines);
+        match tor {
+            Some(proxy) => guard.with_tor(proxy),
+            None => guard,
+        }
+    }
+
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
@@ -363,6 +374,8 @@ pub(crate) struct Checked {
     needs: Needs,
     /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
     pub(crate) service_key: Option<PubKey>,
+    /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
+    pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
@@ -376,6 +389,14 @@ impl Checked {
             Ok(mut keys) => {
                 let service = keys.take(KeyFile::Nip85);
                 self.service_key = service.map(|signer| signer.public_key());
+                let publish = self.valid.as_ref().map(|(config, _)| &config.publish);
+                self.publish_key = publish.filter(|p| p.enabled).and_then(|p| {
+                    let signer = keys.take(match p.key_file {
+                        Some(_) => KeyFile::Publish,
+                        None => KeyFile::Identity,
+                    });
+                    Some(signer?.public_key())
+                });
             }
             Err(errors) => {
                 self.errors.extend(errors);
@@ -663,6 +684,7 @@ impl File {
             notes: self.notes,
             needs: self.needs,
             service_key: None,
+            publish_key: None,
             valid,
         }
     }

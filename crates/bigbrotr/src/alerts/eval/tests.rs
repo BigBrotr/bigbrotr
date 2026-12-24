@@ -668,9 +668,9 @@ const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
     ),
     (
         "ClockOffset",
-        |i| i.clock_offset_s = Some(0.5),
+        |i| i.clock_offset_s = Some(500),
         |i| i.clock_offset_s = None,
-        |i| i.clock_offset_s = Some(0.0),
+        |i| i.clock_offset_s = Some(0),
     ),
     (
         "SeenOnNoOtherHigh",

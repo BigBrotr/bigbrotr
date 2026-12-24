@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::PoisonError;
 
 use bigbrotr_core::refusal::{Refusal, SPREAD_PERMILLE};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY};
 use bigbrotr_net::dial::{self, DialError, Dialed, Failed, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, HttpUrl, NIP11, Step};
@@ -26,6 +26,10 @@ use crate::monitor::{self, MESSAGE_MAX, Read, Reader, SUB};
 use crate::validate::{self, Budget, Outcome};
 
 impl<R: Resolve + Sync> Asks for Net<R> {
+    fn dials(&self, network: Network) -> bool {
+        self.guard.dials(network)
+    }
+
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
         validate::attempt(self, url, at_ms).await
     }

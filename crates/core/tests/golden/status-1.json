@@ -69,6 +69,7 @@
       "since_ms": 1810107600000,
       "heartbeat_age_s": 7,
       "last_check_ms": 1815125760000,
+      "clock_offset_s": 0,
       "relays": {
         "up": 1640,
         "flaky": 44,

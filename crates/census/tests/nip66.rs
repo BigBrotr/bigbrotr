@@ -6,6 +6,7 @@
 mod nip66 {
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv6Addr};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use bigbrotr_census::installation::Installation;
@@ -17,6 +18,8 @@ mod nip66 {
     use bigbrotr_core::sign::{Signer, Template};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_core::{RelayId, parse, verify};
+    use bigbrotr_net::addr::{CdnRanges, Table, TokioClock};
+    use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_store::pg::rows::relay_status::Socket;
     use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow, DocRow, IpInfoRow, Verify};
     use serde_json::{Value, json};
@@ -37,7 +40,7 @@ mod nip66 {
     type Tags = Vec<Vec<String>>;
 
     /// The JSON blocks of docs/spec/nip66.md#examples, in their order; the second is a list of tags.
-    fn examples() -> Vec<Value> {
+    fn spec_examples() -> Vec<Value> {
         let section = SPEC.split("<a id=\"examples\"></a>").nth(1).unwrap();
         let section = section.split("<a id=").next().unwrap();
         let blocks = section.split("```json\n").skip(1);
@@ -50,11 +53,16 @@ mod nip66 {
             .collect()
     }
 
-    /// `tags` of an example without the tags that other rules give: the medians and the derived `R`.
-    fn without_rules(tags: &Value) -> Tags {
-        let mut tags: Tags = serde_json::from_value(tags.clone()).unwrap();
-        tags.retain(|t| !matches!(&*t[0], "rtt-open" | "rtt-read" | "R"));
-        tags
+    fn tags(tags: &Value) -> Tags {
+        serde_json::from_value(tags.clone()).unwrap()
+    }
+
+    /// `row` with its time `ms`.
+    fn took(row: CheckRow, ms: u32) -> CheckRow {
+        CheckRow {
+            ms: Some(ms),
+            ..row
+        }
     }
 
     /// The tags of `t` with the name `name`, without the name.
@@ -249,10 +257,23 @@ mod nip66 {
         for tag in &t.tags {
             assert!(tag.iter().all(|v| !v.contains(char::is_control)), "{tag:?}");
             let of = match (&*tag[0], tag.last().map_or("", String::as_str)) {
+                ("rtt-open", _) => "open",
+                ("rtt-read", _) => "read",
                 ("rtt-write", _) => "write",
+                ("R", _) => {
+                    let keys = ["auth", "payment", "writes", "pow"];
+                    assert!(keys.contains(&tag[1].trim_start_matches('!')), "{tag:?}");
+                    assert!(tag.len() == 2 || tag[1] == "pow", "{tag:?}");
+                    let measured = told.contains("read") || told.contains("write");
+                    assert!(
+                        measured || passed.contains("nip11"),
+                        "{tag:?} with no source"
+                    );
+                    continue;
+                }
                 ("N" | "s" | "t" | "W", _) | (_, "ISO-639-1") => "nip11",
                 ("g", _) | (_, "ISO-3166-1") => "geo",
-                ("net-ip" | "net-prefix" | "net-asn-org", _) | (_, "IANA-asn") => "net",
+                ("net-ip" | "net-prefix" | "net-asn-org" | "net-cdn", _) | (_, "IANA-asn") => "net",
                 ("ssl-expires" | "ssl-issuer" | "ssl-protocol" | "ssl-fingerprint", _) => "ssl",
                 ("dns-a" | "dns-aaaa" | "dns-cname", _) => "dns",
                 ("http-server", _) => "http",
@@ -300,8 +321,8 @@ mod nip66 {
         const HOST: i64 = 1_796_817_641;
         const IP: &str = "203.0.113.45";
         let mut w = World::new("wss://relay.example.com", T);
-        w.checks[0].ip = Some(mapped(IP));
-        w.checks[1].events = Some(1);
+        (w.checks[0].ip, w.checks[0].ms) = (Some(mapped(IP)), Some(187));
+        (w.checks[1].events, w.checks[1].ms) = (Some(1), Some(243));
         w.checks.push(CheckRow {
             ms: Some(198),
             ..ok(CheckKind::Write, 1_796_821_400)
@@ -366,31 +387,32 @@ mod nip66 {
         example["content"].as_str().unwrap().to_owned()
     }
 
-    // Property: the rows of the five examples give their events: every tag in its place, but the medians, the derived
-    // `R` and the vantage, and the content byte for byte. Source of truth: the JSON of docs/spec/nip66.md#examples,
-    // read from the file.
+    // Property: the rows of the five examples give their events: every tag in its place and the content byte for byte;
+    // with `vantage = ""` the 10166 has no `g`. Source of truth: the JSON of docs/spec/nip66.md#examples, read from the
+    // file.
     #[test]
-    fn examples_without_rules() {
-        let [first, extended, third, tor, monitor] = &examples()[..] else {
+    fn examples() {
+        let [first, extended, third, tor, monitor] = &spec_examples()[..] else {
             panic!("five examples")
         };
-        let same = |event: &Template, example: &Value, tags: Tags| {
+        let same = |event: &Template, example: &Value, want: Tags| {
             assert_eq!(json!(event.created_at), example["created_at"]);
             assert_eq!(json!(event.kind.0), example["kind"]);
             assert_eq!(event.content, content(example));
-            assert_eq!(event.tags, tags);
+            assert_eq!(event.tags, want);
         };
 
         let w = healthy(&content(first));
-        same(&w.event(), first, without_rules(&first["tags"]));
+        same(&w.event(), first, tags(&first["tags"]));
         let p = Publish {
             extended: true,
             ..publish()
         };
-        let both = [without_rules(&first["tags"]), without_rules(extended)].concat();
+        let both = [tags(&first["tags"]), tags(extended)].concat();
         same(&w.build(&p).unwrap().event, first, both);
 
         let mut w = World::new("wss://private.example.org", 1_796_825_400);
+        w.checks[0].ms = Some(412);
         w.checks[1] = CheckRow {
             auth_challenge: true,
             ..fail(CheckKind::Read, 1_796_825_400, CheckReason::AuthRequired)
@@ -411,10 +433,11 @@ mod nip66 {
             ..fail(CheckKind::Ssl, 1_796_818_000, CheckReason::Tls)
         });
         w.checks.push(ok(CheckKind::Http, 1_796_818_000));
-        same(&w.event(), third, without_rules(&third["tags"]));
+        same(&w.event(), third, tags(&third["tags"]));
 
         let onion = tor["tags"][0][1].as_str().unwrap();
         let mut w = World::new(onion, 1_796_826_000);
+        (w.checks[0].ms, w.checks[1].ms) = (Some(2_140), Some(1_310));
         w.document(1_796_825_100, &content(tor));
         w.checks.push(ok(CheckKind::Http, 1_796_822_000));
         for kind in [
@@ -431,20 +454,308 @@ mod nip66 {
             );
             w.checks.push(skip);
         }
-        same(&w.event(), tor, without_rules(&tor["tags"]));
+        same(&w.event(), tor, tags(&tor["tags"]));
 
         let p = Publish {
             extended: true,
             write_probe: true,
             asn: Some("DBIP-ASN-Lite 2026-12-01".to_owned()),
             geo: Some("DBIP-Country-Lite 2026-12-01".to_owned()),
+            vantage: Some("u0".to_owned()),
             ..publish()
         };
-        let mut tags = without_rules(&monitor["tags"]);
-        assert_eq!(tags.pop().unwrap(), ["g", "u0"]);
-        let event = p.announcement(monitor["created_at"].as_u64().unwrap());
+        let at = monitor["created_at"].as_u64().unwrap();
+        let event = p.announcement(at);
         message(&event);
-        same(&event, monitor, tags);
+        same(&event, monitor, tags(&monitor["tags"]));
+        let off = Publish { vantage: None, ..p };
+        assert_eq!(named(&off.announcement(at), "g"), Tags::new());
+    }
+
+    /// The `R` tags of the event of `w`, joined: `!auth pow 16`.
+    fn required(w: &World) -> String {
+        named(&w.event(), "R").concat().join(" ")
+    }
+
+    // Property: each `R` value follows the derivation table, the measured answer before the one of NIP-11: a refusal of
+    // the write says nothing of `auth` and `writes`, a write after AUTH says nothing of them either, `!auth` needs an
+    // anonymous read with no challenge and the word of the write side, and `pow` carries the bits that the relay asks
+    // for. A write that is `skip`, too old or in an unknown round is no measurement. What a document does not state
+    // gives no value; a difficulty that is absent from a `limitation` is none, and one of a wrong type says nothing.
+    // Source of truth: the table of docs/spec/nip66.md#layer-1 ("`R` derivation"), applied by hand.
+    #[test]
+    fn r_table() {
+        use CheckReason::{
+            AfterAuth, AuthRequired, Blocked, PaymentRequired, Pow, RateLimited, Restricted,
+        };
+        let open =
+            json!({"auth_required": false, "payment_required": false, "restricted_writes": false});
+        let closed = json!({"auth_required": true, "payment_required": true, "restricted_writes": true,
+            "min_pow_difficulty": 20});
+        let write = |reason: Option<CheckReason>, text: &str| {
+            let row = match reason {
+                None => ok(CheckKind::Write, T - 60),
+                Some(AfterAuth) => CheckRow {
+                    reason,
+                    ..ok(CheckKind::Write, T - 60)
+                },
+                Some(reason) => fail(CheckKind::Write, T - 60, reason),
+            };
+            Some(CheckRow {
+                reason_text: text.to_owned(),
+                ..row
+            })
+        };
+        let of = |write: Option<CheckRow>, limitation: Option<&Value>| {
+            let mut w = World::new("wss://relay.example.com", T);
+            w.checks.extend(write);
+            if let Some(l) = limitation {
+                w.document(T - 60, &json!({"limitation": l}).to_string());
+            }
+            w
+        };
+        for (row, limitation, want) in [
+            (None, None, ""),
+            (None, Some(&open), "!auth !payment !writes !pow"),
+            (None, Some(&closed), "payment writes pow 20"),
+            (None, Some(&json!({})), "!pow"),
+            (None, Some(&json!({"min_pow_difficulty": "20"})), ""),
+            (None, Some(&json!({"min_pow_difficulty": 0})), "!pow"),
+            (None, Some(&json!({"min_pow_difficulty": 256})), "pow 256"),
+            (None, Some(&json!({"min_pow_difficulty": 257})), "pow"),
+            // The write was taken: what the relay states does not count.
+            (write(None, ""), None, "!auth !payment !writes !pow"),
+            (
+                write(None, ""),
+                Some(&closed),
+                "!auth !payment !writes !pow",
+            ),
+            (write(Some(AfterAuth), ""), None, "!payment !pow"),
+            (
+                write(Some(AfterAuth), ""),
+                Some(&closed),
+                "!payment writes !pow",
+            ),
+            // The write was refused.
+            (write(Some(AuthRequired), "auth-required: x"), None, ""),
+            (
+                write(Some(AuthRequired), ""),
+                Some(&closed),
+                "payment writes pow 20",
+            ),
+            (write(Some(Restricted), ""), None, ""),
+            (
+                write(Some(Blocked), ""),
+                Some(&open),
+                "!auth !payment !writes !pow",
+            ),
+            (write(Some(RateLimited), ""), None, ""),
+            (write(Some(PaymentRequired), ""), None, "payment"),
+            (
+                write(Some(PaymentRequired), ""),
+                Some(&open),
+                "!auth payment !writes !pow",
+            ),
+            (write(Some(Pow), "pow: 28 bits needed. (3)"), None, "pow 28"),
+            (
+                write(Some(Pow), "pow: difficulty 25 is less than 30"),
+                None,
+                "pow 30",
+            ),
+            (
+                write(Some(Pow), "pow: x (min_pow_difficulty 16)"),
+                None,
+                "pow 16",
+            ),
+            (write(Some(Pow), "pow: at 1796825112 too low"), None, "pow"),
+            (
+                write(Some(Pow), ""),
+                Some(&open),
+                "!auth !payment !writes pow",
+            ),
+        ] {
+            let w = of(row.clone(), limitation);
+            assert_eq!(required(&w), want, "{row:?} {limitation:?}");
+            // The `c` tag of a refused write has the bits too (layer 2, position 5), and no other reason has a detail.
+            if let Some(reason) = row.as_ref().filter(|c| c.status == CheckStatus::Fail) {
+                let checks = named(&w.event(), "c");
+                let c = checks.iter().find(|t| t[0] == "write").unwrap();
+                let bits = want
+                    .rsplit_once("pow ")
+                    .filter(|_| reason.reason == Some(Pow));
+                assert_eq!(c.get(4).map(String::as_str), bits.map(|b| b.1), "{row:?}");
+            }
+        }
+
+        // The read: a challenge, or an answer that needs AUTH.
+        let mut w = of(write(None, ""), Some(&open));
+        w.checks[1].auth_challenge = true;
+        assert_eq!(required(&w), "!payment !writes !pow");
+        w.checks[1] = fail(CheckKind::Read, T, AuthRequired);
+        assert_eq!(required(&w), "auth !payment !writes !pow");
+
+        // A write that is no measurement, and a document that is no answer.
+        let mut w = of(write(Some(Pow), "pow: 28"), Some(&open));
+        let nip11 = "!auth !payment !writes !pow";
+        let last = w
+            .checks
+            .iter()
+            .position(|c| c.kind == CheckKind::Write)
+            .unwrap();
+        w.checks[last].at_ms = (T - AGE_MAX_S) * 1_000;
+        assert_eq!(required(&w), "!auth !payment !writes pow 28");
+        w.checks[last].at_ms -= 1;
+        assert_eq!(required(&w), nip11);
+        w.checks[last].at_ms = (T - 60) * 1_000;
+        w.checks[last].status = CheckStatus::Skip;
+        assert_eq!(required(&w), nip11);
+        w.checks[last].status = CheckStatus::Fail;
+        w.checks[last].round = 99;
+        w.unknown_rounds.insert(99);
+        assert_eq!(required(&w), nip11);
+        w.docs[0].body = "{".to_owned();
+        assert_eq!(required(&w), "");
+    }
+
+    // Property: `rtt-open` and `rtt-read` are the medians, of the nearest rank, of the `ok` census checks of the 24 h
+    // before the event, the `open` without its DNS time: no row of collect, no failed one, none of an unknown round,
+    // none as old as the window. Each is left out with its `c` tag: the newest `open` 9 h old or failed in an event of a
+    // `live` row, or the newest `read` refused, though the window holds `ok` checks. The 10166 has the vantage that the
+    // publication gives, and none without one. Source of truth: docs/spec/nip66.md#layer-1, #rules (G4), #announcement;
+    // the medians are counted by hand from the times written here.
+    #[test]
+    fn rtt_median_vantage() {
+        const HALF: i64 = HOUR / 2;
+        let mut w = World::new("wss://relay.example.com", T);
+        w.checks.clear();
+        // 48 checks, the newest at `T`, of 101 to 148 ms and 201 to 248 ms in another order than their times: the 24th.
+        for k in 0..48_u32 {
+            let nth = (k * 7) % 48 + 1;
+            let at = T - i64::from(k) * HALF;
+            let phases = CheckRow {
+                dns_ms: Some(5_000),
+                tcp_ms: Some(40),
+                tls_ms: Some(50),
+                ..ok(CheckKind::Open, at)
+            };
+            w.checks.push(took(phases, 100 + nth));
+            w.checks.push(took(ok(CheckKind::Read, at), 200 + nth));
+        }
+        let rtt = |w: &World| {
+            let event = w.event();
+            let of = |name| named(&event, name).concat().join(" ");
+            (of("rtt-open"), of("rtt-read"))
+        };
+        let pair = |open: &str, read: &str| (open.to_owned(), read.to_owned());
+        assert_eq!(rtt(&w), pair("124", "224"));
+
+        // What does not count: enough of each to move the median.
+        let mut noisy = w.clone();
+        for k in 0..60 {
+            let at = T - 60 - k;
+            let collect = CheckRow {
+                method: COLLECT,
+                ..ok(CheckKind::Open, at)
+            };
+            noisy.checks.push(took(collect, 9_000));
+            let failed = fail(CheckKind::Read, at, CheckReason::Timeout);
+            noisy.checks.push(took(failed, 9_000));
+            noisy
+                .checks
+                .push(took(ok(CheckKind::Open, T - 86_400 - k), 9_000));
+            let unknown = CheckRow {
+                round: 99,
+                ..ok(CheckKind::Read, at)
+            };
+            noisy.checks.push(took(unknown, 9_000));
+        }
+        noisy.unknown_rounds.insert(99);
+        assert_eq!(rtt(&noisy), pair("124", "224"));
+        // One second later is in the window: of 49 the 25th.
+        let mut more = w.clone();
+        let first = T - 86_400 + 1;
+        more.checks.push(took(ok(CheckKind::Open, first), 9_000));
+        assert_eq!(rtt(&more), pair("125", "224"));
+
+        // An event of a `live` row 9 h after the newest check, and one after a failed `open`.
+        let mut live = w.clone();
+        live.socket = Some(Socket::Connected);
+        live.last = live_round(T + 9 * HOUR);
+        assert_eq!(rtt(&live), pair("", ""));
+        // The window moves with the event: the two oldest checks, the 35th and the 42nd by size, are out of it.
+        live.last = live_round(T + HOUR);
+        assert_eq!(rtt(&live), pair("123", "223"));
+        live.checks
+            .push(fail(CheckKind::Open, T + 60, CheckReason::Timeout));
+        assert_eq!(rtt(&live), pair("", ""));
+
+        // A newer check whose `read` was refused.
+        let mut refused = w.clone();
+        refused.last = live_round(T + HOUR);
+        refused.checks.push(took(ok(CheckKind::Open, T + 60), 130));
+        let limited = fail(CheckKind::Read, T + 60, CheckReason::RateLimited);
+        refused.checks.push(limited);
+        assert_eq!(rtt(&refused).1, "");
+        assert_ne!(rtt(&refused).0, "");
+
+        for vantage in [Some("u0"), None] {
+            let p = Publish {
+                vantage: vantage.map(str::to_owned),
+                ..publish()
+            };
+            let g = named(&p.announcement(T.cast_unsigned()), "g").concat();
+            assert_eq!(g, Vec::from_iter(vantage));
+        }
+    }
+
+    // Property: a relay on an address of the CDN ranges, with both databases: no `g` and no country label, as the place
+    // is that of the edge, while `net` and `geo` stay `ok` and the AS number stays; with `extended = true` `net-cdn`
+    // names the provider. The address beside the range has its place and no `net-cdn`. Source of truth:
+    // docs/spec/nip66.md#layer-1 (`g`), #extended (`net-cdn`, the country label), docs/spec/census.md#geo; the ranges
+    // file is written here and read by the table of the dialer, which names the provider of the rows.
+    #[test]
+    fn cdn_no_location() {
+        let ranges = CdnRanges::parse("203.0.113.45/32 testcdn https://cdn.example/ranges\n");
+        let clock = Arc::new(TokioClock::default());
+        let table = Table::with_cdn(clock, &NetMetrics::default(), ranges.unwrap());
+        let extended = Publish {
+            extended: true,
+            ..publish()
+        };
+        let mut w = healthy(&content(&spec_examples()[0]));
+        for ip in ["203.0.113.45", "203.0.113.46"] {
+            let provider = table.cdn(ip.parse().unwrap()).unwrap_or_default();
+            for row in w.asn.iter_mut().chain(&mut w.geo) {
+                (row.ip, row.cdn) = (mapped(ip), provider.to_owned());
+            }
+            for row in &mut w.checks {
+                row.ip = row.ip.map(|_| mapped(ip));
+                if row.kind == CheckKind::Dns {
+                    row.a = vec![ip.parse().unwrap()];
+                }
+            }
+            let edge = ip == "203.0.113.45";
+            assert_eq!(provider, if edge { "testcdn" } else { "" });
+            for p in [publish(), extended.clone()] {
+                let event = w.build(&p).unwrap().event;
+                let checks = named(&event, "c").concat();
+                assert!(checks.contains(&"net".to_owned()) && checks.contains(&"geo".to_owned()));
+                assert_eq!(named(&event, "g").is_empty(), edge, "{ip}");
+                let countries = named(&event, "l")
+                    .into_iter()
+                    .filter(|l| l[1] == "ISO-3166-1");
+                assert_eq!(countries.count(), usize::from(p.extended && !edge), "{ip}");
+                let cdn = named(&event, "net-cdn").concat();
+                let want = if p.extended && edge {
+                    vec!["testcdn"]
+                } else {
+                    vec![]
+                };
+                assert_eq!(cdn, want, "{ip}");
+                let asn = named(&event, "l").into_iter().any(|l| l[0] == "24940");
+                assert_eq!(asn, p.extended);
+            }
+        }
     }
 
     // Property: an event whose evidence is a check of the census has the time of that check, and its `c open` and
@@ -709,7 +1020,7 @@ mod nip66 {
             extended: true,
             ..publish()
         };
-        let w = healthy(&content(&examples()[0]));
+        let w = healthy(&content(&spec_examples()[0]));
         let whole = w.build(&p).unwrap().event;
         // What the event has of `check`, and of the checks that follow from it: an address comes from `dns`.
         let gone = |t: &Template, check: &str| {
@@ -844,7 +1155,7 @@ mod nip66 {
     // truth: docs/spec/census.md#checks, #geo (20 km → 4, 200 km → 3, 1,000 km → 2); the geohash alphabet of the place.
     #[test]
     fn address_and_place() {
-        let first = content(&examples()[0]);
+        let first = content(&spec_examples()[0]);
         let mut w = healthy(&first);
         let ladder = |w: &World, geohash_precision| {
             let p = Publish {
@@ -912,7 +1223,7 @@ mod nip66 {
     }
 
     // Property: an event over the limits of the strictest publish relay drops its parts in the order of the rule, one
-    // whole part after the other and no more than it must, and keeps `d`, `n`, `rtt-write` and every `c` tag; the
+    // whole part after the other and no more than it must, and keeps `d`, `n`, the `rtt-*`, `R` and `c` tags; the
     // limit on the message counts the signed `EVENT`. A relay below the smallest event is left out and does not shrink
     // the event of the others. Source of truth: docs/spec/nip66.md#size; the length of the message is counted here.
     #[test]
@@ -938,10 +1249,11 @@ mod nip66 {
         let count = |t: &Template| {
             let of = |names: &[&str]| t.tags.iter().filter(|t| names.contains(&&*t[0])).count();
             let labels = |space| t.tags.iter().filter(|t| t.last().unwrap() == space).count();
-            let known = ["d", "n", "rtt-write", "N", "s", "t", "g", "c"];
+            let least = ["d", "n", "rtt-open", "rtt-read", "rtt-write", "R", "c"];
+            let known = [&least[..], &["N", "s", "t", "g"]].concat();
             let extended = t.tags.len() - of(&known) - labels("ISO-639-1");
             let language = labels("ISO-639-1");
-            assert_eq!(of(&["d", "n", "rtt-write", "c"]), 3 + 11);
+            assert_eq!(of(&least), 5 + 4 + 11);
             [
                 extended,
                 of(&["g"]),
@@ -958,9 +1270,29 @@ mod nip66 {
         let full = count(&whole.event);
         assert_eq!(full, [15, 4, 40, body.len(), 2, 2, 1]);
 
-        // Each limit from the whole event down to the smallest one, 14 tags: the parts that are left.
+        // The event that `config check` holds the limits against has the tags of the smallest one.
+        let names = |t: &Template| {
+            let name = |t: &Vec<String>| match &*t[0] {
+                "c" | "R" => format!("{} {}", t[0], t[1].trim_start_matches('!')),
+                name => name.to_owned(),
+            };
+            let mut names: Vec<String> = t.tags.iter().map(name).collect();
+            names.sort_unstable();
+            names
+        };
+        let least = to(vec![(url("a"), limits(Some(20), None))]);
+        let least = w.build(&least).unwrap().event;
+        let every_check = Publish {
+            write_probe: true,
+            asn: Some("asn".to_owned()),
+            geo: Some("geo".to_owned()),
+            ..free.clone()
+        };
+        assert_eq!(names(&every_check.smallest()), names(&least));
+
+        // Each limit from the whole event down to the smallest one, 20 tags: the parts that are left.
         let mut steps = Vec::new();
-        for max in (14..=whole.event.tags.len()).rev() {
+        for max in (20..=whole.event.tags.len()).rev() {
             let p = to(vec![(url("a"), limits(Some(max), None))]);
             let report = w.build(&p).unwrap();
             assert!(report.event.tags.len() <= max);
@@ -985,13 +1317,13 @@ mod nip66 {
                 [0, 0, 0, 0, 0, 0, 0],
             ]
         );
-        // Example 1, whose content has 10 NIPs, at 30 tags: the prefixes of its place go.
-        let example = healthy(&content(&examples()[0]));
-        let p = to(vec![(url("a"), limits(Some(30), None))]);
+        // Example 1, whose content has 10 NIPs, at 36 tags: the prefixes of its place go.
+        let example = healthy(&content(&spec_examples()[0]));
+        let p = to(vec![(url("a"), limits(Some(36), None))]);
         let event = example.build(&p).unwrap().event;
         assert_eq!(
             (event.tags.len(), named(&event, "g")),
-            (29, vec![vec!["u0yj".to_owned()]])
+            (35, vec![vec!["u0yj".to_owned()]])
         );
         assert_eq!(
             (named(&event, "c").len(), named(&event, "N").len()),
@@ -1000,7 +1332,7 @@ mod nip66 {
 
         // The message: 1 byte less than the event with 20 NIPs costs the content.
         let twenty = w
-            .build(&to(vec![(url("a"), limits(Some(45), None))]))
+            .build(&to(vec![(url("a"), limits(Some(51), None))]))
             .unwrap()
             .event;
         let bytes = message(&twenty).len();
@@ -1012,21 +1344,21 @@ mod nip66 {
         assert_eq!(sized(bytes), twenty);
         assert_eq!(count(&sized(bytes - 1)), [0, 1, 20, 0, 2, 2, 1]);
         let least = message(
-            &w.build(&to(vec![(url("a"), limits(Some(14), None))]))
+            &w.build(&to(vec![(url("a"), limits(Some(20), None))]))
                 .unwrap()
                 .event,
         );
         assert_eq!(message(&sized(least.len())).len(), least.len());
 
-        // Two relays below the smallest event, one that takes it whole, one that takes 60 tags.
+        // Two relays below the smallest event, one that takes it whole, one that takes 66 tags.
         let p = to(vec![
-            (url("tags"), limits(Some(13), None)),
+            (url("tags"), limits(Some(19), None)),
             (url("bytes"), limits(None, Some(least.len() - 1))),
             (url("open"), Limits::default()),
-            (url("sixty"), limits(Some(60), Some(1 << 20))),
+            (url("fewer"), limits(Some(66), Some(1 << 20))),
         ]);
         let report = w.build(&p).unwrap();
-        assert_eq!(report.to, [&url("open"), &url("sixty")]);
+        assert_eq!(report.to, [&url("open"), &url("fewer")]);
         assert_eq!(count(&report.event)[..3], [0, 1, 40]);
     }
 

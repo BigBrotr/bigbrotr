@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_store::alias::{Step, Verdict};
 use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 
@@ -56,6 +56,9 @@ pub struct Side<'a> {
 
 /// What the tests ask of the relays: the census dials (`checks::Net`), and a test of the rules gives recorded answers.
 pub trait Asks: Sync {
+    /// Whether the URLs of `network` are dialled (`Guard::dials`): the candidates of another one wait.
+    fn dials(&self, network: Network) -> bool;
+
     /// Steps 1 to 3 of the validation of `url` (`validate::attempt`).
     fn attempt(&self, url: &RelayUrl, at_ms: i64) -> impl Future<Output = Outcome> + Send;
 

@@ -121,7 +121,7 @@ Release: v0.10.
 <a id="serve"></a>
 ## Served and pushed
 
-Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)).
+Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)). maintain signs, and the deliverer of the census sends: it reads the events of the publication from the table and never holds the service key.
 
 **Served** (the relay interface of v0.9, [api.md#archive-relay](api.md#archive-relay)), only when `"relay"` is in `[serve] surfaces`. A filter whose `authors` names S reads the own events of S, under the access rules and limits of the archive relay:
 

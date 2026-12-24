@@ -21,7 +21,7 @@ $ bigbrotr doctor
 {ok}✓{/} disk        3.19 TB free {dim}·{/} history stops at 52 GB, live at 41 GB,
               inserts refused at 31 GB
 {ok}✓{/} memory      every role under its limit {dim}·{/} oom kills since start 0
-{ok}✓{/} clock       offset 4 ms
+{ok}✓{/} clock       offset 0 s
 {ok}✓{/} census      last check 12 min ago {dim}·{/} canary 3 of 3
 {ok}✓{/} backup      s3 {dim}·{/} last ok 07:10 {dim}·{/} verified 41 of 112 partitions
               last failure none

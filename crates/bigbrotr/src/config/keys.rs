@@ -359,7 +359,7 @@ pub(crate) const KEYS: &[Key] = &[
         table: "census",
         name: "canary",
         release: "v0.3",
-        takes: "array of URLs",
+        takes: "array of URLs, clearnet",
         unit: None,
         readers: &[Census],
         read: |file, item, config| {

@@ -537,8 +537,11 @@ pub(crate) async fn record() -> TempDb {
         ),
         // two census rounds up to the cut, the second from a place that it knows, and one after it from another place
         format!(
-            "INSERT INTO rounds VALUES (2, 1, {o}, {o}, 'ok', 'ok', 3, 'v4', '', NULL), \
-             (3, 1, {a}, {a}, 'ok', 'ok', 3, 'v4v6', 'u0', 24940), (9, 1, {t}, {t}, 'ok', 'ok', 3, 'v4', 'gc', NULL)",
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects, families, vantage, \
+               vantage_asn, clock_offset_s) VALUES \
+             (2, 1, {o}, {o}, 'ok', 'ok', 3, 'v4', '', NULL, NULL), \
+             (3, 1, {a}, {a}, 'ok', 'ok', 3, 'v4v6', 'u0', 24940, 61), \
+             (9, 1, {t}, {t}, 'ok', 'ok', 3, 'v4', 'gc', NULL, NULL)",
             o = at(OLD, 7),
             a = at(CUT, 1),
             t = at(TODAY, 3)
