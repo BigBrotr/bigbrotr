@@ -113,6 +113,7 @@ async fn envelope_schema() {
                 "format",
                 "items",
                 "skipped_kinds",
+                "restricted_kinds",
                 "missing",
                 "read_to",
                 "next",
@@ -121,13 +122,15 @@ async fn envelope_schema() {
             ];
             let mut envelope = set(envelope);
             if fields.contains("ids") || fields.contains("coordinates") {
-                envelope.insert("not_found");
+                envelope.extend(["not_found", "restricted"]);
                 assert_eq!(doc["not_found"], serde_json::json!([]), "{fields}");
+                assert_eq!(doc["restricted"], serde_json::json!([]), "{fields}");
             }
             assert_eq!(keys(&doc), envelope, "{fields}");
             assert_eq!(doc["format"], "bigbrotr.events/1");
             assert_eq!(doc["plan"], plan, "{fields}");
             assert_eq!(doc["skipped_kinds"], serde_json::json!([]));
+            assert_eq!(doc["restricted_kinds"], serde_json::json!([]));
             assert_eq!(doc["missing"], serde_json::json!({}));
             for item in doc["items"].as_array().unwrap() {
                 let mut names = set(["event", "level", "marks"]);
@@ -155,6 +158,7 @@ async fn envelope_schema() {
             "count",
             "basis",
             "skipped_kinds",
+            "restricted_kinds",
             "missing",
             "plan",
             "as_of_ms",

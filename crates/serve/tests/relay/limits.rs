@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bigbrotr_net::msg::RelayMsg;
 use bigbrotr_net::neg::Caps;
-use bigbrotr_serve::http::{App, Limits as Shares};
+use bigbrotr_serve::http::{App, Limits as Shares, Trust};
 use bigbrotr_serve::relay::{Limits, Settings};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 use super::{Client, common, start, trust};
 
 async fn app(db: &TempDb, limits: Limits) -> Arc<App> {
-    let app = common::limited(db, common::HOUR, trust()).await;
+    app_behind(db, limits, trust()).await
+}
+
+async fn app_behind(db: &TempDb, limits: Limits, trust: Trust) -> Arc<App> {
+    let app = common::limited(db, common::HOUR, trust).await;
     let app = Arc::into_inner(app).unwrap();
     Arc::new(app.relaying(Settings::default(), limits))
 }
@@ -57,6 +61,38 @@ async fn places_of_an_address() {
         }
     };
     tokio::time::timeout(super::COMES, again).await.unwrap();
+}
+
+// Property: only a peer of the network of the proxy names the address of a client: a client that connects by itself, or
+// through the gateway of that network, has the places of its own address, whatever its header says. Source of truth:
+// docs/spec/security.md#public-mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_does_not_name_itself() {
+    let db = TempDb::new().await;
+    let limits = Limits {
+        per_address: 1,
+        ..Limits::START
+    };
+    // The client comes from 127.0.0.1: outside the first network, the gateway of the second, a peer in the third.
+    for (edge, is_named) in [
+        ("127.9.0.0/28", false),
+        ("127.0.0.0/28", false),
+        ("126.0.0.0/7", true),
+    ] {
+        let trust = Trust {
+            edge: Some(edge.parse().unwrap()),
+            proxies: Vec::new(),
+        };
+        let addr = start(app_behind(&db, limits, trust).await).await;
+        let from =
+            |address| async move { Client::with(addr, &[("x-forwarded-for", address)]).await };
+        let _first = from("203.0.113.7").await.unwrap();
+        let second = from("203.0.113.8").await;
+        assert_eq!(second.is_ok(), is_named, "{edge}");
+        if let Err(refused) = second {
+            assert_eq!(refused.status(), 429, "{edge}");
+        }
+    }
 }
 
 // Property: the subscriptions of a connection have a limit, which the refusal names, a closed one gives its place back,

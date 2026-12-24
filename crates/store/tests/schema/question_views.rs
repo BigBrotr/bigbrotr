@@ -396,8 +396,8 @@ async fn kind_day_names_kinds() {
         &db,
         "author_relay",
         &[
-            format!("('aaaaaaaa', 1, {D2}, 1), ('aaaaaaaa', 2, {D2}, 4), ('aaaaaaaa', 3, {D3}, 4)"),
-            format!("('aaaaaaaa', 1, {D1}, 2)"),
+            format!("('aaaaaaaa', 1, {D2}, 0, 1), ('aaaaaaaa', 2, {D2}, 0, 4), ('aaaaaaaa', 3, {D3}, 0, 4)"),
+            format!("('aaaaaaaa', 1, {D1}, 0, 2)"),
         ],
     )
     .await;

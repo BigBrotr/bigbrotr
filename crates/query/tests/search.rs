@@ -906,13 +906,15 @@ async fn search_with_fields() {
     ];
     for (fields, found) in cases {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
-        for q in [&q, &visitor] {
+        for (q, is_visitor) in [(&q, false), (&visitor, true)] {
             let page = q.events(&f, None, ANSWER).await.unwrap();
             assert_eq!(numbers(&page), found, "{fields}");
             // no row of `events` says these fields
             let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
             let matching = if f.limit == 0 { 4 } else { count(&found) };
-            let matching = (!is_of_others).then_some(matching);
+            // a page of no event reads nothing, and the policy of a visitor reads the kind of each match
+            let is_left_out = is_of_others || is_visitor && f.limit == 0;
+            let matching = (!is_left_out).then_some(matching);
             assert_eq!(page.matching_at_most, matching, "{fields}");
             let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
             let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));

@@ -670,22 +670,22 @@ fn settled(doc: Value) -> Value {
     }
 }
 
-/// `doc` of a request without a token as one with a token has it: the kinds that it says it leaves out are all the
-/// restricted ones, since no filter of these requests names a kind, and with a token none.
-fn without_left_out(mut doc: Value) -> Value {
+/// `doc` of a request without a token as one with a token has it: the kinds that it says it leaves out are `left_out`,
+/// and with a token none.
+fn without_left_out(mut doc: Value, left_out: &Value) -> Value {
     match &mut doc {
         Value::Object(fields) => {
             if let Some(kinds) = fields.get_mut("restricted_kinds") {
-                assert_eq!(*kinds, json!([4, 78, 1059, 30078]));
+                assert_eq!(kinds, left_out);
                 *kinds = json!([]);
             }
             for value in fields.values_mut() {
-                *value = without_left_out(value.take());
+                *value = without_left_out(value.take(), left_out);
             }
         }
         Value::Array(items) => {
             for item in items {
-                *item = without_left_out(item.take());
+                *item = without_left_out(item.take(), left_out);
             }
         }
         _ => {}
@@ -753,7 +753,15 @@ async fn public_hides_secret_paths() {
         if holds(&all) {
             named.push(what);
         }
-        let anonymous: Vec<Value> = anonymous.into_iter().map(without_left_out).collect();
+        // one filter names the kind 1
+        let left_out = match what {
+            "events-with-relays" => json!([]),
+            _ => json!([4, 78, 1059, 30078]),
+        };
+        let anonymous = anonymous.into_iter();
+        let anonymous: Vec<Value> = anonymous
+            .map(|doc| without_left_out(doc, &left_out))
+            .collect();
         for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
             if what == "list" || what == "events" {
                 // The list of the author is an event: its bytes are what the signature covers, for every caller.
