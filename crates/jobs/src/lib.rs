@@ -50,7 +50,7 @@ pub enum Error {
     },
     /// No insert day is closed yet, so a rebuild has no day to read up to.
     NoClosedDay,
-    /// No day has ended for the census yet, so `relay_reach` has none to hold.
+    /// No day has ended for the census yet, so a table of its days has none to hold.
     NoRound,
     /// The number is no partition value of `created_at` (docs/spec/data.md#conventions, `mon`).
     NoMonth {

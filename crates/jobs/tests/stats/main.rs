@@ -10,6 +10,7 @@ mod author_cohort;
 mod author_dist;
 mod author_volume;
 mod authors;
+mod census_day;
 mod checks;
 mod coverage;
 mod current;

@@ -3,13 +3,15 @@
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::pg::rows::derived::State;
+use bigbrotr_store::ops::doctor::Day;
+use bigbrotr_store::pg::rows::derived::{self, State};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use super::lists;
 use super::pass::{COUNTED, EVENTS, FACETS, NEW, PAIRS, TAGS};
 use crate::Error;
+use crate::stats::health;
 use crate::stats::run::place::Target;
 use crate::stats::run::{
     self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, count, place, sliced, slices,
@@ -61,8 +63,8 @@ enum Fill {
     Samples(&'static str),
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
-    /// `relay_reach`: one statement per day of the census (`census_days`), whatever the insert days of the record.
-    Reach,
+    /// One statement per day of the census (`census_days`), whatever the insert days of the record.
+    Census(&'static str),
 }
 
 /// One table of the day job.
@@ -142,7 +144,12 @@ impl Step {
 
     /// Whether the table is of the days of the census (`census_days`).
     pub(in crate::stats) fn of_census(&self) -> bool {
-        matches!(self.fill, Fill::Reach)
+        matches!(self.fill, Fill::Census(_))
+    }
+
+    /// Whether the step reads `relay_health_day`, which has a job of its own.
+    pub(in crate::stats) fn reads_health(&self) -> bool {
+        self.table == "relay_census_day"
     }
 
     /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
@@ -455,7 +462,16 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: None,
         after: &[],
         place: Place::Attach,
-        fill: Fill::Reach,
+        fill: Fill::Census("relay_reach"),
+    },
+    Step {
+        table: "relay_census_day",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Census("relay_census_day"),
     },
     Step {
         table: "relay_list_stats",
@@ -484,6 +500,20 @@ pub(in crate::stats) async fn census_days(job: Job<'_>) -> Result<Option<(u16, u
     let days: Vec<(u16, u16)> = run::read(job, sql::load(FILE)?, &[], FILE).await?;
     let ended = days.first().filter(|(first, open)| first < open);
     Ok(ended.map(|&(first, open)| (first, open - 1)))
+}
+
+/// The last day that `step`, of the days of the census, can hold when `ended` is the last one that has ended.
+pub(in crate::stats) async fn last_census_day(
+    session: &Session,
+    step: &Step,
+    ended: Option<Day>,
+) -> Result<Option<Day>, Error> {
+    if !step.reads_health() {
+        return Ok(ended);
+    }
+    let health = derived::get(&session.pg, health::TABLE).await?;
+    let written = health.map_or(0, |row| row.done_ins);
+    Ok(ended.map(|day| day.min(written)).filter(|&day| day > 0))
 }
 
 /// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last
@@ -662,11 +692,11 @@ pub(in crate::stats) async fn fill(
             send(job, session, "deletion", &days).await?;
             vanish(job, session).await
         }
-        Fill::Reach => {
+        Fill::Census(file) => {
             let first = census_days(job).await?.map_or(u16::MAX, |days| days.0);
             for day in d1.max(first)..=d2 {
                 let day = [("d1", day.into()), ("d2", day.into())];
-                send(job, session, "relay_reach", &day).await?;
+                send(job, session, file, &day).await?;
             }
             Ok(())
         }
