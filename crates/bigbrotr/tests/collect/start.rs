@@ -424,7 +424,16 @@ async fn repair_stopped_midway_runs_again() {
     // ClickHouse: the completion writes it first.
     let relay = u32::try_from(s.held).unwrap();
     let mut entries = planted_bodies(&db, 1_000, 10, relay, 2).await;
-    let absent = (1, entries[0].1, 1_700_000_500, [7; 32], relay, 2, now_ms(), 10);
+    let absent = (
+        1,
+        entries[0].1,
+        1_700_000_500,
+        [7; 32],
+        relay,
+        2,
+        now_ms(),
+        10,
+    );
     entries.push(absent);
     let ins = today();
     put_journal(&db, 2, ins, &entries).await;
