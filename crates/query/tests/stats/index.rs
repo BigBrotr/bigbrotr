@@ -226,6 +226,20 @@ async fn available_as_the_documents() {
         );
     }
 
+    // the job has shown a day whose last two months hold no event, as after an import of old ones: a number that no day
+    // is sure to bring has no word that promises it
+    insert(
+        &db,
+        "headline_log",
+        "insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at",
+        &["20796, 'events_total', '1970-01-01', 31, 0, 0, 0, now64(3)"],
+    )
+    .await;
+    let old = index(&q).await;
+    assert_eq!(old["missing"], json!({}));
+    assert_eq!(of(&old, "events")["now"], Value::Null);
+    run(&db, "TRUNCATE TABLE headline_log").await;
+
     // no kind 1: its share and its authors come never, the others only not yet
     let at = |level: Level, kinds: &[u16]| {
         let kinds: Vec<_> = kinds

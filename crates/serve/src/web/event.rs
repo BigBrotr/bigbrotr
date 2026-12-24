@@ -789,7 +789,10 @@ enum FirstLive {
     After(Html),
     /// The event says a later time than its arrival.
     Before(Html),
-    Never,
+    /// Never: a relay gave it when this installation asked for the past.
+    Found,
+    /// Never: it is here only from an import.
+    Imported,
 }
 
 #[derive(Template)]
@@ -876,7 +879,8 @@ impl<'a> EventPage<'a> {
         let timeline = (!arrivals.is_empty() && !has_ahead)
             .then(|| chart::timeline(&frame, doc.event.created_at, &arrivals));
         let first_live = doc.sightings.map(|s| match s.first_live_ms {
-            None => FirstLive::Never,
+            None if s.by_method.req + s.by_method.neg > 0 => FirstLive::Found,
+            None => FirstLive::Imported,
             Some(ms) => {
                 let created = i64::try_from(doc.event.created_at).unwrap_or(i64::MAX);
                 match ms.saturating_sub(created.saturating_mul(1000)) {
@@ -1302,6 +1306,42 @@ mod tests {
         let audit_ms = 1_796_224_200_000;
         assert_eq!(since(&relays.items, audit_ms), [1, 0, 0]);
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
+    }
+
+    // Property: an event with no live sighting says where it came from, and history only when history asked for it. Source
+    // of truth: `sightings.by_method` of the document written here.
+    #[test]
+    fn an_event_that_was_never_live() {
+        let page = |req, neg, import| {
+            let doc = include_str!("../../../core/tests/golden/event-1.json");
+            let mut doc: EventDoc = serde_json::from_str(doc).unwrap();
+            let seen = doc.sightings.as_mut().unwrap();
+            seen.first_live_ms = None;
+            (seen.by_method.live, seen.by_method.import) = (0, import);
+            (seen.by_method.req, seen.by_method.neg) = (req, neg);
+            let known = Beside {
+                seen: &[],
+                is_all: true,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Closed,
+            };
+            Html::of(&EventPage::new(Page::default(), &doc, &view, known)).to_string()
+        };
+        let (history, import) = ("history found it", "it came with an import");
+        for (page, says, not) in [
+            (page(1, 0, 0), history, import),
+            (page(0, 1, 2), history, import),
+            (page(0, 0, 2), import, history),
+        ] {
+            assert!(page.contains(says) && !page.contains(not), "{says}: {page}");
+        }
     }
 
     // Property: an event that more relays had than the page reads says the count of its document, not the count of the

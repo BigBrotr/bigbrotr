@@ -114,7 +114,7 @@ fn so_far(status: &StatusDoc) -> Option<String> {
         return Some("No relay is asked for its past yet.".to_owned());
     }
     Some(format!(
-        "{} of {} relays have given all of their past so far. This installation asks the others in turn.",
+        "This installation has asked {} of {} relays for all that it wants of their past so far. It asks the others in turn.",
         fmt::count(relays.history_done.into()),
         fmt::count(relays.history.into())
     ))

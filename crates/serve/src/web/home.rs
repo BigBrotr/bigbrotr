@@ -358,7 +358,7 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
     let history = collect.map(|collect| &collect.relays);
     let history = history.filter(|relays| relays.history > 0).map(|relays| {
         format!(
-            "{} of {} relays have given all of their past",
+            "{} of {} relays are done",
             fmt::count(relays.history_done.into()),
             fmt::count(relays.history.into())
         )
