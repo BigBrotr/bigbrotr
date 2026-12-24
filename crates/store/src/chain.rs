@@ -27,7 +27,7 @@ use crate::writer::{
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
-/// The total cold quota without a configuration: its upper bound (docs/spec/flow.md#permits).
+/// The total cold quota without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -105,8 +105,7 @@ pub struct Inputs {
     pub epoch: watch::Receiver<Duration>,
     /// The hot months that the scheduler sends.
     pub hot: watch::Receiver<Hot>,
-    /// The total cold quota in bytes: 1/8 of the rest of the collector share, at most `COLD_QUOTA_MAX`
-    /// (docs/spec/flow.md#permits).
+    /// The total cold quota in bytes: 1/8 of the rest of the collector share (docs/spec/flow.md#permits).
     pub cold_quota: u64,
     pub clock: Arc<dyn Clock>,
 }

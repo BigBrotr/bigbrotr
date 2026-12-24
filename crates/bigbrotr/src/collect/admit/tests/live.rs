@@ -141,3 +141,48 @@ async fn rows_carry_the_stream_of_their_session() {
     let want = [(1, Stream::Live), (2, Stream::Live), (3, Stream::History)];
     assert_eq!(streams, want);
 }
+
+// Property: while a known read of history never answers, the recoveries of other relays, which hold bytes of the live
+// pool, are written and give them back: a live socket gets room for its next copy. Race: the recoveries fill the pool
+// while the read runs, as after a cut of the network. Source of truth: docs/spec/flow.md#live-first; the pool of this
+// test, with room for the recoveries alone.
+#[tokio::test]
+async fn recovery_never_holds_the_live_pool() {
+    let db = TempDb::new().await;
+    let (a, b) = (
+        relay(&db, "wss://a.example").await,
+        relay(&db, "wss://b.example").await,
+    );
+    let gate = Arc::new(Semaphore::new(0));
+    let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), Vec::new()).await;
+    let now = now_ms();
+    let events = synthetic(6);
+    let (old, gap) = events.split_first().unwrap();
+    let pool = Pool::new(5, 5, 5);
+    pool.credit().set(5);
+    run.history
+        .send(open(3, a, Method::Req, "{}", now))
+        .await
+        .unwrap();
+    let permit = pool.try_take(PoolKind::History, 1).unwrap();
+    let walked = copy_with(old, a, 3, Method::Req, now, permit);
+    run.history.send(walked).await.unwrap();
+    let metrics = run.metrics.clone();
+    let asked = async || {
+        while metrics.known_queue.get() != 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(DEADLINE, asked()).await.unwrap();
+    run.send(open(2, b, Method::Req, "{}", now)).await;
+    for e in gap {
+        let permit = pool.try_take(PoolKind::Live, 1).unwrap();
+        run.send(copy_with(e, b, 2, Method::Req, now, permit)).await;
+    }
+    run.until("the recovery written", async || {
+        count(&db, "SELECT uniqExact(id) FROM events").await == 5
+    })
+    .await;
+    assert_eq!(pool.in_use(PoolKind::Live), 0);
+    gate.add_permits(Semaphore::MAX_PERMITS);
+}

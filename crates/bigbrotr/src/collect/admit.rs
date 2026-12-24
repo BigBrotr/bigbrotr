@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::permit::Permit;
+use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
@@ -1049,7 +1049,7 @@ enum By {
     Read,
     /// The known read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A live copy of an id that the map lacks: no read, and the chain reads its key.
+    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain reads its key.
     Unchecked,
 }
 
@@ -1515,9 +1515,9 @@ impl Stage {
     }
 
     /// One admitted copy: outside its session's filter it is counted and dropped; an id that the map knows goes to the
-    /// chain at once. A live copy of any other id waits for no read: it goes to the chain as `Seen::Unsure`, which reads
-    /// its key before the bodies of its epoch. A copy of history, or of the recovery after a reconnection, waits for the
-    /// known read.
+    /// chain at once. Any other copy with bytes of the live pool, of a live subscription or of a recovery, waits for no
+    /// read: it goes to the chain as `Seen::Unsure`, which reads its key before the bodies of its epoch. A copy of history
+    /// waits for the known read.
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
         let session = copy.session();
@@ -1546,15 +1546,15 @@ impl Stage {
                 open.weigh();
             }
         }
-        let live = copy.method() == Method::Live;
-        if live {
+        if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
         let id = copy.event().id;
         let seen = read_map(&self.map).lookup(&id);
         let refetch = self.hub.as_ref().is_some_and(|h| h.refetches(session));
         let unsure = seen == Seen::Unsure;
-        let read = refetch || (unsure && !live);
+        // A copy that waited here with bytes of the live pool would keep them from the live sockets for a read of history.
+        let read = refetch || (unsure && permit.kind() == PoolKind::History);
         open.pending += u32::from(read);
         let p = Pending {
             copy,
