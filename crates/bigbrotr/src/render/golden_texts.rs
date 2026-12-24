@@ -12,11 +12,12 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::backup::list::ListDoc;
+use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
+use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
-use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
+use bigbrotr_store::ops::prune::{HeldDoc, ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
@@ -433,8 +434,26 @@ fn absent_relays() -> EventRelaysDoc {
 
 fn ops_references() -> Vec<Reference> {
     let list = "bigbrotr backup list";
-    let mut backups_doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
-    backups_doc.items[0].tag = Some("pre-0.5.0".to_owned());
+    let backups_doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
+    let mut checked = backups_doc.clone();
+    let [newest, older] = &mut checked.items[..] else {
+        panic!("{checked:?}");
+    };
+    (newest.trust, newest.take, newest.proven) = (Trust::NotProven, true, 0);
+    newest.damaged.clear();
+    (older.trust, older.take, older.proven) = (Trust::Proven, false, older.parts);
+    let mut unread = checked.clone();
+    unread.items[1].take = true;
+    unread.items.remove(0);
+    unread.unreadable = [
+        ("2027-05-16T0911Z", None),
+        ("2027-05-14T0911Z", Some("0.2.0")),
+    ]
+    .map(|(id, build)| Unreadable {
+        id: id.to_owned(),
+        bigbrotr: build.map(str::to_owned),
+    })
+    .to_vec();
     let mut no_backup = backups_doc.clone();
     no_backup.items.clear();
     let prune = |name, typed: &str, question: &'static str, doc: PruneDoc| {
@@ -449,11 +468,18 @@ fn ops_references() -> Vec<Reference> {
     let marked = "Type the word marked to confirm: marked\n";
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
+        Reference::new("backup/list-proven", list, &checked, backups),
+        Reference::new("backup/list-unreadable", list, &unread, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
         Reference::fixed(
             "restore/dry-run",
             "bigbrotr restore pre-0.5.0 --dry-run",
             |style| plan::restore(&restore_plan(), style),
+        ),
+        Reference::fixed(
+            "restore/dry-run-damaged",
+            "bigbrotr restore pre-0.5.0 --dry-run",
+            |style| plan::restore(&damaged_plan(), style),
         ),
         prune(
             "prune/kinds-lean",
@@ -1217,10 +1243,28 @@ fn backup_list_in_a_pipe() {
     let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
     assert_eq!(
         backups(&doc, &PIPE),
-        "2027-05-16T0911Z\t—\t612004118\t31\t4\t42\t112\n"
+        "2027-05-16T0911Z\t—\t612004118\t31\t4\tdamaged\t71\t126\ttake\tevents March 2026: checksum: part 202603_1_9_2: Checksum doesn't match\n\
+         2027-05-15T0911Z\tpre-0.5.0\t604113802\t31\t28\tin_part\t12\t126\t—\t—\n"
     );
     let quiet = Style { quiet: true, ..TTY };
-    assert_eq!(backups(&doc, &quiet), "2027-05-16T0911Z\n");
+    assert_eq!(
+        backups(&doc, &quiet),
+        "2027-05-16T0911Z\n2027-05-15T0911Z\n"
+    );
+    // A backup that does not read has its row, in its place, and `-q` gives no id that a restore refuses.
+    let lost = ListDoc {
+        items: doc.items[..1].to_vec(),
+        unreadable: vec![Unreadable {
+            id: "2027-05-17T0911Z".to_owned(),
+            bigbrotr: Some("0.2.0".to_owned()),
+        }],
+        ..doc.clone()
+    };
+    let rows = backups(&lost, &PIPE);
+    let first =
+        "2027-05-17T0911Z\t—\t—\t—\t—\tunreadable\t—\t—\t—\tbigbrotr 0.2.0\n2027-05-16T0911Z\t";
+    assert!(rows.starts_with(first), "{rows}");
+    assert_eq!(backups(&lost, &quiet), "2027-05-16T0911Z\n");
     let empty = ListDoc {
         items: Vec::new(),
         ..doc
@@ -1526,6 +1570,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         events: Some(15_925_021),
         rows: 15_925_021,
         bytes: 12_300_000_000,
+        held: None,
         id: None,
         finished: Vec::new(),
         rebuilds: Vec::new(),
@@ -1534,7 +1579,8 @@ fn pruned_kinds(to: &str) -> PruneDoc {
     }
 }
 
-/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`.
+/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`; at `lean` with
+/// a backup, at `meta` with none.
 fn pruned_marked(to: &str) -> PruneDoc {
     let marked = MarkedDoc {
         until: Some("2027-05-17".to_owned()),
@@ -1545,6 +1591,14 @@ fn pruned_marked(to: &str) -> PruneDoc {
     };
     PruneDoc {
         marked: Some(marked),
+        held: (to == "lean").then(|| HeldDoc {
+            id: "2027-05-16T0911Z".to_owned(),
+            // 2027-06-20 09:11 UTC, 35 days after its start.
+            until_ms: 1_813_482_660_000,
+            partitions: 126,
+            unproven: 114,
+            damaged: 0,
+        }),
         kinds: Vec::new(),
         events: Some(1_204_772),
         rows: 1_204_772,
@@ -1584,6 +1638,7 @@ fn pruned_import() -> PruneDoc {
             .collect(),
         samples_months: Vec::new(),
         events: Some(3_103_208),
+        held: None,
         rows: 12_983_167,
         bytes: 2_100_000_000,
         id: Some(9),
@@ -1620,10 +1675,32 @@ fn restore_plan() -> PlanDoc {
         partitions: 112,
         bytes: 2_100_000_000_000,
         postgres_tables: 14,
+        damaged: Vec::new(),
         engines: Engines {
             clickhouse: engine("26.8.59.11"),
             postgres: engine("18.1"),
         },
+    }
+}
+
+/// The same plan of a target that lost files of two months.
+fn damaged_plan() -> PlanDoc {
+    let damaged = |table: &str, instead: Option<&str>| Damaged {
+        table: table.to_owned(),
+        partition: "202603".to_owned(),
+        name: "March 2026".to_owned(),
+        detail: format!(
+            "pieces/{table}/202603/2027-04-01T0910Z at the target lacks 2 of its 31 files"
+        ),
+        instead: instead.map(str::to_owned),
+    };
+    PlanDoc {
+        ok: false,
+        damaged: vec![
+            damaged("sightings", None),
+            damaged("events", Some("2027-05-15T0911Z")),
+        ],
+        ..restore_plan()
     }
 }
 

@@ -955,7 +955,7 @@
       "description": "A part of the installation that can be set up. An open list.",
       "oneOf": [
         {
-          "description": "No backup target.",
+          "description": "`none`: no backup target. `off`: a check refuses each backup before it starts, as after a restore.",
           "type": "string",
           "const": "backup"
         },

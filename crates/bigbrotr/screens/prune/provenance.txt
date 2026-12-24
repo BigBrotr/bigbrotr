@@ -5,6 +5,9 @@ frees    412 GB at once
 keeps    the statistics, which count what was observed; to remove it there too:
          bigbrotr rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
+backup   2027-05-16T0911Z holds it until 2027-06-22, but nothing that came after
+         it
+         that backup is proven ✓
 ✓ dropped the sightings and transitions of 48 months, 2021-01 → 2024-12:
   3,120,904,771 rows, 598 GB are free now
 after    a read of these months says unknown, removed; never absent
