@@ -17,7 +17,7 @@ use crate::{Error, Store, ch_error};
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
 /// The setting of the user `collect`: its inserts do not build the index.
-const ON_INSERT: &str = "exclude_materialize_skip_indexes_on_insert";
+pub(crate) const ON_INSERT: &str = "exclude_materialize_skip_indexes_on_insert";
 /// The mutations of a build that are not done.
 const BUILDS: &str = "database = currentDatabase() AND table = 'events' AND NOT is_done \
                       AND position(command, 'MATERIALIZE INDEX search_text') > 0";

@@ -968,6 +968,7 @@ async fn locators_after_a_restore() {
     }));
     Box::pin(cmd.run(b.store())).await.unwrap();
     std::fs::remove_file(&facts.restored).unwrap();
+    let b = b.with_own_users().await;
     admin(&b, 0).await;
     assert!(marked(&b).await.contains(&Locator::Tags));
     let unknown = EventId([0xab; 32]);
@@ -1026,6 +1027,12 @@ async fn locators_after_a_restore() {
     assert_eq!(open().await, Vec::<String>::new());
     assert_eq!(marked(&b).await, []);
     assert_eq!(next(&b).await.iter().find(|(j, _)| j == "locators"), None);
+    // The setting of a user holds for every database of the server: maintain changed that of the pair, no shared one.
+    let sql = "SELECT DISTINCT extract(query, '^ALTER USER `([^`]+)` MODIFY SETTINGS') AS altered \
+               FROM system.query_log WHERE current_database = ? AND event_date >= yesterday() \
+               AND type = 'QueryFinish' AND altered != ''";
+    let altered: Vec<String> = b.query_log(sql, 1).await;
+    assert_eq!(altered, [b.user("collect")]);
     kept.clean().await;
     new_host.clean().await;
 }

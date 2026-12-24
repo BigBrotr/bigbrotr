@@ -142,8 +142,7 @@ async fn search_switch() {
         ddl.contains("text_index_max_memory_usage_before_flush = 268435456"),
         "{ddl}"
     );
-    // The user of an installation that maintain has not seen yet.
-    index.built().await.unwrap();
+    // Maintain has not seen the user yet.
     collect_inserts(&db, "first").await;
     assert!(bytes(&db, "search_text").await > 0);
     turn_off(&db, &index).await;
