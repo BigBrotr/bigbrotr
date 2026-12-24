@@ -373,11 +373,11 @@ fn with_a_mount(dir: &Path, more: (&Path, &str), args: &[&str]) -> (i32, Value) 
         "--user",
         &user,
         "-w",
-        "/bigbrotr",
+        "/run/bigbrotr",
         "-e",
         &seeds_at,
     ]);
-    let install = format!("{}:/bigbrotr", dir.display());
+    let install = format!("{}:/run/bigbrotr", dir.display());
     let more = format!("{}:{}", more.0.display(), more.1);
     for volume in [&install, &more, &binary, &seeds] {
         docker.args(["-v", volume]);
@@ -389,26 +389,26 @@ fn with_a_mount(dir: &Path, more: (&Path, &str), args: &[&str]) -> (i32, Value) 
     (out.status.code().unwrap(), doc)
 }
 
-// Property: a data folder below `/work`, where many hosts have their disks, is one as any other: config env mounts it
-// into the `cli` at its own path, and with that mount both commands see it and its free space. Source of truth: the
-// mounts that the run wrote, docs/spec/deploy.md#data-folder.
+// Property: a data folder has any name that a person gives to a disk, also `/work` and one below the name of this program:
+// config env mounts it into the `cli` at its own path, and with that mount both commands see it and its free space.
+// Source of truth: the mounts that the run wrote, docs/spec/deploy.md#data-folder.
 #[test]
-fn a_data_folder_below_work() {
+fn a_data_folder_of_any_name() {
     let install = Install::new();
     let dir = &install.dir;
     let disk = dir.with_file_name("disk");
     for folder in ["clickhouse", "postgres"] {
         fs::create_dir_all(disk.join(folder)).unwrap();
     }
-    for data in ["/work".to_owned(), format!("/work/{}", fresh_name())] {
+    for data in ["/work", "/work/disk", "/bigbrotr/data"] {
         install.set_env(&format!("BIGBROTR_DATA={data}\n"));
-        let (code, doc) = with_a_mount(dir, (&disk, &data), &["config", "env"]);
+        let (code, doc) = with_a_mount(dir, (&disk, data), &["config", "env"]);
         assert_eq!(code, 0, "{doc}");
         assert_eq!(doc["not_mounted"].to_string(), "[]", "{doc}");
         let compose = fs::read_to_string(dir.join("deploy/compose.yaml")).unwrap();
         let mount = format!("source: \"{data}\", target: \"{data}\"");
         assert_eq!(compose.matches(&mount).count(), 1, "{compose}");
-        let (code, doc) = with_a_mount(dir, (&disk, &data), &["config", "check"]);
+        let (code, doc) = with_a_mount(dir, (&disk, data), &["config", "check"]);
         assert_eq!(code, 0, "{doc}");
         assert_eq!(doc["files"]["not_mounted"].to_string(), "[]", "{doc}");
         assert!(doc["files"]["free_bytes"].as_u64().unwrap() > 0, "{doc}");
@@ -518,7 +518,7 @@ fn config_env_runs_in_the_cli() {
 
 // Property: a data folder of the host that the `cli` has not is said to be not mounted, by config env with the command
 // for the host and by config check, and never taken for a folder that is there: a link that leaves the install folder,
-// also through a second link or with a `/` at its end, and a folder at or below `/bigbrotr` and `/backups`, where the
+// also through a second link or with a `/` at its end, and a folder at or below `/run/bigbrotr` and `/backups`, where the
 // container has the install folder and the backup target. Nothing is made for it in those two, no free space is given,
 // and the next command finds the install folder. A link to a folder inside is followed. Source of truth: the folders on
 // the host.
@@ -610,8 +610,8 @@ fn the_cli_names_a_folder_that_it_has_not() {
     stack.install.config_env();
     let name = fresh_name();
     for data in [
-        "/bigbrotr",
-        &format!("/bigbrotr/{name}"),
+        "/run/bigbrotr",
+        &format!("/run/bigbrotr/{name}"),
         &format!("/backups/{name}"),
     ] {
         stack.set_env(&format!("BIGBROTR_DATA={data}\n{target}"));
@@ -638,7 +638,7 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
     let name = fresh_name();
     for folder in [
         "/backups".to_owned(),
-        format!("/bigbrotr/{name}"),
+        format!("/run/bigbrotr/{name}"),
         format!("/backups/{name}"),
     ] {
         stack.set_env(&format!("BIGBROTR_BACKUP_URL=file://{folder}\n"));

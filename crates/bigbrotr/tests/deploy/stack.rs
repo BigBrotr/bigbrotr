@@ -191,12 +191,12 @@ impl Release {
             "--network",
             "none",
             "-w",
-            "/bigbrotr",
+            "/run/bigbrotr",
             "--user",
         ])
         .arg(format!("{}:{}", own.uid(), own.gid()))
         .arg("-v")
-        .arg(format!("{}:/bigbrotr", release.dir.display()));
+        .arg(format!("{}:/run/bigbrotr", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
         let (image, mut mounts) = release.image();
         if !released() {
@@ -745,7 +745,7 @@ fn secrets_readable_under_compose() {
             &["relay", "list"][..],
             &["status", "census"],
             &["sql", "SELECT count() FROM bb.events"],
-            &["backup", "list", "--from", "file:///bigbrotr/none"],
+            &["backup", "list", "--from", "file:///run/bigbrotr/none"],
             &["rebuild", "event_ids", "--dry-run"],
         ] {
             let out = release.command("./bigbrotr", args).output().unwrap();
@@ -783,7 +783,7 @@ fn secrets_readable_under_compose() {
         fs::rename(&away, &file).unwrap();
         assert_eq!(out.status.code(), Some(2), "{said}");
         assert!(
-            said.contains("secret file /bigbrotr/secrets/ch_reader: missing"),
+            said.contains("secret file /run/bigbrotr/secrets/ch_reader: missing"),
             "{said}"
         );
         assert_ne!(status.status.code(), Some(2));
@@ -796,7 +796,7 @@ fn secrets_readable_under_compose() {
         let out = release
             .command(
                 "./bigbrotr",
-                &["-c", "/bigbrotr/hostile.toml", "config", "check"],
+                &["-c", "/run/bigbrotr/hostile.toml", "config", "check"],
             )
             .output()
             .unwrap();

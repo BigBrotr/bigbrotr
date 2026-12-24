@@ -19,7 +19,7 @@ An empty folder, one command that writes the installation, one that starts it:
 <!-- test: run:try -->
 ```sh
 mkdir bigbrotr && cd bigbrotr
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/bigbrotr" -w /bigbrotr \
+docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --since 7d
 docker compose up -d
 ```

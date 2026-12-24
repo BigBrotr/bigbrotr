@@ -26,7 +26,7 @@ fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
         "--network",
         "none",
         "-w",
-        "/bigbrotr",
+        "/run/bigbrotr",
         "--user",
     ])
     .arg(format!("{}:{}", own.uid(), own.gid()))
@@ -37,7 +37,7 @@ fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
         BIN,
         "-v",
     ])
-    .arg(format!("{}:/bigbrotr", dir.display()))
+    .arg(format!("{}:/run/bigbrotr", dir.display()))
     .arg("-v")
     .arg(format!(
         "{}:/usr/share/bigbrotr/compose.yaml:ro",
@@ -228,7 +228,7 @@ fn wrapper_from_any_folder() {
     assert!(code == 2 && error.contains("no-command"), "{code} {error}");
 }
 
-/// A container of its own whose `/bigbrotr` is an install folder in the making, on none of the disks of the host.
+/// A container of its own whose `/run/bigbrotr` is an install folder in the making, on none of the disks of the host.
 struct Machine(String);
 
 impl Machine {
@@ -246,12 +246,12 @@ impl Machine {
             "--user",
             "0:0",
             "-w",
-            "/bigbrotr",
+            "/run/bigbrotr",
             "--name",
             name,
         ])
         .args(flags)
-        .args(["-e", "BIGBROTR_SECRETS_DIR=/bigbrotr/secrets"])
+        .args(["-e", "BIGBROTR_SECRETS_DIR=/run/bigbrotr/secrets"])
         .args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}"), "-v"])
         .arg(format!(
             "{}:/usr/share/bigbrotr/compose.yaml:ro",
@@ -290,9 +290,12 @@ impl Machine {
         text
     }
 
-    /// `owner mode path` of each path of `/bigbrotr`, by its path.
+    /// `owner mode path` of each path of `/run/bigbrotr`, by its path.
     fn paths(&self) -> Vec<(String, String, String)> {
-        let text = self.done("0:0", &["find", "/bigbrotr", "-printf", "%U:%G %m %P\n"]);
+        let text = self.done(
+            "0:0",
+            &["find", "/run/bigbrotr", "-printf", "%U:%G %m %P\n"],
+        );
         let mut paths: Vec<_> = text
             .lines()
             .map(|line| {
@@ -338,7 +341,7 @@ fn as_root() {
     let _removed = Removed(at.clone());
     fs::create_dir_all(&at).unwrap();
     let machine = Machine::new(&name, &at, &[]);
-    machine.done("0:0", &["touch", "/bigbrotr/mine"]);
+    machine.done("0:0", &["touch", "/run/bigbrotr/mine"]);
     let init = [
         BIN,
         "init",
@@ -382,7 +385,11 @@ fn as_root() {
 
     let copy = at.join("copy");
     let copied = Command::new("docker")
-        .args(["cp", &format!("{name}:/bigbrotr"), copy.to_str().unwrap()])
+        .args([
+            "cp",
+            &format!("{name}:/run/bigbrotr"),
+            copy.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(
@@ -538,10 +545,10 @@ fn root_follows_no_link() {
     machine.done("0:0", &init);
     next_release(&machine);
     user(
-        "printf 'COMPOSE_PROFILES=observe\\nBIGBROTR_BACKUP_URL=file:///bigbrotr/backups/own\\n' >> .env && mkdir backups",
+        "printf 'COMPOSE_PROFILES=observe\\nBIGBROTR_BACKUP_URL=file:///run/bigbrotr/backups/own\\n' >> .env && mkdir backups",
     );
     machine.done("0:0", &env);
-    let all = || root("find /bigbrotr /srv/root -printf '%p %U %m %i %C@\\n' | sort");
+    let all = || root("find /run/bigbrotr /srv/root -printf '%p %U %m %i %C@\\n' | sort");
     const ROOT: &str = "/srv/root";
     let secrets = [BIN, "init", "--secrets"];
     let cases: &[(&str, &str, &str, &[&str])] = &[

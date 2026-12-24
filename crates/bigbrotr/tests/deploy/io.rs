@@ -59,7 +59,7 @@ fn path_that_ends_with_the_container() {
     let stack = install();
     let dir = stack.install.dir.clone();
     std::fs::create_dir(dir.join("inside")).unwrap();
-    // The path of a disk must be free in the container too: this folder is not below /bigbrotr, where the service has the
+    // The path of a disk must be free in the container too: this folder is not below /run/bigbrotr, where the service has the
     // install folder, and not below /tmp.
     let other = Removed(Path::new("/var/tmp").join(&stack.project));
     std::fs::create_dir(&other.0).unwrap();

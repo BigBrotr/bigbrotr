@@ -88,16 +88,16 @@ services:
     profiles: [cli]                 # only for: docker compose run --rm cli ..., a container for each command that writes
     init: true                      # Ctrl-C ends a question: the kernel gives the first process of a container no default for a signal
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
-      - .:/bigbrotr
+      - .:/run/bigbrotr
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
-    working_dir: /bigbrotr          # writes deploy/, .env block, secrets/, compose.yaml, *.restored
+    working_dir: /run/bigbrotr      # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv
-      BIGBROTR_SECRETS_DIR: /bigbrotr/secrets   # every engine password, from secrets/
+      BIGBROTR_SECRETS_DIR: /run/bigbrotr/secrets   # every engine password, from secrets/
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
-      BIGBROTR_BACKUP_CREDENTIALS_FILE: /bigbrotr/secrets/backup_credentials
-      BIGBROTR_NOTIFY_URL_FILE: /bigbrotr/secrets/notify_url         # a file that is not there: that target is off
-      BIGBROTR_HEARTBEAT_URL_FILE: /bigbrotr/secrets/heartbeat_url
+      BIGBROTR_BACKUP_CREDENTIALS_FILE: /run/bigbrotr/secrets/backup_credentials
+      BIGBROTR_NOTIFY_URL_FILE: /run/bigbrotr/secrets/notify_url         # a file that is not there: that target is off
+      BIGBROTR_HEARTBEAT_URL_FILE: /run/bigbrotr/secrets/heartbeat_url
       LANG:                         # no value: that of the shell which runs ./bigbrotr, and none when it has none
       LC_ALL:
       LC_CTYPE:

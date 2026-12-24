@@ -98,7 +98,7 @@ const MADE: [&str; 3] = ["ch_reader_public", "pg_reader", "serve_cookie_key"];
 
 /// `config env` in a container of its own. It needs no Compose, which reads no file without the limits of the block.
 const WITHOUT_COMPOSE: &str = concat!(
-    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/bigbrotr\" -w /bigbrotr ghcr.io/bigbrotr/bigbrotr:",
+    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/run/bigbrotr\" -w /run/bigbrotr ghcr.io/bigbrotr/bigbrotr:",
     env!("CARGO_PKG_VERSION"),
     " -c bigbrotr.toml config env"
 );
