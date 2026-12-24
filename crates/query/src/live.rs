@@ -1,5 +1,6 @@
-//! What arrives, for the live tail of the archive relay (docs/spec/api.md#archive-relay): the walk by arrival of every
-//! event that a relay serves, read once, and the filters that each event is held against in memory.
+//! What arrives, for the live tail of the archive relay (docs/spec/api.md#archive-relay): the events of each epoch of
+//! the writer of live that a relay serves, read once when the epoch is acknowledged, and the filters that each event is
+//! held against in memory.
 
 use std::sync::OnceLock;
 
@@ -13,7 +14,10 @@ use crate::plan::Plan;
 use crate::search::{Question, Words};
 use crate::{Budget, Query, ReadError, walk};
 
-/// A place in the walk by arrival: every epoch up to it was read.
+/// The most epochs of one read: a tail that was behind takes the next ones in its next read.
+const EPOCHS: i64 = 64;
+
+/// A place in the epochs of live: each one up to it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position(Key);
 
@@ -95,9 +99,9 @@ pub(crate) fn signed(body: &EventBody) -> Option<Event> {
 }
 
 impl Query {
-    /// The end of the walk by arrival now.
+    /// The last epoch of live now.
     pub async fn arrivals_end(&self) -> Result<Position, ReadError> {
-        let end = self.end_of_walk().await?;
+        let end = self.coordination.lock().await.last_live_epoch().await?;
         // no epoch yet: the start of the data
         Ok(Position(end.map_or(
             Key {
@@ -111,9 +115,10 @@ impl Query {
         )))
     }
 
-    /// The next events after `after` that a relay serves: a page of the walk of every arrival, without those that are not
-    /// stored `full` and the versions that another one has replaced. At the end of the walk it has none, and `at` is
-    /// `after`. A page with more than one event has at most `bytes`.
+    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of live, without those that
+    /// are not stored `full` and the versions that another one has replaced. After the last epoch it has none, and `at` is
+    /// `after`. An epoch that another writer holds open does not end them, unlike the walk of `events`. A page with more
+    /// than one event has at most `bytes`.
     pub async fn arrived(
         &self,
         after: Position,
@@ -125,8 +130,23 @@ impl Query {
             limit: MAX_LIMIT,
             ..Filter::default()
         };
-        let reads = walk::Reads::new(self, Plan::Arrival, budget, None).of_bytes(bytes);
-        let page = reads.by_arrival(&every, Some(after.0)).await?;
+        // the epoch of the position too: a page can end inside it
+        let coordination = self.coordination.lock().await;
+        let epochs = coordination.live_epochs(after.0.at, EPOCHS).await?;
+        drop(coordination);
+        let reads = walk::Reads::new(self, Plan::Arrival, budget, None);
+        let reads = reads.of_bytes(bytes).of_epochs(epochs);
+        let page = match reads.by_arrival(&every, Some(after.0)).await {
+            // nothing arrived from live for longer than the table keeps an arrival
+            Err(ReadError::ArrivalNotKept { from }) => {
+                let id = EventId([0; 32]);
+                return Ok(Arrivals {
+                    events: Vec::new(),
+                    at: Position(Key { at: from, id }),
+                });
+            }
+            page => page?,
+        };
         let index = self.text_index().await?;
         let mut events = Vec::with_capacity(page.items.len());
         for item in page.items {

@@ -29,7 +29,7 @@ use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::open_epoch;
+use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
@@ -38,6 +38,9 @@ use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
 use crate::{Error, pg, pg_error};
+
+/// The writer whose epochs hold what live brings.
+const LIVE: BodyWriter = BodyWriter::Collect;
 
 /// The writer name of the `batch` rows of collect.
 const COLLECT: &str = "collect";
@@ -227,6 +230,25 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let end = open_epoch::end_of_walk(&c).await;
             (c, end)
+        })
+        .await
+    }
+
+    /// The last acknowledged epoch of the writer of live; `None` before its first one.
+    pub async fn last_live_epoch(&self) -> Result<Option<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let last = batch::last_epoch(&c, LIVE).await;
+            (c, last)
+        })
+        .await
+    }
+
+    /// The acknowledged epochs of the writer of live from the number `from` on, at most `limit`, the lowest first. An
+    /// epoch that another writer holds open does not end them, as it ends the walk by arrival.
+    pub async fn live_epochs(&self, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let epochs = batch::epochs_from(&c, LIVE, from, limit).await;
+            (c, epochs)
         })
         .await
     }

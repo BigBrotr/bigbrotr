@@ -206,11 +206,16 @@ pub(crate) async fn arrive(db: &TempDb, epoch: &str, cond: &str) {
 
 /// Acknowledges the epochs of these numbers, as a writer does: the `batch` row in, the `open_epoch` row out.
 pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
+    acknowledge_of(db, "collect", numbers).await;
+}
+
+/// The same for the epochs of `writer`.
+pub(crate) async fn acknowledge_of(db: &TempDb, writer: &str, numbers: &[u64]) {
     let list: Vec<String> = numbers.iter().map(u64::to_string).collect();
     let list = list.join(", ");
     db.postgres()
         .batch_execute(&format!(
-            "BEGIN; INSERT INTO batch SELECT n, 'collect', to_timestamp(n / 1000.0), {INS}, 0, 0 \
+            "BEGIN; INSERT INTO batch SELECT n, '{writer}', to_timestamp(n / 1000.0), {INS}, 0, 0 \
              FROM unnest(ARRAY[{list}]::bigint[]) AS n ON CONFLICT DO NOTHING; \
              DELETE FROM open_epoch WHERE epoch IN ({list}); COMMIT"
         ))

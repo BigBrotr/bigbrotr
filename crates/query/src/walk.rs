@@ -811,6 +811,8 @@ pub(crate) struct Reads<'q> {
     share: Share,
     /// The ids of a filter of a relay that no part has found yet.
     unfound: Option<Unfound>,
+    /// The epochs that a walk by arrival reads; `None`: each one up to its end.
+    epochs: Option<Vec<u64>>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
     /// The end of the time of the budget.
@@ -917,6 +919,7 @@ impl<'q> Reads<'q> {
             is_served: false,
             share: Share::Open,
             unfound: None,
+            epochs: None,
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
@@ -926,6 +929,13 @@ impl<'q> Reads<'q> {
     #[must_use]
     pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
         Reads { page_bytes, ..self }
+    }
+
+    /// The same for a walk by arrival over `epochs` alone, in their order.
+    #[must_use]
+    pub(crate) fn of_epochs(self, epochs: Vec<u64>) -> Self {
+        let epochs = Some(epochs);
+        Reads { epochs, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget

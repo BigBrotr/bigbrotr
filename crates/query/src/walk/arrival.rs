@@ -257,7 +257,11 @@ impl Reads<'_> {
             self.relay = self.relay_addresses(f).await?;
         }
         // Read once: an epoch that ends while the request runs is for the next one.
-        let Some(end) = self.q.end_of_walk().await? else {
+        let end = match &self.epochs {
+            Some(epochs) => epochs.last().copied(),
+            None => self.q.end_of_walk().await?,
+        };
+        let Some(end) = end else {
             // no epoch yet: the start of the data
             let start = Key {
                 at: 0,
@@ -296,7 +300,12 @@ impl Reads<'_> {
             let current = self.current_versions(f).await?;
             Some(current.into_iter().map(|c| c.body.idp).collect())
         };
-        let c = Conditions::new(f, current);
+        let mut c = Conditions::new(f, current);
+        if let Some(epochs) = &self.epochs {
+            let epochs: Vec<String> = epochs.iter().map(u64::to_string).collect();
+            c.sql
+                .push_str(&format!(" AND {}", one_of("epoch", &epochs)));
+        }
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
         let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in

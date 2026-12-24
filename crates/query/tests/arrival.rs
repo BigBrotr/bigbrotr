@@ -988,6 +988,62 @@ async fn a_position_before_the_window_is_refused() {
     }
 }
 
+// Property: the tail of the relay gives each event of the epochs of collect once and in their order, in pages of any size,
+// and none of an import; an epoch that an import holds open below them delays nothing, though the walk of `events` waits
+// for it; a tail whose position is older than the arrivals that are kept goes on at the first one. Source of truth:
+// docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
+#[tokio::test]
+async fn the_tail_waits_for_no_import() {
+    const WEEK: u64 = 604_800_000;
+    let db = database().await;
+    let q = query(&db).await;
+    let start = E0 / WEEK * WEEK;
+    let empty = q.arrivals_end().await.unwrap();
+    epoch_of(&db, "collect", start - 5, 3).await;
+    let old = q.arrivals_end().await.unwrap();
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({start}, 'import:7')"
+        ))
+        .await
+        .unwrap();
+    epoch_of(&db, "import:8", start + 1, 2).await;
+    for number in [start + 2, start + 3] {
+        epoch_of(&db, "collect", number, 3).await;
+    }
+    let tail = async |mut at, bytes| {
+        let mut ids = Vec::new();
+        loop {
+            let read = q.arrived(at, bytes, budget(1_000_000)).await.unwrap();
+            ids.extend(read.events.iter().map(|e| hex::encode(e.id().0)));
+            if read.at == at {
+                return ids;
+            }
+            at = read.at;
+        }
+    };
+    let ids = async |of: String| -> Vec<String> {
+        let rows = stored(&db, &of).await;
+        rows.into_iter().map(|(_, id)| id).collect()
+    };
+    let new = ids(format!("epoch >= {}", start + 2)).await;
+    assert_eq!(new.len(), 6);
+    for bytes in [1, 1 << 20] {
+        assert_eq!(tail(old, bytes).await, new);
+    }
+    let all = [ids(format!("epoch = {}", start - 5)).await, new.clone()].concat();
+    assert_eq!(tail(empty, 1).await, all);
+    // the walk of `events` ends below the open epoch
+    let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
+    assert_eq!(items.len(), 3);
+
+    let today = std::time::UNIX_EPOCH + Duration::from_millis(start + WEEK);
+    assert_eq!(trim_arrivals(db.store(), 7, today).await.unwrap(), 1);
+    for at in [empty, old] {
+        assert_eq!(tail(at, 1).await, new);
+    }
+}
+
 // Property: `arrived_since=now` gives no item and the cursor of the end of the data, which gives the next epoch and
 // nothing before it, also one whose number was open at that moment and also from a record with no epoch; with an
 // `arrived_until` that has passed there is nothing to wait for. Source of truth: docs/spec/api.md#arrival, and the

@@ -10,9 +10,11 @@ use tokio::net::TcpSocket;
 
 use super::{Client, common, start};
 use crate::record::fixture::{Ev, insert_events, tag};
-use crate::record::{A1, ALL, INS, T0, acknowledge, arrive, database, rebuild, run};
+use crate::record::{
+    A1, ALL, INS, T0, acknowledge, acknowledge_of, arrive, database, rebuild, run,
+};
 
-/// A number for an epoch of now: a tail starts at the end of the walk.
+/// A number for an epoch of now: a tail starts at the last one.
 pub(crate) fn epoch(after_ms: u64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     u64::try_from(now.as_millis()).unwrap() + after_ms
@@ -29,9 +31,13 @@ fn event(n: u8, kind: u16, created_at: u64, level: &'static str) -> Ev {
     }
 }
 
-/// Writes `events` under the epoch number `epoch`, which stays open: a writer takes its number first.
+/// Writes `events` of collect under the epoch number `epoch`, which stays open: a writer takes its number first.
 async fn write(db: &TempDb, epoch: u64, events: &[Ev]) {
-    let open = format!("INSERT INTO open_epoch VALUES ({epoch}, 'collect')");
+    write_of(db, "collect", epoch, events).await;
+}
+
+async fn write_of(db: &TempDb, writer: &str, epoch: u64, events: &[Ev]) {
+    let open = format!("INSERT INTO open_epoch VALUES ({epoch}, '{writer}')");
     db.postgres().batch_execute(&open).await.unwrap();
     run(db, &insert_events(events)).await;
     let ids: Vec<String> = events
@@ -63,10 +69,10 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 
 // Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
 // filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
-// when its epoch is acknowledged; an epoch above an open one waits for it; the words of a search count for the kinds of
-// the text index; an event without its content and one of another filter are not sent; a closed subscription gets
-// nothing. Source of truth: docs/spec/api.md#archive-relay and #arrival, and the order in which this test acknowledges
-// the epochs.
+// when its epoch is acknowledged; an epoch that an import holds open delays nothing, and its events are not sent; the
+// words of a search count for the kinds of the text index; an event without its content and one of another filter are
+// not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the order in which
+// this test acknowledges the epochs.
 #[tokio::test(flavor = "multi_thread")]
 async fn live_tail_by_arrival() {
     let db = database().await;
@@ -98,17 +104,15 @@ async fn live_tail_by_arrival() {
         &[std::slice::from_ref(&old), others.as_slice()].concat(),
     )
     .await;
-    write(&db, base + 30, &[of(6)]).await;
+    write_of(&db, "import:7", base + 30, &[of(6)]).await;
     write(&db, base + 40, &[of(7)]).await;
     acknowledge(&db, &[base + 10, base + 20, base + 40]).await;
-    assert_eq!(next_of(&mut client, "s", 1).await, [old.id]);
-    // its epoch is acknowledged, and one below it is open
-    client
-        .send(&json!(["COUNT", "c", { "ids": [of(7).id] }]))
-        .await;
-    assert_eq!(client.next().await[0], "COUNT");
-    acknowledge(&db, &[base + 30]).await;
-    assert_eq!(next_of(&mut client, "s", 2).await, [of(6).id, of(7).id]);
+    // the epoch of the import is still open below the last one
+    assert_eq!(next_of(&mut client, "s", 2).await, [old.id, of(7).id]);
+    acknowledge_of(&db, "import:7", &[base + 30]).await;
+    write(&db, base + 45, &[of(11)]).await;
+    acknowledge(&db, &[base + 45]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [of(11).id]);
 
     let two = [
         json!({ "kinds": [7], "limit": 0 }),
