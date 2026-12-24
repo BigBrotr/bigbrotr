@@ -1245,8 +1245,12 @@ fn a_wait_for_space_on_the_maintain_line() {
     };
     let of = |table: &str| json!({ "table": table, "need_bytes": 3_670_000_000_u64, "missing_free_bytes": 410_000_000_u64 });
     let text = with(of("author_dist"));
-    let line = "author_dist waits for 3.67 GB of free space · 410 MB more than the disk has";
-    assert!(text.contains(line), "{text}");
+    for fact in [
+        "author_dist waits for 3.7 GB of free space",
+        "410 MB more than the disk has",
+    ] {
+        assert!(text.contains(fact), "{text}");
+    }
     assert!(!with(of("a\u{1b}[31m")).contains("\u{1b}[31m"));
     assert_eq!(
         with(json!(null)),

@@ -1766,62 +1766,64 @@ async fn statistics_jobs() {
 }
 
 // maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
-// does not start and its table stays as it is; `status` names the table, the space that it needs and what is missing, and
-// the job is due again within an hour; with room the run works, and `status` names nothing. Source of truth:
-// docs/spec/statistics.md#author-dist and docs/spec/flow.md#disk (5/3 of `disk_free_min`), `derived`.
+// does not start and its table stays as it is; `status` names the table, the space that it needs, 64 B for each of the
+// three rows of the lists, and what is missing up to the history guard; the job is due again an hour later. With room the
+// run works, and `status` names nothing. Source of truth: docs/spec/statistics.md#lists-once and docs/spec/flow.md#disk
+// (5/3 of `disk_free_min`), `derived`.
 #[tokio::test]
 async fn month_end_waits_for_space() {
+    static MONTHLY: [Job; 1] = [daily("monthly", Work::Monthly)];
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    let relay = relay(&db, "a").await;
-    let day = |n: i64| JUNE + n * DAY_MS;
-    let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
-    for (n, at_ms) in [(0, day(-1)), (100, day(0))] {
-        let events = [list(1, may + n, &[2, 3])];
-        Box::pin(import_at(&db, at_ms + 12 * HOUR_MS, [seen(&events, relay)])).await;
-    }
-    let mut m = working(&db, no_target()).await;
-    until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
-    let (started, _) = until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
-    assert!(started.contains(&"statistics"), "{started:?}");
-    let of_table = ["author_dist"];
-    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS - 1]);
-    let waits = async || status(&db).await.fields["waits_for_space"].clone();
-    assert_eq!(waits().await, json!(null));
+    // The day on which May ended, and the one before it as the last run of the table.
+    let day = JUNE / DAY_MS;
+    let row = |table: &str, done: i64| {
+        format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES ('{table}', {done}, 1, 1, 'ok', now());"
+        )
+    };
+    let table = whole::TABLES.into_iter().find(|t| t.name == "author_dist");
+    let reads = table.unwrap().reads.iter().map(|read| row(read, day));
+    let rows: String = reads.chain([row("author_dist", day - 1)]).collect();
+    db.postgres().batch_execute(&rows).await.unwrap();
+    let lists = "INSERT INTO list_span SELECT 3, toFixedString(if(number = 0, '', toString(number)), 32), \
+                 toFixedString('a', 32), 1, toFixedString('l', 32), 18446744073709551615, 1, 1, 1, 0 FROM numbers(3)";
+    db.clickhouse().query(lists).execute().await.unwrap();
+    let state = async || status(&db).await.fields["waits_for_space"].clone();
 
+    let _lock = db.store().collect_lock().await.unwrap();
     // 3 EB: more than any disk of a test.
     let min = 3_000_000_000_000_000_000;
-    let _lock = db.store().collect_lock().await.unwrap();
-    let set = |m: &mut Maintain<'_>, min: u64| {
-        let with = Arc::get_mut(&mut m.jobs.with).unwrap();
-        with.config.disk_free_min = DiskFreeMin::Bytes(min);
-    };
-    set(&mut m, min);
-    let (started, now) = until_idle_with(&db, &mut m, day(1) + 180 * MINUTE_MS).await;
-    assert!(started.contains(&"monthly"), "{started:?}");
+    let mut m = with_files(&db, Files::BINARY, DiskFreeMin::Bytes(min)).await;
+    m.jobs.table = &MONTHLY;
+    let (started, now) = until_idle_with(&db, &mut m, JUNE + DAY_MS + 3 * HOUR_MS).await;
+    assert_eq!(started, ["monthly"]);
     let total: u64 = (db.clickhouse())
         .query("SELECT max(total_space) FROM system.disks")
         .fetch_one()
         .await
         .unwrap();
-    let wait = waits().await;
-    assert_eq!(wait["table"], "author_dist", "{wait}");
-    let need = wait["need_bytes"].as_u64().unwrap();
-    // Two follows and the row of the list itself, and those of the list before it.
-    assert!(need > 0 && need.is_multiple_of(64), "{wait}");
-    let guard = min / 3 * 5 + need;
+    let wait = state().await;
+    assert_eq!(
+        (&wait["table"], &wait["need_bytes"]),
+        (&json!("author_dist"), &json!(192))
+    );
+    let guard = min / 3 * 5 + 192;
     let missing = wait["missing_free_bytes"].as_u64().unwrap();
     assert!((guard - total..=guard).contains(&missing), "{wait}");
-    let jobs = next(&db).await;
-    let &(_, again) = jobs.iter().find(|(job, _)| job == "monthly").unwrap();
+    let (_, again) = next(&db).await.remove(0);
     assert!(again > now && again <= now + HOUR_MS, "{again}");
-    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS - 1]);
+    assert_eq!(done(&db, &["author_dist"]).await, [day - 1]);
 
-    set(&mut m, 1);
+    let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+    with.config.disk_free_min = DiskFreeMin::Bytes(1);
     let (started, _) = until_idle_with(&db, &mut m, again).await;
-    assert!(started.contains(&"monthly"), "{started:?}");
-    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS]);
-    assert_eq!(waits().await, json!(null));
+    assert_eq!(started, ["monthly"]);
+    assert_eq!(done(&db, &["author_dist"]).await, [day]);
+    assert_eq!(state().await, json!(null));
+    let mutual = "SELECT sum(authors) FROM author_dist WHERE metric = 'mutual'";
+    let follows: u64 = db.clickhouse().query(mutual).fetch_one().await.unwrap();
+    assert_eq!(follows, 2);
 }
 
 /// A kind 3 list of the test key `author` that names the test keys `follows`.

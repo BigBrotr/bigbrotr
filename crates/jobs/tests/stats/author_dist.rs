@@ -428,6 +428,8 @@ async fn the_lists_are_read_once() {
             key(99)
         ))
         .await;
+        // A read of two parts takes the granule at their border twice.
+        rig.ch("OPTIMIZE TABLE list_span FINAL").await;
         let run = Box::pin(run_k(&rig, 1, k));
         assert_eq!(rig.beside_collect(run).await, Some(D - 1));
         let sql = "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
