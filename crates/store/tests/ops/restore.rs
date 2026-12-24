@@ -2317,12 +2317,12 @@ async fn rank_run_goes_on() {
 
 // Property (test `restore::rank_publication_off`): a backup taken with a publication on restores to a
 // `bigbrotr.toml.restored` with it off, below a line that names the restore, and every other byte as it was; the
-// document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup took
-// it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other tests
-// here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
+// document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup
+// took it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other
+// tests here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
 // (`restore::no_send_until_on`), and those of another publication come back with their sends; the position of their
-// signing gets the time of the restore as `after` and keeps the rest. Source of truth: the text and the rows written here, the clock of the engine, and
-// docs/spec/deploy.md#restore.
+// signing gets the time of the restore as `after` and keeps the rest. Source of truth: the text and the rows written
+// here, the clock of the engine, and docs/spec/deploy.md#restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_publication_off() {
     let a = seeded().await;

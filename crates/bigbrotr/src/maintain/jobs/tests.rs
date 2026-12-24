@@ -1551,10 +1551,11 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
 }
 
 // maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, right after the
-// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status row says
-// which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has the nodes,
-// the edges, the need and the bound. Without seeds it is no job. Source of truth: docs/spec/statistics.md#rank ("The
-// job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4 bytes an edge and 24 a node.
+// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status
+// row says which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has
+// the nodes, the edges, the need and the bound. Without seeds it is no job. Source of truth:
+// docs/spec/statistics.md#rank ("The job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4
+// bytes an edge and 24 a node.
 #[tokio::test]
 async fn rank_daily_after_follow_span() {
     let db = TempDb::new().await;
@@ -1679,9 +1680,9 @@ async fn left_by_signing(db: &TempDb) -> String {
 // maintain::nip85_after_converged_run_only, nip85_derived_not_logged. Property: with the publication on, the events of
 // the view are there right after a run that converged, and none before; while the clock of the host is off by more than
 // the bound nothing is signed, and the run is signed when the clock is right again; a run that does not converge signs
-// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret and the one of
-// the file are in no event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing, docs/spec/nip66.md#enable (60 s), the
-// fourth row of the derivation vectors, `own_events` read with SQL.
+// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret and the one
+// of the file are in no event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing,
+// docs/spec/nip66.md#enable (60 s), the fourth row of the derivation vectors, `own_events` read with SQL.
 #[tokio::test]
 async fn nip85_after_converged_run_only() {
     let vectors = include_str!("../../../../core/tests/data/nip85-derivation.json");
