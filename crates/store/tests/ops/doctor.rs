@@ -28,7 +28,7 @@ use bigbrotr_store::writer::{
 use serde_json::Value;
 
 use super::{
-    SHARE_6GB, SHARE_9GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
+    SHARE_6GB, SHARE_8GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
     session,
 };
 
@@ -2057,8 +2057,8 @@ const READ_KIND: &str = "if(startsWith(query, 'SELECT toUInt16'), 'parts', 'doct
 
 // Property: each read of the two record checks by doctor on the open days, the count of the rows of its parts included,
 // carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"`
-// (1.19 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
-// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
+// (1.75 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
+// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (3.50 GB and 21.44 GB) and
 // the rule of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_memory_follows_the_share() {
@@ -2067,7 +2067,7 @@ async fn check_memory_follows_the_share() {
             (SHARE_6GB + 5_000_000) / 10_000_000,
             (SHARE_32GB + 5_000_000) / 10_000_000
         ),
-        (239, 1851)
+        (350, 2144)
     );
     let db = TempDb::new().await;
     // A fault of each check on D, so doctor makes both reads of each check.
@@ -2191,19 +2191,18 @@ async fn check_memory(db: &TempDb, n: usize) -> Vec<(String, u64, String)> {
 // installation where no role stores a day: doctor answers `doctor/1` with both record invariants, and each read of the
 // checks stays under its limit min(8 GB, share / 2): the checks read the keys in parts, at least 5 of
 // `sightings_without_event` and 3 of `events_without_sighting`. One read of all the keys needs more, so the old one
-// read failed here. The case is 10 M sightings of 5 M keys at the share of `"9GB"` (a limit of 2.12 GB, 2.12 M rows a
+// read failed here. The case is 10 M sightings of 5 M keys at the share of `"8GB"` (a limit of 2.44 GB, 2.44 M rows a
 // part), rows and share divided by `SCALE`. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`,
 // `Settings`), the one fault of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the
 // share of docs/spec/config.md#shares.
 #[tokio::test]
 async fn open_days_read_in_parts() {
-    /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.12 M / 16 rows
-    /// is as far above one as a part of 2.12 M rows, and takes the same share of its limit (measured: 55 % and 53 %;
-    /// 38 % at a tenth).
+    /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.44 M / 16 rows
+    /// is as far above one as a part of 2.44 M rows, and takes the same share of its limit.
     const SCALE: u64 = 16;
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
-    let share = SHARE_9GB / SCALE;
+    let share = SHARE_8GB / SCALE;
     keyed(&db, 5_000_000 / SCALE, &relays, (100, ""), "open").await;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
     let text = json(&OpsReport::Doctor(Box::new(doc.clone())));
@@ -2213,7 +2212,7 @@ async fn open_days_read_in_parts() {
     );
     assert_eq!(record_checks(&doc), (1, 1));
 
-    assert_eq!(SHARE_9GB / 2, 2_124_280_069);
+    assert_eq!(SHARE_8GB / 2, 2_442_149_904);
     let limit = share / 2;
     // The counts of each check (3,125 s of keys: one bucket down to the seconds), its parts, and the second read of the
     // part of each fault.

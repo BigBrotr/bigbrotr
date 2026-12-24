@@ -141,7 +141,7 @@ fn tracer_files_agree() {
 
 // Property: config check accepts config/tracer.toml with the seed list that the stack gives it, and the mem_limit of
 // collect in compose.yaml is the collect share of its memory. Source of truth: docs/spec/config.md#shares, the
-// formula computed here (shares).
+// formula computed here (collect_part).
 #[test]
 fn collect_limit_is_its_share() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -154,7 +154,7 @@ fn collect_limit_is_its_share() {
     assert!(out.status.success(), "config check: {doc}");
 
     let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    let (_, share, _) = shares(table["resources"]["memory"].as_str().unwrap());
+    let share = collect_part(table["resources"]["memory"].as_str().unwrap());
 
     let compose = read("compose.yaml");
     let collect = compose
@@ -291,12 +291,12 @@ fn image_toolchain_is_pinned() {
     );
 }
 
-/// The shares of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config check), in
-/// bytes: (ClickHouse, collect, PostgreSQL). fixed = census 1 GiB + maintain 1 GiB; each share rounds down.
-fn shares(memory: &str) -> (u64, u64, u64) {
+/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
+/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
+/// Tor and the relay on.
+fn collect_part(memory: &str) -> u64 {
     let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
-    let rest = gb * 1_000_000_000 - 2 * (1 << 30);
-    (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
 }
 
 /// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
