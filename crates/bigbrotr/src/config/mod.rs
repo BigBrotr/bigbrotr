@@ -200,6 +200,7 @@ impl Config {
             tor: self.tor(),
             rank: !self.rank.seeds.is_empty(),
             relay: self.serve.surfaces.contains(&Surface::Relay),
+            places: self.census.geo_database.is_some() || self.census.asn_database.is_some(),
             collects: self.collects(),
             parts: self.memory_parts,
         }

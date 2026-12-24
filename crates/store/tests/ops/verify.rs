@@ -1724,3 +1724,53 @@ async fn verify_all_goes_on() {
     assert_eq!(scratch_tables(&db).await, 0);
     clean(&target).await;
 }
+
+// Property (#2774): the copy of a PostgreSQL table and its proof hold a part of its text in memory, not the whole table:
+// maintain, which makes both, has 64 MiB, and `wanted` grows to 160 MB of text. `wanted` with 150,000 rows, about 16 MB
+// of text, is at the target in files of at most 4 MiB. The proof loads every row, and a changed byte of its last file
+// fails `wanted` alone, by its BLAKE3. Source of truth: the rows written here, the sizes at the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_table_is_copied_in_parts() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let rows = 150_000_i32;
+    let sql = "INSERT INTO wanted (id, relay, at) SELECT sha256(g::text::bytea), (SELECT min(id) FROM relay), now() \
+               FROM generate_series(1, $1) g";
+    db.postgres().execute(sql, &[&rows]).await.unwrap();
+
+    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let folder = format!("backups/{}/postgres", backup.id);
+    let there = target.files(&folder).await.unwrap();
+    let mut wanted: Vec<_> = there
+        .iter()
+        .filter(|(path, _)| path.contains("/wanted.copy.zst"))
+        .collect();
+    assert!(
+        wanted.iter().all(|(_, bytes)| **bytes <= 4 << 20),
+        "{wanted:?}"
+    );
+    wanted.sort_by_key(|(path, _)| path.len());
+    assert!(wanted.len() > 3, "{wanted:?}");
+
+    let doc = done(&db, &collect, &target, Some(&backup.id), Scope::Next).await;
+    let proof = doc.postgres.iter().find(|p| p.table == "wanted").unwrap();
+    let rows = u64::try_from(rows).unwrap();
+    assert_eq!((proof.rows, proof.loaded), (rows, Some(rows)), "{doc:?}");
+    assert!(doc.ok, "{doc:?}");
+
+    let (last, _) = wanted.last().unwrap();
+    damage(&target, last, |b| b.push(0)).await;
+    let doc = done(&db, &collect, &target, Some(&backup.id), Scope::Next).await;
+    let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
+    let [bad] = &bad[..] else {
+        panic!("{doc:?}");
+    };
+    let detail = bad.detail.as_deref().unwrap();
+    assert!(
+        bad.table == "wanted" && detail.starts_with("blake3: "),
+        "{bad:?}"
+    );
+    clean(&target).await;
+}

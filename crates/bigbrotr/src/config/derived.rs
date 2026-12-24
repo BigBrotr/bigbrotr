@@ -15,7 +15,6 @@ pub(crate) const TOR: u64 = GIB / 4;
 /// The memory bound of the ranking: this part of `memory` (docs/spec/config.md#rank, start value). maintain gets it for
 /// the computation, and serve once more for the graph of the estimates.
 const RANK_PART: u64 = 16;
-const RANK_ROLES: u64 = 2;
 /// R: 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB, which holds what TLS and the task take.
 pub(crate) const SOCKET: u64 = 464 * KIB;
 pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
@@ -345,7 +344,7 @@ impl Part {
     }
 
     /// The ranking is a part of it.
-    fn ranks(self) -> bool {
+    pub(crate) fn ranks(self) -> bool {
         matches!(self, Part::Maintain | Part::Serve)
     }
 }
@@ -353,6 +352,10 @@ impl Part {
 /// What serve needs beside its answers for the sets of the NIP-77 sessions of the archive relay: 40 B a record, so two sets
 /// at their cap of 1,000,000 records and room for smaller ones.
 const SESSIONS: u64 = 128 * MIB;
+
+/// What the census needs beside its checks for `geo_database` and `asn_database`: it holds each file whole, and a new
+/// edition beside the one before while it reads it. DB-IP City Lite of December 2026 has 125 MB (measured).
+const PLACES: u64 = 256 * MIB;
 
 /// `[resources.memory_parts]` as written, in the order of `Part::ALL`; `None` is `"auto"`.
 pub(crate) type Parts = [Option<u64>; 6];
@@ -366,6 +369,8 @@ pub(crate) struct Layout {
     pub(crate) rank: bool,
     /// The archive relay of serve.
     pub(crate) relay: bool,
+    /// The census has a place database.
+    pub(crate) places: bool,
     pub(crate) collects: bool,
     pub(crate) parts: Parts,
 }
@@ -376,6 +381,7 @@ impl Default for Layout {
             tor: false,
             rank: false,
             relay: true,
+            places: false,
             collects: true,
             parts: Parts::default(),
         }
@@ -389,8 +395,12 @@ impl Layout {
 
     /// What `part` needs to work here, the ranking apart.
     pub(crate) fn need(&self, part: Part) -> u64 {
-        let sessions = part == Part::Serve && self.relay;
-        part.need() + if sessions { SESSIONS } else { 0 }
+        let more = match part {
+            Part::Serve if self.relay => SESSIONS,
+            Part::Census if self.places => PLACES,
+            _ => 0,
+        };
+        part.need() + more
     }
 
     fn runs(&self, part: Part) -> bool {
@@ -465,8 +475,10 @@ impl Layout {
 pub(crate) struct Split {
     /// The part of the Tor proxy: 0 where it does not run.
     pub(crate) tor: u64,
-    /// The bound of the ranking, in the part of maintain and once more in that of serve: 0 with no seeds.
+    /// The bound of the ranking, in the part of maintain: 0 with no seeds.
     pub(crate) rank: u64,
+    /// The bound of the graph of serve for the estimates from one key: the same, or what a part by hand has room for.
+    pub(crate) graph: u64,
     pub(crate) clickhouse: u64,
     /// 0 where collect does not run.
     pub(crate) collect: u64,
@@ -481,11 +493,21 @@ impl Split {
     /// below `Layout::least` gives parts whose sum is above it, which the check of the file refuses.
     pub(crate) fn of(memory: u64, layout: &Layout) -> Split {
         let tor = if layout.tor { TOR } else { 0 };
-        let rank = if layout.rank { memory / RANK_PART } else { 0 };
+        let bound = if layout.rank { memory / RANK_PART } else { 0 };
         let first = |part: Part| {
             let ranking = part.ranks() && layout.set(part).is_none();
-            layout.first(part) + if ranking { rank } else { 0 }
+            layout.first(part) + if ranking { bound } else { 0 }
         };
+        // A part by hand has the ranking inside it: what it holds beyond the need of the service.
+        let inside = |part: Part| {
+            layout
+                .set(part)
+                .map(|set| set.saturating_sub(layout.need(part)))
+        };
+        let rank = inside(Part::Maintain)
+            .filter(|_| layout.rank)
+            .unwrap_or(bound);
+        let graph = inside(Part::Serve).map_or(bound, |room| room.min(rank));
         let taken = Part::ALL
             .map(first)
             .iter()
@@ -495,6 +517,7 @@ impl Split {
         Split {
             tor,
             rank,
+            graph,
             clickhouse: of(Part::ClickHouse),
             collect: of(Part::Collect),
             postgres: of(Part::Postgres),
@@ -518,13 +541,13 @@ impl Split {
     /// What the part of serve leaves for the records of the NIP-77 sessions of the archive relay.
     pub(crate) fn sessions(&self) -> u64 {
         self.serve
-            .saturating_sub(self.rank)
+            .saturating_sub(self.graph)
             .saturating_sub(Part::Serve.need())
     }
 
     /// What the ranking takes of the memory, in both roles.
     pub(crate) fn ranking(&self) -> u64 {
-        self.rank * RANK_ROLES
+        self.rank + self.graph
     }
 }
 
@@ -734,12 +757,13 @@ mod tests {
                 Some(GB),
             ],
         ];
-        (0..16_u8).flat_map(move |bits| {
+        (0..32_u8).flat_map(move |bits| {
             parts.map(|parts| Layout {
                 tor: bits & 1 > 0,
                 rank: bits & 2 > 0,
                 collects: bits & 4 > 0,
                 relay: bits & 8 > 0,
+                places: bits & 16 > 0,
                 parts,
             })
         })
@@ -780,6 +804,46 @@ mod tests {
             let all = below.tor + Part::ALL.map(|p| below.part(p)).iter().sum::<u64>();
             assert!(all > least - 10, "{layout:?}");
         }
+    }
+
+    // Property (#2774): the ranking of maintain and the graph of serve never take more than the part of their role has
+    // beyond its own work, whatever part the file sets; a larger part of maintain gives the ranking more, and the graph
+    // of serve leaves the NIP-77 sessions their need. Source of truth: docs/spec/config.md#shares, points 3 and 4.
+    #[test]
+    fn ranking_is_inside_a_part_by_hand() {
+        for layout in layouts().filter(|l| l.rank) {
+            for memory in [layout.least(), 16 * GB, 64 * GB] {
+                let split = Split::of(memory, &layout);
+                for (part, bound) in [(Part::Maintain, split.rank), (Part::Serve, split.graph)] {
+                    let room = split.part(part) - layout.need(part);
+                    assert!(bound <= room, "{part:?} {memory} {layout:?}");
+                }
+                let sessions = if layout.relay { SESSIONS } else { 0 };
+                assert!(split.sessions() >= sessions, "{memory} {layout:?}");
+            }
+        }
+        let by_hand = |part: Part, bytes: u64| {
+            let mut parts = Parts::default();
+            parts[part as usize] = Some(bytes);
+            let layout = Layout {
+                rank: true,
+                parts,
+                ..Layout::default()
+            };
+            Split::of(24 * GB, &layout)
+        };
+        let small = by_hand(Part::Maintain, 200 * MB);
+        assert_eq!((small.rank, small.graph), (200 * MB - 64 * MIB, 1_500 * MB));
+        let large = by_hand(Part::Maintain, 3 * GB);
+        assert_eq!((large.rank, large.graph), (3 * GB - 64 * MIB, 1_500 * MB));
+        let least = by_hand(Part::Maintain, 32 * MIB);
+        assert_eq!((least.rank, least.graph), (0, 1_500 * MB));
+        let serve = by_hand(Part::Serve, 850 * MB);
+        assert_eq!(
+            (serve.rank, serve.graph, serve.sessions()),
+            (1_500 * MB, 850 * MB - 256 * MIB, 128 * MIB)
+        );
+        assert_eq!(by_hand(Part::Serve, 64 * MIB).sessions(), 0);
     }
 
     // Property (#2774): the memory of a computed need gives collect the sockets that it was computed for, and 1 MB less

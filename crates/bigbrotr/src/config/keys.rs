@@ -534,7 +534,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "path to a `.mmdb` file",
         unit: None,
-        readers: &[Census],
+        readers: &[Census, Collect, Maintain, Migrate],
         read: |file, item, config| {
             config.census.geo_database = file.database("census.geo_database", item);
         },
@@ -546,7 +546,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "path to a `.mmdb` file",
         unit: None,
-        readers: &[Census],
+        readers: &[Census, Collect, Maintain, Migrate],
         read: |file, item, config| {
             config.census.asn_database = file.database("census.asn_database", item);
         },

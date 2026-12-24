@@ -430,6 +430,7 @@ mod tests {
             table: "relay".to_owned(),
             rows: 1,
             file: "postgres/relay.copy.zst".to_owned(),
+            parts: 1,
             bytes: 9,
             blake3: String::new(),
         });

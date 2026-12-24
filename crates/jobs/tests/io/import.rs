@@ -3017,6 +3017,83 @@ async fn meta_kinds_before_rows() {
     assert_eq!(again().await, ["[7,NULL] ended"]);
 }
 
+// Property (#2774): PostgreSQL ends every session of an import in the middle, as it does when the kernel kills one of its
+// processes. The command ends with an error that says how to go on, and the same command, a new process with new
+// sessions, goes on after the last whole block, at whichever line of progress the sessions went. The record and the
+// registry are then those of a run that lost none, no epoch number stays open, and it is one import. Source of truth: a
+// second installation that read the same folder at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn goes_on_after_postgres_ends_its_sessions() {
+    let (there, dir) = origin().await;
+    let folder = exported(&there, &dir).await;
+    let policy = KindPolicy::all(Level::Full);
+    let at_once = Here::new().await;
+    at_once.import(&folder, None).await.unwrap();
+    let here = Here::new().await;
+    let pg = session(&here.db).await;
+    let ends = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                WHERE datname = current_database() AND pid <> pg_backend_pid()";
+
+    let mut lost = 0;
+    loop {
+        let (reached, at) = tokio::sync::oneshot::channel();
+        let (mut reached, mut left) = (Some(reached), lost + 1);
+        let mut said = |line: Said<'_>| {
+            if matches!(line, Said::Progress { .. }) && left > 0 {
+                left -= 1;
+                if left == 0 {
+                    _ = reached.take().unwrap().send(());
+                }
+            }
+        };
+        let store = here.db.store_as("bigbrotr").await;
+        let url = here.db.postgres_url();
+        let run = Run {
+            job: Job {
+                store: &store,
+                postgres_url: &url,
+                disk_free_min: DiskFreeMin::Bytes(1),
+                turns: None,
+            },
+            policy: &policy,
+            max_event_size: MAX_EVENT,
+            home: &here.dir.join(""),
+            command: "bigbrotr import ./it",
+            now_ms: NOON,
+            writing: &here.writing,
+        };
+        let import = Box::pin(here.cmd(&folder, None).run(run, &mut said));
+        let killer = async {
+            if at.await.is_ok() {
+                pg.batch_execute(ends).await.unwrap();
+            }
+            std::future::pending::<()>().await;
+        };
+        let done = tokio::select! {
+            done = import => done,
+            () = killer => unreachable!(),
+        };
+        let Err(e) = done else { break };
+        let said = e.to_string();
+        assert!(said.contains("import 1 stopped: "), "{lost}: {said}");
+        lost += 1;
+    }
+    assert!(lost >= 2, "{lost}");
+
+    for sql in [EVENTS, SIGHTINGS] {
+        assert_eq!(here.ch(sql).await, at_once.ch(sql).await);
+    }
+    let read = async |sql: &str| -> Vec<String> {
+        let rows = pg.query(sql, &[]).await.unwrap();
+        let mut rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(read(REGISTRY).await, at_once.pg(REGISTRY).await);
+    assert_eq!(read("SELECT writer FROM open_epoch").await, [""; 0]);
+    assert_eq!(read("SELECT last_value::text FROM import_id").await, ["1"]);
+}
+
 // Property: a run of `--again` that was stopped goes on as any other: the same command reads the rows after the last
 // whole block alone, and its counts are those of a run with no stop. After its end, `--again` starts at the first row
 // again. Source of truth: docs/spec/cli.md#import, "A stop and a repeat", and the counts of a run with no stop.

@@ -64,7 +64,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
     with_core(&config, out, async |core| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, derived.split.rank, out).await;
+            let doc = estimate(&core, from, limit, derived.split.graph, out).await;
             let doc = doc.map_err(|e| unranked(&e))?;
             unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
             return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));

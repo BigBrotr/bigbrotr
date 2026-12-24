@@ -26,7 +26,7 @@ use self::lost::{WHOLE, empty as empty_partition, hopeless, missing_whole, older
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::piece::{Bring, Pieces};
 use super::backup::target::{BACKUP_TRIES, Target, failed, safe_segment};
-use super::backup::verify::{NO_DROP_LIMIT, PgFile, copy_files};
+use super::backup::verify::{NO_DROP_LIMIT, copy_files};
 use super::backup::{LOCK_WAIT, Lock, named, readable};
 use super::bulk::Ids;
 use super::progress::{self, Bar};
@@ -833,10 +833,6 @@ async fn load_postgres(
     from: Option<&str>,
 ) -> Result<Loaded, Error> {
     let m = of.m;
-    let mut files: Vec<PgFile<'_>> = Vec::new();
-    for f in &m.postgres {
-        files.push((f, target.get(&m.path_of(f)).await?));
-    }
     pg.batch_execute("BEGIN")
         .await
         .map_err(pg_error("begin the PostgreSQL load"))?;
@@ -846,7 +842,7 @@ async fn load_postgres(
             .await
             .map_err(pg_error("read the schema"))?
             .get(0);
-        let loaded = copy_files(pg, &live, &files).await?;
+        let loaded = copy_files(pg, target, m, &live).await?;
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
@@ -888,7 +884,7 @@ async fn load_postgres(
         .await
         .map_err(pg_error("end the PostgreSQL load"))?;
     Ok(Loaded {
-        tables: count(files.len()),
+        tables: count(m.postgres.len()),
         rows: per_file.iter().filter_map(|(rows, _)| *rows).sum(),
         states,
         statistics,

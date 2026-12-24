@@ -76,12 +76,19 @@ fn parts(keys: &FromKeys) -> Vec<MemoryPart> {
 
 /// What `part` is for, or the table that sets it.
 pub(crate) fn why(part: Part, layout: &Layout, split: &Split) -> String {
-    let ranking = match split.rank {
-        0 => String::new(),
+    let is_set = layout.set(part).is_some();
+    let bound = match part {
+        Part::Serve => split.graph,
+        _ => split.rank,
+    };
+    let ranking = match bound {
+        _ if !layout.rank || !part.ranks() => String::new(),
+        0 => ", with no room for the ranking".to_owned(),
+        bytes if is_set => format!(", {} GB of it for the ranking", gb(bytes)),
         bytes => format!(", and {} GB for the ranking", gb(bytes)),
     };
     match part {
-        _ if layout.set(part).is_some() => "set in [resources.memory_parts]".to_owned(),
+        _ if is_set => format!("set in [resources.memory_parts]{ranking}"),
         Part::Collect if !layout.collects => "collect does not run".to_owned(),
         Part::ClickHouse | Part::Collect => format!(
             "{} GB to work, and {}% of what is left",
@@ -91,6 +98,7 @@ pub(crate) fn why(part: Part, layout: &Layout, split: &Split) -> String {
         Part::Postgres => "buffers, connections and a health check".to_owned(),
         Part::Serve if layout.relay => format!("answers and the archive relay{ranking}"),
         Part::Serve => format!("answers on their way to a reader{ranking}"),
+        Part::Census if layout.places => "a round of checks and the place databases".to_owned(),
         Part::Census => "a round of checks".to_owned(),
         Part::Maintain => format!("its jobs{ranking}"),
     }

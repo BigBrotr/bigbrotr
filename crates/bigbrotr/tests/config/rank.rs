@@ -439,6 +439,28 @@ fn shares_with_rank_bound() {
     assert!(with.abs_diff(without * 8 / 7) < 20, "{with} {without}");
 }
 
+/// Property (#2774): with a place database the census has room for two editions of a city file beside its checks, in the
+/// file of each role that takes a number from the split too, and the smallest memory holds it. Source of truth: the size
+/// of the city file DB-IP City Lite of December 2026, 125,263,009 B, and docs/spec/config.md#shares.
+#[test]
+fn place_databases_have_their_memory() {
+    let need = |doc: &ConfigCheckDoc| doc.collect.as_ref().unwrap().need_bytes;
+    let (path, folder) = installation("no-places", "", &[]);
+    let (plain, _) = checked(&path, &folder, None);
+    for key in ["geo_database", "asn_database"] {
+        let table = format!("[census]\n{key} = \"geo/file.mmdb\"\n");
+        let (path, folder) = installation(key, &table, &[]);
+        let (doc, _) = checked(&path, &folder, None);
+        let census = doc.memory.as_ref().unwrap().bytes("census");
+        assert!(census >= 2 * 125_263_009 + (64 << 20), "{key}: {census}");
+        assert_eq!(need(&doc) - need(&plain), census - (128 << 20), "{key}");
+        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
+            let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
+            assert_eq!(start.keys.unwrap().split.census, census, "{key}");
+        }
+    }
+}
+
 /// Property: at the largest `memory` and need nothing overflows, and a need that no memory holds is none.
 #[test]
 fn bound_at_the_largest_values() {

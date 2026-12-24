@@ -165,7 +165,7 @@ async fn run(
         url: config.serve.url.clone(),
     };
     let split = start.keys.as_ref().map(|keys| &keys.split);
-    let bound = split.map_or(0, |split| split.rank);
+    let bound = split.map_or(0, |split| split.graph);
     let sessions = split.map_or(0, Split::sessions);
     let app = app.trusting(trust).allowing(origins).walking(bound);
     let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(sessions)));

@@ -304,6 +304,18 @@ fn part_by_hand_is_kept() {
         assert!(text.lines().any(on_a_line), "{service}: {text}");
     }
 
+    // A part of maintain by hand has the ranking inside it: 200 MB less the 64 MiB of its jobs.
+    let seeds =
+        "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n";
+    let small = format!("[resources.memory_parts]\nmaintain = \"200MB\"\n{seeds}");
+    let (_, doc) = check(&file(&small), &[]);
+    assert_eq!(doc["memory"]["rank_bytes"], 200_000_000 - (64 << 20));
+    let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
+    assert_eq!(
+        of("maintain").2,
+        "set in [resources.memory_parts], 0.13 GB of it for the ranking"
+    );
+
     // ClickHouse by hand: all of the rest is for collect.
     let (_, doc) = check(&file("memory_parts = { clickhouse = \"2GB\" }\n"), &[]);
     let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
