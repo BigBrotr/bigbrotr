@@ -246,11 +246,12 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
         // #702: the documents of the query core.
-        Command::Author(args) => ended(read::author(&args), out),
-        Command::Coverage(args) => ended(read::coverage(&args), out),
+        Command::Author(args) => read::author(&args, global, out),
+        Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Query(args) => read::query(&args, global, out),
         Command::Meta => read::meta(global, out),
-        Command::Stats(cmd) => ended(read::stats(&cmd), out),
+        Command::Kinds(args) => read::kinds(&args, global, out),
+        Command::Stats(args) => read::stats(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),

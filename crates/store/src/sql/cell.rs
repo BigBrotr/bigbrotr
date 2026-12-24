@@ -7,6 +7,8 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
+use bigbrotr_core::csv;
+
 /// What the values need of a ClickHouse type: where a FixedString is, and which columns hold numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -227,31 +229,17 @@ impl Cell {
     }
 
     /// The cell of the value in a CSV file, as ClickHouse writes CSV: NULL is `\N`, a number or a boolean is as
-    /// written, all three bare; any other value is the quoted text cell of `csv_text`. So a reader tells NULL from
+    /// written, all three bare; any other value is the quoted cell of `csv::text`. So a reader tells NULL from
     /// every text, and a number from the text of its digits.
     pub(crate) fn csv(&self) -> Cow<'_, str> {
         match self {
             Cell::Null => Cow::Borrowed("\\N"),
             Cell::Bool(_) | Cell::Number(_) => self.text().unwrap_or_default(),
             Cell::Text(_) | Cell::List(_) | Cell::Object(_) => {
-                Cow::Owned(csv_text(&self.text().unwrap_or_default()))
+                Cow::Owned(csv::text(&self.text().unwrap_or_default()))
             }
         }
     }
-}
-
-/// A text cell of a CSV file: always in double quotes, its quotes doubled (RFC 4180), as ClickHouse writes a String
-/// in CSV. A bare cell is not its text to every reader: ClickHouse and PostgreSQL read an empty bare cell as NULL,
-/// and ClickHouse drops the spaces at the ends of a bare cell; a quoted cell is read as written. A text that starts
-/// with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` inside the quotes, so a spreadsheet never
-/// reads it as a formula (docs/spec/security.md#output).
-pub(crate) fn csv_text(text: &str) -> String {
-    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{guard}{}\"", text.replace('"', "\"\""))
 }
 
 /// `s` as a JSON string, ASCII only.
@@ -489,7 +477,7 @@ fn text(bytes: Vec<u8>, shape: &Shape) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Shape, csv_text, row, texts};
+    use super::{Cell, Shape, row, texts};
 
     fn shapes(kinds: &[&str]) -> Vec<Shape> {
         kinds.iter().map(|k| Shape::of(k)).collect()
@@ -711,7 +699,10 @@ mod tests {
         assert_eq!(Cell::Bool(true).csv(), "true");
         assert_eq!(Cell::Text("true".into()).csv(), "\"true\"");
         assert_eq!(Cell::Text("-5".into()).csv(), "\"'-5\"");
-        assert_eq!(csv_text("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
+        assert_eq!(
+            Cell::Text("=HYPERLINK(\"x\")".into()).csv(),
+            "\"'=HYPERLINK(\"\"x\"\")\""
+        );
         assert_eq!(
             Cell::List(vec![Cell::Text("a,b".into())]).csv(),
             "\"[\"\"a,b\"\"]\""

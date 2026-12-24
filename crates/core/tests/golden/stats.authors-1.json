@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.authors/1",
-  "meaning": "Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
+  "meaning": "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
   "params": {
     "period": "month"
   },
