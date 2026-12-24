@@ -179,34 +179,27 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
     let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
     let to = format!("unhex('{}')", hex::encode(author));
     let now = u64::MAX;
-    for row in [
-        format!(
-            "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
+    let spans = format!(
+        "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
              (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0), \
              (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0)",
-            key(1),
-            at(90),
-            key(0x21),
-            key(2),
-            at(7),
-            key(0x22),
-            key(3),
-            at(90),
-            key(0x23),
-            at(9),
-            // the list of the key 2 before the one that names the author: a first list gains nobody
-            key(2),
-            at(60),
-            key(0x24),
-            at(7)
-        ),
-        format!(
-            "derived_state VALUES ('list_span', {day}, 1, 1, NULL, [], 'ok', now64(3)), \
-             ('author_counts', {day}, 1, 1, NULL, [], 'ok', now64(3))"
-        ),
-    ] {
-        record::ch(db, &format!("INSERT INTO {row}")).await;
-    }
+        key(1),
+        at(90),
+        key(0x21),
+        key(2),
+        at(7),
+        key(0x22),
+        key(3),
+        at(90),
+        key(0x23),
+        at(9),
+        // the list of the key 2 before the one that names the author: a first list gains nobody
+        key(2),
+        at(60),
+        key(0x24),
+        at(7)
+    );
+    record::ch(db, &format!("INSERT INTO {spans}")).await;
 }
 
 /// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a

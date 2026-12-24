@@ -57,7 +57,7 @@ pub(crate) async fn listed(db: &TempDb) {
         ),
         format!(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-             SELECT arrayJoin(['author_relay', 'relay_declared', 'write_relay_span']), {D}, 1, \
+             SELECT arrayJoin(['author_counts', 'author_relay', 'list_span', 'relay_declared', 'write_relay_span']), {D}, 1, \
                     max(version), [], 'ok', now64(3) FROM relay_canon"
         ),
     ] {
@@ -192,11 +192,6 @@ async fn author_rank_blocks_equal_document() {
         format!("INSERT INTO list_span VALUES {}", spans.join(", ")),
         format!(
             "INSERT INTO author_counts VALUES (unhex('{AUTHOR}'), {D}, 1700000000, 1200, 34, 56, 7, 8)"
-        ),
-        format!(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-             SELECT arrayJoin(['list_span', 'author_counts']), {D}, 1, max(version), [], 'ok', now64(3) \
-             FROM relay_canon"
         ),
     ] {
         ch(&db, &sql).await;

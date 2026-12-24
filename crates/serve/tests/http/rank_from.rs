@@ -236,14 +236,23 @@ async fn third_request_429() {
     let addr = gate.serve(&db, WIDE).await;
     gate.open.send_replace(false);
     let target = |n| format!("/v1/rank?from={}", hex(n));
+    // An estimate that comes again while no place is free.
     let waits = |n| {
         let target = target(n);
-        tokio::spawn(async move { get(addr, &target).await })
+        tokio::spawn(async move {
+            loop {
+                let answer = get(addr, &target).await;
+                if answer.status != 429 {
+                    return answer;
+                }
+            }
+        })
     };
+    // A key outside the graph takes a place and waits for nothing: `404` with a free place, else `429`.
+    let outside = target(99);
     let two = [waits(1), waits(2)];
     gate.came.wait_for(|came| *came == 1).await.unwrap();
-    // The second one has its place too when a third is refused.
-    until(addr, &target(3), |status, _| status == 429).await;
+    until(addr, &outside, |status, _| status == 429).await;
     is_busy(&get(addr, &target(3)).await);
     is_busy(&asked(addr, &target(3), OPS).await);
     let list = get(addr, "/v1/rank").await;
@@ -257,15 +266,12 @@ async fn third_request_429() {
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
     }
+    until(addr, &outside, |status, _| status == 404).await;
     let two = [waits(4), waits(5)];
-    until(addr, &target(3), |status, _| status == 429).await;
+    until(addr, &outside, |status, _| status == 429).await;
     gate.open.send_replace(true);
     for (n, request) in (4..).zip(two) {
-        // A place of a caller that is gone can be free a moment later than its connection.
-        let answer = request.await.unwrap();
-        if answer.status != 429 {
-            assert_eq!(answer.ok()["from"], hex(n));
-        }
+        assert_eq!(request.await.unwrap().ok()["from"], hex(n));
     }
     until(addr, &target(3), |status, body| {
         status == 200 && body["from"] == hex(3)
