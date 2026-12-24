@@ -637,9 +637,11 @@ async fn doors_have_the_budget() {
     };
     assert!(doors(fits).await.iter().all(Option::is_none));
     let sent = statements(&db, &reader, before + 10).await;
+    // the body of the event, its sightings and its presence by a column of each: the core sends the text of their views
     for table in [
-        ".event_found(",
-        "bb_sightings_of",
+        "AS insert_day",
+        "AS first_seen_ms, delay_ms",
+        "AS absent_as_of, proof",
         "FROM checks",
         "bb_session",
         "bb_relay",
