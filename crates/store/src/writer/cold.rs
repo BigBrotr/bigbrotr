@@ -1,10 +1,10 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
-//! 4 parts per epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor holds
-//! `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
-//! `pos`, waits for the cold rows of its relay received before it ended, and a cursor move that deletes `wanted` rows
-//! for the cold rows of its relay sent before it (docs/spec/flow.md#cold-wait). A held row goes out only after every
-//! row of its relay held before it that moves one of its cursors (docs/spec/flow.md#move-order).
+//! `Lane::cold_parts` in an epoch, the buffer that waited longest first. While a relay has cold rows, its live cursor
+//! holds `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the
+//! live `pos`, waits for the cold rows of its relay received before it ended, and a cursor move that deletes `wanted`
+//! rows for the cold rows of its relay sent before it (docs/spec/flow.md#cold-wait). A held row goes out only after
+//! every row of its relay held before it that moves one of its cursors (docs/spec/flow.md#move-order).
 //!
 //! A sighting whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
 //! month (docs/spec/flow.md#lanes).

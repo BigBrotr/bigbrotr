@@ -143,7 +143,7 @@ impl Store {
     /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
         self.postgres_run(Again::Always, |pg| async move {
-            w_ms(pg).await.map_err(pg_error("read W"))
+            w_ms(pg, Lane::Live).await.map_err(pg_error("read W"))
         })
         .await
     }
@@ -900,15 +900,16 @@ pub struct Probed {
     pub depth_limit: Option<i64>,
 }
 
-/// W: the highest `w` of the `batch` rows of the live lane, not the `w` of its newest row: the first epoch after a
-/// restart is sealed with W 0 when the producer has sent no watermark yet (`chain::lane`). The `w` of the bulk lane is
-/// the watermark of history, which no live cursor may pass for.
+/// The W of a lane: the highest `w` of its `batch` rows, not the `w` of its newest row: the first epoch after a restart
+/// is sealed with W 0 when the producer has sent no watermark yet (`chain::lane`). W alone is that of the live lane;
+/// that of the bulk lane is the watermark of history, which no live cursor may pass for.
 pub(crate) async fn w_ms(
     pg: &tokio_postgres::Client,
+    lane: Lane,
 ) -> Result<Option<i64>, tokio_postgres::Error> {
     pg.query_one(
-        "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
-        &[],
+        "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = $1",
+        &[&lane.as_str()],
     )
     .await
     .map(|r| r.get(0))

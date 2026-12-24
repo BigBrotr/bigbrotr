@@ -91,7 +91,7 @@ pub async fn take(
 }
 
 /// `take` of a lane of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
-/// transaction: one commit for both. `journal`: `None` for an epoch with neither sighting nor sample; its number is
+/// transaction: one commit for both. `journal`: `None` for an epoch with neither body nor sample; its number is
 /// not read. The second value is `false` when another writer has a journal row under that number, which stays, as in
 /// `epoch_journal::write` and `epoch_journal::absent`.
 pub(crate) async fn take_with_journal(

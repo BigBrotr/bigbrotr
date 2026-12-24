@@ -103,8 +103,8 @@ impl Clock for Wall {
 pub struct Inputs {
     /// The hot months that the scheduler sends.
     pub hot: watch::Receiver<Hot>,
-    /// The cold quota of the writer in bytes: the part of its lane (`Lane::part`) of the total cold quota, which is 1/8
-    /// of the rest of the collector share, at most `COLD_QUOTA_MAX` (docs/spec/flow.md#permits).
+    /// The cold quota of the writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the
+    /// collector share, at most `COLD_QUOTA_MAX` (docs/spec/flow.md#permits).
     pub cold_quota: u64,
     pub clock: Arc<dyn Clock>,
 }

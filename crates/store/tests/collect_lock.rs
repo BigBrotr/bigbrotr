@@ -1123,3 +1123,84 @@ async fn no_mark_row_is_no_lock() {
     assert_eq!(holder(&db).await, None);
     assert!(db.store().collect_clean().await.is_err());
 }
+
+/// How many sessions of the test database hold the advisory lock `key`; `end` ends each of them.
+async fn holders(db: &TempDb, key: i64, end: bool) -> i64 {
+    let count = if end {
+        "count(pg_terminate_backend(pid))"
+    } else {
+        "count(*)"
+    };
+    let sql = format!(
+        "SELECT {count} FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND (classid::bigint << 32) | objid::bigint = {key}"
+    );
+    db.postgres().query_one(&sql, &[]).await.unwrap().get(0)
+}
+
+// Property: when the session of one lane ends, that of the other keeps the collect lock: no second collect starts, the
+// other lane goes on, and the lane takes its session again and writes. Source of truth: the lock keys of
+// docs/spec/data.md#postgresql, `pg_locks`, a second store, and the `batch` rows by SQL.
+#[tokio::test]
+async fn one_lane_loses_its_session() {
+    for (lane, key) in [(Lane::Live, b"bblalive"), (Lane::Bulk, b"bblabulk")] {
+        let db = TempDb::new().await;
+        let lock = db.store().collect_lock().await.unwrap();
+        let mut w = db.store().collect_writers(lock).await.unwrap();
+        w.live.commit(&empty(1)).await.unwrap();
+        w.bulk.commit(&empty(2)).await.unwrap();
+        assert_eq!(
+            holders(&db, i64::from_be_bytes(*key), true).await,
+            1,
+            "{lane:?}"
+        );
+        let other = second(&db).await;
+        let refused = other.collect_lock().await;
+        assert!(matches!(refused, Err(Error::CollectLocked)), "{lane:?}");
+        let (lost, beside) = match lane {
+            Lane::Live => (&mut w.live, &mut w.bulk),
+            Lane::Bulk => (&mut w.bulk, &mut w.live),
+        };
+        beside.commit(&empty(3)).await.unwrap();
+        // A try on the ended session can fail; the next one opens a new session.
+        if let Err(e) = lost.commit(&empty(4)).await {
+            assert!(matches!(e, Error::Postgres { .. }), "{lane:?}: {e}");
+            lost.commit(&empty(4)).await.unwrap();
+        }
+        assert_eq!(epochs(&db).await, 4, "{lane:?}");
+    }
+}
+
+// Property: when both sessions end and another collect takes the lock, neither lane of the first one writes again, also
+// after the second one is gone. Source of truth: the `batch` rows by SQL, docs/spec/collect.md#collect-fence.
+#[tokio::test]
+async fn both_lanes_stop_for_another_collect() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap();
+    w.live.commit(&empty(1)).await.unwrap();
+    w.bulk.commit(&empty(2)).await.unwrap();
+    assert_eq!(holders(&db, KEY, true).await, 2);
+    within("the lock is free", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    let other = second(&db).await;
+    let next = other
+        .collect_writers(other.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    for writer in [&mut w.live, &mut w.bulk] {
+        assert!(writer.commit(&empty(9)).await.is_err());
+    }
+    drop(next);
+    within("the lock is free again", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    for writer in [&mut w.live, &mut w.bulk] {
+        assert!(writer.commit(&empty(9)).await.is_err());
+    }
+    assert_eq!(epochs(&db).await, 2);
+}

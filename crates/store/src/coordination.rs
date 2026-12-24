@@ -128,7 +128,7 @@ impl Coordination {
         })
     }
 
-    /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
+    /// The governor row, the newest `n` epochs of the live lane, the marked days, the role rows and what collect has
     /// seen, from one snapshot: a tick that commits while the read runs is in all or in none
     /// (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
@@ -209,10 +209,11 @@ impl Coordination {
         Ok(row.and_then(|r| canonical(&r.url).ok()))
     }
 
-    /// W, in Unix milliseconds: the highest `w` of collect, as `Store::w_ms` reads it; `None` before its first epoch.
+    /// W, in Unix milliseconds: the highest `w` of the live lane, as `Store::w_ms` reads it; `None` before its first
+    /// epoch.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
         self.run(Again::Always, |c| async move {
-            let w = pg::w_ms(&c).await.map_err(pg_error("read W"));
+            let w = pg::w_ms(&c, Lane::Live).await.map_err(pg_error("read W"));
             (c, w)
         })
         .await

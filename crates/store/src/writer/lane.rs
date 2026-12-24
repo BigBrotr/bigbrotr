@@ -69,7 +69,7 @@ impl Lane {
         (self.part(EPOCH_BYTES), rows)
     }
 
-    fn other(self) -> Lane {
+    pub(super) fn other(self) -> Lane {
         match self {
             Lane::Live => Lane::Bulk,
             Lane::Bulk => Lane::Live,
@@ -171,10 +171,13 @@ impl Bodies {
     /// The epoch of `lane` with the bodies `ids` is sealed: they are in flight until `acknowledged`.
     pub(crate) fn sealed<'a>(&self, lane: Lane, ids: impl Iterator<Item = &'a [u8; 32]>) {
         let hashes: Vec<u64> = ids.map(|id| self.hash(id)).collect();
-        let mut sent = self.sent(lane);
-        for hash in hashes {
-            sent.open.remove(&hash);
-            sent.flight.insert(hash);
+        // Not all under one lock: the producer and the other lane wait for it, 0.2 s for a full epoch of history.
+        for part in hashes.chunks(4_096) {
+            let mut sent = self.sent(lane);
+            for &hash in part {
+                sent.open.remove(&hash);
+                sent.flight.insert(hash);
+            }
         }
     }
 

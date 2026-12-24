@@ -1,9 +1,9 @@
 //! The writer: the only code that inserts into `events` and `sightings` (docs/spec/code.md#interfaces). An epoch
-//! holds the rows of about 2 s; `Writer::commit` writes it through both engines in the fixed order of
-//! docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction (docs/spec/data.md#write-chain).
-//! The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold months"). The census writes its
-//! own epochs through the same writer (`CensusEpoch`, `Writer::commit_census`). Collect has two writers, one for each
-//! lane (`Lane`, docs/spec/flow.md#lanes).
+//! holds the rows of one epoch length of its lane; `Writer::commit` writes it through both engines in the fixed order
+//! of docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction
+//! (docs/spec/data.md#write-chain). The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold
+//! months"). The census writes its own epochs through the same writer (`CensusEpoch`, `Writer::commit_census`). Collect
+//! has two writers, one for each lane (`Lane`, docs/spec/flow.md#lanes).
 
 mod census;
 mod chain_id;
@@ -1053,13 +1053,16 @@ impl Writer {
         })
     }
 
-    /// Stops every insert with a chain id that an earlier process left running on the server, and returns after each
-    /// has ended: the server goes on with an insert after its client died (docs/spec/data.md#writer-stopped). Before
-    /// any request, the writer of collect holds the collect lock on its connection, as before each epoch.
-    /// `Error::ChainHeld` when an insert did not end in 60 s or a query of another user holds a chain id.
+    /// Stops every insert with a chain id of either lane that an earlier process left running on the server, and
+    /// returns after each has ended: the server goes on with an insert after its client died
+    /// (docs/spec/data.md#writer-stopped). Before any request, the writer of collect holds the collect lock on its
+    /// connection, as before each epoch. `Error::ChainHeld` when an insert did not end in 60 s or a query of another
+    /// user holds a chain id.
     pub async fn stop_earlier_inserts(&self) -> Result<(), Error> {
         self.pg.lock().await.client().await?;
-        self.chain.stop(&self.ch).await
+        self.chain.stop(&self.ch).await?;
+        let other = self.chain.of(Form::Collect(self.lane.other()));
+        other.stop(&self.ch).await
     }
 
     /// Writes the `by_arrival` rows, sightings and samples of each `epoch_journal` row that an earlier process of collect
@@ -1278,14 +1281,14 @@ impl Writer {
         Ok(())
     }
 
-    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> by_arrival ->
-    /// events (one INSERT) -> sightings, transitions, retention, checks, id_index, tags, by_time
-    /// and by_author in parallel -> sessions -> samples, each step acknowledged before the next; then the `batch` row,
-    /// the cursors, the repeated rows, the marks of the skipped locators and the delete of the journal row and of the
-    /// open number in one PostgreSQL transaction. An insert of those four locators past its deadline, or into a table
-    /// above its parts limit, is skipped, and its insert day is marked; `by_arrival` is never skipped. `Err` means
-    /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
-    /// acknowledged is not sent again.
+    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events
+    /// (one INSERT) beside by_arrival -> sightings, transitions, retention, checks, id_index, tags, by_time and
+    /// by_author in parallel -> sessions -> samples, each step acknowledged before the next; then the `batch` row, the
+    /// cursors, the repeated rows, the marks of the skipped locators and the delete of the journal row and of the open
+    /// number in one PostgreSQL transaction. An insert of those four locators past its deadline, or into a table above
+    /// its parts limit, is skipped, and its insert day is marked; `by_arrival` is never skipped. `Err` means nothing
+    /// was acknowledged: the same epoch can be sent again under its number, and a step that the engine acknowledged is
+    /// not sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let span = tracing::info_span!("epoch", id = epoch.number);
         // On the heap: the steps hold the futures of every insert at once, and a caller holds this one in its own.
@@ -1602,17 +1605,21 @@ impl Writer {
             .await
     }
 
-    /// Closes every `open` session at W (`Store::w_ms`), 0 before any epoch, or at the `pinned` time of its relay
-    /// when that is earlier, as `interrupted`: after an unclean stop nothing confirms what they read after W, and
-    /// the cold rows of the relay from `pinned` on were lost (docs/spec/collect.md#start-stop-crash). A `req` or `neg`
-    /// session then covers nothing; a live one covers `[started, end)`. Returns the number of sessions closed.
+    /// Closes every `open` session at W (`Store::w_ms`), a `neg` one, which only the bulk lane writes, at the W of that
+    /// lane, 0 before any epoch, or at the `pinned` time of its relay when that is earlier, as `interrupted`: after an
+    /// unclean stop nothing confirms what they read after W, and the cold rows of the relay from `pinned` on were lost
+    /// (docs/spec/collect.md#start-stop-crash). A `req` or `neg` session then covers nothing; a live one covers
+    /// `[started, end)`. Returns the number of sessions closed.
     pub async fn close_open_sessions(&mut self) -> Result<u64, Error> {
-        let (w, (relays, times)): (i64, (Vec<u32>, Vec<i64>)) = {
+        let (w, (relays, times)): (Lanes<i64>, (Vec<u32>, Vec<i64>)) = {
             let mut connection = self.pg.lock().await;
             let pg = connection.client().await?;
-            let w = pg::w_ms(pg).await.map_err(pg_error("read W"))?.unwrap_or(0);
+            let w = async |lane| pg::w_ms(pg, lane).await.map_err(pg_error("read W"));
             (
-                w,
+                Lanes {
+                    live: w(Lane::Live).await?.unwrap_or(0),
+                    bulk: w(Lane::Bulk).await?.unwrap_or(0),
+                },
                 pinned(pg).await?.into_iter().map(|(r, t)| (r.0, t)).unzip(),
             )
         };
@@ -1626,15 +1633,16 @@ impl Writer {
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, \
                  missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
                  SELECT id, relay, access, method, filter, if(method = 'live', t_from, t_to), t_to, started, \
-                 greatest(started, fromUnixTimestamp64Milli(least(toInt64(?), \
+                 greatest(started, fromUnixTimestamp64Milli(least(if(method = 'neg', toInt64(?), toInt64(?)), \
                    transform(relay, CAST(? AS Array(UInt32)), CAST(? AS Array(Int64)), toInt64(?))))), \
                  found, missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, 'interrupted' \
                  FROM sessions FINAL WHERE status = 'open'",
             )
-            .bind(w)
+            .bind(w.bulk)
+            .bind(w.live)
             .bind(relays)
             .bind(times)
-            .bind(w)
+            .bind(w.live.max(w.bulk))
             .execute()
             .await
             .map_err(ch_error("close the open sessions"))?;
@@ -1754,9 +1762,9 @@ impl Writer {
     }
 
     /// Step 1, beside the relay copies: the `epoch_journal` row of the epoch, on the connection of the collect lock.
-    /// None for an epoch with no body row that has a sighting and no sample. A row of another writer with this epoch
-    /// number, also for an epoch that writes none, is `CollectLocked`, before any body: that writer took the lock after
-    /// this one opened, and replacing or deleting its row would lose the sightings and samples it holds.
+    /// None for an epoch with no body row and no sample. A row of another writer with this epoch number, also for an
+    /// epoch that writes none, is `CollectLocked`, before any body: that writer took the lock after this one opened,
+    /// and replacing or deleting its row would lose the sightings and samples it holds.
     async fn write_journal(&self, epoch: &Epoch) -> Result<(), Error> {
         let journal = epoch.journal();
         let mut connection = self.pg.lock().await;
@@ -1776,9 +1784,9 @@ impl Writer {
 
     /// Step 1, beside the relay copies: what the store holds of the `events` keys of the `Unsure` bodies of the epoch, by
     /// the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was written
-    /// before it: the body repeats that key. The chain runs one epoch at a time, so the epoch before has
-    /// written its bodies, also those of a copy that came first. No read, and no time in the step `unsure` of
-    /// `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
+    /// before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has written its
+    /// bodies, also those of a copy that came first; the dedupe map gives a body to one lane alone. No read, and no
+    /// time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
     async fn unsure_found(&self, epoch: &Epoch, m: &StoreMetrics) -> Result<Found, Error> {
         let keys = epoch.unsure_keys();
         if keys.is_empty() {

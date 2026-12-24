@@ -9,8 +9,11 @@ use bigbrotr_core::{Event, RelayId};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Change, CursorMove, Lane, Lanes, SessionRow, Stream};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::writer::{
+    Ack, Change, CursorMove, Lane, Lanes, SessionMethod, SessionRow, Stream,
+};
+use sha2::{Digest, Sha256};
 
 use chain_common::*;
 
@@ -504,5 +507,119 @@ mod chain {
             rows.room(lane).await;
             assert!(rows.send(lane, Item::Watermark(0)).is_err());
         }
+    }
+
+    // Property: the start stops an insert that a killed run left on the server in either lane before it reads a key: when
+    // the completion returns, that insert runs no more, and each body it landed has its sighting and its `by_arrival` row.
+    // Source of truth: `system.processes` as the admin user, and `events`, `sightings` and `by_arrival` by SQL.
+    #[tokio::test]
+    async fn start_stops_an_insert_of_either_lane() {
+        const ROWS: u64 = 4_000;
+        for lane in Lane::ALL {
+            let db = TempDb::without_fsync().await;
+            let relay = relays(&db, 1).await[0];
+            let id = format!(
+                "chain:{}:events:{}:{}",
+                db.name(),
+                lane.as_str(),
+                token(&db).await
+            );
+            // The keys of the insert below: SHA256 of the same strings, the same created_at.
+            let mut entries = Vec::new();
+            for i in 0..ROWS {
+                entries.extend(1u16.to_le_bytes());
+                entries.extend(Sha256::digest(b"author"));
+                entries.extend((1_700_000_000 + i).to_le_bytes());
+                entries.extend(Sha256::digest(i.to_string()));
+                entries.extend(relay.0.to_le_bytes());
+                entries.push(1);
+                entries.extend((1_796_860_000_000 + i).to_le_bytes());
+            }
+            let n = i32::try_from(ROWS).unwrap();
+            let journal =
+                "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (4, 20796, $1, $2)";
+            db.postgres()
+                .execute(journal, &[&n, &entries])
+                .await
+                .unwrap();
+            let open = "INSERT INTO open_epoch (epoch, writer) VALUES (4, $1)";
+            db.postgres()
+                .execute(open, &[&lane.as_str()])
+                .await
+                .unwrap();
+            let ch = db.clickhouse_as("collect");
+            let query = id.clone();
+            let insert = tokio::spawn(async move {
+                // One part per block of 100 rows, one block each 0.3 s: rows land while it runs.
+                ch.query(&format!(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
+                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers({ROWS}) \
+                     WHERE sleepEachRow(0.003) = 0 \
+                     SETTINGS max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0"
+                ))
+                .with_setting("query_id", query)
+                .execute()
+                .await
+            });
+            until_running(&db, &id, &insert).await;
+            while ch_count(&db, "SELECT count() FROM events").await == 0 {}
+            insert.abort();
+            assert!(insert.await.unwrap_err().is_cancelled());
+            assert_eq!(earlier_running(&db, &id).await, 1, "{lane:?}");
+
+            let done = db.writers().await.live.complete_journal().await.unwrap();
+            assert_eq!(earlier_running(&db, &id).await, 0, "{lane:?}");
+            let landed = ch_count(&db, "SELECT count() FROM events").await;
+            assert!(landed < ROWS, "{lane:?}: {landed} bodies landed");
+            assert_eq!(done[0].sightings, landed, "{lane:?}");
+            assert_eq!(events_without_sighting(&db).await, 0, "{lane:?}");
+            let arrived = "SELECT uniqExact(id8) FROM by_arrival";
+            assert_eq!(ch_count(&db, arrived).await, landed, "{lane:?}");
+        }
+    }
+
+    // Property: after a crash with W of the bulk lane behind that of the live one, the start closes an open NIP-77 session
+    // at the W of its own lane and a live one at the W of the live lane, and no invariant of `doctor` is broken before the
+    // first epoch of the next run. Source of truth: the W of the epochs made here, `sessions` by SQL,
+    // docs/spec/collect.md#start-stop-crash (step 3.3).
+    #[tokio::test]
+    async fn start_closes_each_session_at_the_w_of_its_lane() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let mut writers = db.writers().await;
+        let mut ids = writers.live.session_ids();
+        let mut want = Vec::new();
+        for (n, lane, method, w) in [
+            (1, Lane::Bulk, SessionMethod::Neg, W_MS + 1_000),
+            (2, Lane::Live, SessionMethod::Live, W_MS + 9_000),
+        ] {
+            let id = ids.next().await.unwrap();
+            let mut epoch = testkit::epoch(n);
+            epoch.push_session(SessionRow {
+                method,
+                started_ms: W_MS,
+                ..session(id.0, relay, 1, 2, Status::Open)
+            });
+            testkit::seal(&mut epoch, SEAL_MS + 10_000, w);
+            let writer = match lane {
+                Lane::Live => &mut writers.live,
+                Lane::Bulk => &mut writers.bulk,
+            };
+            writer.commit(&epoch).await.unwrap();
+            want.push((id.0, w, "interrupted".to_owned()));
+        }
+        drop(writers);
+
+        let mut writers = db.writers().await;
+        assert_eq!(writers.live.close_open_sessions().await.unwrap(), 2);
+        let closed: Vec<(u64, i64, String)> = db
+            .clickhouse()
+            .query("SELECT id, toUnixTimestamp64Milli(ended), toString(status) FROM sessions FINAL ORDER BY id")
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(closed, want);
+        assert_eq!(broken(&db).await, []);
     }
 }

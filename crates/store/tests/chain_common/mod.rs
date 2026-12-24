@@ -1,5 +1,5 @@
-//! The helpers that the test binaries `chain_1` to `chain_4` share: the writer and the chain on the engines of
-//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into four binaries so
+//! The helpers that the test binaries `chain_1` to `chain_5` share: the writer and the chain on the engines of
+//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into five binaries so
 //! that the CI shares of `tools/gate` balance them (#1586).
 
 // Each test binary uses a part of this module.
