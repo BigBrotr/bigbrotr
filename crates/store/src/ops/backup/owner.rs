@@ -15,6 +15,9 @@ use crate::pg::rows::installation;
 
 const PATH: &str = "INSTALLATION.json";
 
+/// What a target of another installation is, after its name.
+pub(crate) const OF_ANOTHER: &str = "holds the backups of another installation";
+
 /// `bigbrotr.backup.installation/1`, `INSTALLATION.json`: whose backups the target holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OwnerDoc {
@@ -69,7 +72,7 @@ impl Own {
     pub(crate) async fn claim(&self, target: &Target, take_over: bool) -> Result<(), Error> {
         match self.at(target).await? {
             Owner::This => return Ok(()),
-            Owner::Another if !take_over => return Err(self.refused(target)),
+            Owner::Another if !take_over => return Err(refused()),
             Owner::Nobody | Owner::Another => {}
         }
         let doc = OwnerDoc {
@@ -87,7 +90,7 @@ impl Own {
     pub(crate) async fn only(&self, target: &Target) -> Result<(), Error> {
         match self.at(target).await? {
             Owner::This | Owner::Nobody => Ok(()),
-            Owner::Another => Err(self.refused(target)),
+            Owner::Another => Err(refused()),
         }
     }
 
@@ -96,23 +99,19 @@ impl Own {
         match self.at(target).await? {
             Owner::This => Ok(()),
             Owner::Nobody | Owner::Another => Err(Error::BackupFailed {
-                detail: format!(
-                    "another installation took {} over while this backup ran",
-                    target.shown()
-                ),
+                detail: "another installation took the backup target over while this backup ran"
+                    .to_owned(),
                 fix: ways(),
             }),
         }
     }
+}
 
-    fn refused(&self, target: &Target) -> Error {
-        Error::BackupRefused {
-            reason: format!(
-                "{} holds the backups of another installation",
-                target.shown()
-            ),
-            fix: ways(),
-        }
+/// The address of the target is not in it: `status backup` and a report show the text (docs/spec/cli.md#doctor).
+fn refused() -> Error {
+    Error::BackupRefused {
+        reason: format!("the backup target {OF_ANOTHER}"),
+        fix: ways(),
     }
 }
 

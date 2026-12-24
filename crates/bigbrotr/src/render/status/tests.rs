@@ -509,7 +509,7 @@ fn refused_backup() -> BackupDoc {
     doc.refused = Some(RefusedRun {
         command: "backup run".to_owned(),
         at_ms: NOW - 3_600_000,
-        error: "file:///mnt/usb/bigbrotr-backups holds the backups of another installation; nothing was written"
+        error: "the backup target holds the backups of another installation; nothing was written"
             .to_owned(),
     });
     doc.fix = vec![bigbrotr_store::ops::backup::owner::ways()];

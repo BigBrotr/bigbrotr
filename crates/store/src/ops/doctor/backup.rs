@@ -104,10 +104,7 @@ async fn fill(
         Owner::This | Owner::Nobody => None,
         Owner::Another => Some((
             OF_ANOTHER,
-            format!(
-                "{} holds the backups of another installation: this one has none",
-                target.shown()
-            ),
+            format!("the backup target {}: this one has none", owner::OF_ANOTHER),
             vec![owner::ways()],
         )),
     };

@@ -728,7 +728,7 @@ A partition is copied when it changed since the backup of the newest complete ma
 
 ```
 $ ./bigbrotr backup run
-error: the backup was refused: s3://bucket/bigbrotr holds the backups of another
+error: the backup was refused: the backup target holds the backups of another
 installation; nothing was written
 fix: when the machine that made them is gone, or this record was restored from
 them: bigbrotr backup run --take-over. Else give this installation a target of
