@@ -343,6 +343,34 @@ fn golden_files() {
     );
 }
 
+/// Property: the file of each answer to question 2 stores the deletion and the vanish requests whole, also with a list
+/// that does not name them and with the encrypted kinds alone; only a file that stores no event stores none of them.
+/// Source of truth: docs/spec/config.md#questions.
+#[test]
+fn every_answer_keeps_the_requests_whole() {
+    for (flags, both) in [
+        ("--store full", Level::Full),
+        ("--store lean", Level::Full),
+        ("--store meta", Level::Full),
+        ("--store nothing", Level::Skip),
+        ("--store nothing --encrypted lean", Level::Full),
+        ("--store full --kinds 1", Level::Full),
+        ("--store lean --kinds 1,5", Level::Full),
+        ("--store meta --kinds 0-100", Level::Full),
+    ] {
+        let flags: Vec<&str> = flags.split(' ').collect();
+        let checked = checked_file(&flags);
+        assert!(
+            checked.warnings.is_empty(),
+            "{flags:?}: {:?}",
+            checked.warnings
+        );
+        let (config, _) = checked.valid.unwrap();
+        let levels = [5, 62].map(|kind| config.kinds.level(kind));
+        assert_eq!(levels, [both; 2], "{flags:?}");
+    }
+}
+
 /// Property: the answer 4, and the word `nothing`, at question 2 write the bytes of `init --yes --store nothing`, and
 /// `init` then says that collect does not run and gives no size of a record, no history, no live traffic and no need of
 /// a machine for them; with the encrypted kinds stored collect runs. Source of truth: docs/spec/config.md#questions (the
@@ -1141,7 +1169,7 @@ fn a_failed_run_leaves_nothing() {
 }
 
 /// Property: the kinds of a list are sorted, each once; an answer that is none is refused with the rule; the requests to
-/// delete and to vanish are at `full` wherever the file has them for the other kinds, and never at `lean`. Source of
+/// delete and to vanish are at `full` in each file that stores an event, also when the list has them for less. Source of
 /// truth: docs/spec/config.md#questions, by hand.
 #[test]
 fn kinds_and_since_at_the_edges() {
@@ -1182,13 +1210,12 @@ fn kinds_and_since_at_the_edges() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert_eq!(rules(Level::Full, "1"), "1=full");
+    assert_eq!(rules(Level::Full, "1"), "1=full 5=full 62=full");
     assert_eq!(rules(Level::Full, "0,5"), "0=full 5=full 62=full");
     assert_eq!(rules(Level::Meta, "0,5"), "0=meta 5=full 62=full");
     assert_eq!(rules(Level::Lean, "30000"), "5=full 62=full 30000=lean");
-    // A request that is stored proves itself; a list may ask for its count alone.
-    assert_eq!(rules(Level::Lean, "1,5"), "1=lean 5=full");
-    assert_eq!(rules(Level::Meta, "1,5"), "1=meta 5=meta");
+    assert_eq!(rules(Level::Meta, "0-100"), "0-100=meta 5=full 62=full");
+    assert_eq!(rules(Level::Skip, "0,5"), "0=skip 5=skip");
     assert_eq!(rules(Level::Full, "0-100"), "0-100=full");
 }
 

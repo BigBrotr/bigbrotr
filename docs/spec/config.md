@@ -120,7 +120,7 @@ Release: v0.3
 | # | Question | Answers | Flag | Default | Written into the file |
 |---|---|---|---|---|---|
 | 1 | Which relays? | `discovered`: every active relay of the registry · `seeds:N`: the best N relays of the seed list · your own URLs | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) | `discovered` | `relays = "discovered"`, or the list of URLs; `seeds:N` is written as the N URLs, never as a name |
-| 2 | What to store of each event? | `full` · `lean` · `meta` (the [level](#levels) names); from v0.5 also `nothing`: measure relays only | `--store full\|lean\|meta\|nothing` | `full` | `full`: nothing. `lean`: `default = "lean"`. `meta`: `default = "meta"`, `encrypted = "meta"`, `"5" = "full"` and `"62" = "full"`. `nothing`: `default = "skip"` and `encrypted = "skip"` |
+| 2 | What to store of each event? | `full` · `lean` · `meta` (the [level](#levels) names); from v0.5 also `nothing`: measure relays only | `--store full\|lean\|meta\|nothing` | `full` | `full`: nothing. `lean`: `default = "lean"`. `meta`: `default = "meta"` and `encrypted = "meta"`. `nothing`: `default = "skip"` and `encrypted = "skip"`. Beside them the two lines of [the requests](#requests-whole) |
 | 3 | How far back should history go? | `all` · a duration (`180d`) · a month (`2025-01`) or a date · `none` (live only) | `--since` | `all` | `since`, unless `all`: a duration in its long form (`180d` → `since = "180 days"`), a month as its first day (`2025-01` → `since = "2025-01-01"`) |
 | 4 | How much memory may BigBrotr use? | a size | `--memory` | the computed need of answers 1 to 3, at least `"6GB"`, rounded up to a whole GB; from v0.9 with search on, at least the `memory` of the row of the estimated month in [What the index costs](#search-cost) | `memory` |
 
@@ -130,7 +130,7 @@ The other flags, which no question asks:
 
 | Flag | Written into the file |
 |---|---|
-| `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment. When the list holds a replaceable or addressable kind, also `"5" = "full"` and `"62" = "full"`, each with the comment `# deletion requests: keep current state honest` or `# vanish requests: keep current state honest` |
+| `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment |
 | `--encrypted <level>` (`full` in the documentation; any level is accepted) | `encrypted = "<level>"`, in place of the `encrypted` line that `--store` or `--kinds` would write |
 | `--provenance off` | `provenance = "off"` |
 | `--content-max 16KiB` | `content_max = "16KiB"` |
@@ -140,7 +140,9 @@ The other flags, which no question asks:
 | `--force` | nothing: `init` writes the files on a machine below the smallest supported memory, for another host ([Machine detection](#detection)) |
 | `--backup <url>` | nothing in `bigbrotr.toml`: the backup target goes into `.env` as `BIGBROTR_BACKUP_URL` ([deploy.md#backup](deploy.md#backup)); a URL that is not `file://` or `s3://` exits 2 |
 
-`--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. `--store meta` and `--kinds` write kinds 5 and 62 because a replaceable or addressable kind kept without its deletion and vanish requests shows deleted events as live ([Filters](#filters)), and at `full` because a request can end in a removal for good (`prune --marked`): with its content it proves itself, in this record and in one that imports it, and its content is small ([deploy.md#sizing](deploy.md#sizing)); `--encrypted <level>` beside `--store nothing` or `--kinds` writes the two lines for the same reason, because some of the encrypted kinds are replaceable; so the file that `init` writes carries no warning. The file then says the truth on its own.
+`--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. The file then says the truth on its own.
+
+<a id="requests-whole"></a>**The requests stay whole.** Each file of `init` that stores any event stores the deletion and vanish requests at `full`: where its other lines would give less, `init` adds `"5" = "full"` and `"62" = "full"`, with the comments `# deletion requests: kept whole, so each proves itself` and `# vanish requests: kept whole, so each proves itself`. Without the requests deleted events show as live ([Filters](#filters)). A request can end in a removal for good (`prune --marked`), so it must prove itself, in this record and in one that imports it, and that takes its content, which is small ([deploy.md#request-bytes](deploy.md#request-bytes)).
 
 `--store nothing` (from v0.5) makes every kind `skip`. When every kind resolves to `skip`, collect does not run: `config env` writes `scale: 0` for the `collect` service ([deploy.md#services](deploy.md#services)), and the census measures the relays that `relays` names. This is the monitor-only installation. `config check` says it in a note: `collect does not run: every kind is skip; census measures the relays of [collect] relays`.
 
@@ -351,7 +353,7 @@ Release: v0.3
 - With at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else: `default = "skip"` and a short list, the form that `init --kinds` writes, or an open default whose rules skip all the other kinds. The filters of history count without the ephemeral kinds, which they never ask for.
 - Otherwise history asks for all kinds and admission drops the skipped ones: NIP-01 filters have no negation. Live asks for the known kinds, those that a NIP names and those of the record, when the levels keep more than half of the kinds that relays store (the default); else for all kinds, as history does ([collect.md#live-filter](collect.md#live-filter)). `config check` says which case applies, and with no collect to run `none: collect does not run`.
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
-- Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "full"` and `"62" = "full"` ([data.md#current-state](data.md#current-state)).
+- Kinds 5 and 62 carry the deletion and vanish requests. When a file stores an event and has one of the two below `full`, `config check` warns and proposes `"5" = "full"` and `"62" = "full"`: at `skip` and `meta` deleted and vanished events show as live ([data.md#current-state](data.md#current-state)), at `lean` a request proves nothing in another installation ([The requests stay whole](#requests-whole)). Tests: `init::every_answer_keeps_the_requests_whole`, `check::requests_below_full_warn`.
 
 A kept ephemeral kind (`"24133" = "full"`) is asked from live only: relays do not keep it, so its history has no coverage and `config check` says `24133 is ephemeral: only live asks for it, history does not`.
 
@@ -1049,7 +1051,7 @@ The lines `then` stand for a change from private to public, with the public name
 Tests: `config::change_to_public` (the words of the change and the lines `then`), `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events`, in `public` mode only).
 
 
-A valid file with two warnings, one of them that of kinds 5 and 62 on a file written by hand (`init --kinds` adds the two lines itself): [config/check-warnings.txt](../../crates/bigbrotr/screens/config/check-warnings.txt).
+A valid file with two warnings: [config/check-warnings.txt](../../crates/bigbrotr/screens/config/check-warnings.txt).
 
 `--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
 
@@ -1241,7 +1243,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
 | `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
-| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
+| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | a file that stores an event with kind 5 or 62 below `full` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; a `key_file` of another folder than `secrets/`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
@@ -1456,7 +1458,7 @@ Release: v0.3; the `keep` line v0.4
 <a id="example-kinds"></a>
 ### A list of kinds for a service
 
-A service that needs profiles, follow lists and relay lists of the whole network: `bigbrotr init --kinds 0,3,10002,10050`. The list holds replaceable kinds, so `init` adds kinds 5 and 62 at `full`: without them deleted and vanished profiles show as live, and `config check` would warn ([Filters](#filters)).
+A service that needs profiles, follow lists and relay lists of the whole network: `bigbrotr init --kinds 0,3,10002,10050`. `init` adds kinds 5 and 62 at `full` ([The requests stay whole](#requests-whole)): without them deleted and vanished profiles show as live.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
@@ -1472,8 +1474,8 @@ default = "skip"                     # only the kinds below; relays are asked on
 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
 "0" = "full"                         # user metadata
 "3" = "full"                         # follow list
-"5" = "full"                         # deletion requests: keep current state honest
-"62" = "full"                        # vanish requests: keep current state honest
+"5" = "full"                         # deletion requests: kept whole, so each proves itself
+"62" = "full"                        # vanish requests: kept whole, so each proves itself
 "10002" = "full"                     # relay list metadata
 "10050" = "full"                     # direct message relay list
 

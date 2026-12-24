@@ -4,9 +4,8 @@
 
 use std::fmt::Write as _;
 
-use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::{RelayUrl, typed};
-use bigbrotr_core::{Kind, Level, shell_word};
+use bigbrotr_core::{Level, shell_word};
 
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
@@ -252,25 +251,13 @@ impl Answers {
     /// `init` writes names it at `lean`, where its id proves nothing.
     pub(super) fn rules(&self) -> Vec<(Left, Level)> {
         let mut rules: Vec<_> = self.kinds.iter().map(|k| (*k, self.store)).collect();
-        let current = |left: &Left| {
-            let (a, b) = left.span().unwrap_or((0, 0));
-            (a..=b).any(|k| {
-                matches!(
-                    Kind(k).class(),
-                    Some(KindClass::Replaceable | KindClass::Addressable)
-                )
-            })
-        };
-        let nothing = self.store == Level::Skip;
-        let all = self.kinds.is_empty() && self.store == Level::Meta;
-        let listed = !nothing && self.kinds.iter().any(current);
-        let encrypted = (nothing || !self.kinds.is_empty())
-            && self.encrypted.is_some_and(|level| level != Level::Skip);
+        let stores_events =
+            self.store != Level::Skip || self.encrypted.is_some_and(|level| level != Level::Skip);
         for request in [5, 62] {
             let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
-            let level = rules.iter().any(|(l, _)| holds(l)).then_some(self.store);
-            let asked = all || listed || encrypted;
-            if level == Some(Level::Lean) || asked && level != Some(Level::Full) {
+            let is_whole = self.store == Level::Full
+                && (self.kinds.is_empty() || rules.iter().any(|(l, _)| holds(l)));
+            if stores_events && !is_whole {
                 rules.retain(|(l, _)| *l != Left::Kind(request));
                 rules.push((Left::Kind(request), Level::Full));
             }

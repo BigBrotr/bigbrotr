@@ -70,8 +70,8 @@ without 3 4 14 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --provenance off
@@ -83,8 +83,8 @@ without 3 4 13 14 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --search off
@@ -95,8 +95,8 @@ without 3 4 14 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -109,8 +109,8 @@ without 3 4 13 14 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -122,8 +122,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -135,8 +135,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -148,8 +148,8 @@ without 3 4 14 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -161,8 +161,8 @@ without 3 4 13 14 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -173,8 +173,8 @@ without 3 4 14 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -187,8 +187,8 @@ without 3 4 13 14 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -200,8 +200,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -213,8 +213,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -224,6 +224,8 @@ without 3 4 14 15
   4 # same file: bigbrotr init --yes --store lean
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store lean --provenance off
 without 3 4 13 14 15
   3 # answers: relays discovered · store lean · provenance off · since all · memory 11GB
@@ -231,13 +233,17 @@ without 3 4 13 14 15
  13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store lean --search off
 without 3 4 14 15 50
   3 # answers: relays discovered · store lean · search off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --search off
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store lean --provenance off --search off
 without 3 4 13 14 15 50
   3 # answers: relays discovered · store lean · provenance off · search off · since all · memory 11GB
@@ -245,21 +251,27 @@ without 3 4 13 14 15 50
  13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store lean --search all
 without 3 4 14 15 51
   3 # answers: relays discovered · store lean · search all · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --search all
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 51 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store lean --search 0,30000-30009
 without 3 4 14 15 51
   3 # answers: relays discovered · store lean · search 0,30000-30009 · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --search 0,30000-30009
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 51 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store lean --encrypted full
 without 3 4 14 15 20
   3 # answers: relays discovered · store lean · encrypted full · since all · memory 11GB
@@ -267,6 +279,8 @@ without 3 4 14 15 20
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store lean --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays discovered · store lean · encrypted full · provenance off · since all · memory 11GB
@@ -275,6 +289,8 @@ without 3 4 13 14 15 20
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store lean --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays discovered · store lean · encrypted full · search off · since all · memory 11GB
@@ -282,7 +298,9 @@ without 3 4 14 15 20 50
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store lean --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
   3 # answers: relays discovered · store lean · encrypted full · provenance off · search off · since all · memory 11GB
@@ -291,7 +309,9 @@ without 3 4 13 14 15 20 50
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store lean --encrypted full --search all
 without 3 4 14 15 20 51
   3 # answers: relays discovered · store lean · encrypted full · search all · since all · memory 11GB
@@ -299,7 +319,9 @@ without 3 4 14 15 20 51
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 51 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store lean --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
   3 # answers: relays discovered · store lean · encrypted full · search 0,30000-30009 · since all · memory 11GB
@@ -307,7 +329,9 @@ without 3 4 14 15 20 51
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 51 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store lean --kinds 0,3,10002,30000-30099
 without 3 4 14 15 20 21 22
   3 # answers: relays discovered · store lean · kinds 0,3,10002,30000-30099 · since all · memory 11GB
@@ -317,8 +341,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --provenance off
@@ -331,8 +355,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --search off
@@ -344,8 +368,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -359,8 +383,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -373,8 +397,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -387,8 +411,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -401,8 +425,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -415,8 +439,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -428,8 +452,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -443,8 +467,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -457,8 +481,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -471,8 +495,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -483,8 +507,8 @@ without 3 4 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store meta --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays discovered · store meta · provenance off · since all · memory 11GB
@@ -493,8 +517,8 @@ without 3 4 13 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store meta --search off
 without 3 4 14 15 20 50
   3 # answers: relays discovered · store meta · search off · since all · memory 11GB
@@ -502,8 +526,8 @@ without 3 4 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store meta --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -513,8 +537,8 @@ without 3 4 13 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store meta --search all
 without 3 4 14 15 20 51
@@ -523,8 +547,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store meta --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -533,8 +557,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store meta --encrypted full
 without 3 4 14 15 20
@@ -543,8 +567,8 @@ without 3 4 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store meta --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays discovered · store meta · encrypted full · provenance off · since all · memory 11GB
@@ -553,8 +577,8 @@ without 3 4 13 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store meta --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays discovered · store meta · encrypted full · search off · since all · memory 11GB
@@ -562,8 +586,8 @@ without 3 4 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store meta --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -573,8 +597,8 @@ without 3 4 13 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store meta --encrypted full --search all
 without 3 4 14 15 20 51
@@ -583,8 +607,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store meta --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -593,8 +617,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store meta --kinds 0,3,10002,30000-30099
 without 3 4 14 15 20 21 22
@@ -605,8 +629,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --provenance off
@@ -619,8 +643,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --search off
@@ -632,8 +656,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -647,8 +671,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -661,8 +685,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -675,8 +699,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -689,8 +713,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -703,8 +727,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -716,8 +740,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -731,8 +755,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -745,8 +769,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -759,8 +783,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -841,8 +865,8 @@ without 3 4 14 15 20
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store nothing --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays discovered · store nothing · encrypted full · provenance off · since all · memory 11GB
@@ -851,8 +875,8 @@ without 3 4 13 14 15 20
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --store nothing --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays discovered · store nothing · encrypted full · search off · since all · memory 11GB
@@ -860,8 +884,8 @@ without 3 4 14 15 20 50
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store nothing --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -871,8 +895,8 @@ without 3 4 13 14 15 20 50
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --store nothing --encrypted full --search all
 without 3 4 14 15 20 51
@@ -881,8 +905,8 @@ without 3 4 14 15 20 51
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store nothing --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -891,8 +915,8 @@ without 3 4 14 15 20 51
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --store nothing --kinds 0,3,10002,30000-30099
 without 3 4 13 14 15 20 21 22 54 58 73
@@ -997,8 +1021,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -1011,8 +1035,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -1024,8 +1048,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -1039,8 +1063,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -1053,8 +1077,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1067,8 +1091,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1144,8 +1168,8 @@ without 3 4 35 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --provenance off
@@ -1157,8 +1181,8 @@ without 3 4 34 35 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --search off
@@ -1169,8 +1193,8 @@ without 3 4 35 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1183,8 +1207,8 @@ without 3 4 34 35 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1196,8 +1220,8 @@ without 3 4 35 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1209,8 +1233,8 @@ without 3 4 35 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1222,8 +1246,8 @@ without 3 4 35 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -1235,8 +1259,8 @@ without 3 4 34 35 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -1247,8 +1271,8 @@ without 3 4 35 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1261,8 +1285,8 @@ without 3 4 34 35 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1274,8 +1298,8 @@ without 3 4 35 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1287,8 +1311,8 @@ without 3 4 35 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "full"                         # user metadata
  43 "3" = "full"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "full"                     # relay list metadata
  47 "30000-30099" = "full"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1298,6 +1322,8 @@ without 3 4 35 36
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store lean --provenance off
 without 3 4 34 35 36
   3 # answers: relays seeds:20 · store lean · provenance off · since all · memory 6GB
@@ -1305,13 +1331,17 @@ without 3 4 34 35 36
  34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store lean --search off
 without 3 4 35 36 71
   3 # answers: relays seeds:20 · store lean · search off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --search off
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 71 enabled = false                      # the text index of the search; false: no index, no search
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store lean --provenance off --search off
 without 3 4 34 35 36 71
   3 # answers: relays seeds:20 · store lean · provenance off · search off · since all · memory 6GB
@@ -1319,21 +1349,27 @@ without 3 4 34 35 36 71
  34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 71 enabled = false                      # the text index of the search; false: no index, no search
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store lean --search all
 without 3 4 35 36 72
   3 # answers: relays seeds:20 · store lean · search all · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --search all
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 72 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 74 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store lean --search 0,30000-30009
 without 3 4 35 36 72
   3 # answers: relays seeds:20 · store lean · search 0,30000-30009 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --search 0,30000-30009
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 72 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 74 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store lean --encrypted full
 without 3 4 35 36 41
   3 # answers: relays seeds:20 · store lean · encrypted full · since all · memory 6GB
@@ -1341,6 +1377,8 @@ without 3 4 35 36 41
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store lean --encrypted full --provenance off
 without 3 4 34 35 36 41
   3 # answers: relays seeds:20 · store lean · encrypted full · provenance off · since all · memory 6GB
@@ -1349,6 +1387,8 @@ without 3 4 34 35 36 41
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store lean --encrypted full --search off
 without 3 4 35 36 41 71
   3 # answers: relays seeds:20 · store lean · encrypted full · search off · since all · memory 6GB
@@ -1356,7 +1396,9 @@ without 3 4 35 36 41 71
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 71 enabled = false                      # the text index of the search; false: no index, no search
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store lean --encrypted full --provenance off --search off
 without 3 4 34 35 36 41 71
   3 # answers: relays seeds:20 · store lean · encrypted full · provenance off · search off · since all · memory 6GB
@@ -1365,7 +1407,9 @@ without 3 4 34 35 36 41 71
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 71 enabled = false                      # the text index of the search; false: no index, no search
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store lean --encrypted full --search all
 without 3 4 35 36 41 72
   3 # answers: relays seeds:20 · store lean · encrypted full · search all · since all · memory 6GB
@@ -1373,7 +1417,9 @@ without 3 4 35 36 41 72
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 72 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 74 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store lean --encrypted full --search 0,30000-30009
 without 3 4 35 36 41 72
   3 # answers: relays seeds:20 · store lean · encrypted full · search 0,30000-30009 · since all · memory 6GB
@@ -1381,7 +1427,9 @@ without 3 4 35 36 41 72
  35 default = "lean"                     # no content; the tags and the signature stay
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 72 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 74 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099
 without 3 4 35 36 41 42 43
   3 # answers: relays seeds:20 · store lean · kinds 0,3,10002,30000-30099 · since all · memory 6GB
@@ -1391,8 +1439,8 @@ without 3 4 35 36 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --provenance off
@@ -1405,8 +1453,8 @@ without 3 4 34 35 36 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --search off
@@ -1418,8 +1466,8 @@ without 3 4 35 36 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1433,8 +1481,8 @@ without 3 4 34 35 36 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1447,8 +1495,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1461,8 +1509,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1475,8 +1523,8 @@ without 3 4 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -1489,8 +1537,8 @@ without 3 4 34 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -1502,8 +1550,8 @@ without 3 4 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1517,8 +1565,8 @@ without 3 4 34 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1531,8 +1579,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1545,8 +1593,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "lean"                         # user metadata
  43 "3" = "lean"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "lean"                     # relay list metadata
  47 "30000-30099" = "lean"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1557,8 +1605,8 @@ without 3 4 35 36 41
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store meta --provenance off
 without 3 4 34 35 36 41
   3 # answers: relays seeds:20 · store meta · provenance off · since all · memory 6GB
@@ -1567,8 +1615,8 @@ without 3 4 34 35 36 41
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store meta --search off
 without 3 4 35 36 41 71
   3 # answers: relays seeds:20 · store meta · search off · since all · memory 6GB
@@ -1576,8 +1624,8 @@ without 3 4 35 36 41 71
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store meta --provenance off --search off
 without 3 4 34 35 36 41 71
@@ -1587,8 +1635,8 @@ without 3 4 34 35 36 41 71
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store meta --search all
 without 3 4 35 36 41 72
@@ -1597,8 +1645,8 @@ without 3 4 35 36 41 72
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store meta --search 0,30000-30009
 without 3 4 35 36 41 72
@@ -1607,8 +1655,8 @@ without 3 4 35 36 41 72
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store meta --encrypted full
 without 3 4 35 36 41
@@ -1617,8 +1665,8 @@ without 3 4 35 36 41
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store meta --encrypted full --provenance off
 without 3 4 34 35 36 41
   3 # answers: relays seeds:20 · store meta · encrypted full · provenance off · since all · memory 6GB
@@ -1627,8 +1675,8 @@ without 3 4 34 35 36 41
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store meta --encrypted full --search off
 without 3 4 35 36 41 71
   3 # answers: relays seeds:20 · store meta · encrypted full · search off · since all · memory 6GB
@@ -1636,8 +1684,8 @@ without 3 4 35 36 41 71
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store meta --encrypted full --provenance off --search off
 without 3 4 34 35 36 41 71
@@ -1647,8 +1695,8 @@ without 3 4 34 35 36 41 71
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store meta --encrypted full --search all
 without 3 4 35 36 41 72
@@ -1657,8 +1705,8 @@ without 3 4 35 36 41 72
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store meta --encrypted full --search 0,30000-30009
 without 3 4 35 36 41 72
@@ -1667,8 +1715,8 @@ without 3 4 35 36 41 72
  35 default = "meta"                     # id, author, kind, time, tags d and expiration only
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099
 without 3 4 35 36 41 42 43
@@ -1679,8 +1727,8 @@ without 3 4 35 36 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --provenance off
@@ -1693,8 +1741,8 @@ without 3 4 34 35 36 41 42 43
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --search off
@@ -1706,8 +1754,8 @@ without 3 4 35 36 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1721,8 +1769,8 @@ without 3 4 34 35 36 41 42 43 71
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1735,8 +1783,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1749,8 +1797,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1763,8 +1811,8 @@ without 3 4 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -1777,8 +1825,8 @@ without 3 4 34 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -1790,8 +1838,8 @@ without 3 4 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1805,8 +1853,8 @@ without 3 4 34 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -1819,8 +1867,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1833,8 +1881,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "meta"                         # user metadata
  43 "3" = "meta"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "meta"                     # relay list metadata
  47 "30000-30099" = "meta"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -1915,8 +1963,8 @@ without 3 4 35 36 41
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store nothing --encrypted full --provenance off
 without 3 4 34 35 36 41
   3 # answers: relays seeds:20 · store nothing · encrypted full · provenance off · since all · memory 6GB
@@ -1925,8 +1973,8 @@ without 3 4 34 35 36 41
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relays seeds:20 --store nothing --encrypted full --search off
 without 3 4 35 36 41 71
   3 # answers: relays seeds:20 · store nothing · encrypted full · search off · since all · memory 6GB
@@ -1934,8 +1982,8 @@ without 3 4 35 36 41 71
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store nothing --encrypted full --provenance off --search off
 without 3 4 34 35 36 41 71
@@ -1945,8 +1993,8 @@ without 3 4 34 35 36 41 71
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  73 enabled = false                      # the text index of the search; false: no index, no search
 ## --relays seeds:20 --store nothing --encrypted full --search all
 without 3 4 35 36 41 72
@@ -1955,8 +2003,8 @@ without 3 4 35 36 41 72
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store nothing --encrypted full --search 0,30000-30009
 without 3 4 35 36 41 72
@@ -1965,8 +2013,8 @@ without 3 4 35 36 41 72
  35 default = "skip"                     # only the kinds below; relays are asked only for them
  36 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 42 "5" = "full"                         # deletion requests: keep current state honest
- 43 "62" = "full"                        # vanish requests: keep current state honest
+ 42 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 43 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  74 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099
 without 3 4 34 35 36 41 42 43 75 79 94
@@ -2071,8 +2119,8 @@ without 3 4 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -2085,8 +2133,8 @@ without 3 4 34 35 36 41 42 43
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -2098,8 +2146,8 @@ without 3 4 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -2113,8 +2161,8 @@ without 3 4 34 35 36 41 42 43 71
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
  75 enabled = false                      # the text index of the search; false: no index, no search
@@ -2127,8 +2175,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
  76 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2141,8 +2189,8 @@ without 3 4 35 36 41 42 43 72
  41 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  42 "0" = "skip"                         # user metadata
  43 "3" = "skip"                         # follow list
- 44 "5" = "full"                         # deletion requests: keep current state honest
- 45 "62" = "full"                        # vanish requests: keep current state honest
+ 44 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 45 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  46 "10002" = "skip"                     # relay list metadata
  47 "30000-30099" = "skip"               # kinds 30000 to 30099
  76 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2218,8 +2266,8 @@ without 3 4 14 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --provenance off
@@ -2231,8 +2279,8 @@ without 3 4 13 14 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --search off
@@ -2243,8 +2291,8 @@ without 3 4 14 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2257,8 +2305,8 @@ without 3 4 13 14 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2270,8 +2318,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2283,8 +2331,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2296,8 +2344,8 @@ without 3 4 14 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -2309,8 +2357,8 @@ without 3 4 13 14 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -2321,8 +2369,8 @@ without 3 4 14 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2335,8 +2383,8 @@ without 3 4 13 14 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2348,8 +2396,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2361,8 +2409,8 @@ without 3 4 14 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "full"                         # user metadata
  22 "3" = "full"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "full"                     # relay list metadata
  26 "30000-30099" = "full"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2372,6 +2420,8 @@ without 3 4 14 15
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store lean --provenance off
 without 3 4 13 14 15
   3 # answers: relays wss://relay.example.org · store lean · provenance off · since all · memory 6GB
@@ -2379,13 +2429,17 @@ without 3 4 13 14 15
  13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store lean --search off
 without 3 4 14 15 50
   3 # answers: relays wss://relay.example.org · store lean · search off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --search off
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store lean --provenance off --search off
 without 3 4 13 14 15 50
   3 # answers: relays wss://relay.example.org · store lean · provenance off · search off · since all · memory 6GB
@@ -2393,21 +2447,27 @@ without 3 4 13 14 15 50
  13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store lean --search all
 without 3 4 14 15 51
   3 # answers: relays wss://relay.example.org · store lean · search all · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --search all
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 51 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store lean --search 0,30000-30009
 without 3 4 14 15 51
   3 # answers: relays wss://relay.example.org · store lean · search 0,30000-30009 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --search 0,30000-30009
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
- 51 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store lean --encrypted full
 without 3 4 14 15 20
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · since all · memory 6GB
@@ -2415,6 +2475,8 @@ without 3 4 14 15 20
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store lean --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · provenance off · since all · memory 6GB
@@ -2423,6 +2485,8 @@ without 3 4 13 14 15 20
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store lean --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · search off · since all · memory 6GB
@@ -2430,7 +2494,9 @@ without 3 4 14 15 20 50
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store lean --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · provenance off · search off · since all · memory 6GB
@@ -2439,7 +2505,9 @@ without 3 4 13 14 15 20 50
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 50 enabled = false                      # the text index of the search; false: no index, no search
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store lean --encrypted full --search all
 without 3 4 14 15 20 51
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · search all · since all · memory 6GB
@@ -2447,7 +2515,9 @@ without 3 4 14 15 20 51
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 51 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store lean --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · search 0,30000-30009 · since all · memory 6GB
@@ -2455,7 +2525,9 @@ without 3 4 14 15 20 51
  14 default = "lean"                     # no content; the tags and the signature stay
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 51 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
+ 53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099
 without 3 4 14 15 20 21 22
   3 # answers: relays wss://relay.example.org · store lean · kinds 0,3,10002,30000-30099 · since all · memory 6GB
@@ -2465,8 +2537,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --provenance off
@@ -2479,8 +2551,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --search off
@@ -2492,8 +2564,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2507,8 +2579,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2521,8 +2593,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2535,8 +2607,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2549,8 +2621,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -2563,8 +2635,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -2576,8 +2648,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2591,8 +2663,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2605,8 +2677,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2619,8 +2691,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "lean"                         # user metadata
  22 "3" = "lean"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "lean"                     # relay list metadata
  26 "30000-30099" = "lean"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2631,8 +2703,8 @@ without 3 4 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store meta --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays wss://relay.example.org · store meta · provenance off · since all · memory 6GB
@@ -2641,8 +2713,8 @@ without 3 4 13 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store meta --search off
 without 3 4 14 15 20 50
   3 # answers: relays wss://relay.example.org · store meta · search off · since all · memory 6GB
@@ -2650,8 +2722,8 @@ without 3 4 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store meta --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -2661,8 +2733,8 @@ without 3 4 13 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store meta --search all
 without 3 4 14 15 20 51
@@ -2671,8 +2743,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store meta --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -2681,8 +2753,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store meta --encrypted full
 without 3 4 14 15 20
@@ -2691,8 +2763,8 @@ without 3 4 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store meta --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays wss://relay.example.org · store meta · encrypted full · provenance off · since all · memory 6GB
@@ -2701,8 +2773,8 @@ without 3 4 13 14 15 20
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store meta --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays wss://relay.example.org · store meta · encrypted full · search off · since all · memory 6GB
@@ -2710,8 +2782,8 @@ without 3 4 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store meta --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -2721,8 +2793,8 @@ without 3 4 13 14 15 20 50
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store meta --encrypted full --search all
 without 3 4 14 15 20 51
@@ -2731,8 +2803,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store meta --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -2741,8 +2813,8 @@ without 3 4 14 15 20 51
  14 default = "meta"                     # id, author, kind, time, tags d and expiration only
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099
 without 3 4 14 15 20 21 22
@@ -2753,8 +2825,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --provenance off
@@ -2767,8 +2839,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --search off
@@ -2780,8 +2852,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2795,8 +2867,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2809,8 +2881,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2823,8 +2895,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2837,8 +2909,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -2851,8 +2923,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -2864,8 +2936,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2879,8 +2951,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -2893,8 +2965,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2907,8 +2979,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "meta"                         # user metadata
  22 "3" = "meta"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "meta"                     # relay list metadata
  26 "30000-30099" = "meta"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -2989,8 +3061,8 @@ without 3 4 14 15 20
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store nothing --encrypted full --provenance off
 without 3 4 13 14 15 20
   3 # answers: relays wss://relay.example.org · store nothing · encrypted full · provenance off · since all · memory 6GB
@@ -2999,8 +3071,8 @@ without 3 4 13 14 15 20
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
 ## --relay wss://relay.example.org --store nothing --encrypted full --search off
 without 3 4 14 15 20 50
   3 # answers: relays wss://relay.example.org · store nothing · encrypted full · search off · since all · memory 6GB
@@ -3008,8 +3080,8 @@ without 3 4 14 15 20 50
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store nothing --encrypted full --provenance off --search off
 without 3 4 13 14 15 20 50
@@ -3019,8 +3091,8 @@ without 3 4 13 14 15 20 50
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  52 enabled = false                      # the text index of the search; false: no index, no search
 ## --relay wss://relay.example.org --store nothing --encrypted full --search all
 without 3 4 14 15 20 51
@@ -3029,8 +3101,8 @@ without 3 4 14 15 20 51
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store nothing --encrypted full --search 0,30000-30009
 without 3 4 14 15 20 51
@@ -3039,8 +3111,8 @@ without 3 4 14 15 20 51
  14 default = "skip"                     # only the kinds below; relays are asked only for them
  15 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 21 "5" = "full"                         # deletion requests: keep current state honest
- 22 "62" = "full"                        # vanish requests: keep current state honest
+ 21 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 22 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  53 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099
 without 3 4 13 14 15 20 21 22 54 58 73
@@ -3145,8 +3217,8 @@ without 3 4 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
@@ -3159,8 +3231,8 @@ without 3 4 13 14 15 20 21 22
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099 --encrypted full --search off
@@ -3172,8 +3244,8 @@ without 3 4 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -3187,8 +3259,8 @@ without 3 4 13 14 15 20 21 22 50
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  54 enabled = false                      # the text index of the search; false: no index, no search
@@ -3201,8 +3273,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  55 kinds = "all"                        # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
@@ -3215,8 +3287,8 @@ without 3 4 14 15 20 21 22 51
  20 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
  21 "0" = "skip"                         # user metadata
  22 "3" = "skip"                         # follow list
- 23 "5" = "full"                         # deletion requests: keep current state honest
- 24 "62" = "full"                        # vanish requests: keep current state honest
+ 23 "5" = "full"                         # deletion requests: kept whole, so each proves itself
+ 24 "62" = "full"                        # vanish requests: kept whole, so each proves itself
  25 "10002" = "skip"                     # relay list metadata
  26 "30000-30099" = "skip"               # kinds 30000 to 30099
  55 kinds = [0, "30000-30009"]           # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]

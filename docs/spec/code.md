@@ -778,7 +778,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.4 | `month_replace_leaves_no_old_row` | [statistics.md#month-replace](statistics.md#month-replace) |
 | v0.4 | `month_kept_after_source_removed` | [statistics.md#month-kept](statistics.md#month-kept) |
 | v0.3 | `backup_expiry_keeps_bases` | [deploy.md#backup](deploy.md#backup) |
-| v0.3 | `init::golden_files` (every flag combination byte-identical to its golden copy, with the machine facts and the clock fixed; the lines for kinds 5 and 62 with their comment when `--kinds` holds a replaceable or addressable kind and with `--store meta`; `--provenance off` the one file with a warning by design), `init::refuses_below_smallest_memory` (3.4 GB available: exit 2, no file; `--force` writes the default file) | [config.md#init-tests](config.md#init-tests) |
+| v0.3 | `init::golden_files` (every flag combination byte-identical to its golden copy, with the machine facts and the clock fixed; the lines for kinds 5 and 62 with their comment in each file that stores an event and would have them below `full`; `--provenance off` the one file with a warning by design), `init::refuses_below_smallest_memory` (3.4 GB available: exit 2, no file; `--force` writes the default file) | [config.md#init-tests](config.md#init-tests) |
 | v0.3 | the outage drill with `collect` running (no relay changes health) | [census.md#exit-tests](census.md#exit-tests), [docs/EXIT.md#v0.3](../EXIT.md#v0.3) row 9 |
 | v0.2 | `spot::depth_limit_keeps_class` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.2 | `probe::until_ignored_is_not_paged`, `probe::page_from_short_page` | [collect.md#class](collect.md#class) |

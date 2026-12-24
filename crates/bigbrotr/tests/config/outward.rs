@@ -677,7 +677,7 @@ fn monitor_only_check() {
     assert_eq!(check(&off, &["--strict"]).0, 3);
 
     let one = whole("measure-one", &format!("{skip}\"1\" = \"meta\"\n"), "");
-    let (code, doc) = check(&one, &["--strict"]);
+    let (code, doc) = check(&one, &[]);
     assert_eq!(
         (code, &doc["estimate"]["collects"]),
         (0, &Value::Bool(true))

@@ -78,6 +78,9 @@ impl OwnClickHouse {
             "127.0.0.1::8123",
             "--memory",
             "2g",
+            // A test that the runner kills leaves its container: one core of it can then stay busy, and this is its bound.
+            "--cpus",
+            "2",
         ]
         .map(str::to_owned)
         .to_vec();

@@ -675,6 +675,15 @@ mod tests {
             );
         }
 
+        // Beside `lean` bodies only the content is more: 0.4 B a request.
+        let all_lean = "default = \"lean\"\n[collect.kinds]\n";
+        let [(lean, ..), (with, ..)] =
+            ["", "\"5\" = \"full\"\n"].map(|line| of(&format!("{all_lean}{line}")));
+        assert!(
+            (with - lean - 0.0394 * 0.4).abs() < 0.05,
+            "{with} and {lean}"
+        );
+
         let encrypted = "default = \"skip\"\n[collect.kinds]\nencrypted = \"lean\"\n";
         let (_, few, download) = of(encrypted);
         let (_, more, larger) = of(&format!("{encrypted}\"5\" = \"full\"\n"));
@@ -740,7 +749,10 @@ mod tests {
         let rows = [
             (&seeds, store("")),
             (&seeds, store("[collect.kinds]\nencrypted = \"full\"")),
-            (&seeds, store("default = \"lean\"")),
+            (
+                &seeds,
+                store("default = \"lean\"\n[collect.kinds]\n\"5\" = \"full\"\n\"62\" = \"full\""),
+            ),
             (
                 &seeds,
                 store(
