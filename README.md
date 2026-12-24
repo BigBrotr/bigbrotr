@@ -60,7 +60,7 @@ starts it:
 ```sh
 docker version --format '{{.Server.Version}}'
 mkdir bigbrotr && cd bigbrotr
-docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/bigbrotr" -w /bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 docker compose up -d
 ./bigbrotr status

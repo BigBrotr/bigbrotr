@@ -185,10 +185,18 @@ impl Release {
         let own = fs::metadata(&release.dir).unwrap();
         assert_ne!(own.uid(), 0, "the operator of these tests is not root");
         let mut run = Command::new("docker");
-        run.args(["run", "--rm", "--network", "none", "-w", "/work", "--user"])
-            .arg(format!("{}:{}", own.uid(), own.gid()))
-            .arg("-v")
-            .arg(format!("{}:/work", release.dir.display()));
+        run.args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "-w",
+            "/bigbrotr",
+            "--user",
+        ])
+        .arg(format!("{}:{}", own.uid(), own.gid()))
+        .arg("-v")
+        .arg(format!("{}:/bigbrotr", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
         let (image, mut mounts) = release.image();
         if !released() {
@@ -737,7 +745,7 @@ fn secrets_readable_under_compose() {
             &["relay", "list"][..],
             &["status", "census"],
             &["sql", "SELECT count() FROM bb.events"],
-            &["backup", "list", "--from", "file:///work/none"],
+            &["backup", "list", "--from", "file:///bigbrotr/none"],
             &["rebuild", "event_ids", "--dry-run"],
         ] {
             let out = release.command("./bigbrotr", args).output().unwrap();
@@ -775,7 +783,7 @@ fn secrets_readable_under_compose() {
         fs::rename(&away, &file).unwrap();
         assert_eq!(out.status.code(), Some(2), "{said}");
         assert!(
-            said.contains("secret file /work/secrets/ch_reader: missing"),
+            said.contains("secret file /bigbrotr/secrets/ch_reader: missing"),
             "{said}"
         );
         assert_ne!(status.status.code(), Some(2));
@@ -788,7 +796,7 @@ fn secrets_readable_under_compose() {
         let out = release
             .command(
                 "./bigbrotr",
-                &["-c", "/work/hostile.toml", "config", "check"],
+                &["-c", "/bigbrotr/hostile.toml", "config", "check"],
             )
             .output()
             .unwrap();

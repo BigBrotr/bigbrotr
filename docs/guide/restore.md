@@ -20,7 +20,7 @@ answers:
 ```sh
 mkdir -p bigbrotr/secrets && cd bigbrotr
 install -m 600 /mnt/stick/identity_key secrets/identity_key
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/bigbrotr" -w /bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 

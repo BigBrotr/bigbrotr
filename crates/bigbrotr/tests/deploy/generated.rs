@@ -359,6 +359,62 @@ fn clickhouse_runs_on_the_generated_files() {
     });
 }
 
+/// A command in a container with the install folder `dir` at its place, and the folder `more.0` of this host at `more.1`.
+/// The mounts are those of `docker run`, so nothing is made at the root of this host.
+fn with_a_mount(dir: &Path, more: (&Path, &str), args: &[&str]) -> (i32, Value) {
+    let [binary, seeds] = mounts();
+    let own = fs::metadata(dir).unwrap();
+    let user = format!("{}:{}", own.uid(), own.gid());
+    let seeds_at = format!("BIGBROTR_SEEDS={SEEDS}");
+    let mut docker = Command::new("docker");
+    docker.args([
+        "run",
+        "--rm",
+        "--user",
+        &user,
+        "-w",
+        "/bigbrotr",
+        "-e",
+        &seeds_at,
+    ]);
+    let install = format!("{}:/bigbrotr", dir.display());
+    let more = format!("{}:{}", more.0.display(), more.1);
+    for volume in [&install, &more, &binary, &seeds] {
+        docker.args(["-v", volume]);
+    }
+    docker.args(["--entrypoint", BIN, BASE, "--json", "-c", "bigbrotr.toml"]);
+    let out = docker.args(args).output().unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.code().unwrap(), doc)
+}
+
+// Property: a data folder below `/work`, where many hosts have their disks, is one as any other: config env mounts it
+// into the `cli` at its own path, and with that mount both commands see it and its free space. Source of truth: the
+// mounts that the run wrote, docs/spec/deploy.md#data-folder.
+#[test]
+fn a_data_folder_below_work() {
+    let install = Install::new();
+    let dir = &install.dir;
+    let disk = dir.with_file_name("disk");
+    for folder in ["clickhouse", "postgres"] {
+        fs::create_dir_all(disk.join(folder)).unwrap();
+    }
+    for data in ["/work".to_owned(), format!("/work/{}", fresh_name())] {
+        install.set_env(&format!("BIGBROTR_DATA={data}\n"));
+        let (code, doc) = with_a_mount(dir, (&disk, &data), &["config", "env"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["not_mounted"].to_string(), "[]", "{doc}");
+        let compose = fs::read_to_string(dir.join("deploy/compose.yaml")).unwrap();
+        let mount = format!("source: \"{data}\", target: \"{data}\"");
+        assert_eq!(compose.matches(&mount).count(), 1, "{compose}");
+        let (code, doc) = with_a_mount(dir, (&disk, &data), &["config", "check"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["files"]["not_mounted"].to_string(), "[]", "{doc}");
+        assert!(doc["files"]["free_bytes"].as_u64().unwrap() > 0, "{doc}");
+    }
+}
+
 // Property: `./bigbrotr config env` in the `cli` container writes what a run on the host writes, and makes a missing
 // folder of the install folder as the operator. A folder outside it, which no container sees before Compose mounts it,
 // is neither made nor called good: the run names it with the command for the host. After that command, and with the
@@ -462,7 +518,7 @@ fn config_env_runs_in_the_cli() {
 
 // Property: a data folder of the host that the `cli` has not is said to be not mounted, by config env with the command
 // for the host and by config check, and never taken for a folder that is there: a link that leaves the install folder,
-// also through a second link or with a `/` at its end, and a folder at or below `/work` and `/backups`, where the
+// also through a second link or with a `/` at its end, and a folder at or below `/bigbrotr` and `/backups`, where the
 // container has the install folder and the backup target. Nothing is made for it in those two, no free space is given,
 // and the next command finds the install folder. A link to a folder inside is followed. Source of truth: the folders on
 // the host.
@@ -554,8 +610,8 @@ fn the_cli_names_a_folder_that_it_has_not() {
     stack.install.config_env();
     let name = fresh_name();
     for data in [
-        "/work",
-        &format!("/work/{name}"),
+        "/bigbrotr",
+        &format!("/bigbrotr/{name}"),
         &format!("/backups/{name}"),
     ] {
         stack.set_env(&format!("BIGBROTR_DATA={data}\n{target}"));
@@ -578,29 +634,11 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
     fs::create_dir(&mine).unwrap();
     // Docker makes it, as root.
     let of_root = dir.with_file_name("of root");
-    let cli = |backups: &Path, args: &[&str]| {
-        let [binary, seeds] = mounts();
-        let backups = format!("{}:/backups", backups.display());
-        let work = format!("{}:/work", dir.display());
-        let user = format!("{uid}:{}", fs::metadata(dir).unwrap().gid());
-        let seeds_at = format!("BIGBROTR_SEEDS={SEEDS}");
-        let mut docker = Command::new("docker");
-        docker.args([
-            "run", "--rm", "--user", &user, "-w", "/work", "-e", &seeds_at,
-        ]);
-        for volume in [&work, &backups, &binary, &seeds] {
-            docker.args(["-v", volume]);
-        }
-        docker.args(["--entrypoint", BIN, BASE, "--json", "-c", "bigbrotr.toml"]);
-        let out = docker.args(args).output().unwrap();
-        let doc: Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&out.stderr)));
-        (out.status.code().unwrap(), doc)
-    };
+    let cli = |backups: &Path, args: &[&str]| with_a_mount(dir, (backups, "/backups"), args);
     let name = fresh_name();
     for folder in [
         "/backups".to_owned(),
-        format!("/work/{name}"),
+        format!("/bigbrotr/{name}"),
         format!("/backups/{name}"),
     ] {
         stack.set_env(&format!("BIGBROTR_BACKUP_URL=file://{folder}\n"));

@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
+use bigbrotr_jobs::io::INSTALL;
 use bigbrotr_store::Error;
 use bigbrotr_store::applied;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
@@ -95,11 +96,9 @@ const GIVEN: [&str; 5] = [
 /// (docs/spec/deploy.md#secrets).
 const MADE: [&str; 3] = ["ch_reader_public", "pg_reader", "serve_cookie_key"];
 
-/// The place of the install folder in the `cli` service.
-const WORK: &str = "/work";
 /// `config env` in a container of its own. It needs no Compose, which reads no file without the limits of the block.
 const WITHOUT_COMPOSE: &str = concat!(
-    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work ghcr.io/bigbrotr/bigbrotr:",
+    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/bigbrotr\" -w /bigbrotr ghcr.io/bigbrotr/bigbrotr:",
     env!("CARGO_PKG_VERSION"),
     " -c bigbrotr.toml config env"
 );
@@ -1335,7 +1334,7 @@ impl Added {
         // A data folder outside the install folder is mounted into the cli at its own path, where config env and config
         // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
         let data = Path::new(&machine.data);
-        if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
+        if data.is_absolute() && ![INSTALL, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
             cli.volumes.push(mount(&machine.data, &machine.data));
         }
         Added {
