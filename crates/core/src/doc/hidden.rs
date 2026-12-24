@@ -2,8 +2,9 @@
 //! `ops` token. What an event holds stays as its author signed it.
 
 use super::{
-    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, EventsDoc, Nip11VersionDoc,
-    Nip11VersionsDoc, OverlapDoc, RelayDoc, RelaysDoc, SessionsDoc, StatsRelayDoc,
+    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, DeletionComplianceDoc, EventRelaysDoc,
+    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OverlapDoc, RelayDoc, RelayReachDoc, RelaysDoc,
+    SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -115,6 +116,7 @@ impl NamesRelays for StatsRelayDoc {
     fn hide_paths(&mut self) {
         hide(&mut self.relay);
         hide_all(self.overlap.iter_mut().flatten().map(|o| &mut o.relay));
+        hide_all(self.reach.iter_mut().map(|reach| &mut reach.relay));
     }
 }
 
@@ -130,5 +132,29 @@ impl NamesRelays for OverlapDoc {
             }
             month.joined.sort_unstable();
         }
+    }
+}
+
+impl NamesRelays for SpotChecksDoc {
+    fn hide_paths(&mut self) {
+        hide_all(self.relays_mut());
+    }
+}
+
+impl NamesRelays for DeletionComplianceDoc {
+    fn hide_paths(&mut self) {
+        hide_all(self.relays_mut());
+    }
+}
+
+impl NamesRelays for SelectiveAbsenceDoc {
+    fn hide_paths(&mut self) {
+        hide_all(self.relays_mut());
+    }
+}
+
+impl NamesRelays for RelayReachDoc {
+    fn hide_paths(&mut self) {
+        hide_all(self.relays_mut());
     }
 }

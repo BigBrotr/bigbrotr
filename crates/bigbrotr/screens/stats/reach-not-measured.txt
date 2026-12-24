@@ -1,0 +1,15 @@
+$ bigbrotr stats relay-reach --network clearnet
+Two numbers per relay, each from this installation and never combined into one
+score: the part of the measured time in which it could be reached, and the
+median time of its answers.
+
+—  no rows
+
+missing    items: not measured by this installation
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 ·
+as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c ·
+schema 8 · days 30 · min_checks 5 · network clearnet ·
+bigbrotr stats relay-reach --network clearnet

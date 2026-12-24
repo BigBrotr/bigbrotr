@@ -175,7 +175,7 @@ async fn rows_of(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
 }
 
 /// The jobs of three insert days over `answers`, and the four tables of November.
-async fn answered() -> Rig {
+pub(crate) async fn answered() -> Rig {
     let rig = Rig::new().await;
     crate::overlap::monthly_rows(&rig).await;
     answers(&rig).await;

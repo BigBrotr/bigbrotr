@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Period, PresenceWord, Reference,
-    RelayState, RelaysBy,
+    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Network, Period, PresenceWord,
+    Reference, RelayState, RelaysBy,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -15,8 +15,9 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk,
-    OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
 };
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, ReadError, RelayFilter,
@@ -366,6 +367,133 @@ async fn stats_routes_equal_query() {
     same(addr, target, doc, "wss://r1.example").await;
 }
 
+// Property (`http::analytics_routes_equal_query`): the same for the five analytics questions and the relay reach, with
+// each parameter of the route; a cut by insert day is `422 cut-not-kept` where the question keeps only its last state,
+// with the section that says how to get the number, and an answer where it keeps the days. Source of truth: as above, and
+// docs/spec/api.md#cut ("Where it is not").
+#[tokio::test]
+async fn analytics_routes_equal_query() {
+    let db = world().await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let q = &query(&db, &db.reader().await).await;
+    let range = Range::month(202_611);
+    let page = Paging {
+        limit: 100,
+        after: None,
+    };
+
+    let ask = ArrivalSpreadAsk {
+        range,
+        kinds: vec![1],
+        as_of: Some(20_796),
+    };
+    let doc = stats::arrival_spread(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/arrival-spread?month=2026-11&kinds=1&as_of=2026-12-09";
+    same(addr, target, doc, "\"events\":9").await;
+    let first = Paging { limit: 1, ..page };
+    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), first, ANSWER).await;
+    let next = doc.as_ref().unwrap().page.next.clone().unwrap();
+    let target = "/v1/stats/arrival-spread?limit=1";
+    same(addr, target, doc, "\"events\":9").await;
+    let second = Paging {
+        limit: 1,
+        after: Some(&next),
+    };
+    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), second, ANSWER).await;
+    let target = format!("/v1/stats/arrival-spread?limit=1&cursor={next}");
+    same(addr, &target, doc, "\"events\":5").await;
+
+    // 19 answers on ids that the relay said not to have: a share from 19, none from 20
+    let ask = SpotChecksAsk {
+        range,
+        relay: Some(relay(1)),
+        min_answers: 19,
+        sort: SpotCheckSort::ServedShare,
+        as_of: Some(20_796),
+    };
+    let doc = stats::spot_checks(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/spot-checks?month=2026-11&relay=wss://r1.example&min_answers=19\
+                  &sort=served_share&as_of=2026-12-09";
+    same(addr, target, doc, "\"served_share\":0.15").await;
+    let doc = stats::spot_checks(q, &SpotChecksAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/spot-checks", doc, "\"served_share\":null").await;
+
+    let ask = DeletionComplianceAsk {
+        range,
+        relay: Some(relay(1)),
+        kinds: vec![1],
+        as_of: None,
+    };
+    let doc = stats::deletion_compliance(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/deletion-compliance?month=2026-11&relay=wss://r1.example&kinds=1";
+    same(addr, target, doc, "\"still_served\":null").await;
+
+    let ask = NoHolderLeftAsk {
+        range,
+        kinds: vec![5, 1],
+        as_of: None,
+    };
+    let doc = stats::no_holder_left(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/no-holder-left?month=2026-11&kinds=5,1";
+    same(addr, target, doc, "\"not_audited\":3").await;
+
+    let ask = SelectiveAbsenceAsk {
+        range,
+        relay: Some(relay(1)),
+        kinds: vec![1],
+        author_share: 0.95,
+        relay_share: 0.05,
+        as_of: None,
+    };
+    let doc = stats::selective_absence(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/selective-absence?month=2026-11&relay=wss://r1.example&kinds=1\
+                  &author_share=0.95&relay_share=0.05";
+    same(addr, target, doc, "\"authors_standing_out\":1").await;
+    let doc = stats::selective_absence(q, &SelectiveAbsenceAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/selective-absence", doc, "r2.example").await;
+
+    let ask = RelayReachAsk {
+        days: 2,
+        min_checks: 6,
+        network: Some(Network::Clearnet),
+        relay: Some(relay(1)),
+        as_of: None,
+    };
+    let doc = stats::relay_reach(q, &ask, page, ANSWER).await;
+    let target =
+        "/v1/stats/relay-reach?days=2&min_checks=6&network=clearnet&relay=wss://r1.example";
+    same(addr, target, doc, "\"checks\":6").await;
+    let doc = stats::relay_reach(q, &RelayReachAsk::default(), page, ANSWER).await;
+    same(
+        addr,
+        "/v1/stats/relay-reach",
+        doc,
+        "\"reachable_share\":null",
+    )
+    .await;
+
+    for question in [
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+        "relay-reach",
+    ] {
+        let target = format!("/v1/stats/{question}?as_of=2026-12-09");
+        let answer = answer(addr, &target).await;
+        assert_eq!(answer.status, 422, "{target}: {}", answer.text());
+        let doc = answer.json();
+        assert_eq!(doc["type"], "/docs/problems#cut-not-kept", "{target}");
+        assert_eq!(doc["as_of"], "2026-12-09", "{target}");
+        assert_eq!(
+            doc.get("available"),
+            Some(&serde_json::Value::Null),
+            "{target}"
+        );
+        let methods = doc["methods"].as_str().unwrap();
+        assert!(methods.starts_with("/docs/methods#"), "{target}: {doc}");
+    }
+}
+
 // Property (`http::relay_routes_equal_query`): the same for each relay resource, on a registry of 20 relays. Source of
 // truth: as above.
 #[tokio::test]
@@ -576,6 +704,32 @@ async fn refused_by_name() {
             "/v1/stats/relays/wss/r1.example?limit=1".to_owned(),
             json!(["limit"]),
         ),
+        (
+            "/v1/stats/arrival-spread?relay=wss://r1.example&sort=marker".to_owned(),
+            json!(["relay", "sort"]),
+        ),
+        (
+            "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=-1".to_owned(),
+            json!(["min_answers", "sort", "kinds"]),
+        ),
+        (
+            "/v1/stats/deletion-compliance?min_answers=20".to_owned(),
+            json!(["min_answers"]),
+        ),
+        (
+            "/v1/stats/no-holder-left?relay=wss://r1.example".to_owned(),
+            json!(["relay"]),
+        ),
+        (
+            "/v1/stats/selective-absence?min_answers=20&author_share=1.5&relay_share=NaN"
+                .to_owned(),
+            json!(["author_share", "relay_share", "min_answers"]),
+        ),
+        (
+            "/v1/stats/relay-reach?month=2026-11&network=marker".to_owned(),
+            json!(["network", "month"]),
+        ),
+        ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
         (
             "/v1/stats/events?as_of=2026-12".to_owned(),
             json!(["as_of"]),
