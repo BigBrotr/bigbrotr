@@ -332,8 +332,8 @@ pub struct Asked {
     pub requests: u64,
     /// The bytes that the relay served to history sessions.
     pub history_bytes: u64,
-    /// By answer: `429`, `403`, `503`, `rate-limited`, `blocked`, `notice_rate`, `notice_limit`, `notice_slow`; an
-    /// answer with no refusal has no key.
+    /// By answer: the HTTP status (`401`, `402`, `403`, `429`, `451`, `503`), `rate-limited`, `blocked`, `notice_rate`,
+    /// `notice_limit`, `notice_slow`; an answer with no refusal has no key.
     pub refusals: BTreeMap<String, u64>,
 }
 

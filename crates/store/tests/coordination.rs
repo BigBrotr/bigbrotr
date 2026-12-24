@@ -1063,7 +1063,7 @@ async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value
 }
 
 // Property: `add_asked` adds what a process asked of its relays to the row of each one: on two relays of one host, 3
-// requests and one refusal of each of the 7 answers each give each row these counts, and `host` gives their sums over
+// requests and one refusal of each of the 8 answers each give each row these counts, and `host` gives their sums over
 // the host. Counts of a relay with no registry row write nothing, nor do those beside them; two processes that count on
 // one row at once lose nothing; a user that may not write gets the error of PostgreSQL. Source of truth: the counts
 // that the test made, and the rows by SQL.
