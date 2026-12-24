@@ -1,6 +1,6 @@
 //! Property: a live copy carries the instant at which its frame ended its last wait in the actor: the live byte
-//! permit of its message (docs/spec/flow.md#permits), the id of the session that it opens. collect moves W up to 1 s
-//! before an instant at which no copy is on its channel (`collect::admit`, `GRACE_MS`), and W is "the receive time up
+//! permit of its message (docs/spec/flow.md#permits), the id of the session that it opens. collect moves W to 1 s
+//! before the time of a mark on its channel (`collect::admit`, `GRACE_MS`), and W is "the receive time up
 //! to which every live row of every relay is in a confirmed epoch" (docs/spec/collect.md, W). So a copy that carried
 //! the instant at which it was read, before such a wait, could reach admission with a receive time before a W that
 //! collect has sent.
@@ -34,8 +34,8 @@ mod stamp {
 
     use crate::common::actor::{Counter, Gate, POOL_BYTES, Run, spawn_with, turn};
 
-    /// collect moves W to this many milliseconds before an instant at which no report waits on its channel
-    /// (`collect::admit::GRACE_MS`, written here by hand).
+    /// collect moves W to this many milliseconds before the time of a mark on its channel (`collect::admit::GRACE_MS`,
+    /// written here by hand).
     const GRACE_MS: i64 = 1_000;
     /// Turns of the runtime in which the actor, with the clock held, reads what the relay wrote and reaches its wait.
     const TURNS: usize = 1_000;
@@ -118,7 +118,7 @@ mod stamp {
         run.clock.unix_ms()
     }
 
-    /// The box of #1315: the live pool is full of a copy that waits for its fallback answer; the next frame, read
+    /// The box of #1315: the live pool is full of a copy that waits for its known read; the next frame, read
     /// before W moves, waits for its permit while W moves past the instant at which it was read. Its copy carries the
     /// instant at which its permit came, after that W.
     #[tokio::test(start_paused = true)]

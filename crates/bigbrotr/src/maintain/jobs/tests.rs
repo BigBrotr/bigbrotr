@@ -1513,6 +1513,7 @@ fn due_times() {
             started_ms: at_ms,
             again_at_ms: None,
             bad: None,
+            no_room: None,
         })
     };
     for (every, last, now, expected) in [
@@ -1641,6 +1642,7 @@ fn due_times() {
             started_ms: minute(1),
             again_at_ms: Some(minute(7)),
             bad: None,
+            no_room: None,
         });
         assert_eq!(due(every, last, minute(500), QUIET_MS), minute(7));
         // A run that began at the right time and failed while the clock was ahead.
@@ -1761,6 +1763,79 @@ async fn statistics_jobs() {
     for job in ours {
         assert!(listed.iter().any(|l| l == job), "{job}: {listed:?}");
     }
+}
+
+// maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
+// does not start and its table stays as it is; `status` names the table, the space that it needs, 110 B for each of the
+// three rows of the lists, and what is missing up to the history guard, also when another table fails in the same run; the
+// job is due again an hour later. With room the run works, and `status` names nothing. Source of truth: docs/spec/statistics.md#lists-once and docs/spec/flow.md#disk
+// (5/3 of `disk_free_min`), `derived`.
+#[tokio::test]
+async fn month_end_waits_for_space() {
+    static MONTHLY: [Job; 1] = [daily("monthly", Work::Monthly)];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    // The day on which May ended, and the one before it as the last run of the table.
+    let day = JUNE / DAY_MS;
+    let row = |table: &str, done: i64| {
+        format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES ('{table}', {done}, 1, 1, 'ok', now());"
+        )
+    };
+    let table = whole::TABLES.into_iter().find(|t| t.name == "author_dist");
+    let reads = table.unwrap().reads.iter().map(|read| row(read, day));
+    let rows = reads.chain([
+        row("author_dist", day - 1),
+        row("author_day", day),
+        row("author_cohort", day - 1),
+    ]);
+    let rows: String = rows.collect();
+    db.postgres().batch_execute(&rows).await.unwrap();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("RENAME TABLE {from} TO {to}");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    };
+    // The run of `author_cohort` reads it.
+    rename("author_day", "away").await;
+    let lists = "INSERT INTO list_span SELECT 3, toFixedString(if(number = 0, '', toString(number)), 32), \
+                 toFixedString('a', 32), 1, toFixedString('l', 32), 18446744073709551615, 1, 1, 1, 0 FROM numbers(3)";
+    db.clickhouse().query(lists).execute().await.unwrap();
+    let state = async || status(&db).await.fields["waits_for_space"].clone();
+
+    let _lock = db.store().collect_lock().await.unwrap();
+    // 3 EB: more than any disk of a test.
+    let min = 3_000_000_000_000_000_000;
+    let mut m = with_files(&db, Files::BINARY, DiskFreeMin::Bytes(min)).await;
+    m.jobs.table = &MONTHLY;
+    let (started, now) = until_idle_with(&db, &mut m, JUNE + DAY_MS + 3 * HOUR_MS).await;
+    assert_eq!(started, ["monthly"]);
+    let total: u64 = (db.clickhouse())
+        .query("SELECT max(total_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let wait = state().await;
+    assert_eq!(
+        (&wait["table"], &wait["need_bytes"]),
+        (&json!("author_dist"), &json!(330))
+    );
+    let guard = min / 3 * 5 + 330;
+    let missing = wait["missing_free_bytes"].as_u64().unwrap();
+    assert!((guard - total..=guard).contains(&missing), "{wait}");
+    let (_, again) = next(&db).await.remove(0);
+    assert!(again > now && again <= now + HOUR_MS, "{again}");
+    assert_eq!(done(&db, &["author_dist"]).await, [day - 1]);
+
+    rename("away", "author_day").await;
+    let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+    with.config.disk_free_min = DiskFreeMin::Bytes(1);
+    let (started, _) = until_idle_with(&db, &mut m, again).await;
+    assert_eq!(started, ["monthly"]);
+    assert_eq!(done(&db, &["author_dist"]).await, [day]);
+    assert_eq!(state().await, json!(null));
+    let mutual = "SELECT sum(authors) FROM author_dist WHERE metric = 'mutual'";
+    let follows: u64 = db.clickhouse().query(mutual).fetch_one().await.unwrap();
+    assert_eq!(follows, 2);
 }
 
 /// A kind 3 list of the test key `author` that names the test keys `follows`.
@@ -2999,7 +3074,7 @@ async fn text_index_follows_the_key() {
 
     with_key(&mut m, None).await;
     let (_, now) = until_idle(&mut m, now).await;
-    // An import beside collect waits for a tick of it.
+    // An import beside collect waits for the go-ahead of its last tick.
     with_go_ahead(&db, async {
         events(&db, JANUARY, 20).await;
         events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;

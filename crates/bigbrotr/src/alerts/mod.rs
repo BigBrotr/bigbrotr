@@ -136,8 +136,6 @@ pub(crate) struct Inputs {
     /// the restart rule of docs/spec/flow.md#governor: a value below the last one is the new value. `None` at the first
     /// reading and from `inputs`.
     pub(crate) rejected_inserts: Option<u64>,
-    /// `ingest.repeated_bodies_share` of the part of collect.
-    pub(crate) repeated_bodies: Option<f64>,
     /// The lowest free space of the policy, bytes.
     pub(crate) disk_free: Option<u64>,
     /// The alert floor of docs/spec/flow.md#disk, 2 × the `disk_free_min` of the governor, bytes: the limit that
@@ -341,21 +339,6 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
         fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
-    },
-    Rule {
-        name: "RepeatedBodies",
-        severity: Severity::Warn,
-        when: "the share of repeated bodies above 1%",
-        condition: |i| {
-            let r = i.repeated_bodies.filter(|r| *r > 0.01)?;
-            Some(format!("repeated bodies {:.2}%", r * 100.0))
-        },
-        hold_s: 0,
-        at_once: None,
-        exists: with_collect,
-        read: |i, _| i.repeated_bodies.is_some(),
-        says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status collect -v` (dedupe line); report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "DiskLow",
@@ -846,7 +829,6 @@ pub(crate) fn inputs(
             .filter(|_| g.is_some())
             .and_then(|r| u64::try_from(r.rejected).ok()),
         rejected_inserts: None,
-        repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_share),
         disk_free: g.map(|g| g.disk_free),
         disk_alert: guards.map(|g| g.alert),
         collection_guard: guards.map(|g| (g.collection, g.collection + g.resume)),

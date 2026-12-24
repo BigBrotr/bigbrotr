@@ -117,10 +117,7 @@ fn plan(
             .collect(),
         extended: publish.extended,
         name: publish.name,
-        geohash_precision: census
-            .geo_database
-            .as_ref()
-            .map(|_| census.geohash_precision),
+        places: census.geo_database.is_some(),
         vantage_auto: config.publish.vantage == Vantage::Auto,
         vantage: match &config.publish.vantage {
             Vantage::Auto => facts.and_then(|facts| facts.vantage),

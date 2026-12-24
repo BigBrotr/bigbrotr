@@ -3,6 +3,8 @@
 //! arithmetic. The inputs are the header of the seed list; it is measured at the default levels, so the bytes of the
 //! other levels and of a sighting are the coefficients of that section.
 
+use std::sync::LazyLock;
+
 use bigbrotr_core::Level;
 use bigbrotr_store::disk::{PartitionSize, auto_value, thresholds};
 use schemars::JsonSchema;
@@ -176,12 +178,27 @@ fn whole(millionths: u64) -> u64 {
     (millionths + PPM / 2) / PPM
 }
 
+/// The first kind of each run in which every kind is of one group, and is one of `REQUESTS` or is none.
+static FIRSTS: LazyLock<Vec<u16>> = LazyLock::new(|| {
+    let is = |kind: u16| (Group::of(kind), REQUESTS.contains(&kind));
+    let all = (0..=u16::MAX)
+        .map(|kind| (kind, is(kind)))
+        .collect::<Vec<_>>();
+    all.chunk_by(|a, b| a.1 == b.1)
+        .map(|run| run[0].0)
+        .collect()
+});
+
 /// The level that each group counts with, the highest of its kinds, and whether a kind of a stored group has a lower
 /// one. The requests count here only in a file that keeps nothing else (`requests_apart`).
 fn levels(kinds: &Kinds) -> ([Level; 4], bool) {
+    // Where a run of `FIRSTS` and a run of one level meet, their kinds are all alike, and the first of them is the first
+    // of one of the two: these kinds stand for all 65,536.
+    let of_levels = kinds.policy().runs().map(|(run, _)| *run.start());
+    let firsts: Vec<u16> = FIRSTS.iter().copied().chain(of_levels).collect();
     let highest = |counts: &dyn Fn(u16) -> bool| {
         let (mut top, mut low) = ([Level::Skip; 4], [Level::Full; 4]);
-        for kind in (0..=u16::MAX).filter(|k| counts(*k)) {
+        for kind in firsts.iter().copied().filter(|k| counts(*k)) {
             let Some(i) = Group::of(kind).and_then(|g| Group::ALL.iter().position(|a| *a == g))
             else {
                 continue;
@@ -592,6 +609,52 @@ mod tests {
     fn first(seeds: &Seeds, n: usize) -> String {
         let urls: Vec<&str> = seeds.lines[..n].iter().map(|l| l.url.as_str()).collect();
         format!("relays = {urls:?}")
+    }
+
+    /// Property: the level of each group is the highest of its kinds, and a stored group with a lower one is said, also
+    /// when one kind alone at the edge of a group or of a rule makes it so. Source of truth: every one of the 65,536
+    /// kinds, read here.
+    #[test]
+    fn levels_are_those_of_every_kind() {
+        let sets = [
+            "",
+            "default = \"meta\"\nkinds = { \"0\" = \"full\", \"65535\" = \"lean\" }",
+            "default = \"skip\"\nkinds = { \"5\" = \"full\", \"62\" = \"full\", encrypted = \"skip\" }",
+            "default = \"skip\"\nkinds = { \"4-6\" = \"full\", \"63\" = \"meta\", \"445\" = \"full\" }",
+            "kinds = { \"19999-30000\" = \"meta\", \"30078\" = \"skip\", replaceable = \"lean\" }",
+            "default = \"lean\"\nkinds = { \"335-999\" = \"full\", regular = \"meta\", encrypted = \"full\" }",
+        ];
+        for set in sets {
+            let text = format!(
+                "[collect]\nrelays = \"discovered\"\n{set}\n[resources]\nmemory = \"100GB\"\n"
+            );
+            let seeds = crate::config::check_tests::fixture(3_000_000);
+            let checked = crate::config::check_text(text, crate::date::today(), &seeds);
+            let kinds = checked
+                .valid
+                .unwrap_or_else(|| panic!("{:?}", checked.errors))
+                .0
+                .kinds;
+            let of = |group: Group, requests: bool| -> Vec<Level> {
+                let mut levels: Vec<Level> = (0..=u16::MAX)
+                    .filter(|k| Group::of(*k) == Some(group) && (requests || ![5, 62].contains(k)))
+                    .map(|k| kinds.level(k))
+                    .collect();
+                levels.sort_by_key(|level| std::cmp::Reverse(rank(*level)));
+                levels.dedup();
+                levels
+            };
+            let mut all = Group::ALL.map(|group| of(group, false));
+            if all.iter().all(|levels| *levels == [Level::Skip]) {
+                all = Group::ALL.map(|group| of(group, true));
+            }
+            let is_mixed = all.iter().any(|levels| levels.len() > 1);
+            assert_eq!(
+                levels(&kinds),
+                (all.map(|levels| levels[0]), is_mixed),
+                "{set}"
+            );
+        }
     }
 
     /// Property: with the levels that the header was measured at, the bytes of each group and the total are the numbers

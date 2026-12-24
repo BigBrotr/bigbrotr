@@ -889,6 +889,22 @@ mod tests {
         assert_eq!(test.views(), ("t_1_ab", "bb_"));
     }
 
+    // Property: no table of the schema has a projection. ClickHouse checks one with its built-in merge settings, so a
+    // machine with fewer than 13 merge threads refuses the table, and the shared development engine, which has more,
+    // takes it. Source of truth: the refusal of 26.8.73 on a pool of 3 (`DECISIONS.md`).
+    #[test]
+    fn no_table_has_a_projection() {
+        use crate::migrations::CLICKHOUSE;
+
+        for file in CLICKHOUSE {
+            let code = file.sql.lines().map(|l| l.split("--").next().unwrap_or(""));
+            let found: Vec<&str> = code
+                .filter(|l| l.to_uppercase().contains("PROJECTION"))
+                .collect();
+            assert!(found.is_empty(), "{}: {found:?}", file.name);
+        }
+    }
+
     #[test]
     fn statements_of_an_empty_file() {
         assert!(statements("").is_empty());

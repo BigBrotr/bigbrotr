@@ -185,7 +185,7 @@ pub(crate) struct Fields {
     /// A value of a single-letter tag, as t=nostr; repeat it for more
     #[arg(long, value_name = "LETTER=VALUE", value_parser = tag)]
     tag: Vec<(String, String)>,
-    /// The first created_at: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    /// The first created_at: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
     #[arg(long, value_name = "T")]
     since: Option<String>,
     /// The last created_at, included: the same forms
@@ -197,7 +197,7 @@ pub(crate) struct Fields {
     /// Only the events seen on this relay
     #[arg(long, value_name = "URL")]
     relay: Option<String>,
-    /// With --sort arrived_ms, the first arrival: the forms of --since, or now
+    /// With --sort arrived_ms, the first arrival: the forms of --since; now is the end of the data
     #[arg(long, value_name = "T")]
     arrived_since: Option<String>,
     /// With --sort arrived_ms, the last arrival, included: the forms of --since

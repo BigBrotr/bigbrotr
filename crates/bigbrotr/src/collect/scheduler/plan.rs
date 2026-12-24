@@ -1,11 +1,11 @@
-//! One step of the history plan (docs/spec/collect.md#scheduler, #dedupe-map, #limits): from a snapshot of the
-//! relays, the open windows, the credit and the memory left, the windows to close and open and the history sessions
-//! to start. No I/O and no clock of its own: the role reads the inputs, calls `next` and applies the steps in order.
+//! One step of the history plan (docs/spec/collect.md#scheduler, #limits): from a snapshot of the relays, the open
+//! windows and the credit, the windows to close and open and the history sessions to start. No I/O and no clock of its
+//! own: the role reads the inputs, calls `next` and applies the steps in order.
 //!
-//! An open window is a range of `created_at` that the dedupe map holds, loaded with one scan; every history session
-//! runs inside one, so its local set and its known ids are in RAM. Windows never overlap and each lies in one month,
-//! because the hot months are counted by month. A month is a partition of docs/spec/data.md#partitions: a UTC month
-//! from 2020-01-01, and one month `[0, 2020-01-01)` before it.
+//! An open window is a range of `created_at` in which history works, so its month is hot (docs/spec/flow.md#epoch, "Hot
+//! and cold months"); every history session runs inside one. Windows never overlap and each lies in one month, because
+//! the hot months are counted by month. A month is a partition of docs/spec/data.md#partitions: a UTC month from
+//! 2020-01-01, and one month `[0, 2020-01-01)` before it.
 //!
 //! What history still asks a relay is `left` alone (docs/spec/collect.md#history-asks): `next` takes each window from
 //! it, and a relay that it gives no window is done.
@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashSet};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_store::alias::Registry;
+use bigbrotr_store::coverage::Refused;
 use bigbrotr_store::pg::rows::endpoint::Step1;
 use bigbrotr_store::pg::{RelayEndpoint, State};
 
@@ -25,11 +26,6 @@ use crate::date::Date;
 pub(crate) const HISTORY_MONTHS: usize = 4;
 /// A window with no running session closes this many seconds after its last session and its last final row (rule 2).
 pub(crate) const CLOSE_AFTER_S: u64 = 600;
-/// A range is cut only while the open windows leave this part of their share free (`floor`).
-const CUT_PART: u64 = 16;
-/// Below that part a range is cut again this long after the last cut: three times `CLOSE_AFTER_S`, so what still holds
-/// the memory is no idle window, and a running session can hold its window for days.
-const CUT_WAIT_S: u64 = 3 * CLOSE_AFTER_S;
 /// A NIP-77 session asks no second younger than this, twice the 300 s that strfry keeps an ephemeral event and lists it
 /// (docs/spec/collect.md#settled-top; start value).
 const SETTLED_TOP_S: u64 = 600;
@@ -43,9 +39,9 @@ const PARTITION_0_END: u64 = 1_577_836_800;
 pub(crate) struct Relay {
     pub(crate) id: RelayId,
     pub(crate) class: Class,
-    /// `cursor.pos` of the history stream: the `created_at` that history reached going back. `None` before its first
-    /// history session: history then starts at the clock.
-    pub(crate) cursor: Option<u64>,
+    /// The top of its first history session, where its range ends (`History::top`). `None` before that session: history
+    /// starts at the clock.
+    pub(crate) top: Option<u64>,
     /// Bytes this relay served in the last 24 h.
     pub(crate) served: u64,
     /// `wanted` has room for a NIP-77 session of it (`share::starts`).
@@ -55,6 +51,8 @@ pub(crate) struct Relay {
     /// The written windows of its closed `req` and `neg` sessions. A written window is exactly what the session
     /// covers (docs/spec/collect.md#sessions), so none of it is asked again.
     pub(crate) covered: Vec<Window>,
+    /// The highest top that a revisit covered.
+    pub(crate) revisited: Option<u64>,
     /// `relay_status.broad_filters_refused` is true: the relay gets no paged `REQ` walk (docs/spec/collect.md#class).
     pub(crate) broad_filters: bool,
     /// `relay_status.probed_at`, Unix milliseconds: a refused window that started before it is asked once more.
@@ -68,17 +66,7 @@ pub(crate) struct Relay {
     pub(crate) walks_history: bool,
 }
 
-/// A history session of a relay that ended `refused_age`, `refused_auth` or `refused_size`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Refused {
-    pub(crate) status: Status,
-    /// `t_to` of its window.
-    pub(crate) top: u64,
-    /// When it started, Unix milliseconds.
-    pub(crate) started_ms: i64,
-}
-
-/// A window that the dedupe map holds.
+/// A window in which history works.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Open {
     pub(crate) window: Window,
@@ -105,21 +93,12 @@ pub(crate) struct Inputs {
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
     pub(crate) nip77: bool,
-    /// The bytes of the collector share that the open windows leave free (docs/spec/collect.md#dedupe-map).
-    pub(crate) memory: u64,
-    /// With less `memory` than this no range is cut: it opens whole or not at all (`floor`).
-    pub(crate) floor: u64,
-    /// The bytes that the map needs to load each range of `created_at` (its ids, their sorted order and the local
-    /// sets), spread evenly over the range. A range with no entry needs nothing.
-    pub(crate) density: Vec<(Window, u64)>,
 }
 
 /// One step, applied in the order given: every `Close` comes first, and an `Open` before the sessions in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Assign {
-    /// Unload the window from the map.
     Close(Window),
-    /// Load the window into the map with one scan.
     Open(Window),
     /// Start a history session of the relay on the window, by the method of its class.
     History {
@@ -132,7 +111,7 @@ pub(crate) enum Assign {
 /// The next step of the plan. Credit goes first to the relays in a visit, then to the others, each in order of bytes
 /// served in 24 h, fewest first (rule 3), to a relay that a session can start on now (`Ways::fits`); each relay gets the newest part of what `left` gives it, inside one month; a
 /// window opens in the current or the previous month, in a hot month of history, or in a new month while fewer than
-/// `HISTORY_MONTHS` other months are open (rule 2), and is cut until its load fits the memory left (`fit_around`). A
+/// `HISTORY_MONTHS` other months are open (rule 2). A
 /// NIP-77 relay without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged
 /// `REQ` (docs/spec/collect.md#history-asks), also while new NIP-77 sessions are held (`Inputs::nip77`), when it gets no
 /// other session.
@@ -140,13 +119,9 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
     let clock = inputs.clock;
     let mut steps = Vec::new();
     let mut open: Vec<Window> = Vec::new();
-    // A window that closes in this step still bounds new windows: the role unloads it before it loads them, and a
-    // late relay waits for the next step rather than load the same range again at once.
-    let mut closing: Vec<Window> = Vec::new();
     for o in &inputs.open {
         if o.relays.is_empty() && o.idle_since.saturating_add(CLOSE_AFTER_S) <= clock {
             steps.push(Assign::Close(o.window));
-            closing.push(o.window);
         } else {
             open.push(o.window);
         }
@@ -182,7 +157,6 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         })
         .collect();
     queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
-    let mut memory = inputs.memory;
     let mut ways = inputs.ways.clone();
     for relay in queue {
         if taken.contains(&relay.id) || !ways.fits(relay.id) {
@@ -201,9 +175,6 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
             continue;
         }
         let second = gap.t_to - 1;
-        if closing.iter().any(|w| w.contains(second)) {
-            continue;
-        }
         let m = month(second);
         if !m.contains(second) {
             continue;
@@ -216,12 +187,10 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
                 if new_month && history_months >= HISTORY_MONTHS {
                     continue;
                 }
-                let room = free_around(m, second, &open, &closing, inputs.since, clock);
-                let needs = |w| load(&inputs.density, w);
-                let Some(w) = fit_around(room, second, memory, inputs.floor, needs) else {
+                let w = free_around(m, second, &open, inputs.since, clock);
+                if w.is_empty() {
                     continue;
-                };
-                memory = memory.saturating_sub(load(&inputs.density, w));
+                }
                 if new_month {
                     hot.insert(m.t_from);
                     history_months += 1;
@@ -247,7 +216,8 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
 }
 
 /// What history still asks `relay`: the newest stretch that no covered window holds of its range and of each of its
-/// recovery windows, whole (docs/spec/collect.md#history-asks, #recovery-windows). The range goes from `top` down to
+/// recovery windows, whole (docs/spec/collect.md#history-asks, #recovery-windows). The range goes from `top`, the start
+/// of its first history session, down to
 /// `since`, the depth limit and the highest top of a refused window that stops history; a recovery window is clipped
 /// to the same bottom and to the clock, and on a NIP-77 relay it waits until its end is settled (`newest`): asked up to
 /// there, the rest would be one more session at each step. A `refused_auth` or `refused_size` window that started
@@ -268,11 +238,8 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     let newest = newest(relay.class, inputs.clock);
     let range = Window {
         t_from: bottom,
-        t_to: top(
-            relay.cursor,
-            relay.refused.iter().map(|r| r.top).min(),
-            newest,
-        ),
+        // Never above the clock.
+        t_to: relay.top.map_or(newest, |t| t.min(newest)),
     };
     let settled = |w: &&Window| relay.class != Class::Nip77 || w.t_to <= newest;
     let asked: Vec<Window> = std::iter::once(range)
@@ -326,13 +293,6 @@ pub(crate) fn newest(class: Class, clock: u64) -> u64 {
     }
 }
 
-/// The top of the range of a relay's history: its cursor; with none, the lowest top of its refused windows, also after
-/// a new probe; with none either, the clock. Never above the clock (docs/spec/collect.md#recovery-windows). A history
-/// session moves the cursor only when its written window starts below it.
-pub(crate) fn top(cursor: Option<u64>, lowest_refused: Option<u64>, clock: u64) -> u64 {
-    cursor.or(lowest_refused).unwrap_or(clock).min(clock)
-}
-
 /// Sorted, with each run of windows that overlap or touch as one; empty windows left out.
 pub(super) fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
     let mut spans: Vec<Window> = windows.filter(|c| !c.is_empty()).collect();
@@ -376,33 +336,13 @@ pub(crate) fn newest_gap(asked: &[Window], covered: &[Window]) -> Option<Window>
     None
 }
 
-/// The free range around `second` that `next` opens or cuts, with the windows of `inputs`.
-pub(crate) fn free(second: u64, inputs: &Inputs) -> Window {
-    let open: Vec<Window> = inputs.open.iter().map(|o| o.window).collect();
-    free_around(
-        month(second),
-        second,
-        &open,
-        &[],
-        inputs.since,
-        inputs.clock,
-    )
-}
-
-/// The largest range of month `m` around `second`, inside `[since, clock)`, that no open or closing window touches.
-fn free_around(
-    m: Window,
-    second: u64,
-    open: &[Window],
-    closing: &[Window],
-    since: u64,
-    clock: u64,
-) -> Window {
+/// The largest range of month `m` around `second`, inside `[since, clock)`, that no open window touches.
+fn free_around(m: Window, second: u64, open: &[Window], since: u64, clock: u64) -> Window {
     let mut room = Window {
         t_from: m.t_from.max(since),
         t_to: m.t_to.min(clock),
     };
-    for w in open.iter().chain(closing).filter(|w| !w.is_empty()) {
+    for w in open.iter().filter(|w| !w.is_empty()) {
         if w.t_to <= second {
             room.t_from = room.t_from.max(w.t_to);
         } else if w.t_from > second {
@@ -410,62 +350,6 @@ fn free_around(
         }
     }
     room
-}
-
-/// `room` when what it `needs` fits `memory`; else, with at least `floor` of memory, the largest of its `halves` around
-/// `second` that fits. Taken again on the rest below each piece, it cuts `room` into pieces that each fit
-/// (docs/spec/collect.md#dedupe-map, "The memory left"). `None`: not even one second fits, or the memory is below the
-/// floor.
-pub(crate) fn fit_around(
-    room: Window,
-    second: u64,
-    memory: u64,
-    floor: u64,
-    needs: impl Fn(Window) -> u64,
-) -> Option<Window> {
-    let sizes = if memory < floor { 1 } else { usize::MAX };
-    halves(room, second)
-        .take(sizes)
-        .find(|w| needs(*w) <= memory)
-}
-
-/// The least memory left in which a range is cut, of `share` bytes for the open windows, when the last cut was at `cut`.
-/// Each cut takes about half of what is left, and each cut window is one more session for every relay: with no floor a
-/// relay ahead of the others gets windows down to one second. With 1/16 about five windows share the memory; a larger
-/// part makes the relays wait for the slowest window (docs/spec/collect.md#dedupe-map, "The least size of a cut").
-/// Whatever the open windows free, a range is cut `CUT_WAIT_S` after the last one: no relay waits for the floor longer.
-pub(crate) fn floor(share: u64, cut: u64, clock: u64) -> u64 {
-    if cut.saturating_add(CUT_WAIT_S) <= clock {
-        0
-    } else {
-        share / CUT_PART
-    }
-}
-
-/// `room`, then the half of the one before that holds `second`, down to `second` alone.
-pub(crate) fn halves(room: Window, second: u64) -> impl Iterator<Item = Window> {
-    std::iter::successors((!room.is_empty()).then_some(room), move |w| {
-        let mid = w.t_from + (w.t_to - w.t_from) / 2;
-        let (t_from, t_to) = if second >= mid {
-            (mid, w.t_to)
-        } else {
-            (w.t_from, mid)
-        };
-        (mid > w.t_from).then_some(Window { t_from, t_to })
-    })
-}
-
-/// The bytes that loading `w` takes: each range of `density` in proportion to its overlap with `w`, rounded up.
-pub(crate) fn load(density: &[(Window, u64)], w: Window) -> u64 {
-    let total: u128 = density
-        .iter()
-        .filter(|(d, _)| !d.is_empty())
-        .map(|&(d, bytes)| {
-            let overlap = w.t_to.min(d.t_to).saturating_sub(w.t_from.max(d.t_from));
-            (u128::from(bytes) * u128::from(overlap)).div_ceil(u128::from(d.t_to - d.t_from))
-        })
-        .sum();
-    u64::try_from(total).unwrap_or(u64::MAX)
 }
 
 /// The month that holds `t`: `[0, 2020-01-01)` before 2020, as partition 0 holds every second there, else its UTC
@@ -532,8 +416,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        Assign, CLOSE_AFTER_S, HISTORY_MONTHS, Inputs, Open, Refused, Relay, Ways, fit_around,
-        floor, free, left, load, month, months, next, walked_by_reference,
+        Assign, CLOSE_AFTER_S, HISTORY_MONTHS, Inputs, Open, Refused, Relay, Ways, left, month,
+        months, next, walked_by_reference,
     };
 
     const DAY: u64 = 86_400;
@@ -621,11 +505,12 @@ mod tests {
         Relay {
             id: RelayId(id),
             class,
-            cursor: None,
+            top: None,
             served,
             room: true,
             depth_limit: None,
             covered: Vec::new(),
+            revisited: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
@@ -643,9 +528,6 @@ mod tests {
             credit: 1 << 30,
             ways: Ways::free(100),
             nip77: true,
-            memory: u64::MAX,
-            floor: 0,
-            density: Vec::new(),
         }
     }
 
@@ -659,23 +541,12 @@ mod tests {
             .collect()
     }
 
-    fn opened(steps: &[Assign]) -> Vec<Window> {
-        steps
-            .iter()
-            .filter_map(|s| match s {
-                Assign::Open(w) => Some(*w),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The seconds that history asks `r`, read from docs/spec/collect.md#history-asks and #recovery-windows, as
-    /// windows that may overlap: its range, from its cursor (with none, the lowest top of its refused windows; with
-    /// none either, the clock) down to `since`, its depth limit and the top of each refused window that stops it, and
-    /// each recovery window above that bottom, up to the clock. For NIP-77 the last 10 minutes are no part of it, nor
-    /// a recovery window that ends in them. A refused window stops history: `refused_age` always,
-    /// `refused_auth` when it started at or after `probed_at`, `refused_size` so on a relay with the broad-filters
-    /// flag.
+    /// The seconds that history asks `r`, read from docs/spec/collect.md#history-asks and #recovery-windows, as windows
+    /// that may overlap: its range, from the top of its first history session (with none, the clock) down to `since`,
+    /// its depth limit and the top of each refused window that stops it, and each recovery window above that bottom, up
+    /// to the clock. For NIP-77 the last 10 minutes are no part of it, nor a recovery window that ends in them. A
+    /// refused window stops history: `refused_age` always, `refused_auth` when it started at or after `probed_at`,
+    /// `refused_size` so on a relay with the broad-filters flag.
     fn asked_seconds(r: &Relay, inputs: &Inputs) -> Vec<Window> {
         let mut bottom = inputs.since.max(r.depth_limit.unwrap_or(0));
         for f in &r.refused {
@@ -690,10 +561,9 @@ mod tests {
                 bottom = bottom.max(f.top);
             }
         }
-        let lowest_refused = r.refused.iter().map(|f| f.top).min();
         let neg = r.class == Class::Nip77;
         let end = inputs.clock - if neg { 600 } else { 0 };
-        let top = r.cursor.or(lowest_refused).unwrap_or(end).min(end);
+        let top = r.top.unwrap_or(end).min(end);
         let mut out = vec![w(bottom, top)];
         for v in &r.recovered {
             if !neg || v.t_to <= end {
@@ -760,7 +630,6 @@ mod tests {
             .collect();
         let by_id: HashMap<RelayId, &Relay> = inputs.relays.iter().map(|r| (r.id, r)).collect();
         let mut started = HashSet::new();
-        let mut new_load = 0u128;
         for s in steps {
             match s {
                 Assign::Close(c) => {
@@ -783,34 +652,16 @@ mod tests {
                         n.t_to <= inputs.clock && n.t_from >= inputs.since,
                         "{n:?} outside [since, clock)"
                     );
-                    for o in &inputs.open {
-                        assert!(
-                            o.window.t_to <= n.t_from || n.t_to <= o.window.t_from,
-                            "{n:?} overlaps {o:?}"
-                        );
-                    }
                     for o in &open {
                         assert!(
                             o.t_to <= n.t_from || n.t_to <= o.t_from,
                             "{n:?} overlaps {o:?}"
                         );
                     }
-                    let taken: Vec<Window> = inputs
-                        .open
-                        .iter()
-                        .map(|o| o.window)
-                        .chain(open.iter().copied())
-                        .filter(|o| !o.is_empty())
-                        .collect();
-                    if *n != free_range(n.t_from, &taken, inputs.since, inputs.clock) {
-                        assert!(
-                            u128::from(inputs.memory)
-                                >= new_load.saturating_add(u128::from(inputs.floor)),
-                            "{n:?} is cut below the floor of {}",
-                            inputs.floor
-                        );
-                    }
-                    new_load += u128::from(load(&inputs.density, *n));
+                    let taken: Vec<Window> =
+                        open.iter().copied().filter(|o| !o.is_empty()).collect();
+                    let free = free_range(n.t_from, &taken, inputs.since, inputs.clock);
+                    assert_eq!(*n, free, "a part of what is free");
                     open.push(*n);
                 }
                 Assign::History {
@@ -870,11 +721,6 @@ mod tests {
                 }
             }
         }
-        assert!(
-            new_load <= u128::from(inputs.memory),
-            "the new windows need {new_load} B of {}",
-            inputs.memory
-        );
         assert!(started.len() <= inputs.ways.places());
         for r in &inputs.relays {
             assert_eq!(
@@ -911,7 +757,7 @@ mod tests {
     }
 
     proptest! {
-        // Property: over a simulated run (random relays, classes, coverage, cursors, depth limits, `since`, memory,
+        // Property: over a simulated run (random relays, classes, coverage, tops, depth limits, `since`,
         // credit, sessions that end ok, interrupted or inconsistent, a clock that crosses months), after every step
         // at most 6 months are hot: the current, the previous, and at most 4 months of history with work since the
         // month began; a window whose sessions all started before the month changed gets no new session. No window
@@ -932,7 +778,7 @@ mod tests {
                     let mut r = relay(u32::try_from(i).unwrap(), class, draw(&mut rng) % 4);
                     r.room = draw(&mut rng).is_multiple_of(2);
                     if draw(&mut rng).is_multiple_of(3) {
-                        r.cursor = Some(clock - draw(&mut rng) % (400 * DAY));
+                        r.top = Some(clock - draw(&mut rng) % (400 * DAY));
                     }
                     if draw(&mut rng).is_multiple_of(4) {
                         r.depth_limit = Some(clock - draw(&mut rng) % (300 * DAY));
@@ -945,21 +791,10 @@ mod tests {
                 })
                 .collect();
             let mut since = clock - draw(&mut rng) % (900 * DAY);
-            let density: Vec<(Window, u64)> = (0..draw(&mut rng) % 6)
-                .map(|_| {
-                    let to = clock + 400 * DAY - draw(&mut rng) % (1_200 * DAY);
-                    (w(to - 1 - draw(&mut rng) % (90 * DAY), to), draw(&mut rng) % 4_000_000_000)
-                })
-                .collect();
             let mut open: Vec<Open> = Vec::new();
             let mut worked: HashMap<Window, u64> = HashMap::new();
             let mut running: Vec<(RelayId, Window)> = Vec::new();
             for _ in 0..40 {
-                let memory = match draw(&mut rng) % 4 {
-                    0 => 0,
-                    1 => u64::MAX,
-                    _ => draw(&mut rng) % 3_000_000_000,
-                };
                 let input = Inputs {
                     clock,
                     since,
@@ -968,9 +803,6 @@ mod tests {
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     ways: Ways::free(usize::try_from(draw(&mut rng) % 6).unwrap()),
                     nip77: !draw(&mut rng).is_multiple_of(4),
-                    memory,
-                    floor: if draw(&mut rng).is_multiple_of(2) { 0 } else { draw(&mut rng) % 200_000_000 },
-                    density: density.clone(),
                 };
                 let steps = next(&input);
                 let after = check_step(&input, &steps);
@@ -1008,7 +840,7 @@ mod tests {
                     };
                     if let Some(c) = written {
                         r.covered.push(c);
-                        r.cursor = Some(r.cursor.unwrap_or(c.t_to).min(c.t_from));
+                        r.top.get_or_insert(c.t_to);
                     }
                     let o = open.iter_mut().find(|o| o.relays.contains(&id)).unwrap();
                     o.relays.retain(|x| *x != id);
@@ -1057,7 +889,7 @@ mod tests {
         for n in 0..months + 1 {
             top = month(top - 1).t_from;
             let mut r = relay(n, Class::Paged, u64::from(n));
-            r.cursor = Some(top);
+            r.top = Some(top);
             relays.push(r);
         }
         let last = RelayId(months);
@@ -1194,192 +1026,9 @@ mod tests {
         }
     }
 
-    // Property: a window whose load exceeds the memory left is cut until each piece fits; the pieces, taken newest
-    // first, tile the window with no gap and no overlap; a window that fits is not cut; one second that does not fit
-    // gives no window. Source of truth: docs/spec/collect.md#dedupe-map ("A window that does not fit in the memory
-    // left is split"); the load by hand: bytes spread evenly over each density range.
-    #[test]
-    fn window_fits_memory() {
-        let december = w(DEC, DEC + 31 * DAY);
-        let cases = [
-            (
-                "1 B a second, 1,000,000 B",
-                vec![(december, 31 * DAY)],
-                1_000_000,
-            ),
-            (
-                "one dense day",
-                vec![
-                    (december, 31 * DAY),
-                    (w(DEC + 9 * DAY, DEC + 10 * DAY), 50_000_000),
-                ],
-                3_000_000,
-            ),
-            ("fits whole", vec![(december, 31 * DAY)], 31 * DAY),
-            ("nothing loaded", Vec::new(), 0),
-            ("u64::MAX bytes", vec![(december, u64::MAX)], u64::MAX / 2),
-        ];
-        for (name, density, memory) in cases {
-            let mut pieces = Vec::new();
-            let mut rest = december;
-            while !rest.is_empty() {
-                let needs = |w| load(&density, w);
-                let piece = fit_around(rest, rest.t_to - 1, memory, memory, needs).unwrap();
-                assert_eq!(
-                    piece.t_to, rest.t_to,
-                    "{name}: the piece holds the newest second"
-                );
-                assert!(piece.t_from >= rest.t_from && !piece.is_empty(), "{name}");
-                pieces.push(piece);
-                rest.t_to = piece.t_from;
-            }
-            for p in &pieces {
-                let by_hand: u128 = density
-                    .iter()
-                    .map(|(d, b)| {
-                        let overlap = p.t_to.min(d.t_to).saturating_sub(p.t_from.max(d.t_from));
-                        (u128::from(*b) * u128::from(overlap))
-                            .div_ceil(u128::from(d.t_to - d.t_from))
-                    })
-                    .sum();
-                assert!(
-                    by_hand <= u128::from(memory),
-                    "{name}: {p:?} needs {by_hand} B"
-                );
-            }
-            let total: u64 = pieces.iter().map(|p| p.t_to - p.t_from).sum();
-            assert_eq!(total, 31 * DAY, "{name}: the pieces tile the month");
-            if load(&density, december) <= memory {
-                assert_eq!(pieces, vec![december], "{name}: cut although it fits");
-            } else {
-                assert!(pieces.len() > 1, "{name}");
-            }
-        }
-        let one_a_second = |w: Window| w.t_to - w.t_from;
-        assert_eq!(
-            fit_around(december, NOW, 0, 0, one_a_second),
-            None,
-            "one second of 1 B in 0 B"
-        );
-
-        // Through the plan: the window it opens fits, holds the newest second of the relay, and its session is in it.
-        let mut input = inputs(vec![relay(1, Class::Paged, 0)]);
-        input.density = vec![(w(NOV, NOW), 10 * (NOW - NOV))];
-        input.memory = 10 * DAY;
-        let steps = next(&input);
-        check_step(&input, &steps);
-        let open = opened(&steps);
-        assert_eq!(open.len(), 1);
-        assert!(load(&input.density, open[0]) <= input.memory && open[0].t_to == NOW);
-        assert_eq!(sessions(&steps), vec![(RelayId(1), open[0])]);
-    }
-
-    // Property: with less memory left than the floor a range opens whole or not at all; at the floor it is cut. A range
-    // that needs less than the floor opens whole in what it needs; one second that does not fit opens nothing, whatever
-    // the floor. In the plan, the relay that waits for the floor stops no other: one in another month opens it whole.
-    // Source of truth: docs/spec/collect.md#dedupe-map ("The least size of a cut"), at 1 B a second.
-    #[test]
-    fn cut_only_from_the_floor() {
-        let one_a_second = |w: Window| w.t_to - w.t_from;
-        let range = w(DEC, DEC + 1_024);
-        let last = DEC + 1_023;
-        for (memory, floor, want) in [
-            (1_024, 2_000, Some(range)),
-            (1_023, 2_000, None),
-            (100, 101, None),
-            (100, 100, Some(w(last - 63, last + 1))),
-            (1, 0, Some(w(last, last + 1))),
-            (0, 0, None),
-        ] {
-            let got = fit_around(range, last, memory, floor, one_a_second);
-            assert_eq!(got, want, "{memory} B left, a floor of {floor}");
-        }
-
-        let mut ahead = relay(1, Class::Paged, 0);
-        ahead.covered = vec![w(DEC, NOW)];
-        let mut other = relay(2, Class::Paged, 1);
-        other.covered = vec![w(NOV, NOW)];
-        let input = Inputs {
-            memory: 1_000,
-            floor: 1_001,
-            density: vec![(w(DEC - 1, DEC), u64::MAX)],
-            ..inputs(vec![ahead, other])
-        };
-        let steps = next(&input);
-        check_step(&input, &steps);
-        let october = w(month_start(NOV - 1), NOV);
-        assert_eq!(sessions(&steps), vec![(RelayId(2), october)]);
-    }
-
-    // Property: a window that a slow relay never leaves holds 31/32 of the memory. The relay below it still reaches the
-    // start of the month: it gets a window in what is left once in 30 min, and never sooner. With no window open the
-    // memory left is the whole share, so a range is cut at once. Source of truth: docs/spec/collect.md#dedupe-map ("The
-    // least size of a cut": 1/16 of the row, 30 min), by hand on the clock of the test.
-    #[test]
-    fn no_relay_waits_for_ever() {
-        let share = 32 * DAY;
-        assert_eq!(floor(share, NOW, NOW), 2 * DAY);
-        assert_eq!(floor(share, NOW, NOW + 1_799), 2 * DAY);
-        assert_eq!(floor(share, NOW, NOW + 1_800), 0);
-        assert_eq!(floor(u64::MAX, 0, NOW), 0, "no cut yet");
-        assert_eq!(
-            floor(share, u64::MAX, NOW),
-            2 * DAY,
-            "a clock that went back"
-        );
-        assert!(floor(share, NOW, NOW) <= share);
-
-        let held = w(NOV + 20 * DAY, DEC);
-        let needs = |w: Window| w.t_to - w.t_from;
-        let (mut clock, mut cut) = (NOW, NOW);
-        let mut below = relay(1, Class::Paged, 0);
-        below.covered = vec![w(NOV + 20 * DAY, NOW + 1_000 * DAY)];
-        let mut open = vec![Open {
-            window: held,
-            relays: vec![RelayId(2)],
-            idle_since: 0,
-        }];
-        let mut cuts = Vec::new();
-        for _ in 0..5_000 {
-            let used: u64 = open[1..].iter().map(|o| needs(o.window)).sum();
-            let input = Inputs {
-                clock,
-                since: NOV,
-                open: open.clone(),
-                memory: DAY - used,
-                floor: floor(share, cut, clock),
-                density: vec![(w(NOV, DEC), 30 * DAY)],
-                ..inputs(vec![below.clone()])
-            };
-            let steps = next(&input);
-            check_step(&input, &steps);
-            for s in steps {
-                match s {
-                    Assign::Close(c) => open.retain(|o| o.window != c),
-                    Assign::Open(n) => {
-                        if n != free(n.t_from, &input) {
-                            cuts.push(clock);
-                            cut = clock;
-                        }
-                        open.push(Open {
-                            window: n,
-                            relays: Vec::new(),
-                            idle_since: clock,
-                        });
-                    }
-                    Assign::History { window, .. } => below.covered.push(window),
-                }
-            }
-            clock += 30;
-        }
-        assert!(all_covered(&below.covered, NOV, DEC), "{:?}", below.covered);
-        assert!(cuts.len() >= 20, "{cuts:?}");
-        assert!(cuts.windows(2).all(|c| c[1] - c[0] >= 1_800), "{cuts:?}");
-    }
-
     // Property: history goes from the newest month back: a fresh relay asks from the clock down to the start of its
-    // month; the next window is the newest gap below what its sessions covered; a depth limit, `since` and the cursor
-    // bound it; when `since` moves back, only the gap below the covered months is asked.
+    // month; the next window is the newest gap below what its sessions covered; a depth limit, `since` and the top of
+    // its first session bound it; when `since` moves back, only the gap below the covered months is asked.
     // Source of truth: docs/spec/collect.md#scheduler ("History walks from the most recent month back to since",
     // "Changes of since"), #spot-checks ("Depth limit").
     #[test]
@@ -1397,9 +1046,9 @@ mod tests {
             ]
         );
 
-        // December and the top of November covered; the cursor at the start of December.
+        // December and the top of November covered.
         let mut r = relay(1, Class::Paged, 0);
-        r.cursor = Some(DEC);
+        r.top = Some(NOW);
         r.covered = vec![w(DEC, NOW), w(NOV + 20 * DAY, DEC)];
         let got = sessions(&next(&inputs(vec![r.clone()])));
         assert_eq!(got, vec![(RelayId(1), w(NOV, NOV + 20 * DAY))]);
@@ -1413,9 +1062,10 @@ mod tests {
         r.covered.push(w(NOV, NOV + 20 * DAY));
         assert_eq!(sessions(&next(&inputs(vec![r.clone()]))), vec![]);
 
-        // `since` moved back below covered months: the cursor sits above them, so only the gap below is asked.
+        // `since` moved back below covered months: the first session began above them, so only the
+        // gap from there down to them is asked.
         let mut r = relay(1, Class::Paged, 0);
-        r.cursor = Some(NOV + 10 * DAY);
+        r.top = Some(NOV + 10 * DAY);
         r.covered = vec![w(NOV - 40 * DAY, NOV - 10 * DAY)];
         let input = Inputs {
             since: NOV - 60 * DAY,
@@ -1427,11 +1077,11 @@ mod tests {
     }
 
     // Property (the race of a pure plan): a window idle for exactly 10 min closes in the same step in which a late
-    // relay needs it; that relay waits for the next step and no window opens over the closing one. One second earlier
-    // the relay joins the window and it stays open. The plan has no shared state; this instant is the one order
-    // question its inputs can pose. Source of truth: docs/spec/collect.md#scheduler rule 2 ("a late relay waits").
+    // relay needs its month; that relay waits for nothing, as the month opens again for it in this step. One second
+    // earlier the relay joins the window and it stays open. The plan has no shared state; this instant is the one order
+    // question its inputs can pose. Source of truth: docs/spec/collect.md#scheduler rule 2 ("a late relay").
     #[test]
-    fn late_relay_waits() {
+    fn late_relay_opens_the_month_again() {
         let window = w(DEC, NOW - 3_600);
         let mut r = relay(1, Class::Paged, 0);
         r.covered = vec![w(NOW - 3_600, NOW)];
@@ -1446,7 +1096,13 @@ mod tests {
         let closing = at(NOW - 600);
         let steps = next(&closing);
         check_step(&closing, &steps);
-        assert_eq!(steps, vec![Assign::Close(window)]);
+        let again = Assign::Open(w(DEC, NOW));
+        let session = Assign::History {
+            relay: RelayId(1),
+            window,
+            class: Class::Paged,
+        };
+        assert_eq!(steps, vec![Assign::Close(window), again, session]);
 
         let joining = at(NOW - 599);
         let steps = next(&joining);
@@ -1472,9 +1128,9 @@ mod tests {
         assert_eq!(sessions(&next(&busy)), vec![(RelayId(1), window)]);
     }
 
-    // Property: hostile inputs end in a step that keeps every rule: reversed and overlapping covered windows, a cursor
-    // past the clock, a depth limit above the cursor, `since` past the clock, one relay id twice, open windows over
-    // more than 6 months, density of u64::MAX bytes, memory 0. No panic, no loop, no session outside its range.
+    // Property: hostile inputs end in a step that keeps every rule: reversed and overlapping covered windows, a top
+    // past the clock, a depth limit above the top, `since` past the clock, one relay id twice, open windows over
+    // more than 6 months. No panic, no loop, no session outside its range.
     // Source of truth: the rules of `check_step`, read from docs/spec/collect.md#scheduler.
     #[test]
     fn hostile_inputs_keep_the_rules() {
@@ -1487,9 +1143,9 @@ mod tests {
             w(0, u64::MAX),
         ];
         let mut future = relay(2, Class::Nip77, 0);
-        future.cursor = Some(u64::MAX);
+        future.top = Some(u64::MAX);
         let mut upside = relay(3, Class::Paged, 1);
-        upside.cursor = Some(NOV);
+        upside.top = Some(NOV);
         upside.depth_limit = Some(DEC);
         let twice = relay(4, Class::Paged, 2);
         let base = inputs(vec![
@@ -1506,14 +1162,6 @@ mod tests {
                 "since past the clock",
                 Inputs {
                     since: NOW + DAY,
-                    ..base.clone()
-                },
-            ),
-            (
-                "memory 0, dense",
-                Inputs {
-                    memory: 0,
-                    density: vec![(w(0, u64::MAX), u64::MAX)],
                     ..base.clone()
                 },
             ),
@@ -1555,7 +1203,7 @@ mod tests {
         // new session (it drains), the newest 4 do.
         let starts = [40, 70, 130, 160, 190].map(|days| NOV - days * DAY);
         let wanting = |id, t: u64| Relay {
-            cursor: Some(t),
+            top: Some(t),
             ..relay(id, Class::Paged, 0)
         };
         let input = Inputs {
@@ -1612,7 +1260,7 @@ mod tests {
                         asked.push(*window);
                         let r = input.relays.iter_mut().find(|r| r.id == *relay).unwrap();
                         r.covered.push(*window);
-                        r.cursor = Some(r.cursor.unwrap_or(window.t_to).min(window.t_from));
+                        r.top.get_or_insert(window.t_to);
                         let o = input
                             .open
                             .iter_mut()
@@ -1653,7 +1301,7 @@ mod tests {
     #[test]
     fn history_months_four() {
         let wants = |id, month: usize| Relay {
-            cursor: Some(months_back(month).t_to),
+            top: Some(months_back(month).t_to),
             ..relay(id, Class::Paged, 0)
         };
         let mut input = Inputs {
@@ -1905,14 +1553,14 @@ mod tests {
     }
 
     // Property: the reference moves at the next step. While the root of a catch-all endpoint is `active` it alone walks.
-    // Set `dormant`, the oldest `active` path walks, from its own cursor, and the other path does not; `active` again,
-    // the root goes on from its cursor. A row that turns to "routes by path" makes every path walk from its own cursor.
+    // Set `dormant`, the oldest `active` path walks, from its own top, and the other path does not; `active` again,
+    // the root goes on from its top. A row that turns to "routes by path" makes every path walk from its own top.
     // Race: a session of a path that runs when the row says catch-all goes on, and its window stays open. Source of
-    // truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test; the cursors by hand.
+    // truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test; the tops by hand.
     #[test]
     fn reference_moves() {
         let at = |id, days: u64| Relay {
-            cursor: Some(DEC - days * DAY),
+            top: Some(DEC - days * DAY),
             ..relay(id, Class::Paged, 0)
         };
         // The paths are older than the root.
@@ -2023,15 +1671,14 @@ mod tests {
     }
 
     // Property (hostile bounds of partition 0): `since` 1999-06-01 gives `[since, 2020-01-01)`; a depth limit at
-    // 2005-01-01 gives `[2005-01-01, 2020-01-01)`; a memory that fits 1/8 of the load of partition 0 cuts it into pieces
-    // inside it that tile it, each that fits; at a clock in 2020-01, partition 0 is the previous month: a window opens
-    // there between other windows of it, up to them, and no month of history is counted. Source of truth:
-    // docs/spec/collect.md#scheduler rule 2, #dedupe-map ("a window that does not fit is split"), #spot-checks ("Depth
-    // limit"); the dates by hand: 1999-06-01 is 928,195,200 and 2005-01-01 is 1,104,537,600.
+    // 2005-01-01 gives `[2005-01-01, 2020-01-01)`; at a clock in 2020-01, partition 0 is the previous month: a window
+    // opens there between other windows of it, up to them, and no month of history is counted. Source of truth:
+    // docs/spec/collect.md#scheduler rule 2, #spot-checks ("Depth limit"); the dates by hand: 1999-06-01 is 928,195,200
+    // and 2005-01-01 is 1,104,537,600.
     #[test]
     fn overflow_edges() {
         let mut done = relay(1, Class::Paged, 0);
-        done.cursor = Some(Y2020);
+        done.top = Some(Y2020);
         done.covered = vec![w(Y2020, NOW)];
 
         let input = Inputs {
@@ -2052,20 +1699,6 @@ mod tests {
             vec![(RelayId(1), w(1_104_537_600, Y2020))]
         );
 
-        let density = vec![(w(0, Y2020), 8 * Y2020)];
-        let pieces = walk(Inputs {
-            memory: Y2020,
-            density: density.clone(),
-            ..inputs(vec![done.clone()])
-        });
-        assert!(pieces.len() >= 8, "{pieces:?}");
-        assert_eq!(pieces[0], w(Y2020 - Y2020 / 8, Y2020));
-        for p in &pieces {
-            assert!(p.t_to <= Y2020 && load(&density, *p) <= Y2020, "{p:?}");
-        }
-        assert!(all_covered(&pieces, 0, Y2020));
-        assert_eq!(pieces.iter().map(|p| p.t_to - p.t_from).sum::<u64>(), Y2020);
-
         let jan = Y2020 + 14 * DAY;
         let busy = |window, id| Open {
             window,
@@ -2073,7 +1706,7 @@ mod tests {
             idle_since: 0,
         };
         let mut low = relay(1, Class::Nip77, 0);
-        low.cursor = Some(1_000_000_000);
+        low.top = Some(1_000_000_000);
         let input = Inputs {
             clock: jan,
             open: vec![
@@ -2101,14 +1734,14 @@ mod tests {
     }
 
     // Property (the race of a stop in partition 0): a session of `[0, 2020-01-01)` stopped before it wrote a cover is
-    // asked again whole at the next step, as after a restart with the same cursor; one stopped after it wrote
+    // asked again whole at the next step, as after a restart; one stopped after it wrote
     // `[10^9, 2020-01-01)` gets `[0, 10^9)`; a relay covered down to `created_at` 0 gets nothing more. Source of truth:
     // docs/spec/collect.md#sessions (a written window is covered, nothing else), #scheduler ("History walks from the
     // most recent month back to since").
     #[test]
     fn partition_zero_after_a_stop() {
         let mut r = relay(1, Class::Paged, 0);
-        r.cursor = Some(Y2020);
+        r.top = Some(NOW);
         r.covered = vec![w(Y2020, NOW)];
         assert_eq!(
             sessions(&next(&inputs(vec![r.clone()]))),
@@ -2116,21 +1749,18 @@ mod tests {
         );
 
         r.covered.push(w(1_000_000_000, Y2020));
-        r.cursor = Some(1_000_000_000);
         let input = inputs(vec![r.clone()]);
         let steps = next(&input);
         check_step(&input, &steps);
         assert_eq!(sessions(&steps), vec![(RelayId(1), w(0, 1_000_000_000))]);
 
         r.covered.push(w(0, 1_000_000_000));
-        r.cursor = Some(0);
         assert_eq!(sessions(&next(&inputs(vec![r]))), vec![]);
     }
 
     /// A simulated history run: each step runs the plan on `input`, keeps `check_step` and applies the steps. Each
     /// session ends at once, by `answer` (`None`: `ok`, its window written; else that refusal, nothing written), and
-    /// moves the cursor to the bottom of its written window when that is below the top of the range (the cursor, else
-    /// the lowest refused top, else the clock: docs/spec/collect.md#recovery-windows). Then the clock moves on by
+    /// the first one of a relay gives the top of its range. Then the clock moves on by
     /// `CLOSE_AFTER_S` and up to 1 h more, so each window of the step before closes.
     struct Run {
         input: Inputs,
@@ -2166,22 +1796,14 @@ mod tests {
                             .iter_mut()
                             .find(|r| r.id == *relay)
                             .unwrap();
+                        r.top.get_or_insert(window.t_to);
                         match answer(r, *window, *class) {
                             Some(status) => r.refused.push(Refused {
                                 status,
                                 top: window.t_to,
                                 started_ms: i64::try_from(clock * 1000).unwrap(),
                             }),
-                            None => {
-                                let top = r
-                                    .cursor
-                                    .or(r.refused.iter().map(|f| f.top).min())
-                                    .unwrap_or(clock);
-                                r.covered.push(*window);
-                                if window.t_from < top {
-                                    r.cursor = Some(window.t_from);
-                                }
-                            }
+                            None => r.covered.push(*window),
                         }
                         let o = self
                             .input
@@ -2204,8 +1826,8 @@ mod tests {
         // Property (plan::refused_windows_stop): over 1,000 steps of the plan with a moving clock, six relays that each
         // refuse every window at or below a point of their own, one of each refusal (`refused_age`, `refused_auth`,
         // `refused_size`) with and without the broad-filters flag; `probed_at` moves every 100 steps. Per refused
-        // window that stops history, while `probed_at` stays: no session at or below its top, and with no cursor none
-        // above it either. After each move of `probed_at`, a `refused_auth` window and a `refused_size` window of a
+        // window that stops history, while `probed_at` stays: no session at or below its top; and none above the top of
+        // the first session. After each move of `probed_at`, a `refused_auth` window and a `refused_size` window of a
         // flagged relay are asked once more, and refused again; a `refused_age` window never. Without the flag a
         // `refused_size` window goes to paged `REQ` and is covered. A relay that `left` gives nothing gets no session
         // (`check_step`). Source of truth: docs/spec/collect.md#history-asks and #recovery-windows, read into
@@ -2269,8 +1891,8 @@ mod tests {
                         };
                         prop_assert!(!stops || w.t_from >= f.top, "{:?} at or below the stop {:?}", w, f);
                     }
-                    if r.cursor.is_none() && let Some(low) = r.refused.iter().map(|f| f.top).min() {
-                        prop_assert!(w.t_to <= low, "{:?} above the first refused top {} with no cursor", w, low);
+                    if let Some(top) = r.top {
+                        prop_assert!(w.t_to <= top, "{:?} above the top {} of the first session", w, top);
                     }
                     if let Some((top, asked)) = again.get_mut(&id) && w.t_from < *top {
                         *asked += 1;
@@ -2292,16 +1914,17 @@ mod tests {
         };
         let fresh = relay(0, Class::Paged, 0);
         let mut stopped = relay(1, Class::Nip77, 1);
-        stopped.cursor = Some(stop);
+        stopped.top = Some(start);
         stopped.covered = vec![w(stop, start)];
         stopped.refused = vec![refused(Status::RefusedAge, stop)];
         let first_top = start - draw(&mut rng) % (10 * DAY);
         let mut first = relay(2, Class::Paged, 2);
+        first.top = Some(first_top);
         first.refused = vec![refused(Status::RefusedAuth, first_top)];
-        let cursor = start - draw(&mut rng) % (20 * DAY);
+        let reached = start - draw(&mut rng) % (20 * DAY);
         let mut walked = relay(3, Class::Nip77, 3);
-        walked.cursor = Some(cursor);
-        walked.covered = vec![w(cursor, start)];
+        walked.top = Some(start);
+        walked.covered = vec![w(reached, start)];
         let mut run = Run {
             input: Inputs {
                 clock: start,
@@ -2315,11 +1938,7 @@ mod tests {
                 let clock = run.input.clock;
                 let at = usize::try_from(draw(&mut rng) % 4).unwrap();
                 let r = &mut run.input.relays[at];
-                let top = r
-                    .cursor
-                    .or(r.refused.iter().map(|f| f.top).min())
-                    .unwrap_or(clock)
-                    .min(clock);
+                let top = r.top.unwrap_or(clock);
                 let low = r.refused.iter().map(|f| f.top).max().unwrap_or(since);
                 // Above the top, across it, or across the highest stop and `since`.
                 let (a, b) = match draw(&mut rng) % 3 {
@@ -2365,12 +1984,13 @@ mod tests {
 
     proptest! {
         // Property (plan::recovery_window_asked): over 1,000 steps of the plan with a moving clock, recovery windows
-        // come at random steps above, across and below the top of the range and the stops of four relays: a fresh
-        // one, one stopped by `refused_age` below its cursor, one whose first history session was refused, one with a
-        // cursor and no stop. No session asks a second outside the range and the recovery windows or one that a closed
-        // session covered (`check_step`); once no window comes, the plan asks until `left` gives nothing, and then each
-        // second of each recovery window at or above `since` and above the highest stop is covered. `left` is none
-        // exactly when no second is left (`check_step`). Source of truth: docs/spec/collect.md#recovery-windows and
+        // come at random steps above, across and below the top of the range and the stops of four relays: a fresh one,
+        // one stopped by `refused_age` below what it covered, one whose first history session was refused, one that
+        // covered some days and has no stop. No session asks a second outside the range and the recovery windows or one
+        // that a closed session covered (`check_step`); once no window comes, the plan asks until `left` gives nothing,
+        // and then each second of each recovery window at or above `since` and above the highest stop is covered.
+        // `left` is none exactly when no second is left (`check_step`). Source of truth:
+        // docs/spec/collect.md#recovery-windows and
         // #history-asks, read into `asked_seconds`; the windows that the test gave.
         #[test]
         fn recovery_window_asked(seed in any::<u64>(), start in 1_600_000_000_u64..2_100_000_000) {
@@ -2405,12 +2025,12 @@ mod tests {
             assert_eq!(asked, Some(w(NOV, end)), "{clock}");
         }
         let mut below = fresh(Class::Nip77);
-        below.cursor = Some(DEC);
+        below.top = Some(DEC);
         below.covered = vec![w(DEC, NOW - 600)];
         assert_eq!(at(&below, NOW, NOV), Some(w(NOV, DEC)));
 
         let mut walked = fresh(Class::Nip77);
-        walked.cursor = Some(day.t_from);
+        walked.top = Some(day.t_from);
         walked.covered = vec![settled];
         let recovery = w(NOW - 900, NOW - 60);
         walked.recovered = vec![recovery];
@@ -2423,29 +2043,34 @@ mod tests {
         assert_eq!(at(&walked, NOW + 570, day.t_from), None);
     }
 
-    // Property (plan::recovery_window_asked, pinned runs). The first four: near the end of the run a step asks nothing
-    // and leaves no window open while relay 2 has a gap left: the step closes the idle window that holds the top of
-    // that gap, and a late relay waits for the next step (`next`). The relay gets its session one step later, and the
-    // run ends covered. The fifth: two recovery windows of one relay overlap, and one session asks a gap that lies in
-    // both and in neither alone; each of its seconds is asked. Source of truth: as `recovery_window_asked`.
+    // plan::overlapping_recoveries_asked_once. Property: two recovery windows of one relay that overlap or touch, above
+    // what history covered, are asked as one gap from the first second of the one to the last of the other, down to a
+    // covered part between them; then nothing is left. Source of truth: docs/spec/collect.md#recovery-windows; the
+    // windows by hand.
     #[test]
-    fn recovery_window_asked_pinned_runs() {
-        let failed: Vec<String> = [
-            543_788_626_845_098_489,
-            2_575_774_546_207_543_807,
-            10_055_939_517_485_689_911,
-            7_362_748_826_916_430_885,
-            15_909_466_004_319_094_338,
-        ]
-        .into_iter()
-        .filter_map(|seed| {
-            Some(format!(
-                "seed {seed}: {}",
-                recovery_run(seed, 1_600_000_000).err()?
-            ))
-        })
-        .collect();
-        assert!(failed.is_empty(), "{failed:#?}");
+    fn overlapping_recoveries_asked_once() {
+        let mut walked = relay(1, Class::Paged, 0);
+        walked.top = Some(DEC);
+        walked.covered = vec![w(NOV, DEC)];
+        let left_with = |r: &Relay| {
+            let input = Inputs {
+                clock: NOW,
+                since: NOV,
+                ..inputs(vec![r.clone()])
+            };
+            left(r, &input)
+        };
+        for second in [DEC + 2 * DAY, DEC + 3 * DAY] {
+            let mut r = walked.clone();
+            r.recovered = vec![w(DEC + DAY, DEC + 3 * DAY), w(second, DEC + 5 * DAY)];
+            assert_eq!(left_with(&r), Some(w(DEC + DAY, DEC + 5 * DAY)));
+            r.covered.push(w(DEC + 2 * DAY, DEC + 4 * DAY));
+            assert_eq!(left_with(&r), Some(w(DEC + 4 * DAY, DEC + 5 * DAY)));
+            r.covered[1].t_to = DEC + 5 * DAY;
+            assert_eq!(left_with(&r), Some(w(DEC + DAY, DEC + 2 * DAY)));
+            r.covered[1].t_from = DEC + DAY;
+            assert_eq!(left_with(&r), None);
+        }
     }
 
     // Property: hostile refused windows keep the rules of `check_step` and the stops: a refused top above the clock,
@@ -2460,19 +2085,22 @@ mod tests {
             started_ms,
         };
         let mut above = relay(1, Class::Paged, 0);
+        above.top = Some(NOW + DAY);
         above.refused = vec![refused(Status::RefusedAuth, NOW + DAY, 0)];
         let mut below_since = relay(2, Class::Paged, 1);
+        below_since.top = Some(NOV - 90 * DAY);
         below_since.refused = vec![refused(Status::RefusedAge, NOV - 90 * DAY, 0)];
         let mut twice = relay(3, Class::Nip77, 2);
-        twice.cursor = Some(DEC);
+        twice.top = Some(DEC);
         twice.covered = vec![w(DEC, NOW)];
         twice.refused = vec![refused(Status::RefusedAuth, DEC, 5); 2];
         let mut future = relay(4, Class::Nip77, 3);
-        future.cursor = Some(DEC);
+        future.top = Some(DEC);
         future.covered = vec![w(DEC, NOW)];
         future.probed_at = Some(i64::MAX);
         future.refused = vec![refused(Status::RefusedAuth, DEC, 5)];
         let mut first = relay(5, Class::Paged, 4);
+        first.top = Some(NOW - DAY);
         first.refused = vec![refused(Status::RefusedAuth, NOW - DAY, 5)];
         first.recovered = vec![w(NOW - 3_600, NOW + 60), w(NOV, NOV + DAY)];
         let input = Inputs {
@@ -2481,8 +2109,8 @@ mod tests {
         };
         let steps = next(&input);
         check_step(&input, &steps);
-        // 1: a stop above the clock holds every second below it. 2: no cursor, and its first history session, refused,
-        // ended below `since`: nothing is left. 3: the stop twice. 4: a probe after its start drops it, November is
+        // 1: a stop above the clock holds every second below it. 2: its first history session, refused, ended below
+        // `since`: nothing is left. 3: the stop twice. 4: a probe after its start drops it, November is
         // asked once more. 5: only the recovery window above its stop, up to the clock.
         assert_eq!(
             sessions(&steps),
@@ -2494,7 +2122,7 @@ mod tests {
 
         // `refused_size` without the flag: that window by paged `REQ`, then NIP-77 below it; with the flag, nothing.
         let mut size = relay(6, Class::Nip77, 0);
-        size.cursor = Some(DEC);
+        size.top = Some(DEC);
         size.covered = vec![w(DEC, NOW)];
         size.refused = vec![refused(Status::RefusedSize, DEC, 5)];
         let steps = next(&inputs(vec![size.clone()]));
@@ -2504,7 +2132,6 @@ mod tests {
             class: Class::Paged
         }));
         size.covered.push(w(NOV, DEC));
-        size.cursor = Some(NOV);
         let input = inputs(vec![size.clone()]);
         let steps = next(&input);
         check_step(&input, &steps);
@@ -2517,7 +2144,6 @@ mod tests {
             }
         )));
         size.broad_filters = true;
-        size.cursor = Some(DEC);
         size.covered.pop();
         assert_eq!(left(&size, &inputs(vec![size.clone()])), None);
     }
@@ -2532,7 +2158,7 @@ mod tests {
     #[test]
     fn held_nip77_keeps_the_paged_walk() {
         let mut size = relay(1, Class::Nip77, 0);
-        size.cursor = Some(DEC);
+        size.top = Some(DEC);
         size.covered = vec![w(DEC, NOW)];
         size.refused = vec![Refused {
             status: Status::RefusedSize,
@@ -2540,10 +2166,10 @@ mod tests {
             started_ms: 5,
         }];
         let mut neg = relay(2, Class::Nip77, 1);
-        neg.cursor = Some(DEC);
+        neg.top = Some(DEC);
         neg.covered = vec![w(DEC, NOW)];
         let mut paged = relay(3, Class::Paged, 2);
-        paged.cursor = Some(DEC);
+        paged.top = Some(DEC);
         paged.covered = vec![w(DEC, NOW)];
         let classes = |input: &Inputs| {
             let steps = next(input);

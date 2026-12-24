@@ -251,6 +251,21 @@ pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
     onto(&b, target, id).await.unwrap()
 }
 
+/// The times at which collect read an address, one row a time, by the rows of the record and by `collect_span`
+/// (docs/spec/data.md#collect-span).
+pub(crate) const OF_ROWS: &str = "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL \
+     SELECT relay, at, at FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0";
+pub(crate) const KEPT: &str = "SELECT relay, first_at AS a, last_at AS b FROM collect_span";
+
+/// The first and the last of the times `from`, `OF_ROWS` or `KEPT`, for each address.
+pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> {
+    let sql = format!(
+        "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+         GROUP BY relay ORDER BY relay"
+    );
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
+}
+
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
 pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
     let (secrets, out) = (
@@ -482,6 +497,11 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // No piece holds `collect_span`: it is computed from the rows that came back.
+    let there = read_times(&a, OF_ROWS).await;
+    assert!(!there.is_empty() && !named.contains(&"collect_span"));
+    assert_eq!(read_times(&a, KEPT).await, there);
+    assert_eq!(read_times(&b, KEPT).await, there);
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg
@@ -927,6 +947,7 @@ async fn rows_written_during_the_backup() {
     let report = OpsReport::Doctor(Box::new(after.clone()));
     t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
     t.eq(after.invariants.unwrap().events_without_sighting, 0);
+    b.known_by_the_rule().await;
 
     t.case("a relay, a session and an import above the sequences");
     let relay: i64 = pg

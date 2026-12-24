@@ -49,7 +49,7 @@
 <dl class="facts"><dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>
 <dt>new events</dt><dd class="w">{{ self.rate(c.ingest.events_per_s) }} per second<span class="note">{{ self.rate(c.ingest.received_per_s) }} received per second</span></dd>
 <dt>dedupe map</dt><dd class="w">{{ self.share(c.ingest.dedupe_hit_share) }} of the received events of a known id</dd>
-<dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">written again, because the map did not know them</span></dd>
+<dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">a richer body written over a stored one</span></dd>
 </dl>
 {% endcall %}
 {% call part("history", "History", "bigbrotr status history", tick) %}
@@ -119,6 +119,9 @@
 {%- endif -%}
 {%- if let Some(g) = m.migration -%}
 <dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} partitions&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
+{%- endif -%}
+{%- if let Some(w) = m.waits_for_space -%}
+<dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}
 {%- if let Some(index) = m.text_index -%}
 <dt>text index</dt><dd class="w">{{ self.word(index.state) }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">{{ bigbrotr_query::status::index_stopped(stop) }}&nbsp;· {{ self.at(stop.at_ms) }}</span>{% endif %}</dd>

@@ -1,9 +1,9 @@
-//! The table of the dedupe map: the ids and their entries, at most 64 B per id at any count
-//! (docs/spec/collect.md#dedupe-map). A hash table of `(EventId, Entry)` rounds its slots up to a power of two: up to
-//! twice the slots of the ids, 130 B per id at the worst count. Here the entries are dense, 56 B each, in chunks of a
-//! fixed size, and an open-addressing index of `u32` positions has a slot count of any size, between 1/0.8 and 1/0.55
-//! slots per id: at most 7.3 B per id. A chunk never moves, so the entries never have a second copy; a new index is
-//! built after the old one is freed, so the index never has one either.
+//! The table of one half of the dedupe map: the ids and their entries, about 64 B per id (docs/spec/collect.md#dedupe-map).
+//! A hash table of `(EventId, Entry)` rounds its slots up to a power of two: up to twice the slots of the ids, 130 B per
+//! id at the worst count. Here the entries are dense, 56 B each, in chunks of a fixed size, and an open-addressing index
+//! of `u32` positions has a slot count of any size: 6.2 B per id of a full half. Nothing leaves a table: it goes whole.
+//! The index has its size from the start, so an insert builds no new one; it grows only when a half passes its size, and
+//! the old one is freed first.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -17,15 +17,10 @@ const CHUNK: usize = 1 << 16;
 /// The fewest slots of the index.
 const MIN_SLOTS: usize = 64;
 
-/// The index grows above 0.8 ids per slot, and shrinks below 0.55; a rebuild gives 0.65. Linear probing at 0.8 finds a
-/// stored id in 3 probes on average. Between the two bounds a rebuild comes only after at least 15% of the ids
-/// changed, so its cost per insert or remove is constant.
+/// The index grows above 0.8 ids per slot; a new one has 0.65. Linear probing at 0.8 finds a stored id in 3 probes on
+/// average.
 fn over(len: usize, slots: usize) -> bool {
     len * 5 > slots * 4
-}
-
-fn under(len: usize, slots: usize) -> bool {
-    slots > MIN_SLOTS && len * 20 < slots * 11
 }
 
 fn slots_for(len: usize) -> usize {
@@ -41,31 +36,25 @@ pub(super) struct Table {
     hasher: RandomState,
 }
 
-impl Default for Table {
-    fn default() -> Table {
+impl Table {
+    /// An empty table with an index for `ids`.
+    pub(super) fn sized(ids: usize) -> Table {
         Table {
             chunks: Vec::new(),
             len: 0,
-            slots: vec![0; MIN_SLOTS],
+            // The kernel gives the pages of the zeros as the ids come.
+            slots: vec![0; slots_for(ids)],
             hasher: RandomState::new(),
         }
     }
-}
 
-impl Table {
     pub(super) fn get(&self, id: &EventId) -> Option<&Entry> {
         let slot = self.find(id).ok()?;
         Some(&self.at(self.position(slot)).1)
     }
 
-    pub(super) fn get_mut(&mut self, id: &EventId) -> Option<&mut Entry> {
-        let slot = self.find(id).ok()?;
-        let pos = self.position(slot);
-        Some(&mut self.at_mut(pos).1)
-    }
-
     /// The entry of `id`, with `new` inserted when there is none. `None` only when the table holds 2^32 − 1 ids
-    /// (240 GB, beyond any collector share): the id does not enter.
+    /// (275 GB, beyond any part of the collector share): the id does not enter.
     pub(super) fn get_or_insert(&mut self, id: EventId, new: Entry) -> Option<&mut Entry> {
         let pos = match self.find(&id) {
             Ok(slot) => self.position(slot),
@@ -93,38 +82,6 @@ impl Table {
 
     pub(super) fn len(&self) -> usize {
         self.len
-    }
-
-    /// Room for `extra` more ids with no growth on the way: the start load knows its count.
-    pub(super) fn reserve(&mut self, extra: usize) {
-        let len = self.len + extra;
-        if over(len, self.slots.len()) {
-            self.rebuild(slots_for(len));
-        }
-    }
-
-    pub(super) fn remove(&mut self, id: &EventId) {
-        if let Ok(slot) = self.find(id) {
-            self.remove_slot(slot);
-        }
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = &(EventId, Entry)> {
-        self.chunks.iter().flatten()
-    }
-
-    /// Keeps the entries for which `keep` is true. A removed entry takes the place of the last one, so the same
-    /// position is read again.
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Entry) -> bool) {
-        let mut pos = 0;
-        while pos < self.len {
-            if keep(&self.at(pos).1) {
-                pos += 1;
-            } else {
-                let slot = self.slot_of(pos);
-                self.remove_slot(slot);
-            }
-        }
     }
 
     fn at(&self, pos: usize) -> &(EventId, Entry) {
@@ -161,56 +118,6 @@ impl Table {
         }
     }
 
-    /// The slot that holds `pos`: on the probe of its id.
-    fn slot_of(&self, pos: usize) -> usize {
-        let value = value(pos);
-        let mut slot = self.home(&self.at(pos).0);
-        while self.slots[slot] != value {
-            slot = (slot + 1) % self.slots.len();
-        }
-        slot
-    }
-
-    /// Removes the entry of `slot`. The entries after it on the run of full slots shift back into the hole when the
-    /// hole is on their probe, so no probe ends early and no slot is a tombstone. The last entry moves into the freed
-    /// position, so the entries stay dense.
-    fn remove_slot(&mut self, slot: usize) {
-        let pos = self.position(slot);
-        let n = self.slots.len();
-        let mut hole = slot;
-        let mut next = slot;
-        loop {
-            next = (next + 1) % n;
-            if self.slots[next] == 0 {
-                break;
-            }
-            let home = self.home(&self.at(self.position(next)).0);
-            if (next + n - home) % n >= (next + n - hole) % n {
-                self.slots[hole] = self.slots[next];
-                hole = next;
-            }
-        }
-        self.slots[hole] = 0;
-        let last = self.len - 1;
-        if pos != last {
-            let moved = self.slot_of(last);
-            self.slots[moved] = value(pos);
-        }
-        let entry = self.chunks.last_mut().and_then(Vec::pop);
-        if self.chunks.last().is_some_and(Vec::is_empty) {
-            self.chunks.pop();
-        }
-        self.len = last;
-        if let Some(entry) = entry
-            && pos != last
-        {
-            *self.at_mut(pos) = entry;
-        }
-        if under(self.len, self.slots.len()) {
-            self.rebuild(slots_for(self.len));
-        }
-    }
-
     /// A new index of `slots` slots. The old one is freed first, so the two never exist at once.
     fn rebuild(&mut self, slots: usize) {
         self.slots = Vec::new();
@@ -244,7 +151,7 @@ mod tests {
     use bigbrotr_core::EventId;
     use proptest::prelude::*;
 
-    use super::{CHUNK, Entry, MIN_SLOTS, Table, over, under};
+    use super::{CHUNK, Entry, MIN_SLOTS, Table, over, slots_for};
 
     fn id(k: u32) -> EventId {
         let mut b = [0; 32];
@@ -256,117 +163,47 @@ mod tests {
         Entry {
             created_at: u64::from(k),
             sig8: None,
-            until_s: k,
             kind: 1,
             skipped: false,
         }
     }
 
-    #[derive(Clone, Debug)]
-    enum Op {
-        Insert(u32),
-        Remove(u32),
-        /// Keeps the entries whose `until_s` is not a multiple of the value.
-        Retain(u32),
-    }
-
-    fn op() -> impl Strategy<Value = Op> {
-        prop_oneof![
-            6 => (0..3_000_u32).prop_map(Op::Insert),
-            3 => (0..3_000_u32).prop_map(Op::Remove),
-            1 => (2..6_u32).prop_map(Op::Retain),
-        ]
-    }
-
-    /// The entries are dense in full chunks and the index is between its two loads.
-    fn bounds(t: &Table) {
-        assert_eq!(t.chunks.len(), t.len.div_ceil(CHUNK));
-        assert!(!over(t.len, t.slots.len()));
-        assert!(!under(t.len, t.slots.len()));
-    }
-
-    /// Every id of the model is found with its entry, and each entry has one slot: with as many entries as the model
-    /// has ids, no slot is left for another id.
-    fn same(t: &Table, model: &HashMap<u32, Entry>) {
-        assert_eq!(t.len, model.len());
-        for (k, entry) in model {
-            assert_eq!(t.get(&id(*k)), Some(entry));
-        }
-        assert_eq!(t.slots.iter().filter(|&&s| s != 0).count(), t.len);
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        // Property: the table answers as a map at every step: inserts, removes and retains that grow the index past
-        // its first size and shrink it back, with probes that wrap around its end. Source of truth: std's HashMap
-        // under the same operations.
+        // Property: the table answers as a map after inserts that grow the index past its first size, with probes that
+        // wrap around its end: every id is found with the entry it came with first, no other id is, the entries are
+        // dense, and each has one slot. Source of truth: std's HashMap under the same inserts.
         #[test]
-        fn table_answers_as_a_map(ops in prop::collection::vec(op(), 1..4_000)) {
-            let mut t = Table::default();
+        fn table_answers_as_a_map(ids in prop::collection::vec(0..6_000_u32, 1..4_000)) {
+            let mut t = Table::sized(0);
             let mut model = HashMap::new();
-            for o in ops {
-                match o {
-                    Op::Insert(k) => {
-                        let got = *t.get_or_insert(id(k), entry(k)).unwrap();
-                        assert_eq!(got, *model.entry(k).or_insert(entry(k)));
-                    }
-                    Op::Remove(k) => {
-                        t.remove(&id(k));
-                        model.remove(&k);
-                        assert_eq!(t.get(&id(k)), None);
-                    }
-                    Op::Retain(m) => {
-                        t.retain(|e| e.until_s % m != 0);
-                        model.retain(|_, e| e.until_s % m != 0);
-                        same(&t, &model);
-                    }
-                }
-                bounds(&t);
+            for (n, k) in (0..).zip(ids) {
+                let got = *t.get_or_insert(id(k), entry(n)).unwrap();
+                assert_eq!(got, *model.entry(k).or_insert(entry(n)));
+                assert!(!over(t.len, t.slots.len()));
             }
-            same(&t, &model);
-            for k in 0..3_000 {
+            assert_eq!(t.len(), model.len());
+            assert_eq!(t.chunks.len(), t.len.div_ceil(CHUNK));
+            assert_eq!(t.slots.iter().filter(|&&s| s != 0).count(), t.len);
+            for k in 0..6_000 {
                 assert_eq!(t.get(&id(k)), model.get(&k));
             }
         }
     }
 
-    // Property: entries move only by their position; a change made through `get_mut` stays with its id after the
-    // entries around it are removed and the index is built again. Source of truth: the values written here.
+    // Property: a table made for a count takes it with its first index; an empty one has the fewest slots. Source of
+    // truth: the slot counts of the load bounds.
     #[test]
-    fn an_entry_keeps_its_value_across_moves_and_rebuilds() {
-        let mut t = Table::default();
-        for k in 0..(2 * u32::try_from(CHUNK).unwrap()) {
-            t.get_or_insert(id(k), entry(k)).unwrap();
-        }
-        for k in (0..(2 * u32::try_from(CHUNK).unwrap())).step_by(2) {
-            t.get_mut(&id(k)).unwrap().kind = 7;
-        }
-        let before = t.slots.len();
-        t.retain(|e| e.kind == 7);
-        assert!(t.slots.len() < before);
-        assert_eq!(t.chunks.len(), 1);
-        for k in 0..(2 * u32::try_from(CHUNK).unwrap()) {
-            let want = (k % 2 == 0).then_some(Entry {
-                kind: 7,
-                ..entry(k)
-            });
-            assert_eq!(t.get(&id(k)).copied(), want);
-        }
-    }
-
-    // Property: the start load sizes the index once for its count, and the ids of that count enter with no rebuild;
-    // an empty table has the fewest slots. Source of truth: the slot counts of the load bounds.
-    #[test]
-    fn reserve_sizes_the_index_once() {
-        let mut t = Table::default();
-        assert_eq!(t.slots.len(), MIN_SLOTS);
-        t.reserve(100_000);
+    fn the_index_has_its_size_from_the_start() {
+        assert_eq!(Table::sized(0).slots.len(), MIN_SLOTS);
+        let mut t = Table::sized(100_000);
         let slots = t.slots.len();
+        assert_eq!(slots, slots_for(100_000));
         for k in 0..100_000 {
             t.get_or_insert(id(k), entry(k)).unwrap();
         }
         assert_eq!(t.slots.len(), slots);
-        assert!(!over(t.len, slots) && !under(t.len, slots));
+        assert!(!over(t.len, slots));
     }
 }

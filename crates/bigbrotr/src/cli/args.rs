@@ -29,7 +29,7 @@ pub(crate) struct InitArgs {
     /// How far back history goes: all, 180d, 2025-01, 2025-01-01 or none
     #[arg(long, value_name = "SINCE")]
     pub(crate) since: Option<String>,
-    /// The memory of the whole installation, as 11GB; default: the computed need
+    /// The memory of the whole installation, as 9GB; default: the computed need
     #[arg(long, value_name = "SIZE")]
     pub(crate) memory: Option<String>,
     /// Only these kinds: numbers and ranges, as 0,3,30000-30099
@@ -125,7 +125,7 @@ pub(crate) struct EventArgs {
     /// Search the record directly, not the id index (slow)
     #[arg(long, requires = "since")]
     pub(crate) scan: bool,
-    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time or a span (24h, 180d)
+    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time, a span (24h, 180d) or now
     #[arg(long, value_name = "T", value_parser = created_since, requires = "scan")]
     pub(crate) since: Option<Time>,
     #[command(flatten)]
@@ -216,7 +216,7 @@ pub(crate) struct RelayShowArgs {
     /// The check type
     #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
     pub(crate) check_type: Option<CheckType>,
-    /// The oldest check: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    /// The oldest check: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
     #[arg(long, value_name = "T", value_parser = clock_since, requires = "checks")]
     pub(crate) since: Option<Time>,
     /// The newest check, included: the same forms

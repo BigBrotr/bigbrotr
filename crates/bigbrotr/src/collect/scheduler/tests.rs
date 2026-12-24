@@ -93,11 +93,12 @@ async fn overflow_window_covers() {
             state.push(plan::Relay {
                 id,
                 class,
-                cursor: covered.iter().map(|c| c.t_from).min(),
+                top: covered.iter().map(|c| c.t_to).max(),
                 served: 0,
                 room: true,
                 depth_limit: None,
                 covered,
+                revisited: None,
                 broad_filters: false,
                 probed_at: None,
                 refused: Vec::new(),
@@ -113,9 +114,6 @@ async fn overflow_window_covers() {
             credit: 1,
             ways: Ways::free(2),
             nip77: true,
-            memory: u64::MAX,
-            floor: 0,
-            density: Vec::new(),
         });
         if open.is_empty() && steps.is_empty() {
             break;

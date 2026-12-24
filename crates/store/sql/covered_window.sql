@@ -1,6 +1,8 @@
 -- How complete the history of the created_at window [{from}, {to}) is now: the relays that collect read since {from}, and
 -- those of them whose sessions covered it. The rule is that of a month in denominators.sql (docs/spec/statistics.md
 -- #coverage), for any window and up to now: `coverage_span` has the days that its step has closed, `sessions` the rest.
+-- A window can be shorter than the day after which a live session is renewed, so a relay counts as read up to the end
+-- of its last session (`collect_span`), and one with an open session, whose row has no end yet, always.
 -- {kinds}: the kinds of the count; empty: every kind that history asks for, all but the runs {cfg_skipped}. {relay}: the
 -- one canonical relay that is asked for, 0 for all. It stands beside each count, so its plan is most of its cost: every
 -- source is a branch of one union that is grouped once, in place of a join for each. `part` names the branch.
@@ -25,30 +27,28 @@ FROM (
     SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
            intervalLengthSumIf(a, b, a < b) AS covered_s, groupUniqArrayArrayIf(skipped, a < b) AS skips, sum(found) AS m_given,
            max(part = 'read') AS m_read, max(part = 'held') AS m_held, max(part = 'gone') AS m_gone,
-           maxIf(t_from, part = 'held') AS m_first
+           minIf(t_from, part = 'held') AS m_first
     FROM (
       SELECT 'span' AS part, relay, toString(access) AS access, toString(method) AS method,
              s.1 AS t_from, s.2 AS t_to, s.3 AS skipped, 0 AS found
       FROM coverage_span FINAL ARRAY JOIN spans AS s
       WHERE closed > 0 AND s.1 < {to:UInt64} AND s.2 > {from:UInt64}
       UNION ALL
-      SELECT 'session', relay, access, method, t_from, t_to,
+      -- an open session, whose row has no end yet (0), covers nothing and its relay is read: `ended` alone finds both, by
+      -- its index, so the months before the cut are not read
+      SELECT if(status = 'open', 'read', 'session'), relay, access, method,
+             if(status = 'open', 0, sessions.t_from), if(status = 'open', 0, sessions.t_to),
              if(JSONHas(filter, 'kept'),
                 arrayFilter(k -> k.1 <= k.2, arrayZip(arrayPushFront(arrayMap(k -> k.2 + 1,
                                                         JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept), 0),
                                                       arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
                 JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')),
-             found
-      -- the last row of each session that ended after the cut; FINAL would merge the ended ones of every month first
-      FROM (SELECT relay, method, id, access, filter, t_from, t_to, found FROM sessions
-            WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= cut AND t_from < {to:UInt64}
-            ORDER BY ended DESC LIMIT 1 BY relay, method, id)
+             if(status = 'open', 0, sessions.found)
+      FROM sessions FINAL
+      WHERE ended = toDateTime64(0, 3) OR ended >= cut AND method IN ('req', 'neg') AND sessions.t_from < {to:UInt64}
       UNION ALL
-      SELECT DISTINCT 'read', relay, '', '', 0, 0, [], 0 FROM sessions WHERE started >= start
-      UNION ALL
-      -- the projection `last_check` answers this: the rows of the census, the most of `checks`, are not read
-      SELECT 'read', relay, '', '', 0, 0, [], 0 FROM checks
-      WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay HAVING max(at) >= start
+      -- one row of an address that is late enough is enough: no FINAL
+      SELECT 'read', relay, '', '', 0, 0, [], 0 FROM collect_span WHERE last_at >= start
       UNION ALL
       SELECT 'held', relay, '', '', min(first_ca), 0, [], 0 FROM relay_span GROUP BY relay
       UNION ALL

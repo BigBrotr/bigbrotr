@@ -29,6 +29,7 @@ use super::backup::target::{BACKUP_TRIES, Target, failed, safe_segment};
 use super::backup::verify::{NO_DROP_LIMIT, PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, named, readable};
 use super::bulk::Ids;
+use super::collect_span;
 use super::progress::{self, Bar};
 use super::prune::kept;
 use super::publication;
@@ -555,6 +556,7 @@ async fn restore(
     record.months().await?;
     let (tables, damaged) = (record.done, record.damaged);
     settle(store, lock.pg(), m, &damaged).await?;
+    collect_span::fill(store.clickhouse()).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,

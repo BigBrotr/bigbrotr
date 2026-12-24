@@ -105,12 +105,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
   asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
   asked_to   UInt64 MATERIALIZED JSONExtractUInt(filter, 'until') CODEC(LZ4),
-  INDEX ended_mm ended TYPE minmax GRANULARITY 1,
-  PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (the presence)
+  INDEX ended_mm ended TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
-         deduplicate_merge_projection_mode = 'rebuild';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit
 CREATE TABLE IF NOT EXISTS retention (
@@ -438,15 +436,30 @@ CREATE TABLE IF NOT EXISTS checks (
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
-  rule_version UInt8 DEFAULT 0 CODEC(LZ4),       -- nip11: the version of those rules; 0 on other rows
-  -- since when the census and collect (method >= 128) connect to each relay (the presence)
-  PROJECTION of_relay (SELECT relay, method >= 128, min(at) GROUP BY relay, method >= 128),
-  -- the last check of each address: the relays that collect read, without the rows of the census
-  PROJECTION last_check (SELECT type, method, relay, max(at) GROUP BY type, method, relay)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The first and the last time that collect read each address, by its sessions and by the connections that it tried; an
+-- open session has no end here before it ends. The row that a restore writes for a lost month is no read.
+-- The two views write it at each insert, with the rights of no user, so no writer has INSERT on it; a repair computes
+-- it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+CREATE TABLE IF NOT EXISTS collect_span (
+  relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
+  first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
+  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4)
+) ENGINE = AggregatingMergeTree ORDER BY relay
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM sessions
+WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
+SELECT relay, min(at) AS first_at, max(at) AS last_at FROM checks
+WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
@@ -1456,6 +1469,9 @@ GRANT SELECT, INSERT ON * TO collect;
 -- census is the one executor of relay state: collect keeps its database-wide grant, checks
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
+
+-- Its two views alone write collect_span.
+REVOKE INSERT ON collect_span FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;
@@ -4014,11 +4030,7 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                '{}') AS proof
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
-          -- in the words of the projection of_relay of each table, else this reads every session and every check
-          SELECT relay FROM bigbrotr.sessions WHERE {relay:String} = '' GROUP BY relay HAVING min(started) <= t
-          UNION ALL
-          SELECT relay FROM bigbrotr.checks WHERE {relay:String} = '' AND method >= 128 AND relay != 0
-          GROUP BY relay, method >= 128 HAVING min(at) <= t
+          SELECT relay FROM bigbrotr.collect_span WHERE {relay:String} = '' AND first_at <= t
           UNION ALL
           SELECT arrayJoin(addr) AS relay))
       GROUP BY id) AS u

@@ -57,7 +57,12 @@ async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPol
     let relay = relays(db, 1).await[0];
     let (tx, rx) = tokio::sync::mpsc::channel(1024);
     let (acks, _ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(run(rx, db.writer().await, acks));
+    let chain = tokio::spawn(run(
+        rx,
+        db.writer().await,
+        acks,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     for e in events {
         let (admitted, permit) = received(
             e,

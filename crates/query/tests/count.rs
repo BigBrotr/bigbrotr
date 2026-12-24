@@ -596,6 +596,47 @@ async fn no_number_no_coverage() {
     assert_ne!(behind.await.unwrap(), Behind(Err(None)));
 }
 
+// Property: a relay whose live session began before the time of a count and went on into it was read in that time, also
+// while the session is open, whose row has no end yet; one whose session ended before that time was not. So a count of
+// the last hour does not say that no relay was read while collect reads. Source of truth: the sessions written here as
+// collect writes them (docs/spec/data.md#sessions), and docs/spec/api.md#counts ("at any time since `since`").
+#[tokio::test]
+async fn a_session_that_goes_on_was_read() {
+    let db = database().await;
+    let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)";
+    for sql in [
+        "TRUNCATE TABLE config_log",
+        config,
+        "SYSTEM STOP MERGES sessions",
+    ] {
+        run(&db, sql).await;
+    }
+    let now = common::now();
+    let hour = 3_600;
+    let live = async |id: u32, relay: u32, started: u64, ended: Option<u64>| {
+        let (ended, status) = ended.map_or((0, "open"), |ended| (ended, "ok"));
+        let sql = format!(
+            "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
+             VALUES ({id}, {relay}, 'anon', 'live', {started}, {ended}, '{status}')"
+        );
+        run(&db, &sql).await;
+    };
+    // still open; ended in the hour; ended before it, with the row of its start beside the last one; begun in it
+    live(1, 1, now - 20 * hour, None).await;
+    live(2, 2, now - 20 * hour, Some(now - 600)).await;
+    live(3, 3, now - 20 * hour, None).await;
+    live(3, 3, now - 20 * hour, Some(now - 2 * hour)).await;
+    live(4, 4, now - 600, None).await;
+    let since = |back: u64| filter(&format!(r#"{{"kinds": [1], "since": {}}}"#, now - back));
+    for q in [query(&db).await, anonymous(&db).await] {
+        for (back, collected) in [(hour, 3), (3 * hour, 4), (21 * hour, 4)] {
+            let doc = q.count(&since(back), None, ANSWER).await.unwrap();
+            let read = doc.coverage.map(|c| c.relays_collected);
+            assert_eq!(read, Some(collected), "{back}: {}", doc.said());
+        }
+    }
+}
+
 // Property: a count of a tag among so many authors that no second of their rows fits the memory of one query is still
 // exact, from the bodies, as the page of the same filter. Source of truth: the 200 events written here.
 #[tokio::test]

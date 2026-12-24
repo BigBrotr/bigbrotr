@@ -205,7 +205,6 @@ pub(crate) fn publish(config: &Config) -> Publish {
             .collect(),
         served_at: config.serve.relay().cloned(),
         extended: publish.extended,
-        geohash_precision: census.geohash_precision.into(),
         write_probe: census.write_probe,
         name: identity.name.clone(),
         nip05: identity.nip05.clone(),

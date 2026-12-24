@@ -787,7 +787,6 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
     let reserve = c.sockets.saturating_mul(c.socket_bytes);
     let parts = [
         c.message_pool_bytes,
-        c.dedupe_map_bytes,
         c.working_memory_bytes,
         c.pool_floor_bytes,
     ];
@@ -808,18 +807,24 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
     )];
     let of_needs = [
         format!(
-            "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
+            "sockets {} × {} KiB = {} GB{DOT}message pool {}",
             thousands(c.sockets),
+            c.socket_bytes / 1024,
             gb(reserve),
             gb(c.message_pool_bytes)
         ),
         format!(
-            "dedupe map {} ({} events a day){DOT}work {}",
-            gb(c.dedupe_map_bytes),
-            about(c.events_per_day),
-            gb(c.working_memory_bytes)
+            "work {}{DOT}pool floor {}",
+            gb(c.working_memory_bytes),
+            gb(c.pool_floor_bytes)
         ),
-        format!("pool floor {}", gb(c.pool_floor_bytes)),
+        format!(
+            "of the rest: dedupe map {}{DOT}live {}{DOT}history {}{DOT}cold {}",
+            gb(c.dedupe_map_bytes),
+            gb(c.live_pool_bytes),
+            gb(c.history_cap_bytes),
+            gb(c.cold_total_bytes)
+        ),
     ];
     collect.extend(of_needs.into_iter().filter(|_| style.detail));
     collect.extend([
@@ -907,12 +912,11 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
         Some(name) => format!("name \"{}\"", inert(name)),
         None => "no name ([identity] name is not set): it says what the key is".to_owned(),
     };
-    let place = match p.geohash_precision {
-        None => "none: there is no [census] geo_database".to_owned(),
-        Some(0) => "none ([census] geohash_precision = 0)".to_owned(),
-        Some(most) => format!(
-            "most precise {most} (from geo_database and its accuracy radius); none for CDN addresses"
-        ),
+    let place = match p.places {
+        false => "none: there is no [census] geo_database",
+        true => {
+            "at most 4 characters (39 × 20 km), fewer by the accuracy radius of geo_database; none for CDN addresses"
+        }
     };
     let vantage = match (&p.vantage, p.vantage_auto) {
         (Some(cell), true) => format!("{cell} in the 10166 (auto: egress address in geo_database)"),
@@ -938,7 +942,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
         ),
         ("extended", vec![extended.to_owned()]),
         ("kind 0", vec![profile]),
-        ("g tag", vec![place]),
+        ("g tag", vec![place.to_owned()]),
         ("vantage", vec![vantage]),
     ];
     block(s, style, "publication", lines);

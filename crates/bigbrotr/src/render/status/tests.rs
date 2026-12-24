@@ -242,7 +242,6 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
-    stages["dedupe"]["unproven_share"] = json!(0.004);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
@@ -886,7 +885,7 @@ fn largest_stages() -> CollectDoc {
     (st.permits.live_bytes, st.permits.history_bytes) = (LARGEST, LARGEST);
     (st.admission.queue_bytes, st.admission.received_per_s) = (LARGEST, 1e13 - 1.0);
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
-    (st.dedupe.fallback, st.dedupe.entries) = (u32s, Some(LARGEST));
+    (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
     (st.writer.hot_months, st.writer.cold_bytes) = (u32s, LARGEST);
     (st.wanted.oldest_ms, st.wanted.fetch_per_s) = (LARGEST, 1e13 - 1.0);
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
@@ -1229,6 +1228,31 @@ fn text_index_on_the_maintain_line() {
     assert!(building.contains("text index build (41 %)"), "{building}");
     assert_eq!(
         of("ready", 100),
+        status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
+    );
+}
+
+// Property: a run that the disk has no room for is a fact of the line of maintain, with its table, the space that it needs
+// and what is missing; with no such run the line is as it was. A name with control characters prints inert. Source of
+// truth: the line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn a_wait_for_space_on_the_maintain_line() {
+    let with = |wait: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["waits_for_space"] = wait;
+        status(&serde_json::from_value(doc).unwrap(), &TTY)
+    };
+    let of = |table: &str| json!({ "table": table, "need_bytes": 3_670_000_000_u64, "missing_free_bytes": 410_000_000_u64 });
+    let text = with(of("author_dist"));
+    for fact in [
+        "author_dist waits for 3.7 GB of free space",
+        "needs 0.4 GB more free space",
+    ] {
+        assert!(text.contains(fact), "{text}");
+    }
+    assert!(!with(of("a\u{1b}[31m")).contains("\u{1b}[31m"));
+    assert_eq!(
+        with(json!(null)),
         status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
     );
 }

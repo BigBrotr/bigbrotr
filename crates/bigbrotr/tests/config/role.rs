@@ -12,7 +12,7 @@ use bigbrotr_serve::settings::Settings;
 use bigbrotr_store::applied::Loaded;
 use sha2::{Digest, Sha256};
 
-use super::check_tests::seed_list;
+use super::check_tests::fixture;
 use super::keys::{self, KEYS};
 use super::kinds::Search;
 use super::rank::RankPublish;
@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 44] = [
+pub(super) const SET: [(&str, &str); 43] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -68,7 +68,6 @@ pub(super) const SET: [(&str, &str); 44] = [
     ("census.write_probe", "true"),
     ("census.geo_database", "\"geo/Country.mmdb\""),
     ("census.asn_database", "\"geo/ASN.mmdb\""),
-    ("census.geohash_precision", "0"),
     ("census.publish.enabled", "true"),
     ("census.publish.relays", "[\"wss://p.example.com\"]"),
     ("census.publish.key_file", "\"secrets/monitor_key\""),
@@ -115,7 +114,6 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 write_probe,
                 geo_database,
                 asn_database,
-                geohash_precision,
             },
         publish:
             Publish {
@@ -180,7 +178,6 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("write_probe", format!("{write_probe:?}")),
         ("geo_database", format!("{geo_database:?}")),
         ("asn_database", format!("{asn_database:?}")),
-        ("geohash_precision", format!("{geohash_precision:?}")),
         ("enabled", format!("{enabled:?}")),
         ("publish_relays", format!("{publish_relays:?}")),
         ("key_file", format!("{key_file:?}")),
@@ -229,7 +226,7 @@ pub(super) fn write(name: &str, text: &str) -> PathBuf {
 
 /// `for_role` with the seed list fixture at 3.0 M events a day.
 fn start(service: Service, name: &str, text: &str) -> Result<super::Start, Vec<Finding>> {
-    let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+    let seeds = fixture(3_000_000);
     for_role(&write(name, text), service, today(), Some(Ok(seeds)))
 }
 
@@ -547,7 +544,7 @@ fn role_derives_what_the_file_gives() {
     let mut runs = BTreeSet::new();
     for text in &files {
         let config = whole("derives", text);
-        let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+        let seeds = fixture(3_000_000);
         let memory = config.memory.unwrap();
         let all = super::Derived::of(&config, memory, today(), &seeds);
         runs.insert(all.collects);

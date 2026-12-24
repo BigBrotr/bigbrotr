@@ -3,9 +3,9 @@
 //! target, `bb.presence_of` of B and the invariants of its `doctor`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::Event;
+use bigbrotr_core::{Event, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
 use bigbrotr_store::ops::backup::manifest::Manifest;
@@ -20,7 +20,7 @@ use bigbrotr_store::testkit::TempDb;
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
 use super::prune::{audited, canon_loader, presence_as};
 use super::rebuild::commit;
-use super::restore::{onto, rebuilt, seeded};
+use super::restore::{KEPT, OF_ROWS, onto, read_times, rebuilt, seeded};
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
 const NEXT_DAY: i32 = 20_798;
@@ -127,8 +127,9 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 // piece that passes stands in its place, else the month is empty; every other month of every table is equal to the
 // source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
-// back stays, also one that lost its sightings. The plan names a lack and not a changed byte. Source of truth: the rows
-// of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
+// back stays, also one that lost its sightings. No relay is read at a time at which A did not read it. The plan names a
+// lack and not a changed byte. Source of truth: the rows of A, the bytes changed here, the events written here,
+// `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
     let a = two_months().await;
@@ -251,22 +252,32 @@ async fn one_bad_partition() {
         assert_eq!(unsighted, bodies - sighted, "{what}");
 
         // No written window of a relay holds a second of the month, and history has the month to ask of each.
-        for (relay, windows) in b.store().covered().await.unwrap() {
+        let coverage = b.store().coverage(SystemTime::now()).await.unwrap();
+        let sql = "SELECT DISTINCT relay FROM sessions ORDER BY relay";
+        let relays: Vec<u32> = b.clickhouse().query(sql).fetch_all().await.unwrap();
+        assert_eq!(relays.len(), 2);
+        for relay in relays {
+            let of = coverage.of(RelayId(relay), []);
+            let covered = &of.covered;
             assert!(
-                windows.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
-                "{relay:?}"
+                covered.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
+                "{relay}"
             );
             assert!(
-                windows.iter().any(|w| w.t_from == DEC),
-                "{what}: {relay:?} {windows:?}"
+                covered.iter().any(|w| w.t_from == DEC),
+                "{what}: {relay} {covered:?}"
             );
+            let lost = Window {
+                t_from: NOV,
+                t_to: DEC,
+            };
+            assert_eq!(of.recovered, [lost], "{what}: {relay}");
         }
-        let lost = b.store().recoveries().await.unwrap();
-        assert_eq!(lost.len(), 2, "{lost:?}");
-        assert!(
-            lost.values()
-                .flatten()
-                .all(|w| (w.t_from, w.t_to) == (NOV, DEC))
+        // The rows that ask the month again are no read of a relay.
+        assert_eq!(
+            read_times(&b, KEPT).await,
+            read_times(&a, OF_ROWS).await,
+            "{what}"
         );
 
         let proof: (String, bool) = {
