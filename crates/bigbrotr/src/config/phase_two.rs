@@ -36,13 +36,6 @@ impl File {
                     .into(),
             );
         }
-        if derived.seeds_date.is_none() && config.census.canary.is_empty() {
-            self.notes.push(
-                "this build has no seed list: the census proves its own network with your relays; [census] canary names \
-                 others"
-                    .into(),
-            );
-        }
         let sized = collects
             && self.reads(&[
                 "collect.relays",
