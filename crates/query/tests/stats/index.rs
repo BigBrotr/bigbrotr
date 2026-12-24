@@ -35,8 +35,9 @@ fn headlines_of_the_job() {
 #[tokio::test]
 async fn views_are_there() {
     let db = database().await;
-    let help = "SELECT view, ifNull(parameters, '') FROM bb.help";
-    let help: Vec<(String, String)> = db.clickhouse().query(help).fetch_all().await.unwrap();
+    let target = Target::of(db.clickhouse()).await.unwrap();
+    let help = target.statement("SELECT view, ifNull(parameters, '') FROM bb.help");
+    let help: Vec<(String, String)> = db.clickhouse().query(&help).fetch_all().await.unwrap();
     let help: BTreeSet<String> = help
         .into_iter()
         .map(|(view, parameters)| {
@@ -49,6 +50,7 @@ async fn views_are_there() {
                 names => format!("{view}({})", names.join(", ")),
             }
         })
+        .map(|view| target.written(&view))
         .collect();
     for item in index(&query(&db).await).await["items"].as_array().unwrap() {
         for view in item["views"].as_array().unwrap() {
@@ -197,9 +199,9 @@ async fn now_is_the_newest_item() {
 
 // Property: a question is `available` when its document, asked with no parameter, has a list of items, and else `missing`
 // has the word of that document: also on an installation that runs only the census, with provenance off, with a kind at
-// `skip`, and before the first closed day. The number of an answered question that the log does not have is null and
-// `missing` names it, never 0. Source of truth: the documents of the questions; docs/spec/api.md#conventions, "Missing
-// words".
+// `skip` or at `meta`, and before the first closed day. The number of an answered question that the log does not have is
+// null and `missing` names it, never 0. Source of truth: the documents of the questions; docs/spec/api.md#conventions,
+// "Missing words".
 #[tokio::test]
 async fn available_as_the_documents() {
     let db = world().await;
@@ -219,19 +221,32 @@ async fn available_as_the_documents() {
     }
 
     // no kind 1: its share and its authors come never, the others only not yet
-    let skips = |kinds: &[u16]| {
+    let at = |level: Level, kinds: &[u16]| {
         let kinds: Vec<_> = kinds
             .iter()
-            .map(|k| (Selector::Kind(Kind(*k)), Level::Skip))
+            .map(|k| (Selector::Kind(Kind(*k)), level))
             .collect();
         KindPolicy::new(&kinds, Level::Full).unwrap()
     };
+    let skips = |kinds: &[u16]| at(Level::Skip, kinds);
     let without_notes = index(&query_storing(&db, skips(&[1])).await).await;
     let never = "not_collected";
     assert_eq!(
         without_notes["missing"],
         json!({"events.now": not, "replication.now": never, "authors.now": not, "author-volume.now": never})
     );
+
+    // a reference is in the tags of its event, which `meta` does not keep
+    let references = Reference::Any.kinds();
+    for (policy, word) in [
+        (at(Level::Meta, references), not),
+        (skips(references), never),
+    ] {
+        let q = query_storing(&db, policy).await;
+        let index = index(&q).await;
+        let missing = as_the_documents(&db, &q, &index).await;
+        assert_eq!(missing, json!({"cited": word}));
+    }
 
     // one table behind: the day of the question is that of its document
     done(&db, "deletion", D - 1, "ok").await;
@@ -249,6 +264,7 @@ async fn available_as_the_documents() {
     close(&db, &MONTHLY, D).await;
     for table in [
         "kind_day",
+        "cited_day",
         "seen_day",
         "relay_day",
         "relay_span",
@@ -272,7 +288,7 @@ async fn available_as_the_documents() {
     let census = query_of(&db, census).await;
     let empty = index(&census).await;
     let missing = as_the_documents(&db, &census, &empty).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
     assert_eq!(missing["relay"], never);
     // the word of a question says it for its number too
     assert_eq!(empty["missing"], missing);
@@ -280,7 +296,7 @@ async fn available_as_the_documents() {
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;
     let missing = as_the_documents(&db, &q, &before).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
 
@@ -290,7 +306,7 @@ async fn available_as_the_documents() {
     let missing = as_the_documents(&db, &census, &nothing).await;
     assert_eq!(nothing["missing"], missing);
     let words = missing.as_object().unwrap();
-    assert_eq!(words.len(), 8, "{missing}");
+    assert_eq!(words.len(), 9, "{missing}");
     assert!(words.values().all(|word| word == never), "{missing}");
     let summary = stats::summary(&census, &SummaryAsk::default(), WHOLE, ANSWER).await;
     let summary = doc_of(summary);
