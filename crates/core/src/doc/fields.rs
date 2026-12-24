@@ -265,22 +265,26 @@ fn target(property: &Map<String, Value>) -> Option<&str> {
     targets.next().is_none().then_some(target)
 }
 
-/// The label of the field `path` (`items[].health`) of the document `name`: its `title` in the schema.
-pub fn label(name: &str, path: &str) -> Option<&'static str> {
-    static LABELS: LazyLock<BTreeMap<(&str, String), String>> = LazyLock::new(|| {
-        let mut labels = BTreeMap::new();
-        for document in DOCUMENTS {
-            let schema = (document.schema)().to_value();
+/// The label of each field (`items[].health`) of the document `name`: its `title` in the schema. A name of no document
+/// has none.
+pub fn labels(name: &str) -> &'static BTreeMap<String, String> {
+    static NONE: BTreeMap<String, String> = BTreeMap::new();
+    static LABELS: LazyLock<BTreeMap<&str, BTreeMap<String, String>>> = LazyLock::new(|| {
+        let of = |schema: Value| {
+            let mut labels = BTreeMap::new();
             visit(&schema, &mut |path, node, _| {
                 if let Some(title) = node.get("title").and_then(Value::as_str) {
-                    labels.insert((document.name, path.to_owned()), title.to_owned());
+                    labels.insert(path.to_owned(), title.to_owned());
                 }
             });
-        }
-        labels
+            labels
+        };
+        let documents = DOCUMENTS.iter();
+        documents
+            .map(|document| (document.name, of((document.schema)().to_value())))
+            .collect()
     });
-    let label = LABELS.iter().find(|((n, p), _)| *n == name && p == path);
-    label.map(|(_, title)| title.as_str())
+    LABELS.get(name).unwrap_or(&NONE)
 }
 
 #[cfg(test)]

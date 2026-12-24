@@ -365,9 +365,10 @@ pub(crate) fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
 
 /// The heads of the columns that show these fields of the items of the document: their labels, in capitals.
 pub(crate) fn heads<const N: usize>(document: &str, fields: [&str; N]) -> [String; N] {
+    let labels = bigbrotr_core::doc::labels(document);
     fields.map(|field| {
-        let label = bigbrotr_core::doc::label(document, &format!("items[].{field}"));
-        label.unwrap_or(field).to_uppercase()
+        let label = labels.get(&format!("items[].{field}"));
+        label.map_or(field, String::as_str).to_uppercase()
     })
 }
 

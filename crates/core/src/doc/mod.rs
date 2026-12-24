@@ -75,7 +75,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
-pub use fields::label;
+pub use fields::labels;
 pub use hidden::NamesRelays;
 pub use index::{
     IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
