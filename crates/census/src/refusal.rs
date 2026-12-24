@@ -5,7 +5,8 @@
 use bigbrotr_core::doc::{Limited, Pace, Refused};
 use bigbrotr_core::relay_state::Words;
 
-/// How a surface writes the values of a line (docs/spec/cli.md#output).
+// docs/spec/cli.md#output.
+/// How a surface writes the values of a line.
 pub struct Form {
     /// The UTC day of a time in ms: `2026-11-02`.
     pub day: fn(i64) -> String,

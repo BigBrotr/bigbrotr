@@ -369,7 +369,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
 | verdict | the ten-second answer on the installation: `ok`, `warn`, `fail`, with its first reason and that reason's fix, or `unknown` while nothing evaluates the rules | `verdict {state, reason, value, fix}` | "verdict ok" | the first line of `status`; `health` | A C W L | "health" (a relay has it), "status" (the command) |
-| setup gap | a part of the installation that is not set up: `backup`, `notify`, `heartbeat`; it never sets the verdict | `setup[] {id, state, fix}` | "setup     heartbeat off" | the line `setup` | A C W | "warning", "todo" |
+| setup gap | a part of the installation that is not set up: `backup`, `notify`, `heartbeat`, `ranking`; it never sets the verdict | `setup[] {id, state, fix}` | "setup     heartbeat off" | the line `setup` | A C W | "warning", "todo" |
 | alert | a rule that the binary evaluates; it fires and it ends | `alerts[] {name, severity, since_ms, value, fix, doc}`; `bigbrotr.notify/1` | the name, its severity, since when; the fix on the next line | the line `alerts`; `schema alerts`; `notify test` | A C W L | "alarm", "incident", "event" |
 | severity | `critical` (the record or a role is at risk now) or `warn` (a person must act soon) | `severity` | the word | the same | A C W L | "level" (a kind has a level), "priority" |
 | alert state | `firing` or `resolved` | `state` in `alert_state` and in the post | "firing", "ended 02:10 → 03:40 UTC" | the same | A C L | "active", "open", "closed" |

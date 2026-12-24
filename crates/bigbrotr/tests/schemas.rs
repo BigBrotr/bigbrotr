@@ -128,6 +128,132 @@ mod schema {
         }
     }
 
+    /// Shows each schema of `node` to `see`, with a path that names it: a property is `<type>.<name>`.
+    fn each_schema(node: &Value, at: &str, see: &mut dyn FnMut(&str, &Value, bool)) {
+        let Some(object) = node.as_object() else {
+            let parts = node.as_array().into_iter().flatten();
+            return parts.for_each(|part| each_schema(part, at, see));
+        };
+        for (key, part) in object {
+            let named = part.as_object().into_iter().flatten();
+            match key.as_str() {
+                "properties" => named.for_each(|(name, property)| {
+                    let at = format!("{at}.{name}");
+                    see(&at, property, true);
+                    each_schema(property, &at, see);
+                }),
+                "$defs" | "schemas" => named.for_each(|(name, part)| {
+                    see(name, part, false);
+                    each_schema(part, name, see);
+                }),
+                "const" | "enum" | "example" | "examples" => {}
+                _ => {
+                    see(at, part, false);
+                    each_schema(part, at, see);
+                }
+            }
+        }
+    }
+
+    /// Each schema that `bigbrotr schema json` prints, by its name, and that of the API.
+    fn all_printed() -> Vec<(String, Value)> {
+        let names = String::from_utf8(schema_json(&[]).stdout).unwrap();
+        let schema = |name: &str| (name.to_owned(), printed(&format!("{name}-1.json")));
+        let mut all: Vec<_> = names.lines().map(schema).collect();
+        all.push(("openapi".to_owned(), json(&["schema", "openapi"])));
+        all
+    }
+
+    fn is_text(value: &Value) -> bool {
+        value.as_str().is_some_and(|text| !text.trim().is_empty())
+    }
+
+    /// Property: no property of a document and no parameter of a route lacks a title or a description, and no
+    /// description names a file of the repository, a release of the past or an issue. Source of truth: the printed
+    /// schemas, read here key by key (docs/spec/api.md#openapi).
+    #[test]
+    fn every_field_has_title_and_description() {
+        let (mut bare, mut inward, mut fields) = (BTreeSet::new(), BTreeSet::new(), 0);
+        for (document, schema) in all_printed() {
+            each_schema(&schema, &document, &mut |at, part, is_property| {
+                if is_property {
+                    fields += 1;
+                    if !(is_text(&part["title"]) && is_text(&part["description"])) {
+                        bare.insert(at.to_owned());
+                    }
+                }
+                let text = part["description"].as_str().unwrap_or_default();
+                let inside = ["docs/spec", ".md#", ".rs", "crate::", "[`", " v0."];
+                if inside.iter().any(|word| text.contains(word)) {
+                    inward.insert(format!("{at}: {text}"));
+                }
+            });
+            for (path, methods) in schema["paths"].as_object().into_iter().flatten() {
+                for (method, operation) in methods.as_object().unwrap() {
+                    for p in operation["parameters"].as_array().into_iter().flatten() {
+                        fields += 1;
+                        if !(is_text(&p["description"]) && is_text(&p["schema"]["title"])) {
+                            bare.insert(format!("{method} {path} {}", p["name"]));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fields > 1_000, "{fields}");
+        assert_eq!(bare, BTreeSet::new(), "no title or no description");
+        assert_eq!(inward, BTreeSet::new(), "a description for the repository");
+    }
+
+    /// The values of an enumeration of more than one value; a single one is a constant.
+    fn list_of(schema: &Value) -> Option<Vec<&Value>> {
+        let plain = schema["enum"].as_array().into_iter().flatten();
+        let branches = schema["oneOf"].as_array().into_iter().flatten();
+        let told = branches.flat_map(|b| {
+            let listed = b["enum"].as_array().into_iter().flatten();
+            listed.chain(b.get("const"))
+        });
+        let values: Vec<&Value> = plain.chain(told).collect();
+        (values.len() > 1).then_some(values)
+    }
+
+    /// Property: each enumeration of each schema says whether a release may add a value to it, and the storage levels,
+    /// the presence words and the methods are closed. Source of truth: docs/spec/README.md#closed-lists.
+    #[test]
+    fn lists_say_open_or_closed() {
+        let (mut silent, mut said) = (BTreeSet::new(), BTreeMap::new());
+        for (document, schema) in all_printed() {
+            if document == "openapi" {
+                continue;
+            }
+            each_schema(&schema, &document, &mut |at, part, _| {
+                let Some(values) = list_of(part) else { return };
+                let text = part["description"].as_str().unwrap_or_default();
+                let word = ["A closed list.", "An open list."];
+                match word.iter().find(|w| text.contains(**w)) {
+                    Some(word) => {
+                        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+                        said.insert(values.join(" "), *word);
+                    }
+                    None => {
+                        silent.insert(at.to_owned());
+                    }
+                }
+            });
+        }
+        assert_eq!(silent, BTreeSet::new());
+        for closed in [
+            r#""full" "lean" "meta""#,
+            r#""served" "announced" "absent" "unknown""#,
+            r#""live" "req" "neg" "import""#,
+        ] {
+            assert_eq!(
+                said.get(closed),
+                Some(&"A closed list."),
+                "{closed}: {said:?}"
+            );
+        }
+    }
+
     /// Runs `bigbrotr` with `args`: the exit code, stdout and stderr.
     fn run(args: &[&str]) -> (Option<i32>, String, String) {
         let bin = env!("CARGO_BIN_EXE_bigbrotr");
@@ -448,21 +574,14 @@ mod schema {
         }
     }
 
-    /// Property: a word that is no reference exits 2, prints nothing on stdout and names the six references on stderr; a
-    /// reference of a later release exits 2 too. Source of truth: the row of `schema` in
-    /// docs/spec/cli.md#command-tree.
+    /// Property: a word that is no reference exits 2, prints nothing on stdout and names the six references on stderr.
+    /// Source of truth: the row of `schema` in docs/spec/cli.md#command-tree.
     #[test]
     fn unknown_reference_exits_2() {
         let (code, stdout, stderr) = run(&["schema", "nope"]);
         assert_eq!((code, stdout.as_str()), (Some(2), ""));
         let six = "json, metrics, docs, config, alerts, openapi";
         assert!(stderr.contains(six), "{stderr}");
-        let (code, stdout, stderr) = run(&["schema", "openapi"]);
-        assert_eq!((code, stdout.as_str()), (Some(2), ""));
-        assert!(
-            stderr.contains("schema openapi does not run yet"),
-            "{stderr}"
-        );
     }
 
     /// Property: `schema json` takes one name, with dots. The words of a name one by one exit 2 and get the command with
@@ -494,5 +613,75 @@ mod schema {
             assert!(words.contains(name), "{name} is not in {stderr}");
         }
         assert!(stderr.lines().all(|l| l.chars().count() <= 80), "{stderr}");
+    }
+}
+
+/// Every reference of `schema` to a type beside a document, collected into `named`, and as `schema json` writes it.
+fn as_printed(schema: &mut Value, named: &mut Vec<String>) {
+    match schema {
+        Value::Object(object) => {
+            for (key, value) in object {
+                match value
+                    .as_str()
+                    .and_then(|at| at.strip_prefix("#/components/schemas/"))
+                {
+                    Some(name) if key == "$ref" => {
+                        named.push(name.to_owned());
+                        *value = format!("#/$defs/{name}").into();
+                    }
+                    _ => as_printed(value, named),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| as_printed(v, named)),
+        _ => {}
+    }
+}
+
+/// Property: the schema of each document of the HTTP API is one thing on both surfaces: the component of the name in
+/// `schema openapi`, with the types that it refers to put back beside it, is what `schema json` of that name prints, and
+/// each answer of a route names such a component. Source of truth: the two commands, each against the other
+/// (docs/spec/api.md#openapi, docs/spec/cli.md#json-contract).
+#[test]
+fn openapi_schemas_equal_cli() {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["schema", "openapi"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let openapi: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let components = openapi["components"]["schemas"].as_object().unwrap();
+    // A type of a document is in capitals, a document is not.
+    let is_document = |name: &&String| name.starts_with(|c: char| c.is_ascii_lowercase());
+    let documents: Vec<&String> = components.keys().filter(is_document).collect();
+    for methods in openapi["paths"].as_object().unwrap().values() {
+        for operation in methods.as_object().unwrap().values() {
+            let answer = &operation["responses"]["200"]["content"]["application/json"]["schema"];
+            let name = answer["$ref"].as_str().unwrap();
+            let name = name.strip_prefix("#/components/schemas/").unwrap();
+            assert!(documents.iter().any(|d| *d == name), "{name}");
+        }
+    }
+    for name in documents {
+        let mut component = components[name].clone();
+        let mut named = Vec::new();
+        as_printed(&mut component, &mut named);
+        let mut beside = serde_json::Map::new();
+        while let Some(name) = named.pop() {
+            if !beside.contains_key(&name) {
+                let mut shared = components[&name].clone();
+                as_printed(&mut shared, &mut named);
+                beside.insert(name, shared);
+            }
+        }
+        let mut printed = printed(&format!("{name}-1"));
+        let printed = printed.as_object_mut().unwrap();
+        assert_eq!(printed["$id"], format!("bigbrotr.{name}/1"));
+        printed.remove("$id");
+        printed.remove("$schema");
+        let types = printed.remove("$defs").unwrap_or_default();
+        assert_eq!(component, Value::Object(printed.clone()), "{name}");
+        assert_eq!(Value::Object(beside), types, "{name}");
     }
 }

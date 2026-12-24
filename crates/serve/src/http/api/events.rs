@@ -1,0 +1,97 @@
+//! The events (docs/spec/api.md#res-event, #res-event-relays, #res-events, #counts).
+
+use axum::extract::Path;
+use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
+use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::time::Axis;
+use bigbrotr_query::EventRelayFilter;
+
+use super::given::{
+    At, CountGroups, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders,
+    NoPage, Paged,
+};
+use super::{Answer, instant, now_ms};
+use crate::http::params::{self, Asked, Counted, Params};
+use crate::http::{Caller, Document, Routes};
+
+pub(super) fn routes(routes: Routes) -> Routes {
+    routes
+        .public(__path_event, event)
+        .public(__path_relays, relays)
+        .public(__path_events, events)
+        .public(__path_query, query)
+        .public(__path_count, count)
+}
+
+/// One event by its id or its coordinate, with its presence and its marks
+#[utoipa::path(get, path = "/v1/events/{id}", params(EventId, At))]
+async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<EventDoc> {
+    let at = p.one("at", instant);
+    p.done()?;
+    let id = params::part("id", &id, reference)?;
+    let at_ms = at.map(|t| i64::try_from(t.resolve(Axis::Clock, now_ms())).unwrap_or(i64::MAX));
+    let doc = caller.query().event(&id, at_ms, caller.budget()).await?;
+    Ok(Document(doc))
+}
+
+/// The collected relays of one event, each with its presence word, its sightings and the proof of an absence
+#[utoipa::path(
+    get,
+    path = "/v1/events/{id}/relays",
+    params(EventId, At, Holders, Paged)
+)]
+async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<EventRelaysDoc> {
+    let at = p.one("at", instant);
+    p.apart("relay", &["presence", "cursor"]);
+    let words = p.list("presence", params::word);
+    let filter = match p.one("relay", params::relay) {
+        Some(relay) => EventRelayFilter::Relay(relay),
+        None if words.is_empty() => EventRelayFilter::default(),
+        None => EventRelayFilter::Words(words),
+    };
+    let page = p.page();
+    p.done()?;
+    let input = params::part("id", &id, reference)?;
+    let (limit, after) = (page.limit, page.after());
+    let core = caller.query();
+    let id = core.id_of(&input, caller.budget()).await?;
+    let doc = core.event_relays(&id, at, &filter, limit, after, caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events of a filter, newest first or by arrival
+#[utoipa::path(get, path = "/v1/events", params(EventFilter, EventOrder, EventPage))]
+async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
+    let Asked { filter, cursor } = asked;
+    let core = caller.query();
+    let doc = core.events(&filter, cursor.as_ref(), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events of a NIP-01 filter in the body: the same page as `GET /v1/events`
+#[utoipa::path(post, path = "/v1/events/query", params(Cursor),
+    request_body(content = inline(FilterBody), description = "The filter: one JSON object of at most 64 KiB. The values of a tag stand at its name, `\"#t\": [\"nostr\"]`."))]
+async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
+    events(caller, asked).await
+}
+
+/// The exact number of the events of a filter, and of each day, month or kind
+#[utoipa::path(
+    get,
+    path = "/v1/events/count",
+    params(EventFilter, CountGroups, NoPage)
+)]
+async fn count(caller: Caller, asked: Counted) -> Answer<CountDoc> {
+    let Counted { filter, by } = asked;
+    let doc = caller.query().count(&filter, by, caller.budget()).await?;
+    Ok(Document(doc))
+}
+
+/// An id or a coordinate, in any form of docs/spec/api.md#conventions.
+pub(crate) fn reference(text: &str) -> Result<Input, String> {
+    match decode(text) {
+        Ok(Input::Author(_)) => Err("an author, not an event".to_owned()),
+        Ok(input) => Ok(input),
+        Err(bad) => Err(bad.to_string()),
+    }
+}

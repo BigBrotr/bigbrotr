@@ -1,0 +1,376 @@
+//! The OpenAPI document (docs/spec/api.md#openapi) against the routes, their answers and the examples of the
+//! specification.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bigbrotr_core::doc::{ProblemType, RouteAccess};
+use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::settings::Surface;
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+
+use crate::common::{Answer, OPS, asked, bare, schema::validate, send, start};
+
+pub(crate) fn document() -> Value {
+    serde_json::from_str(&http::api().openapi()).unwrap()
+}
+
+/// Every operation: its path, its method and what the document says of it.
+fn operations(document: &Value) -> Vec<(&str, String, &Value)> {
+    let paths = document["paths"].as_object().unwrap();
+    let each = paths.iter().flat_map(|(path, methods)| {
+        let methods = methods.as_object().unwrap();
+        methods
+            .iter()
+            .map(|(m, o)| (path.as_str(), m.to_uppercase(), o))
+    });
+    each.collect()
+}
+
+/// The errors of `answer` as an answer of the route `path`: its status, its media type and its body.
+pub(crate) fn misfits(document: &Value, method: &str, path: &str, answer: &Answer) -> Vec<String> {
+    let responses = &document["paths"][path][method.to_lowercase()]["responses"];
+    let media = answer.header("content-type").unwrap_or_default();
+    let schema = &responses[answer.status.to_string()]["content"][media]["schema"];
+    if schema.is_null() {
+        let status = answer.status;
+        return vec![format!(
+            "{method} {path}: {status} {media} is not described"
+        )];
+    }
+    let mut errors = Vec::new();
+    validate(document, schema, &answer.json(), path, &mut errors);
+    errors
+}
+
+/// Every object of `value`, itself included.
+fn objects<'a>(value: &'a Value, found: &mut Vec<&'a serde_json::Map<String, Value>>) {
+    match value {
+        Value::Object(object) => {
+            found.push(object);
+            object.values().for_each(|v| objects(v, found));
+        }
+        Value::Array(list) => list.iter().for_each(|v| objects(v, found)),
+        _ => {}
+    }
+}
+
+// Property (with `index::index_lists_every_route`, which compares the paths with the routes): the document is one of
+// OpenAPI 3.1 that a client generator can read: every reference has its target, every name of an operation is there
+// once, each place in a path is a parameter and no other one is, and each parameter and each answer has the keys that
+// the format asks for. Source of truth: the OpenAPI Specification 3.1.0, sections 4.8.8 to 4.8.17.
+#[test]
+fn every_route_documented() {
+    let document = document();
+    assert_eq!(document["openapi"], "3.1.0");
+    assert!(document["info"]["title"].is_string() && document["info"]["version"].is_string());
+    let mut all = Vec::new();
+    objects(&document, &mut all);
+    for reference in all.iter().filter_map(|object| object.get("$ref")) {
+        let at = reference.as_str().unwrap().strip_prefix('#').unwrap();
+        assert!(document.pointer(at).is_some(), "{reference}");
+    }
+    let mut names = BTreeSet::new();
+    let operations = operations(&document);
+    assert!(operations.len() > 20, "{}", operations.len());
+    for (path, method, operation) in operations {
+        let at = format!("{method} {path}");
+        let name = operation["operationId"].as_str().unwrap();
+        assert!(names.insert(name), "{at}: {name} twice");
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric()), "{name}");
+        assert!(!operation["summary"].as_str().unwrap().is_empty(), "{at}");
+        let mut places = BTreeSet::new();
+        let mut taken = BTreeSet::new();
+        for parameter in operation["parameters"].as_array().into_iter().flatten() {
+            let of = |key: &str| parameter[key].as_str().unwrap();
+            assert!(taken.insert((of("in"), of("name"))), "{at}: {parameter}");
+            assert!(!of("description").is_empty(), "{at}: {parameter}");
+            assert!(
+                parameter["schema"]["title"].is_string(),
+                "{at}: {parameter}"
+            );
+            if of("in") == "path" {
+                assert_eq!(parameter["required"], true, "{at}: {parameter}");
+                places.insert(of("name"));
+            }
+        }
+        let named = path.split('{').skip(1);
+        let named: BTreeSet<&str> = named.map(|p| p.split('}').next().unwrap()).collect();
+        assert_eq!(places, named, "{at}");
+        let body = &operation["requestBody"]["content"]["application/json"]["schema"];
+        let has_body = body["properties"]["kinds"].is_object();
+        assert_eq!(has_body, method == "POST", "{at}: {body}");
+        let answers = operation["responses"].as_object().unwrap();
+        for (status, answer) in answers {
+            assert!(answer["description"].is_string(), "{at}: {status}");
+            assert_eq!(
+                answer["content"].is_null(),
+                status == "304",
+                "{at}: {status}"
+            );
+        }
+        for scheme in operation["security"].as_array().unwrap() {
+            for scheme in scheme.as_object().unwrap().keys() {
+                let known = &document["components"]["securitySchemes"][scheme];
+                assert!(known["type"].is_string(), "{at}: {scheme}");
+            }
+        }
+    }
+}
+
+// Property: each operation has what a client reads before its first request: a summary, one example that its schema
+// takes, the types of its refusals under their status, and its access. An operator route needs a token of the scope `ops`;
+// a public one takes a token and answers without one. Source of truth: the marks of the router, the list of the types
+// with their status, and docs/spec/api.md#openapi.
+#[test]
+fn operations_are_complete() {
+    let document = document();
+    let marks: BTreeMap<String, RouteAccess> =
+        bigbrotr_serve::marks(&[Surface::Api]).into_iter().collect();
+    let status: BTreeMap<String, u16> = ProblemType::ALL
+        .iter()
+        .map(|t| (t.uri(), t.status()))
+        .collect();
+    for (path, method, operation) in operations(&document) {
+        let at = format!("{method} {path}");
+        assert!(!operation["summary"].as_str().unwrap().is_empty(), "{at}");
+
+        let answer = &operation["responses"]["200"]["content"]["application/json"];
+        let mut errors = Vec::new();
+        assert!(answer["example"].is_object(), "{at}: no example");
+        validate(
+            &document,
+            &answer["schema"],
+            &answer["example"],
+            &at,
+            &mut errors,
+        );
+        assert_eq!(errors, Vec::<String>::new(), "{at}");
+
+        let mut types = BTreeSet::new();
+        for (code, refused) in operation["responses"].as_object().unwrap() {
+            let schema = &refused["content"]["application/problem+json"]["schema"];
+            for kind in schema["allOf"][1]["properties"]["type"]["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let kind = kind.as_str().unwrap();
+                assert_eq!(status[kind].to_string(), *code, "{at}: {kind}");
+                types.insert(kind.to_owned());
+            }
+        }
+        for every in ["invalid-filter", "token-required", "internal"] {
+            assert!(
+                types.contains(&format!("/docs/problems#{every}")),
+                "{at}: {every}"
+            );
+        }
+
+        let is_public = marks[path] == RouteAccess::Public;
+        let want = if is_public {
+            json!([{"bearer": ["read"]}, {}])
+        } else {
+            json!([{"bearer": ["ops"]}])
+        };
+        assert_eq!(operation["security"], want, "{at}");
+        assert_eq!(
+            types.contains("/docs/problems#token-scope"),
+            !is_public,
+            "{at}"
+        );
+    }
+}
+
+// Property: the query parameters that the document gives an operation are the ones that its handler takes: it refuses
+// the name of every parameter of another route, and none of its own. Source of truth: the handlers, asked over a socket.
+#[tokio::test]
+async fn parameters_are_the_ones_read() {
+    let document = document();
+    let operations = operations(&document);
+    let own = |operation: &Value| -> BTreeSet<String> {
+        let parameters = operation["parameters"].as_array().into_iter().flatten();
+        let of_query = parameters.filter(|p| p["in"] == "query");
+        let names = of_query.map(|p| p["name"].as_str().unwrap().replace("tags", "#t"));
+        names.collect()
+    };
+    let every: BTreeSet<String> = operations.iter().flat_map(|(.., o)| own(o)).collect();
+    assert!(every.len() > 30, "{every:?}");
+
+    let db = TempDb::unmigrated().await;
+    let addr = start(bare(&db).await, http::api(), Pages::default()).await;
+    let bearer = format!("authorization: Bearer {OPS}");
+    for (path, method, operation) in operations {
+        let target = path
+            .replace("{relay}", "wss/r1.example")
+            .replace("{pubkey}", &"ab".repeat(32))
+            .replace("{id}", &"ab".repeat(32))
+            .replace("{sha256}", &"ab".repeat(32));
+        let own = own(operation);
+        let mut refused = BTreeSet::new();
+        // One name a request: a refusal of one can hide another.
+        for name in &every {
+            let target = format!("{target}?none=1&{}=%7F", name.replace('#', "%23"));
+            let body = if method == "POST" { "{}" } else { "" };
+            let answer = send(addr, &method, &target, &[&bearer], body).await;
+            assert_eq!(answer.status, 400, "{method} {target}: {}", answer.text());
+            assert_eq!(
+                misfits(&document, &method, path, &answer),
+                Vec::<String>::new()
+            );
+            let answer = answer.json();
+            let errors = answer["errors"].as_array().unwrap();
+            let unknown = errors.iter().any(|error| {
+                let reason = error["reason"].as_str().unwrap();
+                error["field"] == name.as_str()
+                    && (reason.starts_with("not a parameter")
+                        || reason.starts_with("an unknown field")
+                        || reason.starts_with("a field of the body")
+                        || reason.starts_with("a count has no"))
+            });
+            if unknown {
+                refused.insert(name.clone());
+            }
+        }
+        let others: BTreeSet<String> = every.difference(&own).cloned().collect();
+        assert_eq!(refused, others, "{method} {path}");
+    }
+}
+
+/// Whether `path` is one of the route `template`, whose relay is its scheme, a `/`, its host and its path.
+fn is_of(template: &str, path: &str) -> bool {
+    let Some((before, rest)) = template.split_once('{') else {
+        return template == path;
+    };
+    let (name, after) = rest.split_once('}').unwrap();
+    let Some(value) = path.strip_prefix(before) else {
+        return false;
+    };
+    let ends = (1..=value.len()).filter(|end| value.is_char_boundary(*end));
+    ends.into_iter().any(|end| {
+        let (value, tail) = value.split_at(end);
+        let is_value = if name == "relay" {
+            value.starts_with("ws") && value.contains('/') && !value.contains("/-")
+        } else {
+            !value.contains('/')
+        };
+        is_value && is_of(after, tail)
+    })
+}
+
+/// Each `$ curl` example of api.md: its line, and the JSON that it prints.
+fn examples() -> Vec<(String, String)> {
+    let text = include_str!("../../../../docs/spec/api.md");
+    let mut found = Vec::new();
+    let blocks = text
+        .split("\n```")
+        .filter(|block| block.contains("\n$ curl"));
+    for block in blocks {
+        for command in block.split("\n$ ").skip(1) {
+            if command.starts_with("curl") {
+                let at = command.find("\n{").unwrap_or(command.len());
+                let (line, body) = command.split_at(at);
+                found.push((line.to_owned(), body.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+// Property: the JSON of each `$ curl` example of the specification is an answer that the document describes for its
+// route and its status. Source of truth: the text of api.md. A part that an example shortens to `…` is not read.
+#[test]
+fn spec_examples_validate() {
+    let document = document();
+    let paths = document["paths"].as_object().unwrap();
+    let mut later = BTreeSet::new();
+    let mut read = 0;
+    for (line, body) in examples() {
+        let from = line.find("localhost:7070").unwrap() + "localhost:7070".len();
+        let target = line[from..].split(['\'', ' ', '\n']).next().unwrap();
+        let path = target.split('?').next().unwrap();
+        let exact = paths.keys().find(|template| *template == path);
+        let route = exact.or_else(|| paths.keys().find(|template| is_of(template, path)));
+        let Some(route) = route else {
+            later.insert(path.to_owned());
+            continue;
+        };
+        let body = body
+            .replace("{ … }", "\"…\"")
+            .replace("[ … ]", "[\"…\"]")
+            .replace(", … ]", ", \"…\" ]")
+            .replace(", …]", ", \"…\"]");
+        let body: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let method = if path.ends_with("/query") {
+            "post"
+        } else {
+            "get"
+        };
+        let status = body["status"].as_u64().unwrap_or(200).to_string();
+        let answer = &document["paths"][route][method]["responses"][status];
+        let content = answer["content"].as_object().unwrap();
+        let schema = &content.values().next().unwrap()["schema"];
+        let mut errors = Vec::new();
+        validate(&document, schema, &body, route, &mut errors);
+        errors.retain(|error| !error.contains('…'));
+        assert_eq!(errors, Vec::<String>::new(), "{line}");
+        read += 1;
+    }
+    assert!(read > 20, "{read}");
+    // The routes of the specification that this build does not have yet.
+    let later: Vec<&str> = later.iter().map(String::as_str).collect();
+    assert_eq!(
+        later,
+        [
+            "/v1/kinds",
+            "/v1/stats",
+            "/v1/stats/delay",
+            "/v1/stats/summary"
+        ]
+    );
+}
+
+// Property: `/docs` has an entry for each operation of `/openapi.json`, with its parameters and the fields of its
+// document, also the ones inside a list; `/docs/problems` has one for each type that an answer can have, under the
+// name that the `type` of a problem leads to. Source of truth: the document, and docs/spec/api.md#errors.
+#[tokio::test]
+async fn reference_has_every_entry() {
+    let db = TempDb::unmigrated().await;
+    let app = bare(&db).await;
+    let pages = bigbrotr_serve::web::with_api(bigbrotr_serve::web::base());
+    let addr = start(app, http::api(), pages).await;
+    let docs = asked(addr, "/docs", OPS).await;
+    let problems = asked(addr, "/docs/problems", OPS).await;
+    assert_eq!((docs.status, problems.status), (200, 200));
+    let document = document();
+    let mut types = BTreeMap::new();
+    for (path, method, operation) in operations(&document) {
+        let words = path.split(['/', '-', '{', '}']).filter(|w| !w.is_empty());
+        let id: Vec<&str> = words.collect();
+        let id = format!("id=\"{}-{}\"", method.to_lowercase(), id.join("-"));
+        assert_eq!(docs.text().matches(&id).count(), 1, "{id}");
+        for answer in operation["responses"].as_object().unwrap().values() {
+            let refused = &answer["content"]["application/problem+json"]["schema"]["allOf"][1];
+            let kinds = refused["properties"]["type"]["enum"].as_array();
+            for kind in kinds.into_iter().flatten() {
+                types.insert(kind.as_str().unwrap().to_owned(), path);
+            }
+        }
+    }
+    assert!(types.len() > 10, "{types:?}");
+    for (kind, path) in types {
+        let name = kind.strip_prefix("/docs/problems#").unwrap();
+        let entry = format!("id=\"{name}\"");
+        assert_eq!(problems.text().matches(&entry).count(), 1, "{path}: {name}");
+        let mut all = ProblemType::ALL.iter();
+        let of_commands = all.find(|t| t.name() == name).unwrap().is_of_commands();
+        assert!(!of_commands, "{path}: {name}");
+        assert!(docs.text().contains(&format!("href=\"{kind}\"")), "{name}");
+    }
+    let nested = "<span class=\"pre\">items[].</span>presence";
+    assert!(docs.text().contains(nested));
+    assert_eq!(
+        json!(docs.header("content-type")),
+        "text/html; charset=utf-8"
+    );
+}

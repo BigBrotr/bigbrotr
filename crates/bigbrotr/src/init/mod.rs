@@ -63,13 +63,17 @@ impl Host<'_> {
     }
 }
 
-/// `bigbrotr.init/1`: what `init` wrote, and the numbers it printed (docs/spec/cli.md#init).
+// docs/spec/cli.md#init.
+/// `bigbrotr.init/1`: what `init` wrote, and the numbers it printed.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct InitDoc {
     format: InitFormat,
     ok: bool,
+    /// The machine that the files are made for.
     machine: MachineDoc,
+    /// The data folder.
     data: DataDoc,
+    /// The answers that the files hold.
     answers: AnswersDoc,
     estimate: EstimateDoc,
     /// The value of the commented `keep` line, when the disk reaches the history guard in less than 3 months; `null`:
@@ -105,7 +109,9 @@ enum InitFormat {
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct MachineDoc {
+    /// The processor cores of the machine.
     cores: u64,
+    /// The memory of the machine, in bytes.
     memory_bytes: u64,
     /// `MemAvailable`, or the limit of the container when that is smaller.
     memory_available_bytes: u64,
@@ -117,9 +123,11 @@ struct DataDoc {
     folder: String,
     /// The disk under it; `null`: the folder is not mounted here.
     device: Option<String>,
+    /// The type of the file system; null when it is not known.
     file_system: Option<String>,
     /// `NVMe` or `SSD`; `null` when Linux does not say that it is one.
     disk: Option<String>,
+    /// The free space of the data folder, in bytes; null when it is not known.
     free_bytes: Option<u64>,
 }
 
@@ -127,16 +135,19 @@ struct DataDoc {
 struct AnswersDoc {
     /// `discovered`, `seeds:<N>`, or the URLs of the user separated by spaces, the path of a secret one as `/…`.
     relays: String,
+    /// What is stored: `all`, or the groups of kinds.
     store: String,
     /// `null`: every kind.
     kinds: Option<String>,
     /// The level of the encrypted kinds.
     encrypted: String,
+    /// The installation records which relay gave each event.
     provenance: bool,
     /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
     search: String,
     /// As `since` of `bigbrotr.toml`.
     since: String,
+    /// The memory that the installation may use, in bytes.
     memory_bytes: u64,
 }
 
@@ -145,9 +156,11 @@ struct AnswersDoc {
 pub(crate) struct SecretsDoc {
     format: SecretsFormat,
     ok: bool,
+    /// The secret files that it wrote.
     files: Vec<String>,
     /// What a new file needs beside the commands of `then`.
     notes: Vec<String>,
+    /// The commands to run next.
     then: Vec<String>,
 }
 
@@ -355,7 +368,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
     let of_collect = |name: &str| {
         let path = format!("collect.{name}");
         let of = |config| crate::config::written_value(&path, config);
-        of(&draft.config) != of(&crate::config::Config::default())
+        of(&draft.config) != of(crate::config::defaults())
     };
     let set = ["since", "provenance", "default"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));

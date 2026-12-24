@@ -16,11 +16,12 @@ pub struct AuthorsDoc {
     pub meaning: AuthorsMeaning,
     /// `day`, `week` or `month`.
     pub params: PeriodParams,
+    // docs/spec/statistics.md#author-dist.
     /// The keys whose every stored event is of a kind that a fresh key signs (445, 1059), as of the last month end; in
-    /// no item. Null with `not_measured` before the first run of that count (docs/spec/statistics.md#author-dist).
+    /// no item. Null with `not_measured` before the first run of that count.
     pub one_time_keys: Option<u64>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<AuthorsPerPeriod>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
@@ -38,6 +39,8 @@ pub struct AuthorsDoc {
 pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
+    /// The keys that signed an event in the period.
+    #[schemars(title = "Authors")]
     pub authors: u64,
     /// Those with an event on two or more days of the month, as of the last month end (`author_cohort`): many keys of a
     /// month never write again. Null for a day, for a week and for a month that has not ended by then.

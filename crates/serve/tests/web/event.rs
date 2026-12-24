@@ -1,0 +1,335 @@
+//! The page of one event and of its relays (docs/spec/web.md#event), over a socket.
+
+use std::net::SocketAddr;
+
+use bigbrotr_serve::{http, web};
+use serde_json::Value;
+
+use crate::common::{Answer, OPS, app, asked, get, start};
+use crate::markup::{Tag, said, tags, within};
+use crate::recorded::AUTHOR;
+use crate::story::{
+    ARTICLE, DELETED, FIRST, LIST, LOWERED, MESSAGE, NOTE, REACTION, REQUEST, SECRET, VERSION,
+    WRITTEN, id, story,
+};
+
+/// The words that a reader sees, one space between two of them: a cell, an item and a paragraph stand apart.
+fn words(tags: &[Tag]) -> String {
+    let apart = |t: &Tag| {
+        matches!(
+            t.name.as_str(),
+            "td" | "th" | "li" | "p" | "dt" | "dd" | "div"
+        )
+    };
+    let parts = tags.iter().map(|t| {
+        let text = said(std::slice::from_ref(t)).replace('\u{a0}', " ");
+        if apart(t) { format!(" {text}") } else { text }
+    });
+    let text: String = parts.collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
+    let page = asked(addr, target, OPS).await;
+    assert_eq!(page.status, 200, "{target}: {}", page.text());
+    let tags = tags(page.text());
+    (page, tags)
+}
+
+// Property (`web::event_presence_line`): the line of the presence and its meter say the counts of the document, each
+// write relay that did not serve the event stands in the first line with its own word and its own date, the tables have
+// the relays of each word with their proof, and the page gives its address at this instant. Source of truth: the
+// document of `/v1/events/{id}` and the sightings, sessions and list of `story`.
+#[tokio::test]
+async fn event_presence_line() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let note = id(NOTE);
+    let (_, shown) = page(addr, &format!("/events/{note}")).await;
+    let instant = shown
+        .iter()
+        .filter_map(|t| t.get("href"))
+        .find(|href| href.starts_with(&format!("/events/{note}?at=")))
+        .unwrap()
+        .to_owned();
+    let at = instant.split_once("?at=").unwrap().1;
+
+    let doc = asked(addr, &format!("/v1/events/{note}?at={at}"), OPS)
+        .await
+        .ok();
+    let p = &doc["presence"];
+    let n = |field: &str| p[field].as_u64().unwrap();
+    let counts = ["relays", "served", "announced", "absent", "unknown"].map(n);
+    assert_eq!(counts, [10, 3, 1, 2, 4], "{p}");
+    let by = |reason: &str| p["unknown_by_reason"][reason].as_u64().unwrap();
+    let answer = words(within(&shown, "main"));
+    let line = format!(
+        "served by {} · announced by {} · absent at the last check on {} · not asked {} · unknown: refused {} · \
+         unknown: cannot be proved {}.",
+        n("served"),
+        n("announced"),
+        n("absent"),
+        by("not_asked"),
+        by("refused"),
+        by("not_provable")
+    );
+    assert!(answer.contains(&line), "{line}: {answer}");
+    let meter = shown.iter().find(|t| t.is("meter")).unwrap();
+    assert_eq!(
+        meter.get("aria-label"),
+        Some("Of 10 collected relays: served 3, announced 1, absent 2, unknown 4")
+    );
+    let first = "On 2 of the author’s 6 write relays (their kind 10002 of 2026-11-27, the list of that time stored here; \
+                 only the versions stored here count)";
+    assert!(answer.contains(first), "{answer}");
+    for relay in [
+        "· absent as of 2026-12-01 on wss://r5.example",
+        "· not asked on wss://r9.example",
+        "· not collected by this installation on wss://not.collected.example",
+    ] {
+        assert!(answer.contains(relay), "{relay}: {answer}");
+    }
+    assert!(
+        answer.contains("< 2 s first live sighting after created_at"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("cited by notes 1 · reactions 1 · reposts 0 · zaps 0"),
+        "{answer}"
+    );
+    let seen = words(within(&shown, "seen"));
+    assert!(
+        seen.starts_with("Seen on 4 relays: served 3 · announced 1"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("wss://r1.example served live 2026-11-28 14:03:11.412 < 2 s"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("wss://r3.example served req 2026-11-28 16:03:11.000 found by history"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("wss://r4.example announced neg 2026-11-29 14:03:11.000 listed by NIP-77"),
+        "{seen}"
+    );
+    assert!(
+        words(within(&shown, "content")).contains("mara · npub1zyg3zyg3zyg3…se4sl3h"),
+        "{answer}"
+    );
+    let (list, short) = (id(LIST), format!("/events/{}", id(LIST)));
+    assert!(
+        within(&shown, "write")
+            .iter()
+            .any(|t| t.get("href") == Some(&short)),
+        "{list}"
+    );
+
+    // a relay that no document gave has no path on a page, for any reader
+    let hidden = "· not said, because its path can be a secret on wss://nwc.example/…";
+    let everybody = get(addr, &format!("/events/{note}")).await;
+    assert_eq!(everybody.status, 200, "{}", everybody.text());
+    for shown in [&shown, &tags(everybody.text())] {
+        assert!(words(within(shown, "main")).contains(hidden), "{answer}");
+        let secret = shown.iter().find(|t| {
+            let mut attributes = t.attributes.iter().map(|(_, value)| value);
+            t.text.contains(SECRET) || attributes.any(|value| value.contains(SECRET))
+        });
+        assert!(secret.is_none(), "{}", secret.unwrap().name);
+    }
+
+    // the list of the relays of a word is that of the document, with its proofs
+    for word in ["absent", "unknown", "served,announced"] {
+        let query = format!("{note}/relays?presence={word}&at={at}");
+        let doc = asked(addr, &format!("/v1/events/{query}"), OPS).await.ok();
+        let (_, shown) = page(addr, &format!("/events/{note}?presence={word}&at={at}")).await;
+        let list = within(&shown, "list");
+        let relays: Vec<String> = list
+            .iter()
+            .filter_map(|t| t.get("href").filter(|h| h.starts_with("/relays/")))
+            .map(|href| href.replace("/relays/wss/", "wss://"))
+            .collect();
+        let wanted: Vec<&str> = doc["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["relay"].as_str().unwrap())
+            .collect();
+        assert_eq!(relays, wanted, "{word}");
+        let text = words(list);
+        let proof = match word {
+            "absent" => {
+                "session 13 req anon, window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
+            }
+            "unknown" => {
+                "unknown: refused: the sessions over that time ended with a refusal of the relay"
+            }
+            _ => "live 2026-11-28 14:03:11.412 UTC",
+        };
+        assert!(text.contains(proof), "{proof}: {text}");
+    }
+    let (_, two) = page(addr, &format!("/events/{note}?presence=unknown&limit=2")).await;
+    let next = two
+        .iter()
+        .find(|t| t.is("btn") && t.text == "Next page")
+        .unwrap();
+    let (_, next) = page(addr, next.get("href").unwrap()).await;
+    let relays = |page: &[Tag]| -> Vec<String> {
+        let links = page.iter().filter_map(|t| t.get("href"));
+        links
+            .filter(|h| h.starts_with("/relays/"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(relays(&two).len(), 2);
+    assert!(
+        relays(&next)
+            .iter()
+            .all(|relay| !relays(&two).contains(relay))
+    );
+}
+
+// Property (`web::event_levels_and_marks`): a page says which fields are not kept and why, and shows no text that could
+// pass for the whole event; a request to delete is named with its date and its id, for every reader; a long content is
+// cut, and whole at an address of its own. Source of truth: docs/spec/web.md#event and the events of `story`.
+#[tokio::test]
+async fn event_levels_and_marks() {
+    let long = "0123456789abcde ".repeat(65_536);
+    let db = story("mara", &long).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let signed = |tags: &[Tag]| -> Value {
+        let code = within(tags, "signed")
+            .iter()
+            .find(|t| t.is("signed"))
+            .unwrap();
+        serde_json::from_str(&code.text).unwrap()
+    };
+
+    let (_, lean) = page(addr, &format!("/events/{}", id(REACTION))).await;
+    let text = words(within(&lean, "main"));
+    assert!(
+        text.contains("content not kept for kind 7 (level lean)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("this event cannot be served as a valid Nostr event"),
+        "{text}"
+    );
+    let fields = signed(&lean);
+    assert_eq!(fields.get("content"), None, "{fields}");
+    assert_eq!(fields["tags"][0][1], id(NOTE));
+
+    let (_, message) = page(addr, &format!("/events/{}", id(MESSAGE))).await;
+    let text = words(within(&message, "main"));
+    assert!(
+        text.contains("Encrypted kind. The ciphertext is not kept (level lean)."),
+        "{text}"
+    );
+    assert!(text.contains("BigBrotr never decrypts."), "{text}");
+    assert!(
+        text.contains(
+            "Relays serve this kind only to the keys it names, so its absence cannot be shown."
+        ),
+        "{text}"
+    );
+
+    let target = format!("/events/{}", id(DELETED));
+    let (_, deleted) = page(addr, &target).await;
+    let text = words(within(&deleted, "deletion"));
+    let request =
+        "The author asked to delete this event on 2026-12-01 10:00:00 UTC (kind 5 event 0000…006c)";
+    assert!(text.contains(request), "{text}");
+    let link = format!("/events/{}", id(REQUEST));
+    assert!(
+        within(&deleted, "deletion")
+            .iter()
+            .any(|t| t.get("href") == Some(&link))
+    );
+    assert_eq!(signed(&deleted)["content"], "a mistake");
+    let anonymous = get(addr, &target).await;
+    assert_eq!(anonymous.status, 200, "{}", anonymous.text());
+    let anonymous = tags(anonymous.text());
+    assert_eq!(words(within(&anonymous, "deletion")), text);
+    assert_eq!(signed(&anonymous), signed(&deleted));
+
+    let (_, lowered) = page(addr, &format!("/events/{}", id(LOWERED))).await;
+    let text = words(within(&lowered, "content"));
+    assert!(
+        text.contains("content not kept: the author asked to delete this event"),
+        "{text}"
+    );
+
+    let target = format!("/events/{}", id(WRITTEN));
+    let (cut, shown) = page(addr, &target).await;
+    assert!(cut.body.len() < 100_000, "{}", cut.body.len());
+    let content = |tags: &[Tag]| tags.iter().find(|t| t.is("content")).unwrap().text.clone();
+    assert_eq!(content(&shown), format!("{}…", &long[..4_096]));
+    let all = shown
+        .iter()
+        .find(|t| t.text == "Show all of the content")
+        .unwrap();
+    let (_, whole) = page(addr, all.get("href").unwrap().split('#').next().unwrap()).await;
+    assert_eq!(content(&whole), long);
+    assert_eq!(signed(&whole)["content"], long);
+}
+
+// Property (`web::one_url_per_thing`): every way to write the id of an event leads to one address, with the parameters
+// kept, and a coordinate keeps its own, whose event is the current version. Source of truth: docs/spec/web.md#routes
+// and NIP-19 (the example of its text gives the form, `bigbrotr_core::nip19` the encoding).
+#[tokio::test]
+async fn one_url_per_thing() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let (_, shown) = page(addr, &format!("/events/{}", id(NOTE))).await;
+    let note = shown
+        .iter()
+        .find_map(|t| t.get("title").filter(|t| t.starts_with("note1")))
+        .unwrap();
+    let moved = asked(addr, &format!("/events/{note}?content=all"), OPS).await;
+    assert_eq!(moved.status, 308);
+    assert_eq!(
+        moved.header("location"),
+        Some(format!("/events/{}?content=all", id(NOTE)).as_str())
+    );
+
+    assert_eq!(ARTICLE, "a/b, c");
+    let newer = format!("/events/30023:{AUTHOR}:a%2Fb,%20c");
+    let (_, current) = page(addr, &newer).await;
+    let text = words(within(&current, "main"));
+    assert!(
+        text.contains("This event is the current version of its coordinate"),
+        "{text}"
+    );
+    assert!(text.contains("has 2 stored versions"), "{text}");
+    assert!(text.contains("a second version"), "{text}");
+    let current = format!("/v1/events/{}", id(VERSION));
+    let json = page(addr, &newer).await.1;
+    assert!(json.iter().any(|t| t.get("href") == Some(&current)));
+    let (_, first) = page(addr, &format!("/events/{}", id(FIRST))).await;
+    let text = words(within(&first, "main"));
+    assert!(text.contains("Replaced by a newer version"), "{text}");
+    let link = within(&first, "main")
+        .iter()
+        .find(|t| t.text == "the current version")
+        .unwrap();
+    assert_eq!(link.get("href"), Some(newer.as_str()));
+
+    for (target, status) in [
+        (format!("/events/{}", id(999)), 404),
+        (format!("/events/{AUTHOR}x"), 400),
+        (format!("/events/{}?content=1", id(NOTE)), 400),
+        (format!("/events/{}?limit=5", id(NOTE)), 400),
+        (format!("/events/{}?presence=gone", id(NOTE)), 400),
+    ] {
+        let answer = asked(addr, &target, OPS).await;
+        assert_eq!(answer.status, status, "{target}");
+        assert!(
+            answer
+                .header("content-type")
+                .unwrap()
+                .starts_with("text/html"),
+            "{target}"
+        );
+    }
+}

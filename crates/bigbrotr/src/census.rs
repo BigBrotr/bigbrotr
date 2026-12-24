@@ -3,8 +3,6 @@
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
 //! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
 
-mod heartbeat;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,12 +31,12 @@ use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
+use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{
     Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts, tor_proxy,
 };
 use crate::key::{KeyFile, Keys};
 use crate::login::User;
-use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
@@ -60,6 +58,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         };
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
+    let ranks = ranks(&config);
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let places = places(&config);
@@ -88,7 +87,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat::connect(&pg, since, loaded, held.fields(), WRITE_WAIT).await?;
+        let last = held.fields();
+        let fields = move || last.borrow().clone();
+        let role = role_status::Role::Census;
+        let heartbeat = Heartbeat::connect(&pg, role, since, loaded, fields, WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {
@@ -121,7 +123,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
                 .with_probe(probe)
-                .with_publication(monitor);
+                .with_publication(monitor)
+                .with_ranks(ranks);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
@@ -181,6 +184,12 @@ fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
     };
     keys.take(file)
         .map(|signer| Monitor::new(signer, publish(config)))
+}
+
+/// The relays of the NIP-85 publication; `None`: it is off. maintain signs it, and its key is not here.
+fn ranks(config: &Config) -> Option<Vec<RelayUrl>> {
+    let publish = &config.rank.publish;
+    publish.enabled.then(|| publish.relays.clone())
 }
 
 /// What the file gives the events. The limits of each relay, the editions and the vantage come with the rounds.

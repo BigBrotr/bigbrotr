@@ -31,14 +31,15 @@ pub struct EventDoc {
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
     /// The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest
-    /// id; null when there is none, and before v0.4.
+    /// id; null when there is none.
     pub deletion_request: Option<EventRequest>,
     /// As `deletion_request`, for `marks.vanish_requested`.
     pub vanish_request: Option<EventRequest>,
-    /// Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never
-    /// 0; null for a kind that is neither replaceable nor addressable.
+    // docs/spec/data.md#current-state.
+    /// Every stored version of the event's coordinate, this one included, so never 0; null for a kind that is neither
+    /// replaceable nor addressable.
     pub versions: Option<NonZeroU64>,
-    /// Null when a count does not fit in the request budget, and before v0.4.
+    /// What cites the event; null when a count does not fit in the budget of the request.
     pub references: Option<References>,
     pub missing: Missing,
     pub links: EventLinks,
@@ -47,6 +48,7 @@ pub struct EventDoc {
 /// An event by which the author asked for something: a kind 5 (NIP-09) or a kind 62 (NIP-62).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventRequest {
+    /// The id of the request event, lower-case hex.
     #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub id: String,
     pub created_at: u64,
@@ -55,19 +57,28 @@ pub struct EventRequest {
 /// The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventBody {
+    /// The event id, lower-case hex.
     #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub id: String,
+    /// The public key of the author, lower-case hex.
+    #[schemars(title = "Author")]
     #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub pubkey: String,
     pub created_at: u64,
+    /// The kind number.
     pub kind: u16,
+    /// The tags of the event as signed; null at the level `meta`.
     pub tags: Option<Vec<Vec<String>>>,
+    /// The content of the event as signed; null at a level that does not keep it.
     pub content: Option<String>,
+    /// The signature, lower-case hex; null at the level `meta`.
+    #[schemars(title = "Signature")]
     #[schemars(regex(pattern = "^[0-9a-f]{128}$"))]
     pub sig: Option<String>,
 }
 
-/// The storage level of the stored body (docs/spec/api.md#conventions); only a `full` event is a valid Nostr event.
+// docs/spec/api.md#conventions.
+/// The storage level of the stored body; only a `full` event is a valid Nostr event. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Stored {
@@ -79,11 +90,16 @@ pub enum Stored {
 /// The id and the signature were verified at admission on the full event, at every level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verified {
+    /// The id is the hash of the event.
     pub id: bool,
+    /// The signature is one of the author for that id.
+    #[schemars(title = "Signature")]
     pub sig: bool,
+    /// When the two were checked.
     pub at: VerifiedAt,
 }
 
+/// When the id and the signature were checked. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerifiedAt {
@@ -98,27 +114,34 @@ pub struct SightingCounts {
     pub first_seen_ms: i64,
     /// The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.
     pub first_live_ms: Option<i64>,
+    /// The sightings by the way that they came.
+    #[schemars(title = "By method")]
     pub by_method: ByMethod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ByMethod {
+    /// The sightings from a live subscription.
     pub live: u64,
+    /// The sightings from a request for stored events.
     pub req: u64,
+    /// The sightings from a NIP-77 listing: the relay announced the id.
     pub neg: u64,
+    /// The sightings that came with an import.
     pub import: u64,
 }
 
 /// The presence summary at `at_ms` (`bb.presence_of`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventPresence {
+    /// The instant that the answer is about, in Unix milliseconds.
+    #[schemars(title = "At")]
     pub at_ms: i64,
     #[serde(flatten)]
     pub counts: Presence,
 }
 
-/// `replaced` comes from the direct current-state path from v0.3; the other marks need the `current` and
-/// `deletion` tables and are null before v0.4.
+/// What a later event or the time changed for this one. A mark is null while its table is not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marks {
     /// A kind 5 by the same author targets it.
@@ -134,14 +157,20 @@ pub struct Marks {
 /// Exact counts of stored events that cite this event with an `e` tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct References {
+    /// The notes that cite the event.
     pub cited_by_notes: u64,
+    /// The reactions to the event.
     pub reactions: u64,
+    /// The reposts of the event.
     pub reposts: u64,
+    /// The zap receipts for the event; no one of them is verified.
     pub zaps: u64,
 }
 
+/// The paths of the documents beside this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventLinks {
+    /// The path of the list of the relays of this event.
     pub relays: String,
 }
 
@@ -150,6 +179,8 @@ pub struct EventLinks {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventRelaysDoc {
     pub format: EventRelaysFormat,
+    /// The instant that the answer is about, in Unix milliseconds.
+    #[schemars(title = "At")]
     pub at_ms: i64,
     pub provenance: Provenance,
     /// Null with provenance `off`.
@@ -181,7 +212,9 @@ pub struct EventRelay {
     pub proof: Option<Proof>,
 }
 
-/// The words of docs/spec/api.md#presence.
+// docs/spec/api.md#presence.
+/// Whether the relay has the event: `served` it, `announced` its id, is proven not to have it (`absent`), or nothing
+/// tells (`unknown`). A closed list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -210,6 +243,8 @@ pub struct RelaySighting {
     pub access: Access,
     /// The import run that brought it; null for this installation.
     pub import_id: Option<u16>,
+    /// The first time that the relay sent or announced the event, in Unix milliseconds.
+    #[schemars(title = "First seen")]
     pub first_seen_ms: i64,
     /// First seen minus `created_at`, only for a `live` sighting of this installation; else null.
     pub delay_ms: Option<i64>,
@@ -221,7 +256,8 @@ pub struct RelaySighting {
     pub alias: Option<String>,
 }
 
-/// The five reasons of docs/spec/api.md#presence.
+// docs/spec/api.md#presence.
+/// Why the presence is `unknown`. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnknownReason {
@@ -232,16 +268,21 @@ pub enum UnknownReason {
     Removed,
 }
 
-/// A `gone` or `back` of a later audit (docs/spec/collect.md#audit).
+// docs/spec/collect.md#audit.
+/// A `gone` or `back` of a later audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
+    /// What the audit found: the event `gone` from the relay, or `back` on it.
     pub change: TransitionState,
+    /// The end of the audit session that saw it, in Unix milliseconds.
     pub at_ms: i64,
+    /// The number of the audit session.
     pub session: u64,
     /// The removal cause of a `gone`, computed at read time; null for `back`.
     pub cause: Option<RemovalCause>,
 }
 
+/// What an audit found: the event left the relay, or it is there again. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TransitionState {
@@ -249,8 +290,8 @@ pub enum TransitionState {
     Back,
 }
 
-/// The removal causes of docs/spec/statistics.md#removal-causes, in the order of its rule: the first that holds is
-/// the cause.
+// docs/spec/statistics.md#removal-causes.
+/// Why a relay dropped an event: the first cause of the list that holds. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RemovalCause {
@@ -261,22 +302,24 @@ pub enum RemovalCause {
     Unexplained,
 }
 
-/// The proof of an `absent` (docs/spec/api.md#presence).
+// docs/spec/api.md#presence.
+/// The proof of an `absent`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Proof {
     /// A closed session that covered the event's time and did not find it.
     Session(ProofSession),
-    /// A `gone` row of a later audit, after the relay served the event (v0.5).
+    /// A `gone` row of a later audit, after the relay served the event.
     Transition(Transition),
-    /// A retention horizon of the relay below which the event's `created_at` falls (v0.5). A relay with no sighting is
-    /// then `absent` but not `gone`.
+    /// A retention horizon of the relay below which the event's `created_at` falls. A relay with no sighting is then
+    /// `absent` but not `gone`.
     Retention(RetentionProof),
 }
 
 /// The session that proves absence at its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofSession {
+    /// The number of the session.
     pub id: u64,
     pub method: Method,
     pub access: Access,
@@ -286,12 +329,13 @@ pub struct ProofSession {
     pub ended_ms: i64,
 }
 
-/// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`
-/// (docs/spec/data.md#transitions).
+// docs/spec/data.md#transitions.
+/// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetentionProof {
     /// The end of the audit session that found the horizon: `absent_as_of_ms`.
     pub at_ms: i64,
+    /// The number of the audit session that found the horizon.
     pub session: u64,
     pub access: Access,
     /// The start of the audited window.
@@ -301,8 +345,8 @@ pub struct RetentionProof {
     pub cause: RetentionCause,
 }
 
-/// The removal cause of a retention proof: always `retention`, the first cause of
-/// docs/spec/statistics.md#removal-causes, so no other word reads as one.
+// docs/spec/statistics.md#removal-causes.
+/// The removal cause of a retention proof, always `retention`. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RetentionCause {

@@ -16,7 +16,7 @@ use bigbrotr_net::addr::TokioClock;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::testkit::{Manual, TempDb};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -53,7 +53,9 @@ const LOADED_HASH: &str = "5e1d07c2";
 
 impl Beat {
     async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
-        let heartbeat = Heartbeat::connect(url, at(0), LOADED_HASH.into(), fields, wait);
+        let fields = move || fields.borrow().clone();
+        let loaded = LOADED_HASH.into();
+        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), loaded, fields, wait);
         let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();

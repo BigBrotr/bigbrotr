@@ -223,7 +223,7 @@ A failure before that statement leaves the table as it was, and the step runs ag
 
 <a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
 
-<a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_known`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`.
+<a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_known`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`; the ranking at the start and the end of a run: `rank_seeds`, `rank_targets`, `rank_follows`, `rank_nodes` and `rank_scores` ([#rank-steps](#rank-steps)).
 
 Measured, median of 14 normal days, without slices: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The working tables hold 68 MB (measured on the first design; in this definition `day_new` alone held 1.07 GiB for one test corpus day, 301 MiB of it ids, and 1.24 GiB with `facets`: measured, own engine). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The test corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the test corpus months reads 2.4 times the rows (estimate). The pass in slices is not measured at size. One statement for a whole day does not fit a job: the fill of `day_new` for one test corpus day failed with code 241 at a limit of 1.83 GB after 3.6 M rows, and ran in 33.7 to 54.7 s with the limit lifted (measured, own engine, 7 threads).
 
@@ -354,8 +354,8 @@ When a table is rebuilt:
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `cited_day`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
-| a restore | every table but `rank`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
-| `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_runs` and `headline_log` |
+| a restore | every table but `rank`, `rank_edges`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
+| `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_edges`, `rank_runs` and `headline_log` |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table; for a working table nothing: each pass makes it new |
 | a rebuild that stopped | that table |
 | a step of a `sum` table that did not end ([#sum-once](#sum-once)) | `author_kind`, `current` |
@@ -662,7 +662,7 @@ SELECT count() AS one_time_keys
 FROM (SELECT pubkey FROM bigbrotr.author_kind GROUP BY pubkey HAVING countIf(kind NOT IN bigbrotr.one_time_kinds) = 0);
 ```
 
-"New authors in month M" is on the `created_at` axis, the axis of `author_day`, so a retention cohort enters and is active on one axis. It is shown with the kind-less coverage denominator of M ([#coverage](#coverage)): a month that few relays covered has fewer new authors. `first_ins` is the day this installation first stored an event of the key: on a new installation every history walk makes old authors new to it, so it is published only as "new to this installation", never as "new authors". Authors measured on the test corpus: 24,681,122 keys, of which 8,575,041 (34.7%) are gift-wrap keys, so 16,106,081 authors (measured with DuckDB on the test corpus).
+"New authors in month M" is on the `created_at` axis, the axis of `author_day`, so a retention cohort enters and is active on one axis. It is shown with the kind-less coverage denominator of M ([#coverage](#coverage)): a month that few relays covered has fewer new authors. `first_ins` is the day this installation first stored an event of the key: on a new installation every history walk makes old authors new to it, so it is published only as "new to this installation", never as "new authors". Authors measured on the test corpus: 24,681,122 keys, of which 8,575,041 (34.7%) signed only gift wraps, so 16,106,081 authors (measured with DuckDB on the test corpus).
 
 Questions: q-5 (the kinds of an author), q-7, q-75 (new authors by the first `created_at`), q-80 (by kind), q-102, q-103, q-105. Needs: any level, any provenance. Measured: 1.24 GB, 30.3 M rows; 0.67 s per day; rebuild 17.8 s; author summary 2 ms (direct 13 ms); new authors per month by `first_ins` 0.68 s (direct 2.03 s; the read by `first_ca` not measured); events per pubkey 0.82 s (direct 0.98 s).
 
@@ -2035,7 +2035,7 @@ Each statistic that rule 11 names has one test. The test builds a fixture that h
 | `facets_say_what_was_tagged` | v0.8 | a kind 1 with only `mention` `e` tags (a note), a positional reply, a quote; a `client` value of one key (in the row `''`) and of three keys (kept); one note with two rare hashtags (2 uses in the row `''`, no `keys`); a hashtag of nine 3-byte characters (whole); a reaction with empty content (`+`); a note stored at `lean` (no `nsec` row); a kind 1059 event and one of kind 445 (no facet) |
 | `delay_first_late_classes` | v0.5 | a burst of 20 late first live arrivals on one relay in one minute (`sync`), a late event whose `created_at` another relay's history session covered and that ended the day before (`backdated`), a late event with a session that ended on the insert day (`unclassified`), and a kind 1059 event 2 days old (not in the table) |
 
-The SQL of this file for `write_relay_span` (input and read), `day_events`, `author_kind` (reads), `author_day`, `active_authors`, `author_relay`, `relay_declared`, `seen_only_here`, the removal causes and `bb.relay_removal_month` was run on ClickHouse 26.8.59 on one fixture with the cases above (alias, import pseudo relay, list versions with a tie and a future version, a `meta` version, gift-wrap keys, a sync burst, a covered and a saturated second, a skipped kind, each removal cause, two audit passes): each result equalled a direct computation of the definition from the raw rows (measured). It shows what the steps compute, not their cost at size. The coverage denominators ([#coverage](#coverage)) were run the same way on their own fixture. The SQL of `overlap`, the content groups and `replication_month` (`content_groups`) was run the same way on a fixture with the cases of `overlap_groups_two_way` and `replication_month_equals_direct`, a chain of three relays where the two ends do not pair, a pair under the shared-events threshold, a relay outside the stored set, an alias address, an import pseudo relay and a sighting after `as_of`, in two slices and in one: each result equalled the hand values and a direct computation of the definition (measured). The outbox check is in [api.md#res-author](api.md#res-author), run the same way on the fixture of `outbox_share_direct`.
+The SQL of this file for `write_relay_span` (input and read), `day_events`, `author_kind` (reads), `author_day`, `active_authors`, `author_relay`, `relay_declared`, `seen_only_here`, the removal causes and `bb.relay_removal_month` was run on ClickHouse 26.8.59 on one fixture with the cases above (alias, import pseudo relay, list versions with a tie and a future version, a `meta` version, one-time keys, a sync burst, a covered and a saturated second, a skipped kind, each removal cause, two audit passes): each result equalled a direct computation of the definition from the raw rows (measured). It shows what the steps compute, not their cost at size. The coverage denominators ([#coverage](#coverage)) were run the same way on their own fixture. The SQL of `overlap`, the content groups and `replication_month` (`content_groups`) was run the same way on a fixture with the cases of `overlap_groups_two_way` and `replication_month_equals_direct`, a chain of three relays where the two ends do not pair, a pair under the shared-events threshold, a relay outside the stored set, an alias address, an import pseudo relay and a sighting after `as_of`, in two slices and in one: each result equalled the hand values and a direct computation of the definition (measured). The outbox check is in [api.md#res-author](api.md#res-author), run the same way on the fixture of `outbox_share_direct`.
 
 Release: v0.4 (first set); v0.5 (the audit and the second set)
 
@@ -2581,21 +2581,27 @@ Release: v0.10
 
 A personalized PageRank over the follow graph, from the seed keys that the user declares in `[rank] seeds` ([config.md#rank](config.md#rank)). It says how close a key is to the seeds in the declared follows of this record, from the point of view of the seeds. It is an opinion of the seeds, shown beside measured counts (followers, muted by, reports, the age of lists), never in place of them. With no seeds there is no rank, and the `setup` line of `status` says: "set `[rank] seeds`, for example your own key".
 
-**The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the version rows of `list_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day that `list_span` holds. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions; an import of a later day does not change it, because the future rule reads the pairs known by the first insert day of a version ([#follow-span](#follow-span)).
+**The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the version rows of `list_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day that `list_span` and `author_counts` both hold. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions; an import of a later day does not change it, because the future rule reads the pairs known by the first insert day of a version ([#follow-span](#follow-span)).
 
 ```sql
--- the edges of the graph at cut {C}: the follows of each author's winner at the cut
-WITH toUInt64(toUnixTimestamp(toDateTime(toDate({C:UInt16}) + 1, 'UTC'))) AS T,
-w AS (SELECT author, argMax((list, tags_known, t_from, t_to), (t_from, bitNot(list))) AS win
-      FROM bigbrotr.list_span FINAL
-      WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < T AND ins <= {C:UInt16}
-      GROUP BY author)
-SELECT f.author AS src, f.target AS dst
-FROM bigbrotr.list_span AS f FINAL INNER JOIN w ON w.author = f.author
-WHERE f.kind = 3 AND f.target != toFixedString('', 32) AND w.win.2 = 1
-  -- the span that the winner is in; a version that lost at its created_at has rows of its own
-  AND if(w.win.4 > w.win.3, f.t_from <= w.win.3 AND w.win.3 < f.t_to, f.list = w.win.1);
+-- lists_at(cut): the winner of each author at the cut; known = 0: it is stored at meta, or no version competes.  T = (cut + 1) × 86400
+SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
+FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)), t_from < T AND ins <= {cut}) AS win
+      FROM bigbrotr.list_span FINAL WHERE kind = 3 AND target = toFixedString('', 32) GROUP BY author);
+
+-- follows_at(cut): the edges of the graph at the cut
+SELECT f.target, f.author
+FROM bigbrotr.list_span AS f FINAL                                             -- kind = 3 AND target != the zero key
+LEFT JOIN (SELECT *, 1 AS hit FROM lists_at(cut = {cut})
+           WHERE author IN (SELECT author FROM bigbrotr.list_span              -- a version after the cut
+                            WHERE kind = 3 AND target = toFixedString('', 32) AND (t_from >= T OR ins > {cut}))) AS w
+  ON w.author = f.author
+-- the span that the winner is in; a version that lost at its created_at has rows of its own
+WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
+         w.known = 1 AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list));
 ```
+
+Both are views of the database `bigbrotr`, the one place of the rule. The winner of an author with no version after the cut is its current list, so its edges are its open rows. Only the authors with a later version, those of one day at the usual cut, need the state of the past: the read is one pass over the table, and the join holds these authors alone.
 
 **The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
 
@@ -2609,7 +2615,7 @@ rank = 100                                        when s = s_max
 rank = min(99, ⌊100 × ln(n × s) / ln(n × s_max)⌋) otherwise
 ```
 
-"Above 1/n" is one comparison of `Float64` values, `n × s > 1.000000001`, for this scale, for `floor` and in the SQL of the job. The margin of 10⁻⁹ is there because a score can be 1/n by the rule and be computed a step above it: every score of a graph with no edge and only seeds, which is the first run of an installation that stored no follow list yet. The rounding of such a score is below 1.3 × 10⁻¹⁰ of 1/n on any graph of fewer than 2³² nodes and 2³² edges (a bound: sums of at most 65,536 terms and 65,536 chunks, carried over the passes). The margin hides no score that a run can tell from 1/n: at n = 6,728,225 it is 1.5 × 10⁻¹⁶, and for every n at most 10⁻⁹, while the stop alone leaves a score up to 5.7 × 10⁻⁸ from the exact solution. A graph with no edge has no such error, and there the seeds are above 1/n by at least one part in n − 1, which is more than the margin up to n = 9 × 10⁸, a graph far past the memory bound of the job. In an estimate by walks a score above 1/n is above it by at least one part in the visits of the answer, about 1.5 × 10⁻⁷. The limit of 99 keeps 100 for the largest score, when the quotient of a score next to it rounds to 1.
+"Above 1/n" is one comparison of `Float64` values, `n × s > 1.000000001`, for this scale and for `floor`. `core::rank` computes the scale, the floor and the positions, and no SQL says one of them again. The margin of 10⁻⁹ is there because a score can be 1/n by the rule and be computed a step above it: every score of a graph with no edge and only seeds, which is the first run of an installation that stored no follow list yet. The rounding of such a score is below 1.3 × 10⁻¹⁰ of 1/n on any graph of fewer than 2³² nodes and 2³² edges (a bound: sums of at most 65,536 terms and 65,536 chunks, carried over the passes). The margin hides no score that a run can tell from 1/n: at n = 6,728,225 it is 1.5 × 10⁻¹⁶, and for every n at most 10⁻⁹, while the stop alone leaves a score up to 5.7 × 10⁻⁸ from the exact solution. A graph with no edge has no such error, and there the seeds are above 1/n by at least one part in n − 1, which is more than the margin up to n = 9 × 10⁸, a graph far past the memory bound of the job. In an estimate by walks a score above 1/n is above it by at least one part in the visits of the answer, about 1.5 × 10⁻⁷. The limit of 99 keeps 100 for the largest score, when the quotient of a score next to it rounds to 1.
 
 0 means "no closer than a key picked at random", 100 the closest key of the run, and each step is the same factor of score. Worked values, run of the test corpus graph with 10 seeds (n = 6,728,225, s_max = 1.902 × 10⁻², ln(n × s_max) = 11.760, measured):
 
@@ -2625,7 +2631,26 @@ rank = min(99, ⌊100 × ln(n × s) / ln(n × s_max)⌋) otherwise
 
 On that run the keys at positions 1, 10, 100, 1,000 and 10,000 have rank 100, 99, 74, 58 and 34; 78,171 keys have a rank of 1 or more, and 81,855 a score above 1/n (measured). Why not a percentile: an integer percentile gives 99 or 100 to 67,305 keys of that run, so the top 1,000 cannot be told apart; the scale spreads them over 33 values (measured).
 
-**The job.** One run a day in maintain, after the `list_span` step, under the governor. Before it loads the graph the job counts nodes and edges in SQL. The memory is 4 B per edge (sources), 4 B per node for the offsets and the out-degrees, and two `f64` score arrays: about 0.37 GB for the test corpus graph (estimate; the study measured 0.635 GB with 64-bit offsets). The bound is 1/16 of `memory` (start value), counted as a fixed amount of maintain when `[rank] seeds` is set ([config.md#shares](config.md#shares)). Over the bound the job does not run, and `status` prints the reason with both numbers and the bound. One computation ends within 2 min (start value): 80 passes in 16 to 18 s on the test corpus graph in the study (numpy, one thread, measured), and the graph read (not measured in the form of [#list-span](#list-span)). The job writes the scores by node number; one `INSERT … SELECT` joins the keys, the position, the scale, `followers` (the in-degree in the run's graph) and the counts of `author_counts` with `ins ≤ C` ([#author-counts](#author-counts)) into `rank`.
+**The job.** One run a day in maintain, the heavy job after the statistics of the day, under the governor. It is due when the newest row of `rank_runs` has another cut, other seeds, another algorithm or another service key than a run of now would have. So a view has one run at each cut, also one that does not converge, and a change of the seeds is computed at the next check and not on the next day. A run whose tables are not whole, or are held by the day job or a rebuild, waits.
+
+**The memory** of the computation is 4 B per edge (sources) and 24 B per node (the offsets, the out-degrees and two `f64` score arrays): 0.37 GB for the test corpus graph (estimate; measured on a random graph of 6.7 M nodes and 47.6 M edges: 293 MB in the last pass, with the arrays of the build already freed). The bound is 1/16 of `memory` (start value), counted as a fixed amount of maintain when `[rank] seeds` is set ([config.md#shares](config.md#shares)). The job counts nodes and edges in SQL before it loads the graph. Over the bound it loads nothing and takes no number; `status` prints the nodes, the edges, the need and the bound, and the job tries again at the next cut, or at once when the seeds or the bound change. So a graph ten times the one of the test corpus (67 M keys, 507 M edges: 3.6 GB) has a ranking from `memory` = 59 GB on, and below it the installation keeps its last ranking and says why.
+
+**The time** has a bound too: at most 118 passes, each of which reads each edge once, on a quarter of the cores of the machine (start value; `[resources] cores` binds ClickHouse and collect alone, [config.md#cores](config.md#cores)). Between two passes the job looks whether maintain stops: a stop waits for one pass, never for a run. A backup that is due waits for one statement of the run, never for the run: the job takes turns with it, and the computation, which sends no statement, holds none ([code.md#maintain-jobs](code.md#maintain-jobs)). Measured on the random graph above, on a host with 90 runnable threads on 28 cores: 1.9 s a pass with 1 thread, 0.8 s with 7.
+
+<a id="rank-steps"></a>**The steps.** The numbers of the nodes are made in ClickHouse, in working tables that each run makes new ([#working-new](#working-new)):
+
+1. `rank_seeds`: the seeds. A list of seeds can be longer than a parameter.
+2. `rank_targets`: the followed keys at the cut, each with its place among them and its followers.
+3. `rank_follows`: the same follows, each as the follower and the place of the followed key, now in the order of the follower.
+4. `rank_nodes`: the keys of 2 and 3 and the seeds in byte order, each with its number, its two degrees and its list at the cut. Its counts are the columns of `rank_runs`, and the need against the bound.
+5. `rank_edges`: the follows as two node numbers, under the number of the run. The computation reads them by followed key; the walks of serve read them by follower.
+6. `rank_scores`: what the computation gives, by node: the score, the scaled rank and the position.
+7. `rank`: the keys with 6, their followers and the counts of `author_counts` with `ins ≤ C` ([#author-counts](#author-counts)).
+8. The row of `rank_runs`. It comes last, and only it makes the rows of 5 and 7 count: a run that stops or is killed before it leaves nothing that a reader takes, and the next run drops its rows.
+
+Each step from 2 to 7 goes in parts of the keys, a part for each 2 K rows of the follows, and a part that does not fit is cut in two halves of its range, down to one key ([#slice-cut](#slice-cut)). Each part reads its range by the key of its tables and holds the keys of its range alone, so the memory of a statement does not grow with the graph; step 5 also holds the numbers of the followed keys, 48 B each. The sort of step 5 for the computation goes to disk as any other ([#limits](#limits)). A run counts the follows after steps 2, 3 and 5 and the keys after step 7, and fails when two counts differ. The job lock `rank` keeps a second run out, `day:list_span` and `day:author_counts` the day job; a rebuild that puts another table in place meanwhile ends the run with no row.
+
+Measured on random rows of the size of the test corpus (6.8 M nodes, 52.7 M edges, 58.9 M rows of `list_span`, own engine, 4 threads, limit 800 MB as at `"6GB"`, 15 parts): 178 s of CPU for steps 2 to 7, at most 373 MB for one statement, 435 MB for the sort of step 5; `rank_edges` takes 176 MB on disk and `rank` 318 MB per run, the working tables 1.4 GB, which are free again when the run ends.
 
 ```sql
 CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kept for ever
@@ -2666,13 +2691,53 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
   reports_sent   UInt64 CODEC(ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+CREATE TABLE bigbrotr.rank_edges (               -- the graphs of the same 2 runs
+  run    UInt32 CODEC(ZSTD(3)),
+  source UInt32 CODEC(Delta, ZSTD(3)),                  -- the follower: its node in rank
+  target UInt32 CODEC(Delta, ZSTD(3))                   -- the followed key: its node in rank
+) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- the working tables of a run
+CREATE TABLE bigbrotr.rank_seeds (
+  pubkey FixedString(32)
+) ENGINE = MergeTree ORDER BY pubkey SETTINGS storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.rank_targets (
+  place     UInt32,           -- place of the key among the followed keys in byte order, from 0
+  target    FixedString(32),
+  followers UInt32
+) ENGINE = MergeTree ORDER BY target SETTINGS storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.rank_follows (
+  author FixedString(32),
+  place  UInt32               -- the followed key: its place in rank_targets
+) ENGINE = MergeTree ORDER BY author SETTINGS storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.rank_nodes (
+  node      UInt32,
+  pubkey    FixedString(32),
+  followers UInt32,
+  place     UInt32,           -- in rank_targets; 0 with no follower
+  follows   UInt32,
+  listed    UInt8,            -- 1: a list at the cut whose follows are known
+  list_at   UInt64            -- created_at of that list; 0: none
+) ENGINE = MergeTree ORDER BY pubkey SETTINGS storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.rank_scores (
+  node     UInt32,
+  score    Float64,
+  rank     UInt8,
+  position UInt32
+) ENGINE = MergeTree ORDER BY node SETTINGS storage_policy = 'derived';
 ```
 
-After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
+Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), each after its rows of `part_snapshot`, so `doctor` takes none for a lost part, and then `rank_slice` and `rank_edges_slice`, which lie on the disks of the record. `rank_runs` is never truncated or rebuilt; the backup copies the three tables with the record. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
-1. The graph: the out-edges of each node, sorted by target number, at the `as_of` of the run (the SQL above). serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node), memory that the shares add to serve when seeds are set ([config.md#shares](config.md#shares)).
+1. The graph: the out-edges of each node, sorted by target number, from the rows of the run in `rank_edges`: the graph that the run itself read, whatever a prune or an import changed since. serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node), memory that the shares add to serve when seeds are set ([config.md#shares](config.md#shares)).
 2. The generator is SplitMix64 on 64-bit words with wrapping arithmetic: `state += 0x9E3779B97F4A7C15; z = state; z = (z ^ (z >> 30)) × 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) × 0x94D049BB133111EB; output z ^ (z >> 31)`.
 3. The seed s₀ is the first 8 bytes, read little-endian, of SHA-256(`"bigbrotr/rank-walk/1"` ‖ the source key, 32 bytes ‖ the run, 4 bytes big-endian). Walk w (from 0) uses its own SplitMix64 whose state starts at output w of a SplitMix64 started at s₀.
 4. Walk: v = the source. Repeat: add 1 to `visits[v]`; stop when this walk has 1,000 visits; draw r₁ and stop when r₁ < 2,767,011,611,056,432,742 (⌊0.15 × 2⁶⁴⌋, an integer constant); if v has no out-edge, v = the source with no draw; else draw r₂ and go to out-edge ⌊r₂ × d / 2⁶⁴⌋ of v (128-bit product), d being its out-degree.
@@ -2685,7 +2750,7 @@ The document says "estimate by 1,000,000 walks". Error against the exact computa
 
 **The module.** The graph, the power iteration, the scale and the walks are one pure module, `core::rank`, with no I/O ([code.md#workspace](code.md#workspace)): the job and serve feed it node-number pairs.
 
-Questions: q-83, q-97. Needs: `lean` or `full` for kind 3. Tests: `rank_equals_reference` (the job equals a dense reference written apart, on fixture graphs with a dangling node, a cycle, a node with no list and two seeds, to 10⁻¹² per score), `rank_at_past_cut` (a run at an earlier `as_of` after more days were stored gives the same scores as the run made on that day), `rank_no_output_without_convergence`, `rank_over_bound_does_not_run`, `rank::threads_same_bytes` (1, 2 and 8 threads give equal score bytes), `rank::walk_vectors` (the SplitMix64 and seed vectors of [code.md#unit](code.md#unit)), `rank::walks_threads_same_counts`.
+Questions: q-83, q-97. Needs: `lean` or `full` for kind 3. Tests: `rank_equals_reference` (the job equals a dense reference written apart, on fixture graphs with a dangling node, a cycle, a node with no list and two seeds, to 10⁻¹² per score), `rank_at_past_cut` (a run at an earlier `as_of` after more days were stored gives the same scores as the run made on that day), `rank_no_output_without_convergence` (a run whose stop has fewer passes than its graph needs), `rank_over_bound_does_not_run`, `the_two_newest_runs_are_kept`, `a_run_is_no_lost_part` (a run after a daily snapshot leaves `doctor` with no uncovered part and no slice among the record tables), `seeds_with_no_list`, `no_run_on_a_held_table`, `a_key_with_very_many_follows`, `rank_daily_after_follow_span` (the schedule), `rank::stops_between_two_passes`, `rank::threads_same_bytes` (1, 2 and 8 threads give equal score bytes), `rank::walk_vectors` (the SplitMix64 and seed vectors of [code.md#unit](code.md#unit)), `rank::walks_threads_same_counts`.
 
 Release: v0.10
 

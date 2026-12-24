@@ -2923,14 +2923,22 @@ fn setup_line_names_the_page() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(
         doc["setup"],
-        serde_json::json!(["backup none", "notify off", "heartbeat off"])
+        serde_json::json!([
+            "backup none",
+            "notify off",
+            "heartbeat off",
+            "ranking off: set [rank] seeds, for example your own key"
+        ])
     );
     assert_eq!(
         doc["relays_see"],
         format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
     );
 
-    // A backup target and notify_url set: only the heartbeat is named; all three set: no setup line.
+    // Seeds, a backup target and notify_url set: only the heartbeat is named; all four set: no setup line.
+    let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let seeds = file_text.replace("# seeds = []", &format!("seeds = [\"{seed}\"]"));
+    let path = named("setup-seeds", &seeds);
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
     // The file rules of docs/spec/security.md#secrets: mode 0600.
@@ -3563,7 +3571,8 @@ fn exposed_block_public() {
 /// names. Source of truth: the settings of `reader_public` on the engine, `Limits::START` and the marks of the router.
 #[tokio::test]
 async fn exposed_limits_are_those_of_serve() {
-    use bigbrotr_serve::http::{Limits, Mark};
+    use bigbrotr_core::doc::RouteAccess;
+    use bigbrotr_serve::http::Limits;
     let (doc, _) = on_terminal(&serving("limits", PUBLIC), &[]);
     let block = doc.exposed.unwrap();
     let plan = block.anonymous.unwrap();
@@ -3599,7 +3608,7 @@ async fn exposed_limits_are_those_of_serve() {
     );
 
     let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
-    let ops = |mark: Mark| mark == Mark::Ops;
+    let ops = |mark: RouteAccess| mark == RouteAccess::Ops;
     let marked: Vec<String> = marks
         .into_iter()
         .filter(|m| ops(m.1))

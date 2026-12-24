@@ -1,14 +1,17 @@
 //! The read commands of the query core: `author`, `coverage`, `query` and `stats`
-//! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine;
-//! this build answers `query` alone.
+//! (docs/spec/cli.md#author-coverage-query, #stats), and `meta` (#short-commands). Each refuses what no retry can change
+//! before it reaches an engine; this build answers `query` and `meta` alone.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
+    Sought,
 };
 use bigbrotr_core::nip19::{Bad, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -43,13 +46,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let answered = runtime.block_on(async {
-        let core = open(&ch, &pg, &config).await;
-        let core = core.map_err(|e| Failure::read(&e))?;
+    with_core(&config, out, async |core| {
         if args.count {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
@@ -73,6 +70,22 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             |page, style, listing| render::query::events(page, filter.limit, style, listing),
         )
         .await
+    })
+}
+
+/// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
+pub(crate) fn with_core(
+    config: &Config,
+    out: &Out,
+    work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let answered = runtime.block_on(async {
+        let core = open(&ch, &pg, config).await;
+        work(core.map_err(|e| Failure::read(&e))?).await
     });
     answered.unwrap_or_else(|failure| failure.print(out))
 }
@@ -89,6 +102,47 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await
+}
+
+/// What `bigbrotr.meta/1` says of this build and of the file.
+pub(crate) fn about(config: &Config) -> About {
+    let (version, commit) = match bigbrotr_net::VERSION.split_once('+') {
+        Some((version, commit)) => (version, Some(commit.to_owned())),
+        None => (bigbrotr_net::VERSION, None),
+    };
+    let serves = |surface| config.serve.surfaces.contains(&surface);
+    About {
+        software: Software {
+            version: version.to_owned(),
+            commit,
+        },
+        access_mode: match config.serve.access {
+            Access::Private => AccessMode::Private,
+            Access::Public => AccessMode::Public,
+        },
+        contact: config.identity.contact.clone(),
+        api: serves(Surface::Api),
+        web: serves(Surface::Web),
+        geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
+        nip66: config.publish.enabled,
+        nip85: config.rank.publish.enabled,
+        has_seeds: !config.rank.seeds.is_empty(),
+    }
+}
+
+/// `meta`: what this installation is and has, with the limits of a request with a token.
+pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
+    let (config, _) = match crate::checked_file(global, out, "meta does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    with_core(&config, out, async |core| {
+        let budget = Budget::OPERATOR;
+        let limits = meta::limits(budget, None, None);
+        let doc = core.meta(&about(&config), limits, budget).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        Ok(out.document(&doc, |style| render::meta::meta(&doc, style)))
+    })
 }
 
 /// The page of the events of `filter` after `cursor`.

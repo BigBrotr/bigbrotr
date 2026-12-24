@@ -114,9 +114,13 @@ pub struct Cut {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filter {
+    /// The kinds that were exported; null for all.
     pub kinds: Option<Vec<u16>>,
+    /// The oldest `created_at` that was exported, in Unix seconds; null for no bound.
     pub since: Option<u64>,
+    /// The newest `created_at` that was exported, in Unix seconds; null for no bound.
     pub until: Option<u64>,
+    /// The one relay whose events were exported; null for all.
     pub relay: Option<String>,
 }
 

@@ -7,6 +7,7 @@ mod addresses;
 mod checks;
 mod fixture;
 mod names;
+mod nip11;
 mod presence;
 mod relays;
 #[path = "../../../bigbrotr/tests/common/schema.rs"]

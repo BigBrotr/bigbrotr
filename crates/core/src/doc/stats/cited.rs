@@ -28,12 +28,13 @@ pub struct CitedDoc {
     pub page: StatsPage,
 }
 
+/// Which references the answer counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitedParams {
     pub reference: Reference,
 }
 
-/// How an event refers to another one.
+/// How an event refers to another one. An open list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Reference {
@@ -80,15 +81,20 @@ impl Reference {
 /// counts once in each number.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitedEvent {
+    /// The id of the event that the others refer to.
     #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub id: String,
     /// Those of the reference of `params`: they give the event its place.
     pub authors: u64,
-    /// Null, as the next four, when the kinds of the reference are stored at `skip` or `meta`.
+    /// Those who replied to it. Null, as the next four, when the kinds of the reference are stored at `skip` or `meta`.
     pub replies: Option<u64>,
+    /// Those who quoted it.
     pub quotes: Option<u64>,
+    /// Those who reacted to it.
     pub reactions: Option<u64>,
+    /// Those who reposted it.
     pub reposts: Option<u64>,
+    /// The services that signed a zap receipt for it.
     pub zaps: Option<u64>,
     /// The signed event, as in `bigbrotr.events/1`; null, as `level` and `marks`, when the event is not in this record.
     pub event: Option<EventBody>,

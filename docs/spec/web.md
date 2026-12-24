@@ -60,7 +60,7 @@ Release: v0.6.
 - The interface never changes state. It has no form that writes, no configuration editor, no user management. Actions (add or block a relay, backup, prune) go through the CLI ([cli.md](cli.md)). The only POST routes of the interface are `/login` and `/logout`.
 - The operator view is the status page, the configuration page, jobs and alerts. It needs a token with the scope `ops` in both access modes ([api.md#access](api.md#access), [#words](#words)).
 - In `private` mode (the default) every page needs a token. Only `/login`, `/robots.txt`, the stylesheet, the font files and the icon answer without one ([api.md#access](api.md#access)); `/healthz` is on the internal port only. In `public` mode an anonymous reader sees the public pages. One rule: a page is public exactly when the API route of its document is public ([api.md#access](api.md#access)); `/go` and `/login` follow the home, which reads no document of its own. So the public pages are home, relays, relay pages, the comparison of relays, events, event list, authors, kinds, coverage, statistics, the ranking, map, search and about. A token is needed only for the operator view and for the path of a relay with `secret_path`. The navigation hides what the visitor cannot open.
-- The navigation bar holds the mark (a link to the home), the places Relays, Events, Statistics, Coverage, Rank (from v0.10), About, then for a token with the scope `ops` Status and Config, and the universal box. Relays has three tabs: List, By country and network ([#map](#map)), Compare ([#compare](#compare)). About is in the bar because it is the one place that says who runs the installation, how a number is counted and what a relay operator can do ([#about](#about)). It has no Authors place: there is no list of all authors, and an author page is reached by its key through the box. Search has no place: the box sends free text to it (v0.9). In `private` mode the bar of a visitor with no session holds the mark alone, the header says `private mode`, and the footer link "operator login" leads to `/login`.
+- The navigation bar holds the mark (a link to the home), the places Relays, Events, Statistics, Coverage, Rank (from v0.10), About, then for a token with the scope `ops` Status and Config, and the universal box. Relays has three tabs: List, By country and network ([#map](#map)), Compare ([#compare](#compare)). About is in the bar because it is the one place that says who runs the installation, how a number is counted and what a relay operator can do ([#about](#about)). It has no Authors place: there is no list of all authors, and an author page is reached by its key through the box. Search has no place: the box sends free text to it (v0.9). In `private` mode the bar of a visitor with no session holds the mark alone, the header says `private mode`, and the footer link "operator login" leads to `/login`. The bar, the footer and the not-found page link only what this `serve` has: with the surface `api` alone, the reference of the API; with `web` alone, no document of the API.
 - Login: `bigbrotr open` prints a link `http://127.0.0.1:7070/login?token=…`; the browser opens it once, gets a signed session cookie that survives a restart of `serve`, and lands on `/` with the token gone from the address bar. A form on `/login` takes a token too. A link "operator login" is in the footer. `/logout` clears the cookie and lands on `/`. The rate of tries is in [api.md#access](api.md#access).
 
 Why read-only: a panel that writes is a second product, with strong login, permissions and a second path that changes state. The file plus the CLI is one path that can be versioned and reviewed.
@@ -134,7 +134,7 @@ The tiles. Each value is a field of one document; the page computes nothing.
 
 | Tile | Label | Value | First line under it | Second line under it | Small series | Reads | Data from |
 |---|---|---|---|---|---|---|---|
-| 1 | Events seen, 2027-05 | the events of the month (`/v1/stats/events`, `by=all`, `period=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
+| 1 | Events seen, 2027-05 | the events of the month (its `events` in `/v1/coverage?by=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/coverage`, `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
 | 2 | Keys that signed an event, 2027-05 | the authors of the month (`/v1/stats/authors`, `period=month`) | the change on the month before, with its value (q-108) | the keys that wrote a note (q-110) and the new keys (q-111) | 13 months (q-108) | `/v1/stats/authors`, `/v1/stats/summary` | v0.4 |
 | 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `down` with its lens | none; 30 days with q-120 | `/v1/relays/counts?by=health` | v0.3; series v0.5 |
 | 4 | Relays seen holding a note, 2027-05 | the median of kind 1 | the share of notes on one relay only | the relays that were seen holding half and 90 % of the events (q-112) | none | `/v1/stats/summary` (`relays_p50`, `one_relay_share`, `relays_half`, `relays_90`) | v0.4 |
@@ -152,7 +152,7 @@ Where the values come from. Tiles 1 to 3, the line of the last complete day and 
 - **"What changed"** holds at most five sentences, each with its two values and one link. It prints the list `changes` of `/v1/stats/summary` in its order: a past period now counts at least 1 % more or less than a week ago (`revised`), and the coverage of the last month fell (`coverage_fell`). The thresholds are fields of the document (`params`). A relay that held more than 1 % of the events of the month and went quiet or came back, and a kind or a family that moved by more than its threshold, are lines of this block when a document gives them. With none: "No change passed a threshold this week."
 - **Below the first screen.** Events per day of the last 30 days, as columns (`/v1/stats/events` with `period=day`). The events of the month by family, as a ranked list: the six largest families and "others", each with its count, its share and its change (`/v1/stats/events` with `by=family`, `sort=events` and `compare=previous`; the total is `by=all`).
 - The context line carries the verdict of `/v1/status` ("status ●ok") for a token with the scope `ops`, linked to `/status`; an anonymous reader in `public` mode sees no status.
-- On a new installation, before the first complete insert day, the page says "The overview appears after the first complete insert day (expected 2027-06-03 00:30 UTC)", and a token with the scope `ops` sees the first-start list of [Status](#status) in its place.
+- On a new installation, before the first complete insert day, the page says "The overview appears after the first complete insert day (expected 2027-06-03 00:30 UTC)", and a token with the scope `ops` sees the first block of [Status](#status), in the form of the first hours, in its place.
 - On a phone the tiles are rows (the label at the left, the value at the right, the change under them), in the order of the table.
 
 The universal box sends `GET /go?q=<input>`. The resolver of the core decides the target. `serve` answers `303` to the page of the target, `200` with the choice page when an input names two things, and `404 not-found` with the forms it tried when nothing matches; a secret key gets `400 invalid-filter`, and the answer never echoes the input. The placeholder of the box is "Event id, npub, relay, kind or #hashtag", and the one line under it "Never paste a secret key (nsec)."; the page that an unknown input gets lists every form.
@@ -187,8 +187,8 @@ The operator screen, at `/status`. At the top the verdict, then the first screen
 | Relays | relays waiting (rate limit) and relays that refuse this installation ([census.md#refusals](census.md#refusals)); relays collected by the daily revisit only (beyond the live budget or the per-address cap); the relays in backoff, each with its reason | status row of `collect` |
 | Census | round, relays checked with their addresses, health counts, candidates waiting, local outage guard (canary relays), NIP-66 publishing state | status row of `census` |
 | Disk | used and free on the data volume; the engine refusal and the collection and history guards in bytes ([flow.md#disk](flow.md#disk)); growth over 7 days; days until the history guard (estimate) | status row, ClickHouse system tables |
-| Backup | backup (last, increment size, next), last `backup verify` | status row of `maintain` |
-| Maintain | scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset; from v0.9 the text index: state and progress, and after a stop for memory the write that failed, the time and the fix ([config.md#search-guard](config.md#search-guard)) | status row of `maintain` |
+| Backup | backup (last, increment size, next), the last proven one, last `backup verify` | status row of `maintain` |
+| Maintain | scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset; from v0.9 the text index: state and progress, and after a stop for memory the write that failed, the time and the fix ([config.md#search-guard](config.md#search-guard)); from v0.10 the ranking: the last run, a graph over the memory bound, and the run in force | status row of `maintain` |
 | Roles | the last status row of each role: state, since, last sign of life | status rows |
 | Alerts | each alert with its rule, the current value, its severity and its state; resolved in the last 24 h; `notify: on|off, heartbeat: on|off` with the last delivery of each, never the URLs | `alert_state` ([flow.md#alerts](flow.md#alerts)) |
 
@@ -208,27 +208,9 @@ How it reads: if receive → queryable grows, the stage at fault is the one that
 
 The page refreshes by polling every 10 s with the embedded script, which replaces the content and sets the title of the tab. The rate equals the governor tick: a faster refresh shows no new data. The head of the page says "refreshes every 10 s · pause"; "pause" is the link `/status?refresh=off`, a page that loads no script and says "refresh paused · resume" (content that updates by itself needs a way to stop it, WCAG 2.2.2). A refresh never takes what the reader holds: the script skips a tick while the focus is inside the content or text is selected there, and it keeps each open disclosure open. Without JavaScript the page stays valid and the user reloads by hand.
 
-First start. In the first minutes of a new installation the summary is a list of checks, not a dashboard of zeros. The same text comes out of `bigbrotr status`.
+First start. In the first hours of a new installation the first block is the form that `bigbrotr status` prints then ([cli.md#first-start](cli.md#first-start)), in the same words: the verdict says `first start`, `seen` says since when, or `nothing yet`, and the commands of `try` stand at the end in place of `more`. The head of the block reads "Welcome. Collection has started."; before the first stored event a sentence under it says how long the first events usually take.
 
-```text
-http://localhost:7070/status
-Welcome. Collection has started.                         started 26 s ago · refreshes every 10 s
-No events stored yet. Live subscriptions are open; the first events usually arrive within seconds
-and become queryable about 2 to 4 s after they arrive (one write epoch plus indexing).
- ✓ ClickHouse reachable · migrations applied · users reader and reader_public exist
- ✓ PostgreSQL reachable · migrations applied · relay registry has 50 relays (seed list)
- ✓ collect running since 10:41:04 UTC · memory 1.64 GB of 7 GB (bigbrotr.toml; the computed need 6.1 GB, rounded up)
- ◐ Connecting · 41 of 50 relays connected · wss://relay.primal.net: TLS handshake, attempt 2
- ◐ History queued for 50 relays · window from since = "all" · starts when live is stable (about 1 min)
- ✓ census running · open and read checks every 30 min · candidates from events are validated as they arrive
- ✓ Provenance on (provenance = "all"): each event will show which relays had it and when.
- ○ setup: backup none · notify off · heartbeat off · these do not change the verdict; alerts reach
-   nobody outside this page: set BIGBROTR_BACKUP_URL, write the secret files notify_url and heartbeat_url
-   (bigbrotr.com/docs/0.6/monitoring), then bigbrotr config env and docker compose up -d
-What you asked for: relays discovered · store full · encrypted lean · since all · memory computed
-From a terminal: bigbrotr status --watch · bigbrotr relay list · bigbrotr config check
-JSON: /v1/status          No fake zeros: a count that is not known yet shows "—".
-```
+A figure that the status document does not hold is not on the page, and neither is a threshold that it does not hold: a part draws the fields of its object and no others.
 
 A place of the bar whose data does not exist yet (Events before the first stored event) is shown disabled with the reason in its title.
 
@@ -248,7 +230,7 @@ Relays   List · By country and network · Compare
 1,184 candidates · 27 aliases · 9 waiting (rate limit) · 3 refuse this installation
 Tor · NIP-77 tested · Search (NIP-50) · Paid · Largest
 view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|down|unknown
-requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a host or a name ]   411 match · Export CSV
+requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a part of a host ]   411 match · Export CSV
 [ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes          keeps                    declared by      software, NIPs
 [ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           accepted, kept  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
 [ ] wss://nostr.wine           up      98.8 % of 690 h   142 ms             auth, payment  not tested      not audited              9,120 authors    nostr-rs-relay 0.9.0 · 11 42
@@ -301,7 +283,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 
 - A list may shorten a long host in the middle (`b4voatfe…ct52c63.onion`); the title of the cell and the link keep the full URL.
 - State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `down`, `unknown`; an `up` relay with failed checks says them beside the word ([census.md#failing](census.md#failing)). Refusals follow the one rule of [census.md#refusals](census.md#refusals): "waiting (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
-- One rule is added at read time, in the query core, so every surface applies it the same way: when the census does not run, or the newest evidence of the relay is older than 3 × its longest interval (the census fell behind; the rule, the evidence and the intervals are defined in [api.md#conventions](api.md#conventions)), the health reads `unknown`, beside the time of the relay's last check (`last_check_ms`). A stale `up` never shows as current.
+- One rule is added at read time, in the query core, so every surface applies it the same way: when the census gives no sign of life, or the newest evidence of the relay is older than 3 × its longest interval (the census fell behind; the rule, the evidence and the intervals are defined in [api.md#conventions](api.md#conventions)), the health reads `unknown`, beside the time of the relay's last check (`last_check_ms`). A stale `up` never shows as current. With the census off there is no health word at all: "not measured by this installation" ([#states](#states)).
 - Before v0.5 the census runs only the `open` and `read` checks: software, declared NIPs, access, writes and country show "—" with "not checked before v0.5 data".
 - On a phone each relay is a block: its name and health, then the facts of the view with their labels, then its box.
 
@@ -595,7 +577,7 @@ Release: v0.6; v0.8; v0.10.
 <a id="map"></a>
 ### Relays by country and network
 
-The second tab of Relays, at `/map`. Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart: ranked bars of the ten countries with the most relays, then the other countries as one row. It draws no map of the world: a map gives the most ink to the largest land, the relays sit in a few countries, and the relays behind a CDN have no place. With the relay census over time (q-120; fields provisional) a second chart shows the relays that answered per day by network. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says once, in its first line, that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
+The second tab of Relays, at `/map`. Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` (of the relays with `network=clearnet`: an overlay relay has no address to place) and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart: ranked bars of the ten countries with the most relays, then the other countries as one row. It draws no map of the world: a map gives the most ink to the largest land, the relays sit in a few countries, and the relays behind a CDN have no place. With the relay census over time (q-120; fields provisional) a second chart shows the relays that answered per day by network. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says once, in its first line, that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
 
 Release: v0.6.
 
@@ -649,12 +631,12 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 
 | Case | How the page knows | What it shows | What it never shows |
 |---|---|---|---|
-| Empty installation | no events yet | the first-start list of the status page; on the home, when the overview appears | a dashboard of zeros |
+| Empty installation | no events yet | the form of the first hours of the status page; on the home, when the overview appears | a dashboard of zeros |
 | Provenance off for the period | provenance periods in `/v1/meta` (also in the export manifest) | "Which relays had it: not recorded in this install"; turning it on records sightings from then on | "0 relays" or "1 relay" |
 | Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7" or, for a marked event below the level of its kind, "content not kept: the author asked to delete this event" (its mark), "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | An event or a key that is not here | `404 not-found`, the index complete | the not-found page, and for a reader who followed a link one line: "An event that none of the relays this installation collects from served is not here." | "deleted", "does not exist" |
 | Lookup table rebuilt, for an insert day or whole | `503 index-incomplete` | "Not found yet, index incomplete for insert day D (73%). The event may be stored."; with `insert_days` empty: "Not found yet, index incomplete (73%). The event may be stored." | "not found" |
-| Census stopped or behind | the census does not run, or the newest evidence of the relay is older than 3 × its longest interval ([api.md#conventions](api.md#conventions)) | "health unknown · last check at T" (T: `last_check_ms`), grey | `down` in red |
+| Census dead or behind | the row of the census is stale, or the newest evidence of the relay is older than 3 × its longest interval ([api.md#conventions](api.md#conventions)) | "health unknown · last check at T" (T: `last_check_ms`), grey | `down` in red |
 | Relay refuses this installation | `refused` on the relay | the refusal line of [census.md#reading](census.md#reading), unchanged: "waiting (rate limit) until T2 (…)" before 7 days, "refuses this installation since T (…; host paused until T2)" after; health unchanged | `down`, or a word that claims what the operator wants |
 | New connections fail while a socket answers | `open_success.limited` | "limited: N rounds in 24 h, new connections fail while the sockets of this installation get answers"; health unchanged | a failure |
 | ClickHouse down | `503 store-unavailable` | every page that reads ClickHouse answers `503 store-unavailable` with the problem text; `/status`, `/config` and `/about` answer from PostgreSQL and the file; the home shows the last numbers that `serve` read, under the line "ClickHouse does not answer. These are the last numbers read, at T." (serve keeps the last answer of each home document in memory, one copy for each class of caller (anonymous, `read`, `ops`); after a restart of `serve` it has none, and the home answers `503 store-unavailable` as the other pages) | numbers at zero |
@@ -730,8 +712,6 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 
 | Name in this file | In an example of `api.md` today |
 |---|---|
-| `/v1/events/count` | `/v1/count` |
-| `…/-/nip11` | `…/-/docs` |
 | `coordinates` (the filter) | `addresses` |
 
 | Label on the page | Field |
@@ -806,7 +786,7 @@ Release: v0.6.
 | `private` | `Disallow: /`, answered without a token | `X-Robots-Tag: noindex, nofollow` on every response |
 | `public` | allows `/`, `/relays`, `/map`, `/kinds`, `/stats`, `/coverage`, `/about`; disallows `/events`, `/authors`, `/search`, `/go`, `/rank`, `/v1/` and every URL with a query string (`/*?`): a filter, a sort or a comparison is not a page to walk | the pages of the allowed routes may be indexed; the event, event list, author, ranking, search and resolver pages carry `noindex` |
 
-Why the pages of events and keys are not indexed: a crawler would walk one page per event against the anonymous budget ([api.md#budget](api.md#budget)); a search engine keeps its copy of a page after the author asked to delete the event; and the page of a key is not a profile that its holder made. The ranking is a list of keys, so it is public and not indexed, by the same reason. A reader who has the id still opens the page. `/sitemap.xml` (public mode) lists the pages of the allowed routes and one relay page per collected relay with no `secret_path`, so that an operator finds their relay by its host name. The pages of events and keys use both rules, and the first that a crawler meets decides: one that obeys `robots.txt` never fetches them, which keeps the anonymous budget, the first aim; one that fetches them anyway reads `noindex`.
+Why the pages of events and keys are not indexed: a crawler would walk one page per event against the anonymous budget ([api.md#budget](api.md#budget)); a search engine keeps its copy of a page after the author asked to delete the event; and the page of a key is not a profile that its holder made. The ranking is a list of keys, so it is public and not indexed, by the same reason. A reader who has the id still opens the page. `/sitemap.xml` (public mode) lists the pages of the allowed routes and one relay page per collected relay with no `secret_path`, so that an operator finds their relay by its host name. A page that this version of `serve` does not have is not in it. The pages of events and keys use both rules, and the first that a crawler meets decides: one that obeys `robots.txt` never fetches them, which keeps the anonymous budget, the first aim; one that fetches them anyway reads `noindex`.
 
 Release: v0.6.
 

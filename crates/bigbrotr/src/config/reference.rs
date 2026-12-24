@@ -12,6 +12,7 @@ use super::{Config, kinds};
 pub(crate) struct ConfigKeysDoc {
     format: Format,
     ok: bool,
+    /// The keys of the file, in its order.
     pub(crate) keys: Vec<ConfigKey>,
 }
 
@@ -38,7 +39,7 @@ pub(crate) struct ConfigKey {
     pub(crate) default: Option<String>,
     /// The file must set it.
     pub(crate) required: bool,
-    /// The first release that reads it, as `v0.3`.
+    /// The first release that reads the key.
     pub(crate) release: &'static str,
     /// The services that a change of it makes again at `docker compose up -d`; empty: only commands read it.
     pub(crate) restarts: Vec<&'static str>,

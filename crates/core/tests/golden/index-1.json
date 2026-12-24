@@ -1,0 +1,51 @@
+{
+  "format": "bigbrotr.index/1",
+  "software": {
+    "version": "0.6.0",
+    "commit": "3f9c2ab"
+  },
+  "access_mode": "public",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v1/events/{id}",
+      "document": "bigbrotr.event/1",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/status",
+      "document": "bigbrotr.status/1",
+      "access": "ops"
+    }
+  ],
+  "limits": {
+    "page": {
+      "default": 100,
+      "max": 500
+    },
+    "ids": 1000,
+    "body_bytes": 65536,
+    "budget": {
+      "max_rows_to_read": 20000000,
+      "max_time_ms": 5000
+    },
+    "quota": {
+      "unit": "rows",
+      "per_minute": 200000000,
+      "requests_at_once": 4
+    }
+  },
+  "bulk": [
+    "bigbrotr export",
+    "bigbrotr sql"
+  ],
+  "links": {
+    "self": "/v1",
+    "meta": "/v1/meta",
+    "stats": "/v1/stats",
+    "openapi": "/openapi.json",
+    "docs": "/docs",
+    "problems": "/docs/problems"
+  }
+}

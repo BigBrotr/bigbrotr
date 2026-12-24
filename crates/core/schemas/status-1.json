@@ -2,11 +2,12 @@
   "$id": "bigbrotr.status/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDoc",
-  "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
+  "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL, so it works with ClickHouse down.",
   "type": "object",
   "properties": {
     "alerts": {
-      "description": "The firing alerts, evaluated by maintain (v0.3, docs/spec/flow.md#alerts). `[]`: read, and none.",
+      "title": "Alerts",
+      "description": "The firing alerts, evaluated by maintain. `[]`: read, and none.",
       "type": [
         "array",
         "null"
@@ -16,6 +17,7 @@
       }
     },
     "alerts_ended": {
+      "title": "Alerts ended",
       "description": "The alerts that ended in the last 24 hours. `[]`: read, and none.",
       "type": [
         "array",
@@ -26,10 +28,14 @@
       }
     },
     "as_of_ms": {
+      "title": "As of",
+      "description": "The time of the data, in Unix milliseconds: that of the last write that the answer can hold, or of the read when it reads no event.",
       "type": "integer",
       "format": "int64"
     },
     "backup": {
+      "title": "Backup",
+      "description": "The backup target, the last good backup and the `backup verify` cycle.",
       "anyOf": [
         {
           "$ref": "#/$defs/BackupStatus"
@@ -40,14 +46,17 @@
       ]
     },
     "bigbrotr": {
+      "title": "Bigbrotr",
       "description": "The version of the binary that built the document.",
       "type": "string"
     },
     "collects": {
-      "description": "The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is\nnull because none is to run.",
+      "title": "Collects",
+      "description": "The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is null because none is to run.",
       "type": "boolean"
     },
     "config_applied": {
+      "title": "Config applied",
       "description": "The files are applied to every role that is compared; null with none to compare.",
       "type": [
         "boolean",
@@ -55,7 +64,8 @@
       ]
     },
     "config_fix": {
-      "description": "The one way to apply the files; `[]`: nothing to do (docs/spec/config.md#reload).",
+      "title": "Config fix",
+      "description": "The one way to apply the files; `[]`: nothing to do.",
       "type": [
         "array",
         "null"
@@ -65,19 +75,25 @@
       }
     },
     "config_hash": {
-      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three\nafter it are null outside an install folder.",
+      "title": "Config hash",
+      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three after it are null outside an install folder.",
       "type": [
         "string",
         "null"
       ]
     },
     "disk": {
+      "title": "Disk",
+      "description": "The data folder's file system and the thresholds of `disk_free_min`.",
       "$ref": "#/$defs/Disk"
     },
     "format": {
+      "title": "Format",
+      "description": "The value of `format`: no other string reads as this document.",
       "$ref": "#/$defs/StatusFormat"
     },
     "generated_current": {
+      "title": "Generated current",
       "description": "No input of `config env` changed after its last run.",
       "type": [
         "boolean",
@@ -85,6 +101,8 @@
       ]
     },
     "heartbeat": {
+      "title": "Heartbeat",
+      "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL is never printed.",
       "anyOf": [
         {
           "$ref": "#/$defs/Delivery"
@@ -95,12 +113,18 @@
       ]
     },
     "lag": {
+      "title": "Lag",
+      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A stage with no sample is null.",
       "$ref": "#/$defs/Lag"
     },
     "memory": {
+      "title": "Memory",
+      "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
     },
     "notify": {
+      "title": "Notify",
+      "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL is never printed.",
       "anyOf": [
         {
           "$ref": "#/$defs/Delivery"
@@ -111,6 +135,7 @@
       ]
     },
     "pending": {
+      "title": "Pending",
       "description": "The conditions that hold and have not fired their rule yet. `[]`: read, and none.",
       "type": [
         "array",
@@ -121,12 +146,17 @@
       }
     },
     "roles": {
+      "title": "Roles",
+      "description": "Keyed by role name; a role that does not run is absent.",
       "$ref": "#/$defs/Roles"
     },
     "schema": {
+      "title": "Schema",
+      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.",
       "$ref": "#/$defs/SchemaVersions"
     },
     "seen": {
+      "title": "Seen",
       "description": "What collect has written since the first start; null before the first acknowledged epoch.",
       "anyOf": [
         {
@@ -138,6 +168,7 @@
       ]
     },
     "setup": {
+      "title": "Setup",
       "description": "The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.",
       "type": [
         "array",
@@ -148,6 +179,7 @@
       }
     },
     "traffic": {
+      "title": "Traffic",
       "description": "The transfer of this calendar month; null with no `transfer_per_month`.",
       "anyOf": [
         {
@@ -159,9 +191,12 @@
       ]
     },
     "verdict": {
+      "title": "Verdict",
+      "description": "Whether all is well, and why not.",
       "$ref": "#/$defs/Verdict"
     },
     "warnings": {
+      "title": "Warnings",
       "description": "The firing warnings, with the fields of an alert; they wake nobody.",
       "type": [
         "array",
@@ -172,7 +207,8 @@
       }
     },
     "wrong_values": {
-      "description": "The values of the row of collect that no collect gives, each named with what is wrong: the document holds the\nnearest value that is possible. `[]`: none; null without a row of collect.",
+      "title": "Wrong values",
+      "description": "The values of the row of collect that no collect gives, each named with what is wrong: the document holds the nearest value that is possible. `[]`: none; null without a row of collect.",
       "type": [
         "array",
         "null"
@@ -211,7 +247,7 @@
   ],
   "$defs": {
     "AccessMode": {
-      "description": "docs/spec/api.md#access.",
+      "description": "Who may read: `private` asks for a token on every request, `public` lets anyone read what is not for operators. A closed list.",
       "type": "string",
       "enum": [
         "private",
@@ -219,30 +255,41 @@
       ]
     },
     "Alert": {
-      "description": "One firing alert or warning of docs/spec/flow.md#alerts.",
+      "description": "One firing alert or warning.",
       "type": "object",
       "properties": {
         "doc": {
-          "description": "`https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.",
+          "title": "Doc",
+          "description": "The page about the alert.",
           "type": "string"
         },
         "fix": {
+          "title": "Fix",
+          "description": "The commands or the steps that repair it, the most likely first.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "name": {
+          "title": "Name",
+          "description": "The name of the alert.",
           "type": "string"
         },
         "severity": {
+          "title": "Severity",
+          "description": "How bad it is: a firing `critical` alert makes the verdict `fail`. A closed list.",
           "$ref": "#/$defs/AlertSeverity"
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "value": {
+          "title": "Value",
+          "description": "What was measured, for people.",
           "type": "string"
         }
       },
@@ -256,7 +303,7 @@
       ]
     },
     "AlertSeverity": {
-      "description": "The severity of a rule of docs/spec/flow.md#alerts: a firing `critical` alert makes the verdict `fail`.",
+      "description": "How bad it is: a firing `critical` alert makes the verdict `fail`. A closed list.",
       "type": "string",
       "enum": [
         "critical",
@@ -264,10 +311,12 @@
       ]
     },
     "BackupStatus": {
-      "description": "The backup target, the last good backup and the `backup verify` cycle (docs/spec/deploy.md#backup-verify).",
+      "description": "The backup target, the last good backup and the `backup verify` cycle.",
       "type": "object",
       "properties": {
         "last_ok_ms": {
+          "title": "Last good backup",
+          "description": "The end of the last backup that is complete, in Unix milliseconds; null before the first.",
           "type": [
             "integer",
             "null"
@@ -275,6 +324,7 @@
           "format": "int64"
         },
         "target": {
+          "title": "Target",
           "description": "The target kind, `s3` or `file`; null when no target is set.",
           "type": [
             "string",
@@ -282,6 +332,8 @@
           ]
         },
         "verify": {
+          "title": "Verify",
+          "description": "The daily proof of the newest backup.",
           "$ref": "#/$defs/VerifyCycle"
         }
       },
@@ -292,10 +344,12 @@
       ]
     },
     "CensusRelays": {
-      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has\nnot counted them.",
+      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has not counted them.",
       "type": "object",
       "properties": {
         "addresses": {
+          "title": "Addresses",
+          "description": "The distinct network addresses, without those of a CDN.",
           "type": [
             "integer",
             "null"
@@ -304,6 +358,7 @@
           "minimum": 0
         },
         "addresses_cdn": {
+          "title": "Addresses CDN",
           "description": "The addresses in the CDN ranges, counted apart.",
           "type": [
             "integer",
@@ -313,6 +368,8 @@
           "minimum": 0
         },
         "down": {
+          "title": "Down",
+          "description": "The active relays that could not be reached from this installation in the last rounds.",
           "type": [
             "integer",
             "null"
@@ -321,6 +378,8 @@
           "minimum": 0
         },
         "refusing": {
+          "title": "Refusing",
+          "description": "The active relays that refuse this installation.",
           "type": [
             "integer",
             "null"
@@ -329,6 +388,8 @@
           "minimum": 0
         },
         "unknown": {
+          "title": "Unknown",
+          "description": "The active relays with no recent answer to judge.",
           "type": [
             "integer",
             "null"
@@ -337,6 +398,8 @@
           "minimum": 0
         },
         "up": {
+          "title": "Up",
+          "description": "The active relays that answered the last rounds.",
           "type": [
             "integer",
             "null"
@@ -358,27 +421,32 @@
       "description": "The status row of the census: its last check and the health of the active relays.",
       "type": "object",
       "properties": {
-        "config_applied": {
-          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "clock_offset_s": {
-          "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds\n(docs/spec/census.md#clock). Null while it is not known.",
+          "title": "Clock offset",
+          "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds. Null while it is not known.",
           "type": [
             "integer",
             "null"
           ],
           "format": "int64"
         },
+        "config_applied": {
+          "title": "Config applied",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
+          "title": "Heartbeat age",
+          "description": "The seconds since the last sign of life of the role.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "last_check_ms": {
+          "title": "Last check",
           "description": "Null before the first check.",
           "type": [
             "integer",
@@ -387,13 +455,19 @@
           "format": "int64"
         },
         "relays": {
+          "title": "Relays",
+          "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has not counted them.",
           "$ref": "#/$defs/CensusRelays"
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "state": {
+          "title": "State",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
@@ -408,48 +482,60 @@
       ]
     },
     "CollectRelays": {
-      "description": "Relay counts by what collect does with them (docs/spec/api.md#res-status).",
+      "description": "Relay counts by what collect does with them.",
       "type": "object",
       "properties": {
         "backoff": {
+          "title": "Backoff",
+          "description": "The relays that collect asks again later, after a failed connection.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "beyond_live_budget": {
+          "title": "Beyond live budget",
           "description": "No live socket for the memory or the per-address cap: read by the daily `req` revisit.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "connecting": {
+          "title": "Connecting",
+          "description": "The relays that collect connects to now.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history": {
+          "title": "History",
+          "description": "The relays whose history is not done.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history_done": {
+          "title": "History done",
+          "description": "The relays whose history is done.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "live": {
+          "title": "Live",
           "description": "An open live subscription and an EOSE received.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "paused": {
+          "title": "Paused",
           "description": "The host is paused after a refusal, in a run of refused rounds shorter than 7 days.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "refusing": {
+          "title": "Refusing",
           "description": "The run of refused rounds is 7 days or more.",
           "type": "integer",
           "format": "uint32",
@@ -468,14 +554,16 @@
       ]
     },
     "CollectStatus": {
-      "description": "The `governor` row of collect (docs/spec/flow.md#governor).",
+      "description": "The `governor` row of collect.",
       "type": "object",
       "properties": {
         "bottleneck": {
-          "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history\nbandwidth, or `none` (docs/spec/flow.md#status).",
+          "title": "Bottleneck",
+          "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history bandwidth, or `none`.",
           "type": "string"
         },
         "config_applied": {
+          "title": "Config applied",
           "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
@@ -483,34 +571,49 @@
           ]
         },
         "governor": {
+          "title": "Governor",
+          "description": "The inputs and the output of the governor tick.",
           "$ref": "#/$defs/Governor"
         },
         "heartbeat_age_s": {
+          "title": "Heartbeat age",
+          "description": "The seconds since the last sign of life of the role.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "held_by": {
-          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;\nnull while nothing is known to hold collect.",
+          "title": "Held by",
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends; null while nothing is known to hold collect.",
           "type": [
             "string",
             "null"
           ]
         },
         "history": {
+          "title": "History",
+          "description": "When history ends.",
           "$ref": "#/$defs/HistoryLeft"
         },
         "ingest": {
+          "title": "Ingest",
+          "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies since its chain started: a pause starts a new chain.",
           "$ref": "#/$defs/Ingest"
         },
         "relays": {
+          "title": "Relays",
+          "description": "Relay counts by what collect does with them.",
           "$ref": "#/$defs/CollectRelays"
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "state": {
+          "title": "State",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
@@ -528,16 +631,20 @@
       ]
     },
     "Delivery": {
-      "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL\nis never printed (docs/spec/deploy.md#monitoring).",
+      "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL is never printed.",
       "type": "object",
       "properties": {
         "last_error": {
+          "title": "Last error",
+          "description": "What the last delivery that failed said; null when the last one went through.",
           "type": [
             "string",
             "null"
           ]
         },
         "last_sent_ms": {
+          "title": "Last sent",
+          "description": "The last delivery that went through, in Unix milliseconds; null before the first.",
           "type": [
             "integer",
             "null"
@@ -545,6 +652,8 @@
           "format": "int64"
         },
         "on": {
+          "title": "On",
+          "description": "The target is set.",
           "type": "boolean"
         }
       },
@@ -555,16 +664,18 @@
       ]
     },
     "Disk": {
-      "description": "The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).",
+      "description": "The data folder's file system and the thresholds of `disk_free_min`.",
       "type": "object",
       "properties": {
         "collection_guard_bytes": {
+          "title": "Collection guard",
           "description": "Below it every live subscription closes: × 4/3.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "days_to_history_guard": {
+          "title": "Days to history guard",
           "description": "At the growth of the last 7 days; null while the growth is not known, and while the tables do not grow.",
           "type": [
             "integer",
@@ -574,29 +685,35 @@
           "minimum": 0
         },
         "free_bytes": {
+          "title": "Free",
+          "description": "The free space of the file system, in bytes.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "history_guard_bytes": {
+          "title": "History guard",
           "description": "Below it history stops: × 5/3.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "refuse_bytes": {
+          "title": "Refuse",
           "description": "The engine refusal: `disk_free_min` × 1.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "used_bytes": {
+          "title": "Used",
           "description": "The ClickHouse tables, record and derived.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "volume_bytes": {
+          "title": "Volume",
           "description": "The size of the file system.",
           "type": "integer",
           "format": "uint64",
@@ -618,16 +735,24 @@
       "type": "object",
       "properties": {
         "ended_ms": {
+          "title": "Ended",
+          "description": "The time of the end, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "name": {
+          "title": "Name",
+          "description": "The name of the alert.",
           "type": "string"
         },
         "severity": {
+          "title": "Severity",
+          "description": "How bad it is: a firing `critical` alert makes the verdict `fail`. A closed list.",
           "$ref": "#/$defs/AlertSeverity"
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time from which it fired, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         }
@@ -640,10 +765,11 @@
       ]
     },
     "Governor": {
-      "description": "The inputs and the output of the governor tick (docs/spec/flow.md#governor).",
+      "description": "The inputs and the output of the governor tick.",
       "type": "object",
       "properties": {
         "credit_share": {
+          "title": "Credit share",
           "description": "Null when the history cap is 0.",
           "type": [
             "number",
@@ -652,7 +778,8 @@
           "format": "double"
         },
         "delayed_inserts": {
-          "description": "The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the\nfirst tick of a governor, or a tick that could not read the counter (docs/spec/flow.md#status).",
+          "title": "Delayed inserts",
+          "description": "The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the first tick of a governor, or a tick that could not read the counter.",
           "type": [
             "integer",
             "null"
@@ -661,6 +788,8 @@
           "minimum": 0
         },
         "merge_pool_share": {
+          "title": "Merge pool share",
+          "description": "The part of the merge threads of ClickHouse that work, 0 to 1.",
           "type": [
             "number",
             "null"
@@ -668,6 +797,7 @@
           "format": "double"
         },
         "parts_max": {
+          "title": "Parts max",
           "description": "Null when the last governor tick could not read the engine, as `merge_pool_share`.",
           "type": [
             "integer",
@@ -677,6 +807,7 @@
           "minimum": 0
         },
         "wanted": {
+          "title": "Wanted",
           "description": "Ids announced by NIP-77 whose body is still missing.",
           "type": "integer",
           "format": "uint64",
@@ -692,16 +823,18 @@
       ]
     },
     "HeavyMigration": {
-      "description": "The rewrite of a heavy migration (docs/spec/cli.md#migrate).",
+      "description": "The rewrite of a heavy migration.",
       "type": "object",
       "properties": {
         "bytes": {
+          "title": "Bytes",
           "description": "The size of all of them on disk.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "missing_free_bytes": {
+          "title": "Missing free",
           "description": "The free space that the next partition still needs; null when there is room.",
           "type": [
             "integer",
@@ -711,22 +844,27 @@
           "minimum": 0
         },
         "name": {
+          "title": "Name",
           "description": "`NNNN_<name>`, the name that `bigbrotr migrate --confirm` takes.",
           "type": "string"
         },
         "partitions": {
+          "title": "Partitions",
           "description": "The partitions of its tables that hold rows.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "partitions_done": {
+          "title": "Partitions done",
           "description": "Those in the new form.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "state": {
+          "title": "State",
+          "description": "Where the rewrite stands.",
           "$ref": "#/$defs/HeavyState"
         }
       },
@@ -740,6 +878,7 @@
       ]
     },
     "HeavyState": {
+      "description": "Where the rewrite stands. An open list.",
       "oneOf": [
         {
           "type": "string",
@@ -761,10 +900,11 @@
       ]
     },
     "HistoryLeft": {
-      "description": "When history ends (docs/spec/deploy.md#history-days).",
+      "description": "When history ends.",
       "type": "object",
       "properties": {
         "days_left": {
+          "title": "Days left",
           "description": "Null while collect has run for less than an hour, or no history is left.",
           "type": [
             "integer",
@@ -774,6 +914,7 @@
           "minimum": 0
         },
         "end": {
+          "title": "End",
           "description": "The host that sets the end, or `bandwidth`; null with `days_left`.",
           "type": [
             "string",
@@ -787,7 +928,7 @@
       ]
     },
     "IndexStep": {
-      "description": "A write of the text index.",
+      "description": "A write of the text index. An open list.",
       "oneOf": [
         {
           "type": "string",
@@ -804,25 +945,29 @@
       ]
     },
     "Ingest": {
-      "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies\nsince its chain started: a pause starts a new chain.",
+      "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies since its chain started: a pause starts a new chain.",
       "type": "object",
       "properties": {
         "dedupe_hit_share": {
+          "title": "Dedupe hit share",
           "description": "The share of the received events of known ids that the dedupe map answered.",
           "type": "number",
           "format": "double"
         },
         "events_per_s": {
+          "title": "Events per",
           "description": "The new events.",
           "type": "number",
           "format": "double"
         },
         "received_per_s": {
+          "title": "Received per",
           "description": "The events received: one event counts once per relay that sent it.",
           "type": "number",
           "format": "double"
         },
         "repeated_bodies_share": {
+          "title": "Repeated bodies share",
           "description": "Bodies already written that the dedupe map did not recognize.",
           "type": "number",
           "format": "double"
@@ -840,15 +985,18 @@
       "type": "object",
       "properties": {
         "at_ms": {
+          "title": "At",
           "description": "The time from which maintain removes it, 24 h after the announcement.",
           "type": "integer",
           "format": "int64"
         },
         "keep": {
+          "title": "Keep",
           "description": "The value of the key `keep` that chose it, as the file writes it: `18 months`, `390GB`.",
           "type": "string"
         },
         "month": {
+          "title": "Month",
           "description": "The `created_at` month that goes, `YYYY-MM`.",
           "type": "string"
         }
@@ -875,10 +1023,12 @@
       }
     },
     "Lag": {
-      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A\nstage with no sample is null.",
+      "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A stage with no sample is null.",
       "type": "object",
       "properties": {
         "admit_s": {
+          "title": "Admission",
+          "description": "The seconds from the receipt of an event to its admission.",
           "type": [
             "number",
             "null"
@@ -886,6 +1036,8 @@
           "format": "double"
         },
         "chain_s": {
+          "title": "Write",
+          "description": "The seconds of the write of an epoch.",
           "type": [
             "number",
             "null"
@@ -893,6 +1045,8 @@
           "format": "double"
         },
         "derived_s": {
+          "title": "Lookup tables",
+          "description": "The seconds until the lookup tables hold an epoch.",
           "type": [
             "number",
             "null"
@@ -900,6 +1054,8 @@
           "format": "double"
         },
         "epoch_s": {
+          "title": "Epoch",
+          "description": "The seconds that an epoch is open.",
           "type": [
             "number",
             "null"
@@ -907,6 +1063,8 @@
           "format": "double"
         },
         "live_p95_s": {
+          "title": "Live lag, p95",
+          "description": "The seconds from the receipt of a live event to its acknowledged write.",
           "type": [
             "number",
             "null"
@@ -927,6 +1085,7 @@
       "type": "object",
       "properties": {
         "config_applied": {
+          "title": "Config applied",
           "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
@@ -934,12 +1093,15 @@
           ]
         },
         "heartbeat_age_s": {
+          "title": "Heartbeat age",
+          "description": "The seconds since the last sign of life of the role.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "keep": {
-          "description": "The removal that `keep` has announced (docs/spec/config.md#keep); null while none is announced.",
+          "title": "Keep",
+          "description": "The removal that `keep` has announced; null while none is announced.",
           "anyOf": [
             {
               "$ref": "#/$defs/KeepNext"
@@ -950,7 +1112,8 @@
           ]
         },
         "migration": {
-          "description": "The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is\nnone.",
+          "title": "Migration",
+          "description": "The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is none.",
           "anyOf": [
             {
               "$ref": "#/$defs/HeavyMigration"
@@ -961,16 +1124,19 @@
           ]
         },
         "next": {
+          "title": "Next",
+          "description": "The next jobs, the first one first.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/NextJob"
           }
         },
         "rank": {
-          "description": "Null with no seeds, and before v0.10.",
+          "title": "Rank",
+          "description": "Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.",
           "anyOf": [
             {
-              "$ref": "#/$defs/RankRun"
+              "$ref": "#/$defs/RankStatus"
             },
             {
               "type": "null"
@@ -978,14 +1144,19 @@
           ]
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "state": {
+          "title": "State",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         },
         "text_index": {
-          "description": "Null while search is `disabled` with no stop recorded, and before v0.9.",
+          "title": "Text index",
+          "description": "The build of the text index; null while the search is off and was not stopped.",
           "anyOf": [
             {
               "$ref": "#/$defs/TextIndex"
@@ -1013,12 +1184,18 @@
       "type": "object",
       "properties": {
         "clickhouse": {
+          "title": "ClickHouse",
+          "description": "The memory of ClickHouse.",
           "$ref": "#/$defs/MemoryLimit"
         },
         "collect": {
+          "title": "Collect",
+          "description": "The memory of the role `collect`.",
           "$ref": "#/$defs/MemoryUse"
         },
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "The memory of PostgreSQL.",
           "$ref": "#/$defs/MemoryLimit"
         }
       },
@@ -1032,7 +1209,8 @@
       "type": "object",
       "properties": {
         "limit_bytes": {
-          "description": "The share of `memory` of the service (docs/spec/config.md#shares).",
+          "title": "Limit",
+          "description": "The share of `memory` of the service.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -1046,12 +1224,14 @@
       "type": "object",
       "properties": {
         "limit_bytes": {
-          "description": "The share of `memory` of the service (docs/spec/config.md#shares).",
+          "title": "Limit",
+          "description": "The share of `memory` of the service.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "used_bytes": {
+          "title": "Used",
           "description": "Null while the service gave no reading.",
           "type": [
             "integer",
@@ -1070,10 +1250,14 @@
       "type": "object",
       "properties": {
         "at_ms": {
+          "title": "At",
+          "description": "When it starts, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "job": {
+          "title": "Job",
+          "description": "The name of the job.",
           "type": "string"
         }
       },
@@ -1087,14 +1271,19 @@
       "type": "object",
       "properties": {
         "fires_ms": {
+          "title": "Fires",
           "description": "When the rule fires, if the condition holds until then.",
           "type": "integer",
           "format": "int64"
         },
         "name": {
+          "title": "Name",
+          "description": "The name of the rule.",
           "type": "string"
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         }
@@ -1105,52 +1294,142 @@
         "fires_ms"
       ]
     },
-    "RankRun": {
-      "description": "The last run of `rank_runs` (docs/spec/statistics.md#rank).",
+    "RankOver": {
+      "description": "A graph over the memory bound of the ranking: nothing was computed.",
       "type": "object",
       "properties": {
         "as_of": {
-          "description": "A day, `YYYY-MM-DD`.",
+          "title": "As of",
+          "description": "Its cut: an insert day, `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "bound_bytes": {
+          "title": "Bound",
+          "description": "The memory that it may have: `memory` / 16.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "edges": {
+          "title": "Edges",
+          "description": "The follows between them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "need_bytes": {
+          "title": "Need",
+          "description": "The memory that the graph needs, 4 bytes an edge and 24 a node.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nodes": {
+          "title": "Nodes",
+          "description": "The keys of the graph.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "as_of",
+        "nodes",
+        "edges",
+        "need_bytes",
+        "bound_bytes"
+      ]
+    },
+    "RankRun": {
+      "description": "A run of `rank_runs`.",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "title": "As of",
+          "description": "The cut of its graph: an insert day, `YYYY-MM-DD`.",
           "type": "string"
         },
         "converged": {
+          "title": "Converged",
+          "description": "The run ended because the scores no longer moved, not at the limit of passes.",
           "type": "boolean"
         },
-        "in_force": {
-          "description": "The newest converged run; null when there is none.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
         "passes": {
+          "title": "Passes",
+          "description": "The passes that the run made over the graph.",
           "type": "integer",
-          "format": "uint32",
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 0
         },
         "run": {
+          "title": "Run",
+          "description": "The number of the run, counted from 1 in this installation.",
           "type": "integer",
-          "format": "uint64",
+          "format": "uint32",
           "minimum": 0
-        },
-        "state": {
-          "description": "The word of `surfaces.rank` of `bigbrotr.meta/1`.",
-          "$ref": "#/$defs/RankSurface"
         }
       },
       "required": [
         "run",
         "as_of",
         "passes",
-        "converged",
+        "converged"
+      ]
+    },
+    "RankStatus": {
+      "description": "Where the ranking stands.",
+      "type": "object",
+      "properties": {
+        "in_force": {
+          "title": "In force",
+          "description": "The newest converged run, whose keys every surface shows; null when there is none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last": {
+          "title": "Last",
+          "description": "The newest run, converged or not; null before the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "over": {
+          "title": "Over",
+          "description": "The graph that did not fit in the memory bound, when no run came after it; else null.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankOver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "title": "State",
+          "description": "The word of `surfaces.rank` of `bigbrotr.meta/1`.",
+          "$ref": "#/$defs/RankSurface"
+        }
+      },
+      "required": [
+        "state",
         "in_force",
-        "state"
+        "last",
+        "over"
       ]
     },
     "RankSurface": {
-      "description": "`surfaces.rank`: whether a rank can be read, or the first reason why not.",
+      "description": "`surfaces.rank`: whether a rank can be read, or the first reason why not. An open list.",
       "oneOf": [
         {
           "type": "string",
@@ -1172,7 +1451,7 @@
       ]
     },
     "RoleState": {
-      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the\nrole gives no sign of life. `paused`: collect with every live subscription closed, at the\ncollection guard (docs/spec/flow.md#disk) or while a prune runs (docs/spec/collect.md#prune-pause).",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
       "type": "string",
       "enum": [
         "running",
@@ -1188,24 +1467,34 @@
       "type": "object",
       "properties": {
         "census": {
+          "title": "Census",
+          "description": "The status row of the census: its last check and the health of the active relays.",
           "$ref": "#/$defs/CensusStatus"
         },
         "collect": {
+          "title": "Collect",
+          "description": "The `governor` row of collect.",
           "$ref": "#/$defs/CollectStatus"
         },
         "maintain": {
+          "title": "Maintain",
+          "description": "The status row of maintain: its next jobs.",
           "$ref": "#/$defs/MaintainStatus"
         },
         "serve": {
+          "title": "Serve",
+          "description": "The status row of serve.",
           "$ref": "#/$defs/ServeStatus"
         }
       }
     },
     "SchemaVersions": {
-      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads\nit.",
+      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.",
       "type": "object",
       "properties": {
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "The number of the last migration of PostgreSQL; null when it was not read.",
           "type": [
             "integer",
             "null"
@@ -1219,7 +1508,7 @@
       ]
     },
     "SearchSurface": {
-      "description": "`surfaces.search`: whether a search runs (docs/spec/config.md#search).",
+      "description": "`surfaces.search`: whether a search runs. An open list.",
       "oneOf": [
         {
           "type": "string",
@@ -1244,34 +1533,42 @@
       "type": "object",
       "properties": {
         "events": {
+          "title": "Events",
           "description": "The new events: an event that the record held already is not one.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "events_today": {
+          "title": "Events today",
           "description": "The new events of the current and of the previous UTC day.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "events_yesterday": {
+          "title": "Events yesterday",
+          "description": "The new events of the previous UTC day.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "relays": {
+          "title": "Relays",
           "description": "The relays that gave a sighting.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "sightings": {
+          "title": "Sightings",
+          "description": "The number of sightings.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "since_ms": {
+          "title": "Since",
           "description": "The first acknowledged epoch.",
           "type": "integer",
           "format": "int64"
@@ -1291,9 +1588,12 @@
       "type": "object",
       "properties": {
         "access_mode": {
+          "title": "Access mode",
+          "description": "Who may read: `private` asks for a token on every request, `public` lets anyone read what is not for operators. A closed list.",
           "$ref": "#/$defs/AccessMode"
         },
         "config_applied": {
+          "title": "Config applied",
           "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
@@ -1301,23 +1601,33 @@
           ]
         },
         "heartbeat_age_s": {
+          "title": "Heartbeat age",
+          "description": "The seconds since the last sign of life of the role.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "listen": {
+          "title": "Listen",
+          "description": "The address and the port that serve listens on.",
           "type": "string"
         },
         "requests": {
+          "title": "Requests",
+          "description": "The requests since the start of the role.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "since_ms": {
+          "title": "Since",
+          "description": "The time since which it is so, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "state": {
+          "title": "State",
+          "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         }
       },
@@ -1336,15 +1646,21 @@
       "type": "object",
       "properties": {
         "fix": {
+          "title": "Fix",
+          "description": "The commands or the steps that repair it, the most likely first.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "id": {
+          "title": "ID",
+          "description": "The part that is not set up.",
           "$ref": "#/$defs/SetupId"
         },
         "state": {
+          "title": "State",
+          "description": "How it stands: `none` for a part that was never set, `off` for one that is off.",
           "$ref": "#/$defs/SetupState"
         }
       },
@@ -1355,6 +1671,7 @@
       ]
     },
     "SetupId": {
+      "description": "A part of the installation that can be set up. An open list.",
       "oneOf": [
         {
           "description": "No backup target.",
@@ -1372,13 +1689,14 @@
           "const": "heartbeat"
         },
         {
-          "description": "No `[rank] seeds` (v0.10).",
+          "description": "No `[rank] seeds`.",
           "type": "string",
           "const": "ranking"
         }
       ]
     },
     "SetupState": {
+      "description": "How a part that is not set up stands. A closed list.",
       "type": "string",
       "enum": [
         "none",
@@ -1393,21 +1711,23 @@
       ]
     },
     "StopReason": {
-      "description": "Why maintain stopped the text index.",
+      "description": "Why maintain stopped the text index. An open list.",
       "type": "string",
       "enum": [
         "memory"
       ]
     },
     "TextIndex": {
-      "description": "The build of the text index (docs/spec/config.md#search-guard).",
+      "description": "The build of the text index.",
       "type": "object",
       "properties": {
         "kinds": {
+          "title": "Kinds",
           "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
           "$ref": "#/$defs/KindRuns"
         },
         "progress": {
+          "title": "Progress",
           "description": "The share built, 0 to 100.",
           "type": "integer",
           "format": "uint8",
@@ -1415,10 +1735,13 @@
           "minimum": 0
         },
         "state": {
+          "title": "State",
           "description": "The word of `surfaces.search` of `bigbrotr.meta/1`.",
           "$ref": "#/$defs/SearchSurface"
         },
         "stop": {
+          "title": "Stop",
+          "description": "maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.",
           "anyOf": [
             {
               "$ref": "#/$defs/TextIndexStop"
@@ -1441,14 +1764,18 @@
       "type": "object",
       "properties": {
         "at_ms": {
+          "title": "At",
           "description": "The time of the failure.",
           "type": "integer",
           "format": "int64"
         },
         "reason": {
+          "title": "Reason",
+          "description": "Why maintain stopped the text index. An open list.",
           "$ref": "#/$defs/StopReason"
         },
         "step": {
+          "title": "Step",
           "description": "The write that failed.",
           "$ref": "#/$defs/IndexStep"
         }
@@ -1460,15 +1787,18 @@
       ]
     },
     "Traffic": {
-      "description": "The bytes received in this calendar month (UTC), live included, against `transfer_per_month`\n(docs/spec/flow.md#transfer).",
+      "description": "The bytes received in this calendar month (UTC), live included, against `transfer_per_month`.",
       "type": "object",
       "properties": {
         "cap_bytes": {
+          "title": "Cap",
+          "description": "The most bytes of a month: `transfer_per_month`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "cap_reached_ms": {
+          "title": "Cap reached",
           "description": "When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.",
           "type": [
             "integer",
@@ -1477,6 +1807,8 @@
           "format": "int64"
         },
         "month_bytes": {
+          "title": "Month",
+          "description": "The bytes received since the start of the month; null when they were not read.",
           "type": [
             "integer",
             "null"
@@ -1492,26 +1824,32 @@
       ]
     },
     "Verdict": {
-      "description": "The ten-second answer, by the rule of docs/spec/flow.md#alerts.",
+      "description": "Whether all is well, and why not.",
       "type": "object",
       "properties": {
         "fix": {
+          "title": "Fix",
+          "description": "The commands or the steps that repair it, the most likely first.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "reason": {
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the\nverdict is `ok` or `unknown`.",
+          "title": "Reason",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
           "type": [
             "string",
             "null"
           ]
         },
         "state": {
+          "title": "State",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
         },
         "value": {
+          "title": "Value",
           "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
           "type": [
             "string",
@@ -1527,7 +1865,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;\n`unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",
@@ -1540,16 +1878,22 @@
       "type": "object",
       "properties": {
         "cycle_done": {
+          "title": "Cycle done",
+          "description": "The partitions of the newest backup that this cycle proved.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "cycle_total": {
+          "title": "Cycle total",
+          "description": "The partitions of the newest backup.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "last_failure_ms": {
+          "title": "Last failure",
+          "description": "The newest failed proof, in Unix milliseconds; null with none.",
           "type": [
             "integer",
             "null"
@@ -1557,7 +1901,8 @@
           "format": "int64"
         },
         "last_proven_ms": {
-          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on\na later one. Null while a partition has no passed proof.",
+          "title": "Last proven",
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on a later one. Null while a partition has no passed proof.",
           "type": [
             "integer",
             "null"
@@ -1565,6 +1910,7 @@
           "format": "int64"
         },
         "unproven": {
+          "title": "Unproven",
           "description": "The partitions of the newest backup with no passed proof.",
           "type": "integer",
           "format": "uint32",

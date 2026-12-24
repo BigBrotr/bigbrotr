@@ -32,6 +32,7 @@ pub(crate) struct DiscoverDoc {
     pub(crate) written: bool,
     /// The first and the last insert day read, UTC; null when no day was left to read.
     pub(crate) days: Option<Days>,
+    /// What each source gave.
     pub(crate) sources: Vec<SourceRead>,
     /// The different URLs that the URL rules accept.
     pub(crate) accepted: u64,
@@ -59,6 +60,7 @@ pub(crate) enum DiscoverFormat {
 pub(crate) struct Days {
     /// `YYYY-MM-DD`.
     pub(crate) first: String,
+    /// The last day that was read, `YYYY-MM-DD`.
     pub(crate) last: String,
 }
 
@@ -67,12 +69,15 @@ pub(crate) struct SourceRead {
     /// `nip65`: the `r` tags of kind 10002; `contacts`: the relay map of kind 3; `nip66`: the `d` tags of kind 30166;
     /// `links`: the tag values of every kind but 10002 and 30166.
     pub(crate) source: SourceName,
+    /// The events of the source that were read.
     pub(crate) events: u64,
+    /// The URL texts in them.
     pub(crate) urls: u64,
     /// The different URL texts, before the URL rules.
     pub(crate) distinct: u64,
 }
 
+/// Where the URLs came from. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SourceName {
@@ -85,12 +90,15 @@ pub(crate) enum SourceName {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Rejected {
     pub(crate) reason: Rejection,
+    /// The URL texts with this reason.
     pub(crate) urls: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct CappedHost {
+    /// The name of the host.
     pub(crate) host: String,
+    /// The dropped URLs of the host.
     pub(crate) urls: u64,
 }
 
@@ -98,6 +106,7 @@ pub(crate) struct CappedHost {
 pub(crate) struct NewUrls {
     /// `clearnet`, `tor`, `i2p` or `loki`.
     pub(crate) network: String,
+    /// The new candidates of the network.
     pub(crate) urls: u64,
 }
 
