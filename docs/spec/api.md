@@ -1673,7 +1673,7 @@ Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
 
 <a id="without-a-token"></a>**The restricted kinds without a token.** In `public` mode a request without a token gets no event of the `restricted` set ([collect.md#restricted](collect.md#restricted): private messages, gift wraps, the data of applications), and nothing that tells whether a person has one. The archive relay gives them to a party that proves its key ([Archive relay](#restricted-events)); HTTP has no such proof, so there only a token opens them. It has no configuration key, and `private` mode does not change.
 
-- **One place holds the rule**: a row policy of ClickHouse for the user `reader_public`, on every table that holds a kind beside an id, a key or a tag ([security.md#public-mode](security.md#public-mode)). The engine adds the condition to each read of that user, also through a view, so no route can forget it.
+- **One place holds the rule**: the engine, for the user `reader_public` ([security.md#public-mode](security.md#public-mode)). It has a grant on the tables and views that an answer reads, and a row policy on each of them that holds a kind beside an id, a key or a tag. The engine adds the condition to each read of that user, also through a view, so no route can forget it.
 - **An id of such an event** gets the `404 not-found` of an id that nothing has, with one text for both: "not stored here, or of a kind that is shown only with a token". Ids stand in public events, as in the kind 5 with which an author deletes one, so another word would say whose event was a private message. The body, the headers and the read are the same. The archive relay answers such an id as one that no event has.
 - **A coordinate of such a kind** gets `401 restricted-kind`, whose `detail` starts with the word `restricted_kind`: the caller wrote the kind and learns what it lacks. One that no event has gets the same answer.
 - **A list** leaves them out. `restricted_kinds` names the kinds of the set that the filter can match, stored or not (`[]` with a token). When the filter names no other kind, `items` is `null` and `missing` is `{"items": "restricted_kind"}`. A list by `ids` or `coordinates` has `restricted` beside `not_found`: every asked coordinate of these kinds. An id of such an event is in `not_found`, as one that nothing has.
@@ -1796,7 +1796,7 @@ Release: v0.3.
 <a id="sql-limits"></a>
 ### The reader users and their limits
 
-Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password. Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
+Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of the schema file. Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
 ```sql
 -- migrations/clickhouse/0001_record.sql: the reader of v0.3. Each statement gives its object the definition of the
@@ -1877,26 +1877,18 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';
-GRANT SELECT ON bigbrotr.* TO reader_public;
-GRANT SELECT ON bb.* TO reader_public;
+GRANT SELECT ON bigbrotr.events, … TO reader_public;   -- each table and view that an answer reads, by its name
 GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
 
 -- the restricted kinds, not for a reader without a token (#without-a-token); a user with no policy reads every row
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
-    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
-    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
-    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
-    bigbrotr.prune_keys
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival,
+    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_span, bigbrotr.selective_absence_author
   USING kind NOT IN (4, 78, 1059, 30078) TO reader_public;
 -- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
 -- many this person has (#restricted-cost).
 CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
   USING restricted = 0 TO reader_public;
--- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
-CREATE ROW POLICY OR REPLACE closed ON
-    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept, bigbrotr.prune_stats
-  USING 0 TO reader_public;
 ```
 
 - `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) have no workload: ClickHouse does not schedule a query with none, so a writer never waits for a CPU slot, and the share of the reads is their limit alone.

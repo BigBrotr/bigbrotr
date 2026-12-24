@@ -418,16 +418,16 @@ async fn facet_day_equals_direct() {
     assert!(rows.iter().all(|row| !row.contains("  ")), "{rows:#?}");
 }
 
-// Property: a reader with no token finds no word of an event of a restricted kind in the two tables and the two views of
-// the facets, though the table has room for a word of one key; the numbers of these kinds stay (`size`). Source of
-// truth: the events written here, and docs/spec/security.md (no event of the restricted kinds without a token).
+// Property: the two tables and the two views of the facets, whose statistics are the same for everybody, hold no word of an
+// event of a restricted kind, though the table has room for a word of one key; the numbers of these kinds stay (`size`).
+// Source of truth: the events written here, and docs/spec/security.md (no event of the restricted kinds without a token).
 #[tokio::test]
 async fn no_word_of_a_restricted_event() {
     let rig = Rig::new().await;
     rig.write(&tagged()).await;
     run(&rig, D + 2, START).await;
-    let visitor = rig.db.clickhouse_as(&rig.db.reader_public().await);
-    let read = async |sql: &str| visitor.query(sql).fetch_one::<u64>().await.unwrap();
+    let reader = rig.db.clickhouse_as(&rig.db.reader().await);
+    let read = async |sql: &str| reader.query(sql).fetch_one::<u64>().await.unwrap();
     for table in ["facet_month", "facet_day", "bb_facet_month", "bb_facet_day"] {
         let words = |of: &str| {
             format!("SELECT count() FROM {table} WHERE positionCaseInsensitive(value, '{of}') > 0")

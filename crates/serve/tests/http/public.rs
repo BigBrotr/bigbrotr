@@ -522,8 +522,9 @@ async fn an_id_tells_nothing() {
 }
 
 // Property: no table and no view gives the anonymous user of the engine a row of a restricted event, or its id, coordinate
-// or words, though the operator's user finds them in each locator and each view of the events. Source of truth: the list of
-// the tables and views that the engine gives, and the events of this file.
+// or words: the engine refuses it those that no answer reads, and the others hide the rows. The operator's user finds them
+// in each locator and each view of the events. Source of truth: the list of the tables and views that the engine gives, and
+// the events of this file.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_restricted_event_without_a_token_by_sql() {
     let db = &record(true).await;
@@ -557,31 +558,39 @@ async fn no_restricted_event_without_a_token_by_sql() {
         .map(|word| format!("position(r, {word}) > 0"))
         .collect();
     let any = any.join(" OR ");
-    let places = async |user: &str| -> Vec<String> {
-        let mut places = Vec::new();
-        let read = |froms: &[String]| {
-            let of = |from: &String| {
-                let name = from.replace('\'', "\\'");
-                format!(
-                    "SELECT '{name}' AS place FROM (SELECT formatRowNoNewline('TSV', *) AS r FROM {from}) WHERE {any} LIMIT 1"
-                )
-            };
-            let sql: Vec<String> = froms.iter().map(of).collect();
+    let places = async |user: &str| -> (Vec<String>, usize) {
+        let (mut places, mut read_by) = (Vec::new(), 0);
+        let read = |from: &String| {
+            let name = from.replace('\'', "\\'");
+            let sql = format!(
+                "SELECT '{name}' AS place FROM (SELECT formatRowNoNewline('TSV', *) AS r FROM {from}) WHERE {any} LIMIT 1"
+            );
             let engine = db.clickhouse_as(user);
             async move {
-                let sql = sql.join(" UNION ALL ");
-                let read = engine.query(&sql).fetch_all::<String>().await;
-                read.unwrap_or_else(|e| panic!("{sql}: {e}"))
+                match engine.query(&sql).fetch_all::<String>().await {
+                    Ok(places) => Some(places),
+                    Err(e) if e.to_string().contains("ACCESS_DENIED") => None,
+                    Err(e) => panic!("{sql}: {e}"),
+                }
             }
         };
-        let mut reads = stream::iter(froms.chunks(6).map(read)).buffered(4);
+        let mut reads = stream::iter(froms.iter().map(read)).buffered(4);
         while let Some(read) = reads.next().await {
-            places.extend(read);
+            read_by += usize::from(read.is_some());
+            places.extend(read.into_iter().flatten());
         }
-        places
+        (places, read_by)
     };
-    assert_eq!(places(&public).await, Vec::<String>::new());
-    let seen = places(&reader).await;
+    let (seen, read_by) = places(&public).await;
+    assert_eq!(seen, Vec::<String>::new());
+    // the tables of its answers, and not the others
+    assert!(
+        (60..froms.len() - 60).contains(&read_by),
+        "{read_by} of {}",
+        froms.len()
+    );
+    let (seen, read_by) = places(&reader).await;
+    assert_eq!(read_by, froms.len());
     // the bodies, the locators, the current versions and the views over them
     assert!(seen.len() > 20, "{seen:?} hold them for a token");
 }

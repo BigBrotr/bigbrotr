@@ -1,11 +1,13 @@
 //! The anonymous reader `reader_public`: its reads, and its budget, which the engine holds with no setting from the
 //! client (docs/spec/api.md#sql-limits, docs/spec/api.md#budget).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::migrations::{CLICKHOUSE, statements};
 use bigbrotr_store::testkit::TempDb;
+use regex::Regex;
 
 use crate::fixture::{self, C1, E1};
 
@@ -88,6 +90,9 @@ async fn public_budget_is_of_the_engine() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
     let public = db.reader_public().await;
+    // a table of this test is closed to it, as any table that no answer reads
+    let grant = format!("GRANT SELECT ON wide TO {public}");
+    db.clickhouse().query(&grant).execute().await.unwrap();
     let at = "SELECT toString(sum(n)) FROM bigbrotr.wide WHERE part = 0";
     let over = "SELECT toString(sum(n)) FROM bigbrotr.wide";
     let (a, b) = tokio::join!(read(&db, &public, at), read(&db, &public, at));
@@ -320,6 +325,13 @@ fn public_reader_is_the_one_of_the_spec() {
                     .replace("{quarter_threads:UInt64}", "7")
                     .replace("{restricted_kinds}", "4, 78, 1059, 30078")
             })
+            // the list of the grants is in the file alone
+            .map(|s| match s.split_once(", ") {
+                Some((first, _)) if first == "GRANT SELECT ON bigbrotr.events" => {
+                    format!("{first}, … TO reader_public")
+                }
+                _ => s,
+            })
             .collect()
     };
     let api = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/api.md");
@@ -331,8 +343,91 @@ fn public_reader_is_the_one_of_the_spec() {
         .map(|(block, _)| block)
         .unwrap();
     let file = public(CLICKHOUSE[0].sql);
-    assert_eq!(file.len(), 11, "{file:#?}");
+    assert_eq!(file.len(), 9, "{file:#?}");
     assert_eq!(file, public(block));
+}
+
+/// What the core reads for the operator alone, each with its use: no grant of the anonymous reader.
+const OF_THE_OPERATOR: [(&str, &str); 2] = [
+    ("hosts", "the counts of `status census`"),
+    (
+        "rank_edges",
+        "the graph of the estimates, which serve reads as `reader`",
+    ),
+];
+
+/// The code of the Rust files under `at`, with no comment and no unit test.
+fn code_under(at: &Path) -> String {
+    if at.is_dir() {
+        let files = std::fs::read_dir(at).unwrap();
+        return files.map(|f| code_under(&f.unwrap().path())).collect();
+    }
+    if at.extension().is_none_or(|e| e != "rs") || at.ends_with("tests.rs") {
+        return String::new();
+    }
+    let text = std::fs::read_to_string(at).unwrap();
+    let code = text.split("#[cfg(test)]").next().unwrap();
+    let lines = code.lines().filter(|l| !l.trim_start().starts_with("//"));
+    lines.flat_map(|l| [l, "\n"]).collect()
+}
+
+// Property: the anonymous reader has a grant on each table and view that a statement of the query core reads, and on each
+// that such a view reads, and on nothing else: a table that a public read needs is red without its grant, and a grant that
+// no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one.
+// Source of truth: the text of the core (`crates/query/src`, `store::lookup`), the views of the schema file, and
+// `OF_THE_OPERATOR`.
+#[test]
+fn the_grants_are_what_an_answer_reads() {
+    let statements = statements(CLICKHOUSE[0].sql);
+    let made =
+        Regex::new(r"(?m)^CREATE (?:TABLE IF NOT EXISTS|OR REPLACE VIEW) (bb\.)?(\w+)").unwrap();
+    let name = |c: &regex::Captures<'_>| {
+        let place = c.get(1).map_or("", |place| place.as_str());
+        format!("{}{}", if place == "bb." { "bb." } else { "" }, &c[2])
+    };
+    let of_file: BTreeMap<String, &str> = statements
+        .iter()
+        .filter_map(|s| made.captures(s).map(|c| (name(&c), *s)))
+        .collect();
+    let read = Regex::new(r"\b(?:FROM|JOIN|IN)\s+\\?\s*\(?(bigbrotr\.|bb\.)?(\w+)").unwrap();
+    let constant = Regex::new(r#"(")(\w+)""#).unwrap();
+    let named = |text: &str, by: &Regex| -> BTreeSet<String> {
+        let names = by.captures_iter(text).map(|c| name(&c));
+        names.filter(|n| of_file.contains_key(n)).collect()
+    };
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = ["../query/src", "src/lookup", "src/lookup.rs"]
+        .map(|at| code_under(&root.join(at)))
+        .concat();
+    let mut needed = named(&core, &read);
+    needed.append(&mut named(&core, &constant));
+    for (table, why) in OF_THE_OPERATOR {
+        assert!(needed.remove(table), "no statement reads {table}: {why}");
+    }
+    let mut todo: Vec<String> = needed.iter().cloned().collect();
+    while let Some(of) = todo.pop() {
+        if of_file[&of].contains(" VIEW ") {
+            let behind = named(of_file[&of], &read);
+            todo.extend(behind.into_iter().filter(|n| needed.insert(n.clone())));
+        }
+    }
+
+    let grant = statements
+        .iter()
+        .find(|s| s.contains("GRANT SELECT") && s.ends_with("TO reader_public"));
+    let on = Regex::new(r"SELECT ON (bigbrotr\.|bb\.)(\w+)").unwrap();
+    let granted: BTreeSet<String> = on.captures_iter(grant.unwrap()).map(|c| name(&c)).collect();
+    let lacks: Vec<_> = needed.difference(&granted).collect();
+    assert!(
+        lacks.is_empty(),
+        "an answer reads them, with no grant: {lacks:?}"
+    );
+    let idle: Vec<_> = granted.difference(&needed).collect();
+    assert!(
+        idle.is_empty(),
+        "granted, and no answer reads them: {idle:?}"
+    );
 }
 
 /// The columns whose bytes are no id and no key: hashes of documents, certificates and settings, signatures, a country.
@@ -355,7 +450,7 @@ const NO_NAME: [&str; 13] = [
 
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 16] = [
+const OPEN: [(&str, &str); 9] = [
     (
         "author_counts",
         "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
@@ -367,14 +462,10 @@ const OPEN: [(&str, &str); 16] = [
     ),
     ("deletion", "the targets that a public kind 5 or 62 names"),
     ("rank", "the ranking over kind 3"),
-    ("rank_follows", "kind 3"),
-    ("rank_nodes", "kinds 3 and 10000"),
     (
         "rank_runs",
         "the seeds of the ranking and the key of its service",
     ),
-    ("rank_seeds", "the seeds of the ranking"),
-    ("rank_targets", "kind 3"),
     (
         "sessions",
         "ids that a relay did not serve, of any kind: no kind, key or tag is beside them, and no route reads them",
@@ -384,15 +475,6 @@ const OPEN: [(&str, &str); 16] = [
         "no gone row is written for a restricted kind (docs/spec/collect.md#audit)",
     ),
     ("write_relay_span", "kind 10002"),
-    ("zap_invoice", "the invoices of public kind 9735"),
-    (
-        "zap_month",
-        "the keys and the events that a public kind 9735 names",
-    ),
-    (
-        "zap_signer_month",
-        "the keys that signed a public kind 9735",
-    ),
 ];
 
 // Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
@@ -449,10 +531,12 @@ async fn a_slice_of_a_person_is_a_slice() {
     }
 }
 
-// Property: the anonymous reader gets no row of a restricted kind from any table that holds a kind beside an id, a key or a
-// tag, and every row of the other kinds; `reader` gets them all. A table with an id or a key and no kind gives it no row,
-// or only those that are marked as open, or stands in `OPEN` with its reason: a new table is red until it does. Source of
-// truth: the columns that the engine lists, one row of each kind written here, and docs/spec/security.md#public-mode.
+// Property: of the tables that the anonymous reader may read, it gets no row of a restricted kind from one that holds a
+// kind beside an id, a key or a tag, and every row of the other kinds; `reader` gets them all. One with an id or a key and
+// no kind gives it only the rows that are marked as open, or stands in `OPEN` with its reason: a table that gets the grant
+// is red until it does. The engine refuses it every other table: the working tables of the jobs, and what a removal keeps.
+// Source of truth: the columns that the engine lists, one row of each kind written here, and
+// docs/spec/security.md#public-mode.
 #[tokio::test]
 async fn policy_on_each_table() {
     let db = TempDb::new().await;
@@ -477,10 +561,19 @@ async fn policy_on_each_table() {
     }
     let (reader, public) = (db.reader().await, db.reader_public().await);
     let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
-    let (mut hidden, mut open) = (0, Vec::new());
+    let (mut hidden, mut open, mut refused) = (0, Vec::new(), Vec::new());
     for (table, (has_kind, has_name, has_mark)) in tables {
         if !has_name {
             continue;
+        }
+        let first = format!("SELECT toString(count()) FROM `{table}`");
+        match read(&db, &public, &first).await {
+            Ok(_) => {}
+            Err(e) if e.contains("ACCESS_DENIED") => {
+                refused.push(table);
+                continue;
+            }
+            Err(e) => panic!("{table}: {e}"),
         }
         let of = |user: String, sql: String| {
             let (db, table) = (&db, &table);
@@ -502,26 +595,7 @@ async fn policy_on_each_table() {
                 vec!["0"],
             )
         } else {
-            let first = ch.query(
-                "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? AND position = 1",
-            );
-            let first: String = first.bind(&table).fetch_one().await.unwrap();
-            let insert = format!(
-                "INSERT INTO `{table}` (`{first}`) SELECT defaultValueOfTypeName(toTypeName(`{first}`)) \
-                                  FROM `{table}` RIGHT JOIN (SELECT 1 AS one) AS o ON 1 = 0"
-            );
-            ch.query(&insert)
-                .execute()
-                .await
-                .unwrap_or_else(|e| panic!("{insert}: {e}"));
-            let rows = of(
-                public.clone(),
-                format!("SELECT toString(count()) FROM `{table}`"),
-            )
-            .await;
-            if rows != ["0"] {
-                open.push(table);
-            }
+            open.push(table);
             continue;
         };
         // the key of a table can be the same for all these rows, and an insert keeps one row of a key
@@ -539,6 +613,15 @@ async fn policy_on_each_table() {
         assert!(all.len() > want.len(), "{table}: {all:?}");
         hidden += 1;
     }
-    assert!(hidden > 20, "{hidden}");
+    assert_eq!(hidden, 12);
     assert_eq!(open, OPEN.map(|(table, _)| table));
+    for table in [
+        "author_day",
+        "day_bodies",
+        "month_events",
+        "prune_keys",
+        "prune_stats",
+    ] {
+        assert!(refused.iter().any(|t| t == table), "{table}: {refused:?}");
+    }
 }
