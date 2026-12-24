@@ -1109,7 +1109,7 @@ async fn sums_by_hand() {
     let q = query(&db).await;
     let of = ["start", "kind", "events", "content_bytes"];
     let doc = whole(&db, &q, "events").await;
-    assert_eq!(doc["params"], json!({"period": "day"}));
+    assert_eq!(doc["params"], json!({"by": "kind", "period": "day"}));
     let days = json!([
         ["2026-10-01", 1, 2, 20],
         ["2026-11-10", 5, 3, 0],

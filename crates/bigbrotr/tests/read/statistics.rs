@@ -172,14 +172,20 @@ async fn cite_line() {
 async fn answers_of_the_rows() {
     let (_db, env, e) = installed().await;
     let rows = pages::printed(&args(QUESTIONS[0]), &env);
-    assert_eq!(rows, "2026-11-28\t1\t2\t22\n");
+    assert_eq!(rows, "2026-11-28\t1\tshort text note\t2\t22\n");
     let all = args("events --since 2026-11-28 --until 2026-11-28 --limit 1");
     let walked = pages::printed(&[&all[..], &["--all"]].concat(), &env);
-    assert_eq!(walked, "2026-11-28\t1\t2\t22\n2026-11-28\t7\t1\t22\n");
+    assert_eq!(
+        walked,
+        "2026-11-28\t1\tshort text note\t2\t22\n2026-11-28\t7\treaction\t1\t22\n"
+    );
     let first = pages::printed(&[&all[..], &["--json"]].concat(), &env);
     let first: Value = serde_json::from_str(&first).unwrap();
     let next = [&all[..], &["--cursor", first["next"].as_str().unwrap()]].concat();
-    assert_eq!(pages::printed(&next, &env), "2026-11-28\t7\t1\t22\n");
+    assert_eq!(
+        pages::printed(&next, &env),
+        "2026-11-28\t7\treaction\t1\t22\n"
+    );
 
     let shown = pages::printed(&["author", &e.pubkey], &env);
     assert!(shown.contains(&format!("\nhex\t{}\n", e.pubkey)), "{shown}");

@@ -1239,7 +1239,8 @@ MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
 delay      early: 18,204 · < 1.0 s: 2,210,417 · < 2.0 s: 1,904,332
            < 4.0 s: 1,102,008 · < 8.0 s: 320,114 · < 2 h 17 min: 402,118
            < 4 h 33 min: 31,874
-late       402,118 sent in bulk by a relay · 22,004 backdated · 9,870 of no class
+late       402,118 sent in bulk by a relay · 22,004 backdated
+           9,870 of no class
 complete   to insert day 2026-12-09
 cite
 observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
