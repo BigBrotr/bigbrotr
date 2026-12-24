@@ -132,9 +132,10 @@ fn days_ago(days: u32) -> String {
 
 /// Property: `release-check` passes for a commit with a green push run and two lists of at most 60 days with one URL per
 /// host, and names each rule that does not hold: a commit that is not green, no answer of GitHub, a list that is missing,
-/// has no date, a date after today or is 61 days old, and a second URL on one host in each form that is the same host.
-/// Sources of truth: docs/spec/config.md#init-tests (60 days) and docs/spec/census.md#seeds (one URL per host). GitHub is
-/// a program of the test, `gh` on the PATH of the script, which answers with the commit that has a green run.
+/// has no date, a date after today or is 61 days old, a second URL on one host in each form that is the same host, and a
+/// URL of a host that asked to leave the list, by its name or by a URL, or no file of these relays. Sources of truth:
+/// docs/spec/config.md#init-tests (60 days), docs/spec/census.md#seeds (one URL per host) and #seeds-exclude. GitHub is a
+/// program of the test, `gh` on the PATH of the script, which answers with the commit that has a green run.
 #[test]
 fn release_check_names_each_rule() {
     const GREEN: &str = "8ecf9941e561488f8b8ace105184317f44249643";
@@ -143,12 +144,21 @@ fn release_check_names_each_rule() {
     fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let check = |answer: &str, sha: &str, seeds: Option<&str>, ranges: Option<&str>| -> Output {
+    let check = |answer: &str,
+                 sha: &str,
+                 seeds: Option<&str>,
+                 ranges: Option<&str>,
+                 excluded: Option<&str>|
+     -> Output {
         fs::write(&gh, format!("#!/bin/sh\n{answer}\n")).unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         let config = at.join(fresh_name());
         fs::create_dir(&config).unwrap();
-        for (name, content) in [("seeds.txt", seeds), ("cdn-ranges.txt", ranges)] {
+        for (name, content) in [
+            ("seeds.txt", seeds),
+            ("cdn-ranges.txt", ranges),
+            ("seeds-exclude.txt", excluded),
+        ] {
             if let Some(content) = content {
                 fs::write(config.join(name), content).unwrap();
             }
@@ -164,7 +174,11 @@ fn release_check_names_each_rule() {
     let list = |days: u32, rows: &str| format!("# date: {}\n{rows}", days_ago(days));
     let two = "wss://a.example.com  # 0.1 1\nwss://b.example.com/path  # 0.1 1\n";
     let (seeds, ranges) = (list(0, two), list(60, "192.0.2.0/24\n"));
-    let passes = check(&green, GREEN, Some(&seeds), Some(&ranges));
+    // Relays of other hosts: a name below one of the list is another host.
+    let others =
+        "# A comment.\nc.example.com  # 2027-01-02 #12\nwss://x.b.example.com  # 2027-01-03 #13\n";
+    let left = Some(others);
+    let passes = check(&green, GREEN, Some(&seeds), Some(&ranges), left);
     text(&passes, "a green commit with two lists of now");
 
     let other = GREEN.replace('8', "9");
@@ -196,15 +210,39 @@ fn release_check_names_each_rule() {
     ];
     cases.extend(same.iter().map(|s| (&green[..], GREEN, Some(&s[..]), host)));
     for (answer, sha, seeds, says) in cases {
-        let out = check(answer, sha, seeds, Some(&ranges));
+        let out = check(answer, sha, seeds, Some(&ranges), left);
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{says}: {error}");
         assert_eq!(error.lines().count(), 1, "one rule: {error}");
         assert!(error.contains(says), "{says}: {error}");
     }
-    let out = check(&green, GREEN, Some(&seeds), Some(&old));
+    let out = check(&green, GREEN, Some(&seeds), Some(&old), left);
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("cdn-ranges.txt is 61 days old"), "{error}");
+
+    let of = |excluded| check(&green, GREEN, Some(&seeds), Some(&ranges), excluded);
+    text(&of(Some("# None asked yet.\n")), "no relay asked to leave");
+    for (excluded, says) in [
+        (None, "seeds-exclude.txt is missing"),
+        (
+            Some("b.example.com  # 2027-01-02 #12\n"),
+            "wss://b.example.com/path",
+        ),
+        (
+            Some("wss://a.example.com  # 2027-01-02 #12\n"),
+            "wss://a.example.com",
+        ),
+        (
+            Some("ws://b.example.com:81/chat  # 2027-01-02 #12\n"),
+            "wss://b.example.com/path",
+        ),
+    ] {
+        let out = of(excluded);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{says}: {error}");
+        assert_eq!(error.lines().count(), 1, "one rule: {error}");
+        assert!(error.contains(says), "{says}: {error}");
+    }
 }
 
 /// The scripts of a build, in the folder of the release Compose file.

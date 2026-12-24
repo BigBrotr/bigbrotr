@@ -62,7 +62,7 @@ impl Admin {
     /// and grants of the shared user `reader` on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
-        for database in ["", "_verify"].map(|s| format!("{name}{s}")) {
+        for database in ["", "_verify", "_seeds"].map(|s| format!("{name}{s}")) {
             self.ch(&format!("CREATE DATABASE {database}")).await;
             self.ch(&format!(
                 "CREATE TABLE {database}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
@@ -209,7 +209,7 @@ async fn left_pairs_go() {
         .unwrap();
     let connection = tokio::spawn(connection);
     let (whole, whole_new) = (a.holds(&at_work).await, a.holds(&new).await);
-    assert_eq!((whole.len(), whole_new.len()), (13, 13), "{whole:?}");
+    assert_eq!((whole.len(), whole_new.len()), (15, 15), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
     let before = b.read(&[&left, &gone]).await;
