@@ -86,15 +86,19 @@ pub(super) async fn document(app: &App) -> Result<Response, Problem> {
     Ok(([(header::CONTENT_TYPE, TYPE)], text.to_string()).into_response())
 }
 
+/// The key of the contact `nostr:npub1…`; `None` for another URI (docs/spec/config.md#identity).
+fn key_of(contact: &str) -> Option<String> {
+    match nip19::decode(contact.strip_prefix("nostr:")?) {
+        Ok(Input::Author(key)) => Some(hex::encode(key.0)),
+        _ => None,
+    }
+}
+
 async fn write(app: &App) -> Result<String, Problem> {
     let has_search = app.has_search().await?;
     let about = &app.installation.about;
-    // `[identity] contact` is a key or another URI (docs/spec/config.md#identity)
     let contact = about.contact.as_deref();
-    let key = contact.and_then(|c| match nip19::decode(c) {
-        Ok(Input::Author(key)) => Some(hex::encode(key.0)),
-        _ => None,
-    });
+    let key = contact.and_then(key_of);
     let signs = app.own_key().await?;
     let supported_nips = [
         (1, true),
@@ -134,4 +138,21 @@ async fn write(app: &App) -> Result<String, Problem> {
         },
     };
     serde_json::to_string(&document).map_err(|_| Problem::internal())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the contact that `[identity]` takes for a key is the `pubkey` of the document, and another URI is none.
+    // Source of truth: docs/spec/api.md#archive-relay (the NIP-11 document) and the example of NIP-19.
+    #[test]
+    fn a_contact_that_is_a_key() {
+        let npub = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
+        let key = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
+        assert_eq!(key_of(&format!("nostr:{npub}")).as_deref(), Some(key));
+        for other in ["mailto:ops@example.org", "https://example.org/contact"] {
+            assert_eq!(key_of(other), None);
+        }
+    }
 }

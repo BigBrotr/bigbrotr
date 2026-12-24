@@ -234,6 +234,40 @@ async fn own_limit_over_union() {
     }
 }
 
+// Property: copies that the own versions have replaced end no answer. With as many of them as the `limit` at the top of a
+// page, the older events behind them still come, and the hint says that there are more. Source of truth: NIP-67
+// ("more") and the times of this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_that_are_replaced_end_no_page() {
+    let db = database().await;
+    let measure = |at: u64, d: &str| signed(MONITOR, 30_166, T0 + at, Some(d), "clearnet");
+    publish(&db, &signed(MONITOR, 10_166, T0 + 1_000, None, "x")).await;
+    for d in ["wss://a.example.com/", "wss://b.example.com/"] {
+        publish(&db, &measure(900, d)).await;
+    }
+    let old = [
+        measure(500, "wss://a.example.com/"),
+        measure(400, "wss://b.example.com/"),
+    ];
+    // of relays that have no measure now
+    let gone = [
+        measure(300, "wss://c.example.com/"),
+        measure(200, "wss://d.example.com/"),
+        measure(100, "wss://e.example.com/"),
+    ];
+    store(&db, &old.iter().chain(&gone).collect::<Vec<_>>()).await;
+    let mut client = Client::open(relay(&db, full(), true).await).await;
+    let key = hex::encode(gone[0].pubkey.0);
+    for limit in 1..=4 {
+        let filter = json!({ "authors": [key], "until": T0 + 600, "limit": limit });
+        let (got, end) = client.req(&[filter]).await;
+        let want: Vec<String> = gone.iter().take(limit).map(hex_id).collect();
+        assert_eq!(got, want, "{limit}");
+        let hint = if limit < 3 { "more" } else { "finish" };
+        assert_eq!(end[2], json!([hint]), "{limit}");
+    }
+}
+
 // Property (`own_events::served_equals_pushed`): an own event leaves with the bytes that the deliverer sends to the
 // listed relays; it is served also where the record keeps its kind without content; while no publication is on, none is.
 // The NIP-11 document names the key and the NIP. Source of truth: the row that `own_events::due` gives the deliverer,

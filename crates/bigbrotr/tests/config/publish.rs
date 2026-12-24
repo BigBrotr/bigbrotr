@@ -195,7 +195,7 @@ fn publish_strictest_limit() {
             "  key       /run/secrets/nip66_key ([census.publish] key_file) · mode 0600",
             &format!("            {NPUB}"),
             "  served    the relay interface answers REQ by the signing key (access private:",
-            "            NIP-42 with a pubkey of the tokens file, or a token)",
+            "            a token, or NIP-42 with a key of the tokens file and [serve] url)",
             "  relays    3 relays: wss://wide.example, wss://close.example,",
             "            wss://unread.example",
             "            strictest max_event_tags 30 · max_message_length 70000",

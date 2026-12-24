@@ -52,8 +52,34 @@ pub(super) enum Frame {
     },
 }
 
+/// A message that asks for nothing that is served.
+#[derive(Debug, PartialEq)]
+pub(super) struct Refused {
+    pub(super) answer: String,
+    pub(super) ends: Ends,
+}
+
+/// What the client counts as closed after the answer.
+#[derive(Debug, PartialEq)]
+pub(super) enum Ends {
+    Nothing,
+    /// The subscription of this id.
+    Sub(String),
+    /// The session of NIP-77 of this id.
+    Sync(String),
+}
+
+impl From<String> for Refused {
+    fn from(answer: String) -> Refused {
+        Refused {
+            answer,
+            ends: Ends::Nothing,
+        }
+    }
+}
+
 /// The message `text` at `now_ms`, or the answer to one that asks for nothing that is served.
-pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, String> {
+pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, Refused> {
     let parts: Vec<&RawValue> = serde_json::from_str(text)
         .map_err(|_| notice("invalid: a message is a JSON array of at most 128 KiB"))?;
     let mut parts = parts.into_iter();
@@ -67,7 +93,10 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, String> {
     match verb.as_str() {
         "REQ" => {
             let sub = sub()?;
-            let filters = filters(&sub, parts, now_ms)?;
+            let filters = filters(&sub, parts, now_ms).map_err(|answer| Refused {
+                answer,
+                ends: Ends::Sub(sub.clone()),
+            })?;
             Ok(Frame::Req { sub, filters })
         }
         "COUNT" => {
@@ -78,10 +107,11 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, String> {
         "CLOSE" => Ok(Frame::Close { sub: sub()? }),
         "EVENT" => {
             let id = parts.next().and_then(event_id);
-            Err(id.map_or_else(
+            let answer = id.map_or_else(
                 || notice("invalid: an EVENT holds an event with an id of 64 hex characters"),
                 |id| ok(&id, false, READ_ONLY),
-            ))
+            );
+            Err(answer.into())
         }
         "AUTH" => {
             let refused = "invalid: an AUTH holds a signed event";
@@ -89,16 +119,18 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, String> {
             match bigbrotr_core::parse(raw.get().as_bytes()) {
                 Ok(parsed) => Ok(Frame::Auth(Box::new(parsed.event))),
                 Err(_) => {
-                    Err(event_id(raw).map_or_else(|| notice(refused), |id| ok(&id, false, refused)))
+                    let answer =
+                        event_id(raw).map_or_else(|| notice(refused), |id| ok(&id, false, refused));
+                    Err(answer.into())
                 }
             }
         }
         "NEG-OPEN" => {
             let sub = sub()?;
             let (filter, text) = (parts.next(), parts.next());
-            let filter = filter.ok_or_else(|| neg_err(&sub, "invalid: no filter", None))?;
+            let filter = filter.ok_or_else(|| of_session(&sub, "invalid: no filter"))?;
             let filter = Filter::parse_nostr(filter.get().as_bytes(), now_ms);
-            let filter = filter.map_err(|e| neg_err(&sub, &reason(&e.into()).text, None))?;
+            let filter = filter.map_err(|e| of_session(&sub, &reason(&e.into()).text))?;
             Ok(Frame::NegOpen {
                 text: payload(&sub, text)?,
                 filter: Box::new(filter),
@@ -111,7 +143,7 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, String> {
             Ok(Frame::NegMsg { sub, text })
         }
         "NEG-CLOSE" => Ok(Frame::NegClose { sub: sub()? }),
-        _ => Err(notice("invalid: this relay does not know the message")),
+        _ => Err(notice("invalid: this relay does not know the message").into()),
     }
 }
 
@@ -120,9 +152,17 @@ fn words(raw: &RawValue) -> Option<String> {
 }
 
 /// The message inside a message of NIP-77, or the `NEG-ERR` of its session `sub`.
-fn payload(sub: &str, raw: Option<&RawValue>) -> Result<Vec<u8>, String> {
+fn payload(sub: &str, raw: Option<&RawValue>) -> Result<Vec<u8>, Refused> {
     let bytes = raw.and_then(words).and_then(|text| hex::decode(text).ok());
-    bytes.ok_or_else(|| neg_err(sub, "invalid: the message is not hex of whole bytes", None))
+    bytes.ok_or_else(|| of_session(sub, "invalid: the message is not hex of whole bytes"))
+}
+
+/// The `NEG-ERR` of the session `sub`, which ends it (NIP-77).
+fn of_session(sub: &str, why: &str) -> Refused {
+    Refused {
+        answer: neg_err(sub, why, None),
+        ends: Ends::Sync(sub.to_owned()),
+    }
 }
 
 /// The id of an event, whatever else it holds.
@@ -245,10 +285,10 @@ pub(super) fn ok(id: &str, is_taken: bool, why: &str) -> String {
     text(&("OK", id, is_taken, why))
 }
 
-/// `wait_ms`: the 4th element (NIP-01).
+/// `wait_ms`: the 4th element, a decimal text (NIP-01).
 pub(super) fn closed(sub: &str, why: &str, wait_ms: Option<u64>) -> String {
     match wait_ms {
-        Some(ms) => text(&("CLOSED", sub, why, ms)),
+        Some(ms) => text(&("CLOSED", sub, why, ms.to_string())),
         None => text(&("CLOSED", sub, why)),
     }
 }
@@ -358,14 +398,14 @@ mod tests {
                 &format!(r#"["OK","{ID}",false,"blocked: read-only archive"]"#),
             ),
         ] {
-            let got = parse(message, 0).unwrap_err();
+            let got = parse(message, 0).unwrap_err().answer;
             assert!(got.starts_with(answer), "{message} got {got}");
             assert!(!got.contains("SECRET"), "{got}");
         }
         // A field of a filter comes back, cut.
         let field = "k".repeat(100_000);
         let got = parse(&format!(r#"["REQ","a",{{"{field}":1}}]"#), 0).unwrap_err();
-        assert!(got.len() < 600, "{}", got.len());
+        assert!(got.answer.len() < 600, "{}", got.answer.len());
     }
 
     // Property: the longest subscription id and the most filters of a message pass, whatever its characters are.

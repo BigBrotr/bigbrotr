@@ -367,7 +367,8 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         let mut lines = Vec::from_iter(with);
         if on("relay") {
             let who = "with a token, or by NIP-42 with a key of the tokens file";
-            lines.push(("relay", vec![who.to_owned()]));
+            let needs = "(NIP-42 needs [serve] url)";
+            lines.push(("relay", vec![who.to_owned(), needs.to_owned()]));
         }
         let on = published.iter().filter(|(_, on)| *on);
         let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
@@ -1042,7 +1043,7 @@ fn served(access: Option<&str>) -> Vec<String> {
         None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
         Some("private") => vec![
             format!("{by_key} (access private:"),
-            "NIP-42 with a pubkey of the tokens file, or a token)".to_owned(),
+            "a token, or NIP-42 with a key of the tokens file and [serve] url)".to_owned(),
         ],
         Some(access) => vec![format!("{by_key} (access {access})")],
     }

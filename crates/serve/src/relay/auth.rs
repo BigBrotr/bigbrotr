@@ -16,15 +16,16 @@ pub(super) fn challenge() -> String {
 }
 
 /// The token that `event` opens at `now_s` on the connection that got `challenge`, or the reason of its refusal. The
-/// signature is read first, so no later word is about bytes that nobody signed.
+/// signature costs the most, so it is checked behind the rest; the key behind it, so that nobody learns whether a key
+/// that is not theirs is listed.
 pub(super) fn proved(
     app: &App,
     challenge: Option<&str>,
     event: &Event,
     now_s: u64,
 ) -> Result<Ticket, &'static str> {
-    if event.kind != KIND || verify::stored(event).is_err() {
-        return Err("invalid: an AUTH holds an event of kind 22242 with a right id and signature");
+    if event.kind != KIND {
+        return Err("invalid: an AUTH holds an event of kind 22242");
     }
     let value = |name: &str| {
         let tag = event
@@ -48,6 +49,9 @@ pub(super) fn proved(
     }
     if event.created_at.abs_diff(now_s) > NEAR_S {
         return Err("invalid: created_at is more than 10 minutes from now");
+    }
+    if verify::stored(event).is_err() {
+        return Err("invalid: the id or the signature of the event is wrong");
     }
     let ticket = app.access.ticket_of(&event.pubkey);
     ticket.ok_or("restricted: the operator of this relay has not listed this key")

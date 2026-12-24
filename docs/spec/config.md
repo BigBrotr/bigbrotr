@@ -981,6 +981,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
   relay         with a token, or by NIP-42 with a key of the tokens file
+                (NIP-42 needs [serve] url)
 apply       bigbrotr config env && docker compose up -d
             it restarts collect and census: live sockets close for a few
             seconds, and the gap is fetched again as req

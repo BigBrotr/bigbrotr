@@ -48,7 +48,7 @@ ranking
   service   npub1yp8md5mpm0nx3vsq6ca9pql567u8l9fzr5x8skjmvwtdv6wtqmwq8zh6vq
             (new: the seeds differ from run 412)
   served    the relay interface answers REQ by the service key (access private:
-            NIP-42 with a pubkey of the tokens file, or a token)
+            a token, or NIP-42 with a key of the tokens file and [serve] url)
   pushed    none ([rank.publish] relays is empty)
   floor     81,855 keys above the uniform score in run 412
 ```

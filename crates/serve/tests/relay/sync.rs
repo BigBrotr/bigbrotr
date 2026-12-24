@@ -200,6 +200,12 @@ async fn neg_caps() {
         "{wrong}"
     );
     open(&mut client, "a").await;
+    // so does one that is no hex: after a `NEG-ERR` the client counts the session as closed
+    client.send(&json!(["NEG-MSG", "a", "6"])).await;
+    assert_eq!(client.next().await[0], "NEG-ERR");
+    open(&mut client, "d").await;
+    client.send(&json!(["NEG-CLOSE", "d"])).await;
+    open(&mut client, "a").await;
     client.send(&json!(["NEG-CLOSE", "a"])).await;
     open(&mut client, "c").await;
     drop(client);

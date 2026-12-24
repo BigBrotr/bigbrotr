@@ -96,6 +96,10 @@ impl Reads<'_> {
         };
         let (mut rows, mut next) = self.bodies_of_page(f, page, None).await?;
         if let Some(owned) = &owned {
+            // the row over the `limit` says that there are more, also when the own versions replace rows of this page
+            if next.is_none() && rows.len() > limit {
+                next = rows.last().map(Body::key).transpose()?;
+            }
             let held = self.held(owned, &rows).await?;
             rows.retain(|row| row.version().is_none_or(|copy| !held.has_for(&copy)));
         }

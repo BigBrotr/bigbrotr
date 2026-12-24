@@ -104,7 +104,7 @@ publication
   key       identity_key (BIGBROTR_IDENTITY_KEY_FILE) · mode 0600
             npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
   served    the relay interface answers REQ by the signing key (access private:
-            NIP-42 with a pubkey of the tokens file, or a token)
+            a token, or NIP-42 with a key of the tokens file and [serve] url)
   relays    2 relays: wss://relay.damus.io, wss://nos.lol
             strictest max_event_tags 2000
   30166     every hour per relay · about 43,200 events/day at 1,800 relays

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bigbrotr_net::msg::RelayMsg;
 use bigbrotr_net::neg::Caps;
 use bigbrotr_serve::http::{App, Limits as Shares};
 use bigbrotr_serve::relay::{Limits, Settings};
@@ -94,7 +95,7 @@ async fn archive_relay_limits() {
 
 // Property: a request that has used the rows of its address gets the wait in milliseconds beside its reason, and a
 // client that sends no array or an unknown word gets a notice and stays connected. Source of truth: NIP-01 (the 4th
-// element of a `CLOSED`) and docs/spec/api.md#archive-relay ("The relay sends the signals that collect obeys").
+// element of a `CLOSED`, a decimal text) and docs/spec/api.md#archive-relay ("The relay sends the signals that collect obeys").
 #[tokio::test(flavor = "multi_thread")]
 async fn signals_a_program_reads() {
     let db = crate::record::fixture::fixture().await;
@@ -119,7 +120,12 @@ async fn signals_a_program_reads() {
         used[2].as_str().unwrap().starts_with("rate-limited: "),
         "{used}"
     );
-    let wait = used[3].as_u64().unwrap();
+    // as the client of collect reads it, which takes a text alone
+    let text = used.to_string();
+    let RelayMsg::Closed { params, .. } = RelayMsg::parse(text.as_bytes()).unwrap() else {
+        panic!("no CLOSED: {used}");
+    };
+    let wait: u64 = params.unwrap().parse().unwrap();
     assert!((1_000..=3_600_000).contains(&wait), "{used}");
 }
 

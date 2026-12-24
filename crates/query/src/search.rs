@@ -3,6 +3,8 @@
 
 pub mod analyzer;
 
+use std::collections::HashSet;
+
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -37,13 +39,16 @@ pub(crate) struct Question {
 pub(crate) struct Words {
     normal: String,
     spaced: String,
+    tokens: HashSet<String>,
 }
 
 impl Words {
     pub(crate) fn of(text: &str) -> Words {
+        let tokens = v1::tokens(text);
         Words {
             normal: v1::normal(text),
-            spaced: spaced(&v1::tokens(text)),
+            spaced: spaced(&tokens),
+            tokens: tokens.into_iter().collect(),
         }
     }
 }
@@ -78,8 +83,7 @@ impl Question {
 
     /// Whether a text with these words is a match.
     pub(crate) fn is_in(&self, words: &Words) -> bool {
-        let holds = |token: &String| words.spaced.contains(&format!(" {token} "));
-        self.tokens.iter().all(holds)
+        self.tokens.iter().all(|token| words.tokens.contains(token))
             && self.phrases.iter().all(|p| words.spaced.contains(p))
             && self.runs.iter().all(|r| words.normal.contains(r))
     }

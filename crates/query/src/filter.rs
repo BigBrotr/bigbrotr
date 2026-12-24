@@ -385,11 +385,15 @@ impl Filter {
         }
     }
 
-    /// Whether `event` meets every field of a filter that NIP-01 has. The words of a `search` are for `live::Watch`.
+    /// Whether `event` meets every field of a filter that NIP-01 has; the filter is one that `parse` made, with sorted
+    /// lists. An event can have thousands of tags and a filter a thousand values, and serve holds each event that arrives
+    /// against each filter of a stranger. The words of a `search` are for `live::Watch`.
     pub(crate) fn matches(&self, event: &Event) -> bool {
         let has = |letter: char, values: &[String]| {
             event.tags.iter().any(|tag| match tag.as_slice() {
-                [name, value, ..] => name.chars().eq([letter]) && values.contains(value),
+                [name, value, ..] => {
+                    name.chars().eq([letter]) && values.binary_search(value).is_ok()
+                }
                 _ => false,
             })
         };
@@ -398,7 +402,7 @@ impl Filter {
             && self.since.is_none_or(|since| since <= event.created_at)
             && self.until.is_none_or(|until| event.created_at <= until)
             && (self.ids.is_empty() || self.ids.contains(&event.id))
-            && (self.authors.is_empty() || self.authors.contains(&event.pubkey))
+            && (self.authors.is_empty() || self.authors.binary_search(&event.pubkey).is_ok())
             && tags.all(|(letter, values)| has(*letter, values))
     }
 

@@ -3486,7 +3486,7 @@ const PUBLIC: &str = "access = \"public\"";
 fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
     let only = "exposed\n  pages, api    with a token only\n  relay         with a token, or by NIP-42 with a key \
-                of the tokens file\n";
+                of the tokens file\n                (NIP-42 needs [serve] url)\n";
     assert_eq!(exposed(&text), only);
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");

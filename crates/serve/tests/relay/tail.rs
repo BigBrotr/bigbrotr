@@ -180,6 +180,57 @@ async fn slow_consumer() {
     assert_eq!(end[0], "EOSE");
 }
 
+// Property: a client that reads is not slow, however many of its subscriptions one event is for: each of them gets each
+// event, also when these are together more than 1 MiB. Source of truth: docs/spec/api.md#archive-relay ("A slow client")
+// and the 2 events of 100 kB for 12 subscriptions of this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_subscriptions_are_no_slow_client() {
+    const SUBS: usize = 12;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    for n in 0..SUBS {
+        let sub = format!("s{n}");
+        client.send(&json!(["REQ", sub, { "limit": 0 }])).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    let large = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
+         repeat('x', 100000), 100000, 'full', {INS} FROM numbers(2)"
+    );
+    run(&db, &large).await;
+    arrive(&db, &(base + 10).to_string(), "1").await;
+    for _ in 0..2 * SUBS {
+        let message = client.next().await;
+        assert_eq!(message[0], "EVENT", "{message}");
+    }
+}
+
+// Property: a refused `REQ` ends the open subscription whose id it takes, for the client has got the `CLOSED` of that
+// id: no event comes under it any more. Source of truth: NIP-01 (a `REQ` with a known id replaces the subscription,
+// `CLOSED`: it has ended).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_req_ends_the_open_one() {
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    for sub in ["s", "other"] {
+        client.send(&json!(["REQ", sub, { "limit": 0 }])).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    client.ask("REQ", &[json!({ "kinds": [] })]).await;
+    assert_eq!(client.next().await[0], "CLOSED");
+    let one = event(1, 1, T0, "full");
+    write(&db, base + 10, std::slice::from_ref(&one)).await;
+    acknowledge(&db, &[base + 10]).await;
+    assert_eq!(next_of(&mut client, "other", 1).await, [one.id]);
+}
+
 // Property: a subscription of a token that is gone from the file ends with the next events. Source of truth:
 // docs/spec/api.md#access (the file is read again on `SIGHUP`).
 #[tokio::test(flavor = "multi_thread")]

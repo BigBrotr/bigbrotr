@@ -23,8 +23,8 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig
 use tokio_tungstenite::tungstenite::{Error, Message};
 
 use super::frame::{
-    self, Frame, MAX_MESSAGE, Reason, closed, count, eose, neg_err, neg_msg, notice, ok, reason,
-    sent,
+    self, Ends, Frame, MAX_MESSAGE, Reason, Refused, closed, count, eose, neg_err, neg_msg, notice,
+    ok, reason, sent,
 };
 use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
@@ -45,7 +45,7 @@ const SILENCE: Duration = Duration::from_secs(90);
 const CLOSE_TIME: Duration = Duration::from_secs(2);
 /// A connection that has to prove a key and has not ends after this: a person may have to allow it (start value).
 const AUTH_TIME: Duration = Duration::from_secs(120);
-/// The most bytes of live events that wait for a client (start value).
+/// The most bytes of live events that still wait for a client when the next ones arrive (start value).
 const TAIL_ROOM: usize = 1 << 20;
 /// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
 /// ids are kept until the walk is this long past the end of history (start value).
@@ -540,6 +540,11 @@ impl Session {
         if let Err(why) = self.reader.is_known() {
             return self.end_subs(&why.text);
         }
+        // What came before has had time to go out. This batch has had none, and it can be for each subscription.
+        let held: usize = self.subs.iter().map(Sub::held).sum();
+        if self.out.live + held > TAIL_ROOM {
+            return self.end_subs("error: slow consumer");
+        }
         for sub in &mut self.subs {
             for event in &batch.events {
                 sub.take(event, &mut self.out);
@@ -547,10 +552,6 @@ impl Session {
             if matches!(sub.phase, Phase::Live { seam_ms } if batch.at.epoch() > seam_ms) {
                 sub.sent = HashSet::new();
             }
-        }
-        let held: usize = self.subs.iter().map(Sub::held).sum();
-        if self.out.live + held > TAIL_ROOM {
-            self.end_subs("error: slow consumer");
         }
     }
 
@@ -572,7 +573,14 @@ impl Session {
     /// Answers one message.
     fn hear(&mut self, text: &str) {
         match frame::parse(text, now_ms()) {
-            Err(answer) => self.out.push(0, answer),
+            Err(Refused { answer, ends }) => {
+                match ends {
+                    Ends::Nothing => {}
+                    Ends::Sub(sub) => self.close(&sub),
+                    Ends::Sync(sub) => self.end_sync(&sub),
+                }
+                self.out.push(0, answer);
+            }
             Ok(Frame::Close { sub }) => self.close(&sub),
             Ok(Frame::Req { sub, filters }) => {
                 self.close(&sub);

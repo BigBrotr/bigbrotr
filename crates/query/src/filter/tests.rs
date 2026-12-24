@@ -472,6 +472,49 @@ fn bounds_of_the_arrival() {
     assert_eq!(judged(&by_created_at), ["arrived_since", "arrived_until"]);
 }
 
+// Property: an event meets a filter when each field of it holds one of its values, in whatever order the client wrote
+// them, and by the first value of a tag alone. Source of truth: NIP-01 ("&&" between the fields, one item in common for a
+// list) and the event of this test.
+#[test]
+fn an_event_that_arrives() {
+    let key = |n: u8| PubKey([n; 32]);
+    let event = Event {
+        id: EventId([9; 32]),
+        pubkey: key(5),
+        created_at: 100,
+        kind: bigbrotr_core::Kind(3),
+        tags: ["m", "b", "z"]
+            .map(|v| vec!["p".to_owned(), v.to_owned(), "second".to_owned()])
+            .into(),
+        content: String::new(),
+        sig: [0; 64],
+    };
+    let hex = |n: u8| hex::encode([n; 32]);
+    for (filter, is_met) in [
+        (json!({}), true),
+        (json!({ "kinds": [7, 3, 1] }), true),
+        (json!({ "kinds": [7, 1] }), false),
+        (json!({ "authors": [hex(8), hex(5), hex(1)] }), true),
+        (json!({ "authors": [hex(8), hex(1)] }), false),
+        (json!({ "ids": [hex(10), hex(9), hex(1)] }), true),
+        (json!({ "ids": [hex(10)] }), false),
+        (json!({ "since": 100, "until": 100 }), true),
+        (json!({ "since": 101 }), false),
+        (json!({ "until": 99 }), false),
+        (json!({ "#p": ["y", "c", "b", "a"] }), true),
+        (json!({ "#p": ["y", "second", "a"] }), false),
+        (json!({ "#e": ["b"] }), false),
+        (json!({ "#p": ["z"], "#e": ["b"] }), false),
+        (
+            json!({ "#p": ["z"], "kinds": [3], "authors": [hex(5)] }),
+            true,
+        ),
+    ] {
+        let got = parsed(&filter).matches(&event);
+        assert_eq!(got, is_met, "{filter}");
+    }
+}
+
 // Property: a filter of a Nostr client takes the fields of NIP-01 and NIP-50 and no extension of the core, and a limit
 // over the largest page is the largest page; what is no number is refused as by `parse`. Source of truth: NIP-01 (the
 // fields of a filter), NIP-50 (`search`), NIP-11 (`max_limit`: "the relay server will clamp each filter's `limit` value
