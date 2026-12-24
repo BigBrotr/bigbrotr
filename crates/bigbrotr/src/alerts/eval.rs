@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{Verdict, VerdictState};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
+use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, fix, rule};
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
 const COUNTED: &str = "InsertRejected";
@@ -319,29 +319,32 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
 
 /// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `RULES`.
 pub(crate) fn verdict(rows: &[&Alert]) -> Verdict {
-    let fires = |r: &&Rule| {
+    let fires = |r: &'static Rule| {
         rows.iter()
-            .any(|w| w.state == State::Firing && w.alert == r.name)
+            .find(|w| w.state == State::Firing && w.alert == r.name)
+            .map(|w| (r, *w))
     };
-    let firing: Vec<&'static Rule> = RULES.iter().filter(fires).collect();
+    let firing: Vec<(&Rule, &Alert)> = RULES.iter().filter_map(fires).collect();
     let first = firing
         .iter()
-        .find(|r| r.severity == Severity::Critical)
+        .find(|(r, _)| r.severity == Severity::Critical)
         .or_else(|| firing.first());
     match first {
         None => Verdict {
             state: VerdictState::Ok,
             reason: None,
+            value: None,
             fix: Vec::new(),
         },
-        Some(r) => Verdict {
+        Some((r, w)) => Verdict {
             state: if r.severity == Severity::Critical {
                 VerdictState::Fail
             } else {
                 VerdictState::Warn
             },
             reason: Some(r.name.to_owned()),
-            fix: r.commands(),
+            value: w.value.clone(),
+            fix: fix(r, w),
         },
     }
 }

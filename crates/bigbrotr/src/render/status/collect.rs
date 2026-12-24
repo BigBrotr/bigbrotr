@@ -10,7 +10,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::{LABEL, last_tick, memory_high, memory_use, no_state, runs, start, state_mark};
+use super::{LABEL, held, last_tick, memory_high, memory_use, no_state, runs, start, state_mark};
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
@@ -66,10 +66,12 @@ fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let facts = if down(doc) {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
-        vec![
+        let mut facts = vec![
             format!("up {}", age_between(c.since_ms, doc.as_of_ms)),
             tick,
-        ]
+        ];
+        facts.extend(held(c));
+        facts
     };
     s.state("collect", state_mark(c.state), &word(&c.state), &[facts]);
     if down(doc) {

@@ -45,13 +45,13 @@ use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::BackupStatus;
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::alerts;
+use crate::alerts::{self, Life, RoleRow};
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusPart, Style};
 use crate::config::{Config, Derived, Relays};
 use crate::date::{Date, unix_ms};
@@ -78,6 +78,10 @@ pub(crate) struct Rows {
     pub(crate) postgres_schema: Option<i32>,
     /// The `role_status` row of each role but collect that ever ran.
     pub(crate) roles: Vec<RoleStatus>,
+    /// The roles whose process lives.
+    pub(crate) sessions: Sessions,
+    /// The oldest epoch of collect that is not acknowledged: its number is the ms of its seal.
+    pub(crate) open_epoch: Option<i64>,
     /// The `alert_state` rows of the last tick of maintain.
     pub(crate) alerts: Vec<Alert>,
     /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
@@ -113,6 +117,8 @@ pub(crate) async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, 
         marked_days: s.marked_days.len(),
         postgres_schema,
         roles: s.roles,
+        sessions: s.sessions,
+        open_epoch: s.open_epoch,
         alerts: c.alerts().await?,
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
@@ -185,21 +191,29 @@ pub(crate) fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str)
     serde_json::from_value(row.fields.get(key)?.clone()).ok()
 }
 
-/// The state of a role that writes a `role_status` row, and the age of its heartbeat in seconds: `stale` after 3 ticks,
-/// but not after a clean stop.
-fn role_state(row: &RoleStatus, now_ms: i64) -> (RoleState, u64) {
-    let age_ms = now_ms.saturating_sub(unix_ms(row.at)).max(0);
-    let state = match row.state {
+/// The state of `role`: `own` is the one that it wrote. One that does not tick is late for as long as its process
+/// lives, also when that is long enough to be down: a start does nothing for it.
+fn judged(role: Option<&RoleRow>, own: RoleState) -> RoleState {
+    match role.map_or(Life::Well, RoleRow::life) {
+        Life::Well => own,
+        Life::Down if role.is_none_or(|r| !r.alive) => RoleState::Stale,
+        Life::Late | Life::Down => RoleState::Late,
+    }
+}
+
+/// The state of a role that writes a `role_status` row, and the age of its heartbeat in seconds.
+fn role_state(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> (RoleState, u64) {
+    let own = match row.state {
         State::Stopped => RoleState::Stopped,
-        State::Running | State::Idle if age_ms > STALE_MS => RoleState::Stale,
         State::Running => RoleState::Running,
         State::Idle => RoleState::Idle,
     };
-    (state, unsigned(age_ms / 1000))
+    let age_ms = now_ms.saturating_sub(unix_ms(row.at));
+    (judged(role, own), unsigned(age_ms / 1000))
 }
 
-fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
-    let (state, heartbeat_age_s) = role_state(row, now_ms);
+fn census(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> CensusStatus {
+    let (state, heartbeat_age_s) = role_state(row, role, now_ms);
     CensusStatus {
         state,
         since_ms: unix_ms(row.since),
@@ -209,8 +223,8 @@ fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
     }
 }
 
-fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
-    let (state, heartbeat_age_s) = role_state(row, now_ms);
+fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainStatus {
+    let (state, heartbeat_age_s) = role_state(row, role, now_ms);
     MaintainStatus {
         state,
         since_ms: unix_ms(row.since),
@@ -279,40 +293,35 @@ fn ended(rows: &[Alert], now_ms: i64) -> Vec<EndedAlert> {
     ended
 }
 
-/// The verdict of docs/spec/flow.md#alerts at the time of the read: a stale role, then a maintain that collect found
-/// down, then the rules that maintain left firing. With no rule evaluated it judges the roles alone. The way forward
-/// is that of `RoleDown`; for collect it is the start of the role, as its line has it, because nothing is archived
-/// until then.
-fn verdict(roles: &Roles, maintain_down: bool, rows: &[Alert], firing: &[&AlertDoc]) -> Verdict {
-    let down = |fix: Vec<String>| Verdict {
-        state: VerdictState::Fail,
-        reason: Some("RoleDown".to_owned()),
-        fix,
-    };
-    let states = [
-        ("collect", roles.collect.as_ref().map(|r| r.state)),
-        ("census", roles.census.as_ref().map(|r| r.state)),
-        ("maintain", roles.maintain.as_ref().map(|r| r.state)),
-    ];
-    let stale = states.iter().find(|(_, s)| *s == Some(RoleState::Stale));
-    if let Some((role, _)) = stale {
-        return down(match *role {
-            "collect" => text::start(role).to_vec(),
-            role => alerts::role_fix(role),
-        });
+/// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
+/// row and its session or by what collect counted of the starts of maintain (`maintain_down`); a critical rule that
+/// maintain left firing; a role that is late; the other rules.
+fn verdict(lives: &[RoleRow], maintain_down: Option<String>, rows: &[Alert]) -> Verdict {
+    if let Some(value) = alerts::roles_down(lives).or(maintain_down) {
+        // Nothing is archived until collect starts, so its start is the fix. One whose process lives and hangs is no
+        // role that a start mends.
+        let gone = |r: &RoleRow| r.role == "collect" && !r.alive && r.life() == Life::Down;
+        return Verdict {
+            state: VerdictState::Fail,
+            reason: Some(alerts::ROLE_DOWN.to_owned()),
+            fix: if lives.iter().any(gone) {
+                text::start("collect").to_vec()
+            } else {
+                alerts::role_fix(alerts::ROLE_DOWN, &value)
+            },
+            value: Some(value),
+        };
     }
-    if maintain_down {
-        return down(alerts::role_fix("maintain"));
+    let rules = alerts::verdict(&rows.iter().collect::<Vec<_>>());
+    match alerts::roles_late(lives) {
+        Some(value) if rules.state != VerdictState::Fail => Verdict {
+            state: VerdictState::Warn,
+            reason: Some(alerts::ROLE_LATE.to_owned()),
+            fix: alerts::role_fix(alerts::ROLE_LATE, &value),
+            value: Some(value),
+        },
+        _ => rules,
     }
-    let mut verdict = alerts::verdict(&rows.iter().collect::<Vec<_>>());
-    // The fix of its line under `alerts`, which names the role of a `RoleDown`.
-    if let Some(alert) = firing
-        .iter()
-        .find(|a| Some(&a.name) == verdict.reason.as_ref())
-    {
-        verdict.fix.clone_from(&alert.fix);
-    }
-    verdict
 }
 
 /// The last delivery to an alert target that is `on`, from the rows of its requests: the newest request when it was
@@ -506,22 +515,26 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         wanted: governor.wanted,
         delayed_inserts: governor.delayed,
     };
+    // A collect that never gave a tick has its own line here; maintain judges it (`RoleDown`).
+    let ticked = derived.collects && collect.is_some();
+    let lives = alerts::roles(rows, ticked, collect.as_ref(), now_ms);
+    let judge = |name: &str| lives.iter().find(|r| r.role == name);
     let role = collect.as_ref().map(|c| {
-        let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
         // A collect that ended at the guard leaves `closed` in its row.
-        let state = if age_ms > STALE_MS {
-            RoleState::Stale
-        } else if g.live == Live::Closed {
+        let own = if g.live == Live::Closed {
             RoleState::Paused
         } else {
             RoleState::Running
         };
+        let state = judged(judge("collect"), own);
+        let age_ms = now_ms.saturating_sub(c.at_ms);
         let left = work_left(&c.relays, &governor_doc);
         let bottleneck = inputs(c, state, &governor, &limits, left).bottleneck();
         CollectStatus {
             state,
             since_ms: c.since_ms,
             heartbeat_age_s: unsigned(age_ms / 1000),
+            held_by: judge("collect").and_then(|r| r.held_by).map(str::to_owned),
             relays: c.relays,
             ingest: c.ingest,
             governor: governor_doc,
@@ -533,9 +546,16 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             bottleneck: bottleneck.as_str().to_owned(),
         }
     });
-    let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
-    // What collect says of maintain is as old as its part: a stale collect says nothing of now.
-    let maintain_down = !stale && collect.as_ref().is_some_and(|c| c.maintain.down.is_some());
+    // What collect says of maintain is as old as its part: one that does not tick says nothing of now.
+    let maintain_down = collect
+        .as_ref()
+        .filter(|_| judge("collect").is_some_and(|r| r.life() == Life::Well))
+        .filter(|c| c.maintain.down.is_some())
+        // The text of the row is not shown: its numbers say it.
+        .map(|c| match c.maintain.restarts {
+            Some(n) if n > alerts::RESTARTS => alerts::restarted("maintain", n),
+            _ => "maintain gives no tick".to_owned(),
+        });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
     let maintain_row = own(Role::Maintain);
     let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
@@ -551,16 +571,15 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let (notify, heartbeat) = (target(SetupId::Notify), target(SetupId::Heartbeat));
     let roles = Roles {
         collect: role,
-        census: own(Role::Census).map(|r| census(r, now_ms)),
+        census: own(Role::Census).map(|r| census(r, judge("census"), now_ms)),
         // Its line comes with v0.6 (docs/spec/cli.md#status).
         serve: None,
-        maintain: maintain_row.map(|r| maintain(r, now_ms)),
+        maintain: maintain_row.map(|r| maintain(r, judge("maintain"), now_ms)),
     };
     // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.
     let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);
     let (firing, warnings) = firing(&rows.alerts);
-    let every: Vec<&AlertDoc> = firing.iter().chain(&warnings).collect();
-    let verdict = verdict(&roles, maintain_down, &rows.alerts, &every);
+    let verdict = verdict(&lives, maintain_down, &rows.alerts);
     let cycle = rows.backup.cycle;
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
