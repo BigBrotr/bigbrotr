@@ -340,6 +340,11 @@ impl Split {
             postgres,
         }
     }
+
+    /// What the ranking takes of the memory, in both roles.
+    pub(crate) fn ranking(&self) -> u64 {
+        self.rank * RANK_ROLES
+    }
 }
 
 /// The bounds of `wanted`, in rows (docs/spec/flow.md#wanted-share).

@@ -49,14 +49,21 @@ impl File {
                 Relays::Discovered => "active relays",
                 Relays::Listed(_) => "listed relays",
             };
+            let ranking = derived.split.ranking();
+            let (of_ranking, no_ranking) = if ranking > 0 {
+                let part = format!(" ({} GB of it for the ranking)", gb(ranking));
+                (part, ", or set no [rank] seeds")
+            } else {
+                (String::new(), "")
+            };
             let why = match config.connections {
                 Connections::Fixed(n) if n < c.socket_room => format!(
                     "connections = {n} gives {} live sockets and a history pool of {}",
                     c.live, c.history_pool
                 ),
                 _ => format!(
-                    "the collect share of memory {} GB holds {} sockets: {} live and the history floor of \
-                     {HISTORY_FLOOR}",
+                    "the collect share of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor \
+                     of {HISTORY_FLOOR}",
                     gb(derived.memory),
                     c.socket_room,
                     c.live
@@ -64,7 +71,7 @@ impl File {
             };
             let message = format!(
                 "{} of {} {what} get no live socket, only the daily req revisit: {why}; the computed need is {} \
-                 GB: write memory = \"{}GB\" for every relay live, or list fewer relays",
+                 GB: write memory = \"{}GB\" for every relay live, or list fewer relays{no_ranking}",
                 thousands(relays - c.live),
                 thousands(relays),
                 gb1(derived.need),

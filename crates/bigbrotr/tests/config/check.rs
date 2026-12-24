@@ -2913,9 +2913,9 @@ fn kinds_flag() {
 /// Property: the `setup` line names only the open gaps and the page that closes them, and is not there when all are
 /// closed; `relays_see` is the
 /// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
-/// "off"` it exits 3; with a seed the default `memory` is too small for every relay live, and the check names the one that
-/// is not. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
-/// of #example-default, `bigbrotr_net::USER_AGENT`.
+/// "off"` it exits 3; with a seed the default `memory` is too small for every relay live: the check says that the ranking
+/// takes 2/16 of it, and names the memory that is enough. Source of truth: docs/spec/config.md#setup-gaps and
+/// #config-check (`--strict`), the default file of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
 fn setup_line_names_the_page() {
     let file_text = default_file();
@@ -2942,7 +2942,13 @@ fn setup_line_names_the_page() {
     // The ranking takes 2/16 of `memory`, so the file with a seed gets the memory that the check names for it.
     let (code, doc) = check(&named("setup-short", &seeds), &["--strict"]);
     let warning = doc["warnings"][0]["message"].as_str().unwrap();
-    assert!(warning.contains("write memory = \"13GB\""), "{warning}");
+    // 11 GB × 2 / 16
+    for part in [
+        "memory 11.00 GB (1.38 GB of it for the ranking) holds",
+        "write memory = \"13GB\" for every relay live, or list fewer relays, or set no [rank] seeds",
+    ] {
+        assert!(warning.contains(part), "{part}: {warning}");
+    }
     assert_eq!((code, &doc["warnings"][1]), (3, &Value::Null));
     let seeds = seeds.replace("\"11GB\"", "\"13GB\"");
     let path = named("setup-seeds", &seeds);

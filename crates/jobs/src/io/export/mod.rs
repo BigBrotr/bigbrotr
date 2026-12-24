@@ -24,6 +24,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use self::graph::Graph;
+pub use self::graph::NoFollows;
 use self::rows::{Rows, SOURCES, Select, Source};
 use super::folder::{
     self, Coverage, Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period,
@@ -186,8 +187,8 @@ pub struct Plan {
     pub entered_after: u64,
     /// Per table the most rows that a read meets, and the bytes of the record that hold as many.
     pub at_most: Vec<(&'static str, u64, u64)>,
-    /// The insert day of the follow lists when it is not the cut: the folder has no follows then.
-    pub lists_of: Option<String>,
+    /// Why the folder has no follows where the installation has follow lists.
+    pub no_follows: Option<NoFollows>,
 }
 
 /// The manifest of `--after`, and the SHA-256 of its file.
@@ -255,7 +256,7 @@ impl ExportCmd {
             other_access,
             entered_after: entered_after(job, &select, self.format).await?,
             at_most: at_most(job, &select, &graph, self.format, &months).await?,
-            lists_of: graph.ahead(),
+            no_follows: graph.no_follows(),
             filter,
         };
         said(Said::Plan(&plan));
@@ -1086,12 +1087,8 @@ impl fmt::Display for Plan {
             "          export --after this manifest once {} is closed",
             self.next
         )?;
-        if let Some(day) = &self.lists_of {
-            writeln!(
-                f,
-                "          no follows: their table is of insert day {day}, not of the cut;\n          they are in an \
-                 export after the statistics of that day"
-            )?;
+        if let Some(why) = &self.no_follows {
+            writeln!(f, "          no follows: {why}")?;
         }
         for (n, (name, rows, _)) in self.at_most.iter().enumerate() {
             let head = if n == 0 {

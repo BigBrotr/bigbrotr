@@ -504,7 +504,7 @@ With no seeds there is no ranking job and no rank on any surface; `status` and `
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
 
-Restart: maintain (the next run uses the new seeds and settings); census (the push list).
+Restart: maintain (the next run uses the new seeds and settings); census (the push list); serve, and with the first seed or without the last one the whole stack, whose memory limits change.
 
 Release: v0.10
 
@@ -1369,7 +1369,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+# seeds = []                         # npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none
 
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85

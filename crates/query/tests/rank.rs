@@ -387,17 +387,24 @@ async fn states() {
 }
 
 // Property: a page of the first keys of a large run reads the keys above 1 / nodes and no other, one key and the keys of
-// an estimate read a few granules, and a page that does not fit the budget of the caller is refused with a way out.
+// an estimate from it read a few granules, and a page that does not fit the budget of the caller is refused with a way out.
 // Source of truth: `read_rows` of the statements, and the number of rows written here.
 #[tokio::test]
 async fn a_page_reads_its_part() {
     let db = database().await;
-    // 100,000 keys, of which 1,000 score above 1 / 100,000
-    run(&db, "INSERT INTO rank SELECT 5, number >= 1000, reverse(toFixedString(unhex(leftPad(hex(number), 64, '0')), 32)), \
-              number, if(number < 1000, 0.0005, 0.000005), if(number < 1000, 40, 0), number + 1, 0, 0, 0, 0, 0, 0, 0 \
+    // 100,000 keys in the order of their nodes, of which each hundredth scores above 1 / 100,000
+    run(&db, "INSERT INTO rank WITH number % 100 = 0 AS is_above \
+              SELECT 5, NOT is_above, toFixedString(unhex(leftPad(hex(number), 8, '0')), 32), \
+              number, if(is_above, 0.0005, 0.000005), if(is_above, 40, 0), \
+              if(is_above, intDiv(number, 100) + 1, 1000 + number - intDiv(number, 100)), 0, 0, 0, 0, 0, 0, 0 \
               FROM numbers(100000)").await;
     run(&db, "INSERT INTO rank_runs SELECT 5, 20796, now64(3), now64(3), [], toFixedString('', 32), 1, 100000, 100000, 0, \
-              0, 0, 9, 0, 1, 1000, 0.0005, toFixedString('', 32)").await;
+              2, 0, 9, 0, 1, 1000, 0.0005, toFixedString('', 32)").await;
+    run(
+        &db,
+        "INSERT INTO rank_edges VALUES (5, 7700, 60001), (5, 60001, 60002)",
+    )
+    .await;
     let q = query(&db).await.ranking(true);
     let all = RankAsk::default();
     let few = budget(3 * 1024);
@@ -408,7 +415,7 @@ async fn a_page_reads_its_part() {
         .unwrap();
     assert_eq!(doc.items.last().unwrap().position, 999);
     let mut one = [0; 32];
-    one[0] = 77;
+    one[..4].copy_from_slice(&7_700_u32.to_be_bytes());
     let one = RankAsk {
         pubkey: Some(PubKey(one)),
         ..all.clone()
@@ -417,6 +424,14 @@ async fn a_page_reads_its_part() {
         q.rank(&one, 1, None, few).await.unwrap().items[0].position,
         78
     );
+    let walked = q.walked(few).await.unwrap()[0];
+    let source = q
+        .walk_source(walked, one.pubkey.unwrap(), few)
+        .await
+        .unwrap();
+    let graph = q.out_graph(walked).await.unwrap();
+    let walks = walk(graph, walked, source, 100).await.unwrap();
+    assert_eq!(q.estimated(&walks, few).await.unwrap().items.len(), 3);
     let deep = q
         .rank(&all, 5, doc.page.next.as_deref(), few)
         .await
