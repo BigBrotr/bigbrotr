@@ -46,8 +46,8 @@ fn check<'a>(kind: &'a str, relay: u32, status: &'a str, reason: &'a str) -> Che
     }
 }
 
-/// An `ok` open to `ip` with the outcomes of the two families, and the `net` and `geo` rows of the address, whose edition
-/// is `2026-11`: it was looked up 40 days before, when it was new.
+/// An `ok` open to `ip` with the outcomes of the two families, and the `net` and `geo` rows of the address, each of the
+/// edition `2026-11` of its database: it was looked up 40 days before, when it was new.
 fn open<'a>(relay: u32, ip: &'a str, cdn: &'a str, (v4, v6): (&'a str, &'a str)) -> [Check<'a>; 3] {
     let of = |kind, relay| Check {
         host: 1,
@@ -88,7 +88,10 @@ async fn checks(rig: &Rig, rows: &[Check<'_>]) {
             c.v6,
             c.port,
             c.verify,
-            null(["net", "geo"].contains(&c.kind), "'2026-11'".to_owned()),
+            null(
+                ["net", "geo"].contains(&c.kind),
+                format!("'{} 2026-11'", c.kind),
+            ),
             null(c.kind == "nip11" && c.of > 0, byte.clone()),
             null(c.kind == "ssl", byte.clone()),
             null(probe, byte),
@@ -167,8 +170,10 @@ async fn eight(rig: &Rig) {
     ))
     .await;
     rig.ch("INSERT INTO ip_info (ip, edition, asn, country) VALUES \
-         ('::ffff:192.0.2.1', '2026-11', 100, 'DE'), ('::ffff:192.0.2.1', '2026-12', 999, 'XX'), \
-         ('::ffff:192.0.2.6', '2026-11', 300, 'US'), ('2001:db8::9', '2026-11', 100, 'FR')")
+         ('::ffff:192.0.2.1', 'net 2026-11', 100, ''), ('::ffff:192.0.2.1', 'geo 2026-11', NULL, 'DE'), \
+         ('::ffff:192.0.2.1', 'net 2026-12', 999, ''), ('::ffff:192.0.2.1', 'geo 2026-12', NULL, 'XX'), \
+         ('::ffff:192.0.2.6', 'net 2026-11', 300, ''), ('::ffff:192.0.2.6', 'geo 2026-11', NULL, 'US'), \
+         ('2001:db8::9', 'net 2026-11', 100, ''), ('2001:db8::9', 'geo 2026-11', NULL, 'FR')")
         .await;
     rig.ch(
         "INSERT INTO certs (fingerprint, issuer_org, issuer_cn) VALUES \

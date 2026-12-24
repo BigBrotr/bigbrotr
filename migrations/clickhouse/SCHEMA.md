@@ -790,8 +790,8 @@ SELECT key, events, notes, on_one_relay FROM bb.holder_month WHERE month = '2026
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at, UTC, as its first day, from 2020 to 2039. |
-| dim | String | What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only. |
-| key | String | rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network. |
+| dim | String | What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network, no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software: the events seen on relays of one such group only. |
+| key | String | rank, cover: the canonical relay (relay map). no_other\_\*: the name of the group; cdn:&lt;provider> for an address of a CDN; the relay itself when it has no value of the dim. |
 | position | Nullable(UInt32) | rank, cover: place of the relay by its events of the month, 1: the most; else NULL. |
 | events | UInt64 | Distinct events seen; none of a restricted kind, but in the rank rows. |
 | notes | Nullable(UInt64) | Of them, the events of kind 1; NULL in the rank rows. |

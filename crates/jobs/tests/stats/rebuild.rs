@@ -450,7 +450,7 @@ async fn removed_months() {
     // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
     // is that of `no_holder_left`: no audit covers the events of kind 1. Nine are of the gift wrap: one of each table that
     // counts by kind and of `restricted_served`, three of `facet_month` and two of `replication_month`.
-    assert_eq!(before.len(), 60, "{before:#?}");
+    assert_eq!(before.len(), 65, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(

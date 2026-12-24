@@ -1603,6 +1603,19 @@ FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc   -- a tuple: argMax itself 
 INNER JOIN (SELECT sha256, argMax(facts, rule_version) AS facts FROM bigbrotr.docs GROUP BY sha256) AS d
         ON d.sha256 = l.doc;
 
+-- Where the address databases of the user put each address, by the checks up to {until}: the AS and the country, each of
+-- the edition that the newest row of its own check names, because the two come from two databases. A row counts at any
+-- age: an address is looked up when it is new and when an edition is new, not in each round. Not a view of bb.
+CREATE OR REPLACE VIEW address_place AS
+SELECT c.address AS ip, anyIf(i.asn, c.type = 'net') AS asn, anyIf(toStringCutToZero(i.country), c.type = 'geo') AS country
+FROM (SELECT assumeNotNull(ip) AS address, type, argMax(ifNull(toString(ip_edition), ''), at) AS edition
+      FROM bigbrotr.checks
+      WHERE type IN ('net', 'geo') AND method < 128 AND status = 'ok' AND ip IS NOT NULL AND at < {until:DateTime64(3)}
+      GROUP BY address, type) AS c
+INNER JOIN (SELECT ip, toString(edition) AS edition, asn, country FROM bigbrotr.ip_info FINAL) AS i
+        ON i.ip = c.address AND i.edition = c.edition
+GROUP BY c.address;
+
 CREATE OR REPLACE VIEW bb.relay (
   relay_id          UInt32                   COMMENT 'Registry number of the address.',
   url               String                   COMMENT 'The address: canonical URL with its path.',
@@ -2418,8 +2431,8 @@ COMMENT 'How the authors of the record are spread over their events, kinds, life
 
 CREATE OR REPLACE VIEW bb.holder_month (
   month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
-  dim              String            COMMENT 'What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only.',
-  key              String            COMMENT 'rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network.',
+  dim              String            COMMENT 'What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network, no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software: the events seen on relays of one such group only.',
+  key              String            COMMENT 'rank, cover: the canonical relay (relay map). no_other_*: the name of the group; cdn:<provider> for an address of a CDN; the relay itself when it has no value of the dim.',
   position         Nullable(UInt32)  COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else NULL.',
   events           UInt64            COMMENT 'Distinct events seen; none of a restricted kind, but in the rank rows.',
   notes            Nullable(UInt64)  COMMENT 'Of them, the events of kind 1; NULL in the rank rows.',
@@ -2436,7 +2449,8 @@ SELECT t.month AS month, toString(t.dim) AS dim, coalesce(r.url, h.name, t.key) 
        d.covered AS relays_covered, d.share AS weighted_share, toBool(d.low) AS low_coverage, toDate(t.run) AS as_of
 FROM (SELECT month, dim, key, position, sum(events) AS events, sum(notes) AS notes,
              sum(on_one_relay) AS on_one_relay, max(as_of) AS run,
-             if(dim IN ('rank', 'cover'), key, '') AS relay, if(dim = 'no_other_host', key, '') AS host
+             multiIf(dim IN ('rank', 'cover'), key, startsWith(key, 'relay:'), substring(key, 7), '') AS relay,
+             if(dim = 'no_other_host', key, '') AS host
       FROM bigbrotr.holder_month
       GROUP BY month, dim, key, position) AS t
 LEFT JOIN (SELECT toString(id) AS id, toNullable(argMax(url, discovered_at)) AS url FROM bigbrotr.relays GROUP BY id) AS r

@@ -496,7 +496,7 @@ Four sets, by release. Every table reads only the record, so a set follows what 
 | Set | Release | Tables | Size on the test corpus | Job per day |
 |---|---|---|---|---|
 | first | v0.4 | `kind_day`, `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `author_kind`, `coverage_span`, `coverage_month`, `author_day`, `active_authors`, `current`, `deletion`, `list_span`, `write_relay_span`, `author_relay`, `relay_declared`; monthly: `overlap`, `seen_only_here`, `replication_month` (its `content_groups` count); `seen_day`, `facet_month` (`size`, `hour`, `level`), `relay_list_stats`, the record table `headline_log`; monthly `holder_month`, `author_volume_month`; at the month end `author_cohort`, `author_dist` | 6.80 GB, 40.6 B per event (measured on an earlier definition of the set: a daily table of 0.42 MB of the events seen on one relay in place of the monthly `seen_only_here`, and `author_day` with kind 1059 rows; coverage tables, `write_relay_span`, `relay_declared`, `seen_only_here` and `replication_month` not measured) | shared pass 45.4 s + steps 7.22 s (measured on that earlier definition of the set: 0.05 + 0.43 + 0.55 + 0.13 + 0.07 + 0.02 + 0.67 + 0.47 + 1.31 + 0.55 + 2.97, the 0.02 s of its daily one-relay step included), plus 26 s to rebuild `follows` and `relay_list` after `current` (measured); `write_relay_span` and `relay_declared` not measured |
-| second | v0.5 | `delay_first`, `relay_lag`, `relay_removal_month`; the `held_at_last_audit` count of `replication_month`; `relay_first`, `restricted_served`, `relay_census_day`, the census dims of `holder_month`, and `relay_reach` | 0.02 GB, 0.1 B per event (measured on the earlier definitions of `delay_first` and `relay_lag`; `relay_removal_month` not measured) | steps 1.65 s (measured on the earlier definitions: 0.03 + 1.62) |
+| second | v0.5 | `delay_first`, `relay_lag`, `relay_removal_month`; the `held_at_last_audit` count of `replication_month`; `relay_first`, `restricted_served`, `relay_census_day`, the census dims of `holder_month`, and `relay_reach` | 0.02 GB, 0.1 B per event (measured on the earlier definitions of `delay_first` and `relay_lag`; `relay_removal_month` not measured) | steps 1.65 s (measured on the earlier definitions: 0.03 + 1.62); on a sample with 159,817 new events in the day and a made census of 5,000 relays, in seconds of CPU and rows read: `relay_first` 0.36 and 0.9 M, `restricted_served` 0.06 and 2.2 M, `relay_census_day` 1.98 and 4.2 M, the groups of `holder_month` 0.58 and 4.2 M per month |
 | third | v0.8 | `arrival_spread`, `id_checks` (daily); `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` (monthly); the facets and `day_tags`, the tag and content facets of `facet_month`, `facet_day` | not measured | not measured; the monthly steps read whole months ([#monthly](#monthly)) |
 | fourth | v0.10 | `zap_invoice`, `zap_month`, `zap_signer_month`, `author_counts` (daily); the graph metrics of `author_dist`; `rank`, `rank_runs` (the daily ranking job) | not measured | one ranking run within 2 min (start value) |
 
@@ -1775,36 +1775,7 @@ CREATE TABLE bigbrotr.holder_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- month M (monthly job): each event once, by a property of the set of relays seen holding it. g: the relays of the rank rows
--- of the run, the place of each, its host, and the number and the name of its network
-INSERT INTO bigbrotr.holder_month_next
-WITH (SELECT (groupArray(k.relay), groupArray(k.position), groupArray(r.host),
-              groupArray(toUInt8(r.network)), groupArray(toString(r.network)))
-      FROM (SELECT toUInt32(key) AS relay, position FROM bigbrotr.holder_month_next
-            WHERE month = {m} AND dim = 'rank') AS k
-      INNER JOIN (SELECT id, host, network FROM bigbrotr.relays FINAL) AS r ON r.id = k.relay) AS g
-SELECT {m}, d.1 AS dim, d.2 AS key, d.3 AS position, count(), countIf(kind = 1), countIf(length(holders) = 1), {d}
-FROM (
-  SELECT kind, copies.relay AS holders,
-         arraySort(arrayMap(r -> (transform(r, g.1, g.2, toUInt32(4294967295)), r), holders))[1] AS best,
-         arrayDistinct(arrayMap(r -> transform(r, g.1, g.3, toUInt32(0)), holders)) AS hosts,
-         arrayDistinct(arrayMap(r -> transform(r, g.1, g.4, toUInt8(0)), holders)) AS networks,
-         [('cover', toString(best.2), best.1),
-          ('no_other_host', if(length(hosts) = 1, toString(hosts[1]), ''), 0),
-          ('no_other_network', if(length(networks) = 1, transform(networks[1], g.4, g.5, ''), ''), 0)] AS ds
-  FROM bigbrotr.month_events
-  WHERE NOT restricted)                               -- restricted kinds: served only to a party
-ARRAY JOIN ds AS d
-WHERE d.2 != ''
-GROUP BY dim, key, position;
-
--- before it, once: the rank rows of M
-INSERT INTO bigbrotr.holder_month_next
-SELECT {m}, 'rank', toString(relay), toUInt32(row_number() OVER (ORDER BY events DESC, relay)), events, 0, 0, {d}
-FROM (SELECT relay, sum(n) AS events FROM bigbrotr.relay_day FINAL
-      WHERE toStartOfMonth(day) = {m} AND ins <= {d} GROUP BY relay HAVING events > 0);
-
--- from v0.5, a working table, not read by any surface: the group of each relay with a rank row in each census dim
+-- a working table, not read by any surface: the group of each relay with a rank row in each census dim
 CREATE TABLE bigbrotr.holder_groups (
   dim   LowCardinality(String), -- no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software
   relay UInt32,
@@ -1814,14 +1785,14 @@ CREATE TABLE bigbrotr.holder_groups (
 SETTINGS storage_policy = 'derived';
 ```
 
-For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim.
+For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim. The statements: `crates/jobs/sql/holder_month_rank.sql`, `holder_groups.sql` and `holder_month.sql`, in this order.
 
 - `rank`: one row per relay with an event of M: its events, and its place by them (a tie goes to the lower id).
 - `cover`: the events whose best-placed holder is the relay at place *p*. The sum of `events` over the places 1 to *N* is the events of M that a reader of the *N* largest relays sees. So the cumulative sum is the curve "relays read, in the order of size, against events seen", and its three numbers are the smallest *N* that reaches 50%, 90% and 99%. It is the order of size, not the smallest set of relays that covers the events. The denominator is the sum of the `cover` rows: the events of M with a holder.
 - `no_other_host`, `no_other_network`: the events whose every holder has one host name, or is in one network. `on_one_relay` tells the events on one relay from the events on several relays of the group. The key is the host id of `relays.host`, or the name of the network.
-- From v0.5 the census gives more groups, each from the latest census row of the relay at the run: `no_other_address` (the address of the latest answered `open` check), `no_other_asn` and `no_other_country` (`ip_info` of that address), `no_other_operator` (the `pubkey` of the latest NIP-11 document, `docs.facts`) and `no_other_software` (its `software`). An address in the CDN ranges is the group `cdn:<provider>` in the first three: thousands of hosts share such an address ([collect.md#limits](collect.md#limits)). A relay with no value of a dim is a group of its own there, with the key `relay:<id>`. The groups are those of the run, not of the time of the event: a relay that moved to another host or network counts in its new group, and the row says so with its `as_of`. An operator key and a software name are what the relay states.
+- The census gives five more groups, each from the latest census row of the relay at the run, however old, and with none from that of an alias: `no_other_address` (the address of the latest answered `open` check), `no_other_asn` and `no_other_country` (`ip_info`, by the last `net` and `geo` look-up of that address: two databases, each with an edition of its own), `no_other_operator` (the `pubkey` of the latest NIP-11 document, when it is 64 lower-case hex characters) and `no_other_software` (its `software`, cut at 64 characters; a name that begins with `relay:` is no value, because that is the key of a relay). An address in the CDN ranges is the group `cdn:<provider>` in the first three: thousands of hosts share such an address ([collect.md#limits](collect.md#limits)). A relay with no value of a dim is a group of its own there, with the key `relay:<id>`. The groups are those of the run, not of the time of the event: a relay that moved to another host or network counts in its new group, and the row says so with its `as_of`. An operator key and a software name are what the relay states.
 
-<a id="holder-groups"></a>**The relays of a run are rows, never parameters** ([#rejected](#rejected)). The statement reads the place of each relay from the rank rows of the run and its host and network from `relays`, as arrays in one scalar subquery. A group that is a text has two arrays: its number, which the statement compares, and its name, which becomes the key. From v0.5 a run writes the group of each relay with a rank row in each census dim, with a number per group, into the working table `holder_groups`: once, after the rank rows, into a table made new ([#working-new](#working-new)). The statement reads it as it reads the network, so a run counts with one set of groups while the census writes.
+<a id="holder-groups"></a>**The relays of a run are rows, never parameters** ([#rejected](#rejected)). The statement reads the place of each relay from the rank rows of the run and its host and network from `relays`, as arrays in one scalar subquery. A group that is a text has two arrays: its number, which the statement compares, and its name, which becomes the key. A run writes the group of each relay with a rank row in each census dim, with a number per group, into the working table `holder_groups`: once, after the rank rows, into a table made new ([#working-new](#working-new)). The statement reads it as it reads the network, so a run counts with one set of groups while the census writes. Before the first round of the census every relay is a group of its own.
 
 The names say what this installation saw: "seen on no other host", never "would be lost". The limits of "seen only here" hold for every `no_other_*` row ([#seen-only-here](#seen-only-here)). The restricted kinds are left out of every dim but `rank`.
 

@@ -235,7 +235,9 @@ async fn v04_question_views_exact() {
             format!(
                 "('2026-11-01', 'rank', '3', 1, 9, 0, 0, {D2}), ('2026-11-01', 'cover', '3', 1, 5, 4, 0, {D2}), \
                  ('2026-11-01', 'no_other_host', '1', 0, 2, 1, 1, {D2}), ('2026-11-01', 'no_other_host', '2', 0, 1, 0, 1, {D2}), \
-                 ('2026-11-01', 'no_other_network', 'tor', 0, 3, 3, 2, {D2})"
+                 ('2026-11-01', 'no_other_network', 'tor', 0, 3, 3, 2, {D2}), \
+                 ('2026-11-01', 'no_other_operator', 'relay:3', 0, 1, 1, 1, {D2}), \
+                 ('2026-11-01', 'no_other_asn', 'cdn:edge', 0, 2, 0, 0, {D2})"
             ),
             format!(
                 "('2026-11-01', 'cover', '3', 1, 3, 1, 2, {D2}), ('2026-11-01', 'no_other_network', 'tor', 0, 1, 0, 1, {D2})"
@@ -248,9 +250,11 @@ async fn v04_question_views_exact() {
         read(&db, "holder_month").await,
         [
             format!("2026-11-01 cover wss://c.example 1 8 5 2 {none}"),
+            format!(r"2026-11-01 no_other_asn cdn:edge \N 2 0 0 {none}"),
             format!(r"2026-11-01 no_other_host 2 \N 1 0 1 {none}"),
             format!(r"2026-11-01 no_other_host a.example \N 2 1 1 {none}"),
             format!(r"2026-11-01 no_other_network tor \N 4 3 3 {none}"),
+            format!(r"2026-11-01 no_other_operator wss://c.example \N 1 1 1 {none}"),
             format!(r"2026-11-01 rank wss://c.example 1 9 \N \N {none}"),
         ]
     );

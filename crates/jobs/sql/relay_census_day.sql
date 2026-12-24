@@ -43,17 +43,6 @@ WITH
     WHERE type = 'ssl' AND method < 128 AND relay = 0 AND status IN ('ok', 'fail') AND at >= t0 AND at < t1
       AND round NOT IN unknown
     GROUP BY host, port),
-  -- the AS and the country, each of the edition that the newest row of its check names, of any age: an address is looked
-  -- up when it is new and when the edition of the database changes, not in every round
-  places AS (
-    SELECT c.ip AS ip, anyIf(i.asn, c.type = 'net') AS asn, anyIf(toStringCutToZero(i.country), c.type = 'geo') AS country
-    FROM (
-      SELECT assumeNotNull(ip) AS ip, type, argMax(ifNull(toString(ip_edition), ''), at) AS edition FROM checks
-      WHERE type IN ('net', 'geo') AND method < 128 AND status = 'ok' AND ip IS NOT NULL AND at < t1
-      GROUP BY ip, type) AS c
-    INNER JOIN (SELECT ip, toString(edition) AS edition, asn, country FROM ip_info FINAL) AS i
-            ON i.ip = c.ip AND i.edition = c.edition
-    GROUP BY c.ip),
   stated AS (
     SELECT sha256, JSONExtractString(body, 'pubkey') AS key, JSONExtractString(facts, 'software') AS software,
            JSONExtractString(facts, 'version') AS version, JSONExtract(facts, 'declared_nips', 'Array(UInt16)') AS nips,
@@ -103,7 +92,7 @@ WITH
     LEFT JOIN (SELECT *, 1 AS known FROM tls) AS t ON t.host = k.host AND t.port = k.port
     LEFT JOIN (SELECT fingerprint, if(issuer_org = '', issuer_cn, toString(issuer_org)) AS issuer FROM certs FINAL) AS c
            ON c.fingerprint = t.seen.2
-    LEFT JOIN places AS p ON p.ip = f.address.1
+    LEFT JOIN address_place(until = t1) AS p ON p.ip = f.address.1
     LEFT JOIN (SELECT *, 1 AS known FROM stated) AS s ON s.sha256 = d.sha256),
   -- the relays with each value, and in the row `whole` those that the dim counted. `all` has its row also with no relay
   counts AS (
