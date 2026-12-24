@@ -1,4 +1,4 @@
-# The relays of this fixture whose operator asked to leave: a host with all its URLs, and one URL of a host.
+# The relays of this fixture whose operator asked to leave: a host by its name, and one by a URL.
 
 gone.example  # 2027-01-02 #1201
-wss://b.example  # 2027-01-03 #1202
+wss://left.example/nostr  # 2027-01-03 #1202

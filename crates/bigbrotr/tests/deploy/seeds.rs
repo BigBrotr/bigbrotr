@@ -53,7 +53,7 @@ fn shipped(config: &Path) -> Result<Option<usize>, String> {
 
 /// Property: a seed list has the header of the specification with every number, a window of at least 6 h, and one line per
 /// relay, `<canonical URL>  # <share> <relays per event>`, one URL per host, with shares that rise to 1 at most; it names
-/// no relay that asked to leave, by its URL or by its host. A list without the file of these relays is refused, and so is a
+/// no URL of the host of a relay that asked to leave, whether it asked by a URL or by the host. A list without the file of these relays is refused, and so is a
 /// line of that file with no day, no issue, or no relay in its one form. The files of this checkout hold all of it; a
 /// checkout with none passes, and `release-check` refuses to release it. Source of truth: docs/spec/census.md#seeds
 /// ("Criteria", "Header", "Per line") and #seeds-exclude, and the two files in `seeds/`, written by hand.
@@ -62,7 +62,6 @@ fn seeds_file_parses() {
     let good = include_str!("seeds/list.txt");
     let excluded = include_str!("seeds/excluded.txt");
     let exclude = Exclude::parse(excluded).unwrap();
-    // wss://b.example asked to leave; wss://b.example/nostr is another relay.
     assert_eq!(parses(good, &exclude), Ok(3));
     let third = "ws://c.example:8080  # 1.000 1.56";
     let relays = &good[good.find("wss://a.example").unwrap()..];
@@ -131,11 +130,16 @@ fn seeds_file_parses() {
             "1.001 1.56",
             "relay 3, ws://c.example:8080: the share",
         ),
-        // The relays that asked to leave: the URL, and each URL of the host.
+        // The relays that asked to leave: each URL of the host, also when the request names one of them.
         (
-            "wss://b.example/nostr",
-            "wss://b.example",
-            "relay 2, wss://b.example: its operator asked",
+            third,
+            "wss://left.example/nostr  # 1.000 1.56",
+            "relay 3, wss://left.example/nostr: its operator asked",
+        ),
+        (
+            third,
+            "ws://left.example:81  # 1.000 1.56",
+            "relay 3, ws://left.example:81: its operator asked",
         ),
         (
             third,
@@ -166,6 +170,7 @@ fn seeds_file_parses() {
         ("Gone.example  # 2027-01-02 #12", relay),
         ("wss://gone.example/  # 2027-01-02 #12", relay),
         ("gone.example:81  # 2027-01-02 #12", relay),
+        ("b\u{fc}cher.example  # 2027-01-02 #12", relay),
         ("https://gone.example  # 2027-01-02 #12", relay),
     ] {
         let error = Exclude::parse(&format!("# a comment\n{line}\n")).unwrap_err();
@@ -174,6 +179,11 @@ fn seeds_file_parses() {
             "{line}: {error}"
         );
     }
+    // A host is one whole name: a name below it is another one, and an IDN has the form of the canonical URL.
+    let url = |text: &str| bigbrotr_core::url::canonical(text).unwrap();
+    let idn = Exclude::parse("xn--bcher-kva.example  # 2027-01-02 #12\n").unwrap();
+    assert!(idn.holds(&url("wss://B\u{fc}cher.example./x")));
+    assert!(!idn.holds(&url("wss://a.xn--bcher-kva.example")));
     assert_eq!(
         Exclude::parse("# None asked yet.\n"),
         Ok(Exclude::default())

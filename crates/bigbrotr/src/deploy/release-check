@@ -2,8 +2,8 @@
 # release-check SHA CONFIG_DIR
 # What has to hold before a release is built (docs/spec/code.md#ci, docs/spec/census.md#seeds): ci.yml has a green push
 # run of the commit SHA, the files seeds.txt and cdn-ranges.txt of CONFIG_DIR are at most 60 days old by their header,
-# the seed list has one URL per host, which keeps every alias out, and it names no relay of seeds-exclude.txt, by its URL
-# or by its host; that file has to be there. Exit 1 names each rule that does not hold.
+# the seed list has one URL per host, which keeps every alias out, and no URL of a host of seeds-exclude.txt; that file
+# has to be there. Exit 1 names each rule that does not hold.
 set -eu
 [ $# -eq 2 ] || { echo "usage: release-check SHA CONFIG_DIR" >&2; exit 2; }
 sha=$1 config=$2 days=60 failed=0
@@ -32,10 +32,10 @@ if [ -s "$config/seeds.txt" ]; then
 fi
 excluded=$config/seeds-exclude.txt
 if [ ! -f "$excluded" ]; then
-  no "$excluded is missing: it names the relays that asked to leave the list"
+  no "$excluded is missing: write it with a line for each relay that asked to leave the list, or with a comment line when none did (docs/spec/census.md#seeds-exclude)"
 elif [ -s "$config/seeds.txt" ]; then
-  asked=$(awk "$host"' /^#/ || !NF { next } FILENAME == ARGV[1] { out[$1]; next }
-    $1 in out || host($1) in out { print $1 }' "$excluded" "$config/seeds.txt")
+  asked=$(awk "$host"' /^#/ || !NF { next } FILENAME == ARGV[1] { out[host($1)]; next }
+    host($1) in out { print $1 }' "$excluded" "$config/seeds.txt")
   [ -z "$asked" ] || no "relays that asked to leave are in $config/seeds.txt: $(echo "$asked" | tr '\n' ' ')"
 fi
 exit "$failed"

@@ -203,8 +203,13 @@ impl Pass<'_> {
 
         println!("pass: {}", outside.cdn(&ranges)?);
         let exclude = Exclude::read(&excluded)?;
-        let (text, summary) =
-            build::build(self.ch, window, &state.staging, &exclude, outside.now()).await?;
+        let built = build::build(self.ch, window, &state.staging, &exclude, outside.now()).await;
+        let (text, summary) = built.map_err(|e| {
+            format!(
+                "{e}\nThe same command reads the record of this window once more; for a new window remove \
+                 {work}/pass.json first"
+            )
+        })?;
         file::replace_text(&seeds, &text)?;
         state.done = true;
         self.keep(&state)?;

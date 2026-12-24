@@ -29,11 +29,11 @@ pub const HEADER: [&str; 14] = [
 /// The shortest window of a list: one validation pass (start value).
 pub const HOURS: u64 = 6;
 
-/// The relays whose operator asked the project to leave them out: canonical URLs, and host names, which stand for each
-/// URL of the host.
+/// The hosts of the relays whose operator asked the project to leave them out. A line with a URL stands for its host too:
+/// most URLs of a host are one relay under many paths (docs/spec/census.md), and the list has one URL of a host, so
+/// another path, port or scheme would take the place of the one that left.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Exclude {
-    urls: HashSet<String>,
     hosts: HashSet<String>,
 }
 
@@ -43,7 +43,8 @@ impl Exclude {
     pub fn read(path: &Path) -> Result<Exclude, String> {
         let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!(
-                "{} is missing: it names the relays that asked to leave the list, and with none it holds a comment line",
+                "{} is missing: write it with a line for each relay that asked to leave the list, or with a comment line \
+                 when none did (docs/spec/census.md#seeds-exclude)",
                 path.display()
             ),
             _ => format!("read {}: {e}", path.display()),
@@ -67,23 +68,21 @@ impl Exclude {
                     "line {n}: write the day and the issue of the request after the relay, as \"  # 2027-01-20 #1234\""
                 ));
             }
-            let of_host = url::canonical(&format!("wss://{relay}"));
-            if canonical(relay).is_some() {
-                list.urls.insert(relay.to_owned());
-            } else if of_host.is_ok_and(|u| u.host() == relay) {
-                list.hosts.insert(relay.to_owned());
-            } else {
+            let host = url::canonical(&format!("wss://{relay}")).ok();
+            let named = canonical(relay).or(host.filter(|u| u.host() == relay));
+            let Some(url) = named else {
                 return Err(format!(
-                    "line {n}: neither a URL in its canonical form (bigbrotr relay normalize prints it) nor a host name in \
-                     lower case"
+                    "line {n}: neither a URL in its canonical form (bigbrotr relay normalize prints it) nor the host name \
+                     of one"
                 ));
-            }
+            };
+            list.hosts.insert(url.host().to_owned());
         }
         Ok(list)
     }
 
     pub fn holds(&self, url: &RelayUrl) -> bool {
-        self.urls.contains(url.as_str()) || self.hosts.contains(url.host())
+        self.hosts.contains(url.host())
     }
 }
 

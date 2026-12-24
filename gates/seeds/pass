@@ -14,10 +14,14 @@
 #   - config/seeds-exclude.txt in this checkout (docs/spec/census.md#seeds-exclude), also when no relay asked to leave;
 #   - the ClickHouse of the installation on a port of this host (--clickhouse, by default that of staging,
 #     127.0.0.1:28123) and secrets/ch_admin in its folder, which this user can read. The admin creates and drops one
-#     database t_<unix>_<hex> beside the record, and changes nothing in the record;
-#   - free disk for a second copy of the table events, while the bytes per kind are measured;
+#     database bigbrotr_seeds beside the record, and changes nothing in the record. A run that is killed while the bytes
+#     per kind are measured leaves it, and the next run drops it;
+#   - free disk for 4 times the table events above the history guard of the installation, looked at before anything
+#     starts and before the copies;
 #   - this checkout with the commit that the installation runs (git fetch), git, curl and cargo;
-#   - no other build on the installation until the end of the window. With another one the window starts again.
+#   - no other build on the installation until the end of the window: with another one the window starts again. And no
+#     stop of it: a list needs rounds of the census over 90% of the window, else the run ends and says how to get a new
+#     window.
 #
 # It can end at any point and be started again: the same command goes on where it was, from the folder --work
 # (/work/scratch/gates/seeds/pass). After the end it does nothing more; a new pass begins when that folder is gone. Two at

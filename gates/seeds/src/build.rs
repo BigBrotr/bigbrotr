@@ -5,6 +5,10 @@
 //! (docs/spec/data.md#kind-group-ids), which it drops at the end; so it needs a user that may create a database,
 //! never `reader`. The file is written whole after every read, or not at all.
 //!
+//! The rounds of the census with status `ok` cover at least 90% of the window, else nothing is built: in a window in
+//! which the installation was stopped, its data was dropped or its canary failed, a relay would be judged by few rounds,
+//! and `network_rate` would be the events of some hours over all of them.
+//!
 //! How each criterion of census.md#seeds is read, in the window [FROM, TO):
 //! - answered: of the census rounds (`checks` rows of a round whose `rounds.status` is `ok`; a row of collect has
 //!   round 0, which is no round) with an `open` of status `ok` or `fail`, those whose `read` answered as the life cycle
@@ -19,8 +23,8 @@
 //! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
 //!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
 //! - one URL per host: the order takes the first relay of each host (greedy.rs).
-//! - left out on request: the relay or its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such
-//!   file nothing is built.
+//! - left out on request: its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such file nothing
+//!   is built.
 //!
 //! The text is held to the rules of list.rs before it is written, so a list with no relay is an error too.
 //!
@@ -33,6 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::kinds::{ENCRYPTED, READABLE};
+use bigbrotr_store::disk;
 use clickhouse::Client;
 use serde::Deserialize;
 
@@ -169,12 +174,14 @@ pub(crate) fn admin(dir: &Path, address: &str) -> Result<Client, String> {
         .with_database("bigbrotr"))
 }
 
-/// Whether `ch` can do what `build` does last: the scratch database is made and dropped, so that a login that may not is
-/// known before the hours of a window.
+/// Whether `ch` can do what `build` does last: the scratch database is made and dropped, so that a login that may not and
+/// a disk with no room are known before the hours of a window.
 pub(crate) async fn may_build(ch: &Client) -> Result<(), String> {
-    let scratch = scratch_db();
+    let (_, scratch) = databases(ch).await?;
     make(ch, &scratch).await?;
-    drop_scratch(ch, &scratch).await
+    let room = room(ch).await;
+    drop_scratch(ch, &scratch).await?;
+    room
 }
 
 /// A client of `http://[user[:password]@]host[:port]/database`. Errors never repeat the URL: it holds a password.
@@ -276,13 +283,23 @@ pub(crate) async fn build(
         )
     };
 
-    let (rounds, rounds_ok): (u64, u64) = q(&format!(
-        "SELECT toUInt64(count()), toUInt64(countIf(status = 'ok')) FROM rounds WHERE {}",
-        within("started")
-    ))
+    let (rounds, rounds_ok, measured): (u64, u64, u64) = q(
+        "SELECT toUInt64(count()), toUInt64(countIf(status = 'ok')), \
+                toUInt64(intDiv(sumIf(least(toUnixTimestamp64Milli(finished), {t:Int64} * 1000) \
+                                    - greatest(toUnixTimestamp64Milli(started), {f:Int64} * 1000), status = 'ok'), 1000)) \
+         FROM rounds WHERE started < toDateTime64({t:UInt64}, 3, 'UTC') AND finished > toDateTime64({f:UInt64}, 3, 'UTC')",
+    )
     .fetch_one()
     .await
     .map_err(err("rounds"))?;
+    if measured * 10 < (to - from) * 9 {
+        return Err(format!(
+            "the census measured {} min of the {} min of the window, and a list needs 90% of them: the installation was \
+             stopped or installed again, or its canary failed ({rounds_ok} of {rounds} rounds are ok)",
+            measured / 60,
+            (to - from) / 60
+        ));
+    }
     let relays: Vec<RelayRow> = ch
         .query("SELECT id, url, host, secret_path FROM relays FINAL WHERE network != 'import' ORDER BY id")
         .fetch_all()
@@ -620,12 +637,7 @@ struct Bytes {
 /// merged with `OPTIMIZE FINAL`, and the bytes on disk of its active parts over its rows. The scratch database is dropped at
 /// the end, also after an error.
 async fn bytes(ch: &Client) -> Result<Bytes, String> {
-    let db: String = ch
-        .query("SELECT currentDatabase()")
-        .fetch_one()
-        .await
-        .map_err(|e| format!("database: {e}"))?;
-    let scratch = scratch_db();
+    let (db, scratch) = databases(ch).await?;
     make(ch, &scratch).await?;
     let result = measure(ch, &db, &scratch).await;
     let dropped = drop_scratch(ch, &scratch).await;
@@ -634,7 +646,60 @@ async fn bytes(ch: &Client) -> Result<Bytes, String> {
     Ok(measured)
 }
 
+/// The database of the record, and the scratch database beside it: one name for one record, as `backup verify` has, so
+/// the next run drops what a run that was killed while it measured left on the installation. That of a test goes with its
+/// record (`pair_of_database` of the testkit of store).
+async fn databases(ch: &Client) -> Result<(String, String), String> {
+    let record: String = ch
+        .query("SELECT currentDatabase()")
+        .fetch_one()
+        .await
+        .map_err(|e| format!("database: {e}"))?;
+    let scratch = format!("{record}_seeds");
+    Ok((record, scratch))
+}
+
+/// The engine refuses to drop a table of more than 50 GB without it, and the copy of a group can be larger.
+const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+
+/// Whether the disk of the record has room for the copies of `measure` above the history guard, so that they stop nothing
+/// on the installation (docs/spec/flow.md#disk). A copy has its texts in two columns more, and `OPTIMIZE` writes it once
+/// again beside itself: at most 4 times the bytes of `events`.
+async fn room(ch: &Client) -> Result<(), String> {
+    let (free, events, refuse): (u64, u64, u64) = ch
+        .query(
+            "SELECT disk.free, \
+                    assumeNotNull((SELECT toUInt64(sum(bytes_on_disk)) FROM system.parts \
+                                   WHERE active AND database = currentDatabase() AND table = 'events')), \
+                    greatest( \
+                      toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
+                      toUInt64(toFloat64OrZero(extract(engine_full, \
+                        'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) * disk.total)) \
+             FROM system.tables AS t, \
+                  (SELECT min(free_space) AS free, argMin(total_space, free_space) AS total FROM system.disks \
+                   WHERE name IN (SELECT arrayJoin(disks) FROM system.storage_policies \
+                                  WHERE policy_name = 'record')) AS disk \
+             WHERE t.database = currentDatabase() AND t.name = 'events'",
+        )
+        .fetch_one()
+        .await
+        .map_err(|e| format!("the room on the disk of the record: {e}"))?;
+    let (copies, guard) = (events.saturating_mul(4), disk::thresholds(refuse).history);
+    if free < copies.saturating_add(guard) {
+        let gb = |bytes: u64| bytes.div_ceil(1_000_000_000);
+        return Err(format!(
+            "the disk of the record has {} GB free: the copies of the events by kind group take up to {} GB, and history \
+             stops on the installation below {} GB",
+            free / 1_000_000_000,
+            gb(copies),
+            gb(guard)
+        ));
+    }
+    Ok(())
+}
+
 async fn make(ch: &Client, scratch: &str) -> Result<(), String> {
+    drop_scratch(ch, scratch).await?;
     let made = ch.query(&format!("CREATE DATABASE {scratch}"));
     made.execute().await.map_err(|e| {
         format!(
@@ -644,29 +709,19 @@ async fn make(ch: &Client, scratch: &str) -> Result<(), String> {
 }
 
 async fn drop_scratch(ch: &Client, scratch: &str) -> Result<(), String> {
-    let drop = ch.query(&format!("DROP DATABASE IF EXISTS {scratch} SYNC"));
+    let drop = ch.query(&format!(
+        "DROP DATABASE IF EXISTS {scratch} SYNC {NO_DROP_LIMIT}"
+    ));
     drop.execute()
         .await
         .map_err(|e| format!("drop the scratch database {scratch}: {e}"))
-}
-
-/// The scratch database of this process: `t_<unix>_<hex>`, the form that the tests remove after 30 minutes
-/// (`leftovers` of `testkit`), so one that a killed run leaves goes too. The stamp is the start of the process; the hex is its pid.
-pub(crate) fn scratch_db() -> String {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| format!("t_{}_{:x}", file::now_s(), std::process::id()))
-        .clone()
 }
 
 async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> {
     let err = |what: &'static str| {
         move |e: clickhouse::error::Error| format!("bytes per kind group, {what}: {e}")
     };
-    let stored: u64 = ch
-        .query("SELECT toUInt64(count()) FROM events FINAL")
-        .fetch_one()
-        .await
-        .map_err(err("count"))?;
+    room(ch).await?;
     let mut groups = Vec::new();
     let readable = READABLE.map(|k| k.0.to_string()).join(", ");
     let (mut rows_all, mut text) = (0u64, [0u64; 4]);
@@ -733,36 +788,37 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .fetch_one()
             .await
             .map_err(err("parts"))?;
-        run(format!("DROP TABLE {table} SYNC"))
+        run(format!("DROP TABLE {table} SYNC {NO_DROP_LIMIT}"))
             .await
             .map_err(err("drop"))?;
         // A column of empty texts takes some bytes too.
         let large = if large_rows == 0 { 0 } else { large };
-        groups.push((
-            name,
-            ratio(rows, stored),
-            ratio(bytes, rows),
-            ratio(large, rows),
-        ));
+        groups.push((name, rows, ratio(bytes, rows), ratio(large, rows)));
         rows_all += rows;
         for (sum, of_group) in text.iter_mut().zip([plain, packed, plain_all, packed_all]) {
             *sum += of_group;
         }
     }
-    let all: u64 = ch
+    let (all, stored): (u64, u64) = ch
         .query(
             "SELECT toUInt64(sum(bytes_on_disk) - ifNull((SELECT sum(data_compressed_bytes) \
                     FROM system.data_skipping_indices \
                     WHERE database = currentDatabase() AND name = 'search_text'), 0) \
                     - ifNull((SELECT sum(data_compressed_bytes) FROM system.columns \
-                    WHERE database = currentDatabase() AND name = 'search_text'), 0)) \
+                    WHERE database = currentDatabase() AND name = 'search_text'), 0)), \
+                    assumeNotNull((SELECT toUInt64(count()) FROM events FINAL)) \
              FROM system.parts WHERE database = currentDatabase() AND active",
         )
         .fetch_one()
         .await
         .map_err(err("parts of the record"))?;
+    // The installation goes on with its work, so the record grows between two copies: a share is of the events that were
+    // copied, and the four add up to 1.
+    let groups = groups
+        .into_iter()
+        .map(|(name, rows, bytes, large)| (name, ratio(rows, rows_all), bytes, large));
     Ok(Bytes {
-        groups,
+        groups: groups.collect(),
         total: ratio(all, stored),
         text: (ratio(text[0], rows_all), ratio(text[1], rows_all)),
         text_all: (ratio(text[2], rows_all), ratio(text[3], rows_all)),

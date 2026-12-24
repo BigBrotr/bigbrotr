@@ -133,7 +133,7 @@ fn days_ago(days: u32) -> String {
 /// Property: `release-check` passes for a commit with a green push run and two lists of at most 60 days with one URL per
 /// host, and names each rule that does not hold: a commit that is not green, no answer of GitHub, a list that is missing,
 /// has no date, a date after today or is 61 days old, a second URL on one host in each form that is the same host, and a
-/// relay that asked to leave the list, by its URL or its host, or no file of these relays. Sources of truth:
+/// URL of a host that asked to leave the list, by its name or by a URL, or no file of these relays. Sources of truth:
 /// docs/spec/config.md#init-tests (60 days), docs/spec/census.md#seeds (one URL per host) and #seeds-exclude. GitHub is a
 /// program of the test, `gh` on the PATH of the script, which answers with the commit that has a green run.
 #[test]
@@ -174,9 +174,9 @@ fn release_check_names_each_rule() {
     let list = |days: u32, rows: &str| format!("# date: {}\n{rows}", days_ago(days));
     let two = "wss://a.example.com  # 0.1 1\nwss://b.example.com/path  # 0.1 1\n";
     let (seeds, ranges) = (list(0, two), list(60, "192.0.2.0/24\n"));
-    // A relay of another host, one URL of a host that the list has under another one, and no relay.
+    // Relays of other hosts: a name below one of the list is another host.
     let others =
-        "# A comment.\nc.example.com  # 2027-01-02 #12\nwss://b.example.com  # 2027-01-03 #13\n";
+        "# A comment.\nc.example.com  # 2027-01-02 #12\nwss://x.b.example.com  # 2027-01-03 #13\n";
     let left = Some(others);
     let passes = check(&green, GREEN, Some(&seeds), Some(&ranges), left);
     text(&passes, "a green commit with two lists of now");
@@ -231,6 +231,10 @@ fn release_check_names_each_rule() {
         (
             Some("wss://a.example.com  # 2027-01-02 #12\n"),
             "wss://a.example.com",
+        ),
+        (
+            Some("ws://b.example.com:81/chat  # 2027-01-02 #12\n"),
+            "wss://b.example.com/path",
         ),
     ] {
         let out = of(excluded);

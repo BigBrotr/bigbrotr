@@ -55,12 +55,12 @@ const RELAYS: [(u32, &str, u32, u8); 20] = [
     (16, "wss://q.example", 15, 0),
     (17, "wss://r.example", 16, 0),       // served only after AUTH
     (18, "wss://s.example", 17, 0), // no history session: it was not asked, so it is in no sum of the NIP-77 share
-    (19, "wss://t.example", 18, 0), // its URL is on the list of those that asked to leave
+    (19, "wss://t.example", 18, 0), // another URL of its host is on the list of those that asked to leave
     (20, "wss://u.example/inbox", 19, 0), // its host is
 ];
 /// The relays that asked to leave, in the form of docs/spec/census.md#seeds-exclude.
 const EXCLUDED: &str =
-    "# A comment line.\n\nwss://t.example  # 2027-01-02 #12\nu.example  # 2027-01-03 #13\n";
+    "# A comment line.\n\nwss://t.example/chat  # 2027-01-02 #12\nu.example  # 2027-01-03 #13\n";
 /// The header line `nip77_share`. a, e and m have a session of NIP-77 that ended ok, and 13 of the 35 copies on the
 /// relays with a history session; with one URL per host, the shortest, the copy of a.example/path is not counted: 13 of
 /// 34. A sum with the copy of s would be 13 of 36.
@@ -145,6 +145,14 @@ async fn record(ch: &Client) -> Result<Record, String> {
             })
             .collect::<Vec<_>>()
             .join(", ")
+    ))
+    .await?;
+    // The census worked all the time of the window: a round each 5 min, whose checks say nothing here.
+    exec(format!(
+        "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects) \
+         SELECT 100 + number, 1, toDateTime64({f} + number * 300, 3, 'UTC'), toDateTime64({f} + (number + 1) * 300, 3, 'UTC'), \
+                'ok', 'ok', 17 FROM numbers({})",
+        (t - f) / 300
     ))
     .await?;
     // Checks: open and read of every relay in every round, but these. Columns: type, relay, round, method,
@@ -586,8 +594,24 @@ pub async fn run() -> Result<String, String> {
     let now = 1_800_000_000;
     let staging =
         "/data/staging · bigbrotr 0.3.0 · commit 4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809";
-    let (text, summary) = build::build(ch, window, staging, &exclude, now).await?;
+    // What a run that was killed while it measured left: this run drops it. The engine drops no table of more than 1 byte
+    // for this client, as it drops none of more than 50 GB for each other one.
+    let left = scratch(ch).await?;
+    for sql in [
+        format!("CREATE DATABASE {left}"),
+        format!(
+            "CREATE TABLE {left}.encrypted ENGINE = MergeTree ORDER BY number AS SELECT number FROM numbers(9)"
+        ),
+    ] {
+        ch.query(&sql).execute().await.map_err(|e| e.to_string())?;
+    }
+    let small = ch
+        .clone()
+        .with_setting("max_table_size_to_drop", "1")
+        .with_setting("max_partition_size_to_drop", "1");
+    let (text, summary) = build::build(&small, window, staging, &exclude, now).await?;
     check_list(&text, &record, now, staging)?;
+    leftover(ch).await?;
 
     // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
     let (all, _) = build::build(ch, window, staging, &Exclude::default(), now).await?;
@@ -596,17 +620,31 @@ pub async fn run() -> Result<String, String> {
             return Err(format!("build self-test: {url} breaks another rule too"));
         }
     }
-    // A window in which nothing passed gives no file.
-    let before = (window.0 - 30 * 86_400, window.1 - 30 * 86_400);
-    match build::build(ch, before, staging, &exclude, now).await {
-        Err(e) if e.contains("the list has no relay") => {}
-        other => {
-            return Err(format!(
-                "build self-test: an empty window gave {:?}",
-                other.map(|r| r.1)
-            ));
+    // The first hours of the window, in which nothing passed, and windows that the census did not measure to 90%: with a
+    // day of 9 before its first round (the other 8 and the ten rounds of half a minute), and with no round at all.
+    let (from, to, day) = (window.0, window.1, 86_400);
+    for (window, says) in [
+        ((from, from + 6 * 3600), "the list has no relay"),
+        (
+            (from - day, to),
+            "the census measured 11525 min of the 12960",
+        ),
+        (
+            (from - 30 * day, to - 30 * day),
+            "the census measured 0 min",
+        ),
+    ] {
+        match build::build(ch, window, staging, &exclude, now).await {
+            Err(e) if e.contains(says) => {}
+            other => {
+                return Err(format!(
+                    "build self-test: want an error with {says:?}: {:?}",
+                    other.map(|r| r.1)
+                ));
+            }
         }
     }
+    grows(ch, window, staging, &exclude, now).await?;
 
     // The reader user, with its real grants (migrations/clickhouse/0001_record.sql): it reads the record but may
     // not create the scratch database, so the run fails and an old file stays whole.
@@ -631,30 +669,64 @@ pub async fn run() -> Result<String, String> {
     Ok(format!("build self-test ok: {summary}"))
 }
 
-/// The scratch database of this run did not stay, and one that a kill leaves has a name that the tests remove
-/// (`leftovers` of `crates/store/src/testkit.rs`): `t_`, 10 digits, `_`, hex digits.
+/// A record that gets events while the groups are measured, as that of an installation at work: the four shares add up to
+/// 1, else the binary refuses the bytes of the list.
+async fn grows(
+    ch: &Client,
+    window: (u64, u64),
+    staging: &str,
+    exclude: &Exclude,
+    now: u64,
+) -> Result<(), String> {
+    let more = async {
+        for n in 0u64.. {
+            let insert = ch.query(&format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, unhex(repeat('bb', 32)), 1000000000 + {n}, unhex(leftPad(hex({n} * 100 + number), 64, '0')), \
+                        unhex(repeat('00', 64)), [], 'more', 4, 'full', 11000 FROM numbers(100)"
+            ));
+            insert.execute().await.map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    };
+    let (text, _) = tokio::select! {
+        built = build::build(ch, window, staging, exclude, now) => built?,
+        ended = more => return Err(format!("build self-test: the inserts ended: {ended:?}")),
+    };
+    let head = list::header(&text);
+    let shares = head.iter().filter(|(k, _)| k == "bytes").take(4);
+    let shares = shares.filter_map(|(_, v)| v.split(' ').nth(1)?.parse::<f64>().ok());
+    let sum: f64 = shares.sum();
+    if (sum - 1.0).abs() > 0.005 {
+        return Err(format!(
+            "build self-test: the shares of a record that grows add up to {sum}\n{text}"
+        ));
+    }
+    Ok(())
+}
+
+/// The scratch database of the record of `ch`: a name of the test's own pair, so the tests remove what a killed one leaves
+/// (`pair_of_database` of `crates/store/src/testkit.rs`).
+async fn scratch(ch: &Client) -> Result<String, String> {
+    let name = ch.query("SELECT concat(currentDatabase(), '_seeds')");
+    name.fetch_one().await.map_err(|e| e.to_string())
+}
+
+/// No scratch database of this record stayed.
 async fn leftover(ch: &Client) -> Result<(), String> {
-    let name = build::scratch_db();
-    let (left, pruned): (u64, u8) = ch
-        .query(
-            "SELECT countIf(name = {n:String}), any(match({n:String}, '^t_[0-9]{10}_[0-9a-f]+$')) \
-             FROM system.databases",
-        )
+    let name = scratch(ch).await?;
+    let left: u64 = ch
+        .query("SELECT count() FROM system.databases WHERE name = {n:String}")
         .param("n", name.as_str())
         .fetch_one()
         .await
         .map_err(|e| e.to_string())?;
-    if left != 0 {
-        return Err(format!(
+    match left {
+        0 => Ok(()),
+        _ => Err(format!(
             "build self-test: the scratch database {name} stayed"
-        ));
+        )),
     }
-    if pruned != 1 {
-        return Err(format!(
-            "build self-test: no test removes a leftover {name}"
-        ));
-    }
-    Ok(())
 }
 
 /// The file against the hand-computed list and against numbers computed here from the fixture alone.
@@ -974,6 +1046,26 @@ pub async fn pass() -> Result<String, String> {
     }
     put("events.json", &events)?;
     put("calls", "")?;
+    // A login that may not build the list, and a disk with no room for the copies: known before a relay is asked.
+    let reader = db.clickhouse_as("reader");
+    let of_reader = Pass {
+        ch: &reader,
+        ..of_pass("reader", &folder)
+    };
+    says(of_reader.run(&stage).await, "scratch database")?;
+    let guard = |bytes: u64| {
+        let setting = format!("min_free_disk_bytes_to_perform_insert = {bytes}");
+        let set = db
+            .clickhouse()
+            .query(&format!("ALTER TABLE events MODIFY SETTING {setting}"));
+        async move { set.execute().await.map_err(|e| e.to_string()) }
+    };
+    guard(1 << 60).await?;
+    says(of_pass("full", &folder).run(&stage).await, "GB free")?;
+    guard(0).await?;
+    if !had("calls").is_empty() {
+        return fail("a pass that cannot end did something", &had("calls"));
+    }
 
     // The second `relay add` fails: the first one counts.
     put("breaks", "")?;
@@ -1019,6 +1111,24 @@ pub async fn pass() -> Result<String, String> {
     let again = the_pass.run(&stage).await?;
     if !again.contains("done before") || had("calls") != calls {
         return fail("a pass that was done", &again);
+    }
+    // A pass in whose window the installation was stopped: the file stays, and the way to a new window is one that works.
+    let stopped = of_pass("stopped", &folder);
+    stage.now.set(to + 30 * 86_400);
+    let error = stopped.run(&stage).await.err().unwrap_or_default();
+    let state = stopped.work.join("pass.json");
+    if !error.contains("a list needs 90%") || !error.contains(&state.display().to_string()) {
+        return fail("a window with no round of the census", &error);
+    }
+    if fs::read_to_string(config.join("seeds.txt")).map_err(io)? != text {
+        return fail("a pass with no list changed the file", &error);
+    }
+    let first = stopped.state()?.window;
+    fs::remove_file(&state).map_err(io)?;
+    stage.plan.borrow_mut().push_back(Wait::Stop);
+    says(stopped.run(&stage).await, "stopped")?;
+    if stopped.state()?.window <= first {
+        return fail("the window after a new start", &stopped.state()?);
     }
     fs::remove_dir_all(&dir).map_err(io)?;
     leftover(db.clickhouse()).await?;
