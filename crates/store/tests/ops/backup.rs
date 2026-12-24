@@ -1043,6 +1043,49 @@ async fn the_lock_comes_after_the_minute() {
     clean(&target).await;
 }
 
+// Property: a run whose target stops to answer before the first write says nothing of the backup of its minute, which
+// another run made whole. Source of truth: the answers given here, the manifest of that backup and then 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_lost_before_the_first_write() {
+    use std::io::Write as _;
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let path = format!("backups/{}/BACKUP.json", first.id);
+    let whole = target.get(&path).await.unwrap().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let answers = std::thread::spawn(move || {
+        for (status, body) in [("200 OK", whole), ("503 Service Unavailable", Vec::new())] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                asked.push(byte[0]);
+            }
+            let length = body.len();
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .unwrap();
+        }
+    });
+    let url = format!("s3://{BUCKET}/x?endpoint={endpoint}");
+    let lost = Target::parse(&url, || Ok(credentials())).unwrap();
+    let e = run(db.store(), &lost, plan(t0 + 20)).await.unwrap_err();
+    answers.join().unwrap();
+    let text = e.to_string();
+    assert!(text.contains(&format!("read {path}")), "{text}");
+    assert!(!text.contains("is not complete"), "{text}");
+    clean(&target).await;
+}
+
 // Property: a run that is dropped while it waits, as Ctrl-C drops it, leaves the target as it was and no lock: the next
 // run takes the lock, ends the row of the stopped one and makes its backup. Source of truth: the files of the target
 // and the `job` rows.

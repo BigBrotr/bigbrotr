@@ -124,10 +124,11 @@ impl BackupCmd {
                 if facts.daily {
                     return work.await.map(Report::Run);
                 }
-                interrupt::until(interrupt::ctrl_c(), work)
-                    .await
-                    .unwrap_or_else(|| Err(stopped()))
-                    .map(Report::Run)
+                let Some(done) = interrupt::until(interrupt::ctrl_c(), work).await else {
+                    end_stopped(store).await;
+                    return Err(stopped());
+                };
+                done.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
@@ -192,11 +193,26 @@ async fn refused<T>(store: &Store, result: Result<T, Error>) -> Result<T, Error>
     result
 }
 
-/// Ctrl-C in `backup run`. The process ends, and the job lock with its session.
+/// How long the end of the session of a stopped run may take to free the job lock.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the row of a run that Ctrl-C stopped, so `status backup` does not say that it still runs. Its session is gone, so
+/// under the job lock each `running` row is of a run that ended. A command that has the lock by now did this itself.
+async fn end_stopped(store: &Store) {
+    let ended = async {
+        let lock = Lock::bare(store, STOP_WAIT).await?;
+        job::fail_running(lock.pg(), job::BACKUP, SystemTime::now()).await
+    };
+    if let Err(e) = ended.await {
+        tracing::info!(error = %e, "the row of the stopped run was not ended: the next command of the backups ends it");
+    }
+}
+
+/// Ctrl-C in `backup run`: its work is dropped, and the job lock ends with its session.
 fn stopped() -> Error {
     Error::Interrupted {
         done: "backup run stopped before its end: only a backup that `bigbrotr backup list` names is complete, and the \
-               next run removes what another one wrote"
+               next run removes the files of one that is not"
             .to_owned(),
         fix: "run it again".to_owned(),
     }
@@ -428,11 +444,14 @@ async fn act(
         run.tag.as_deref(),
     )
     .await?;
+    // Before that a failure says nothing of the backup `dates.0`: another run may have made it, whole.
+    let mut begun = false;
     let result = async {
         if manifest_of(target, &dates.0).await?.is_some() {
             let clock = (run.at, started);
             dates = later(store, target, clock, &lock, begin, &mut hooks).await?;
         }
+        begun = true;
         let (id, cutoff) = &dates;
         backup(store, target, &run, id, cutoff, &lock, &mut hooks).await
     }
@@ -447,7 +466,7 @@ async fn act(
         .await;
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
-        Error::BackupFailed { detail, fix } if !detail.contains("nothing was") => Error::BackupFailed {
+        Error::BackupFailed { detail, fix } if begun && !detail.contains("nothing was") => Error::BackupFailed {
             detail: format!(
                 "{detail}; backup {id} is not complete: no manifest was written, and the next run removes what it wrote"
             ),
