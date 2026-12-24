@@ -615,7 +615,7 @@ fn sighting_rows(entries: &[Journaled], ins: i32) -> Vec<SightingOf> {
     }
     let mut out: Vec<SightingOf> = first
         .values()
-        .map(|(kind, _, created_at, id, relay, method, seen)| {
+        .map(|(kind, _, created_at, id, relay, method, seen, _)| {
             let id = hex::encode_upper(id);
             (*created_at, id, *relay, *method, 0, *seen, ins, *kind)
         })

@@ -5,6 +5,7 @@ use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lane;
 use serde_json::Value;
 
 use super::common::terminal;
@@ -423,13 +424,13 @@ async fn arrival_waits_for_an_open_epoch() {
             .unwrap()
     };
 
-    let first = take(BodyWriter::Collect, now - 60_000).await;
-    acknowledged(&db, BodyWriter::Collect, first, &[of(1)]).await;
+    let first = take(BodyWriter::Collect(Lane::Live), now - 60_000).await;
+    acknowledged(&db, BodyWriter::Collect(Lane::Live), first, &[of(1)]).await;
     let open = take(import, now - 50_000).await;
     for (n, seal_ms) in [(4, now - 40_000), (5, now - 30_000)] {
-        let epoch = take(BodyWriter::Collect, seal_ms).await;
+        let epoch = take(BodyWriter::Collect(Lane::Live), seal_ms).await;
         assert!(epoch > open);
-        acknowledged(&db, BodyWriter::Collect, epoch, &[of(n)]).await;
+        acknowledged(&db, BodyWriter::Collect(Lane::Live), epoch, &[of(n)]).await;
     }
 
     let walk = |cursor: Option<&str>| {
