@@ -69,6 +69,9 @@ problem_types! {
     CutNotKept = "cut-not-kept", 422,
         "This installation cannot answer the question at that cut: `as_of` is outside the days that it keeps, or the question keeps only its last state.",
         "Ask for a day of `available`, or leave out `as_of`.";
+    ArrivalNotKept = "arrival-not-kept", 422,
+        "The walk by arrival no longer goes back to the position of the cursor or of `arrived_since`; the record still holds these events.",
+        "Run `bigbrotr export`, then walk with no cursor from the day after `as_of` in its `MANIFEST.json`.";
     SearchUnavailable = "search-unavailable", 422,
         "The text search is off here, or the search text gives no word.",
         "Search by author, kind or tag.";

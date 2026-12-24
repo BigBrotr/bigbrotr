@@ -27,15 +27,15 @@ SELECT pubkey, kind, CAST(count(*) AS UBIGINT) AS events, min(created_at) AS fir
        max(created_at) AS last_created_at, min(insert_day) AS first_insert_day, (SELECT as_of FROM folder.cut) AS as_of
 FROM bb.event GROUP BY pubkey, kind;
 
--- A key whose every event is a gift wrap (kind 1059) is no author. The first week starts on 1970-01-01.
+-- A key whose every event is of a kind that one-time keys sign is no author. The first week starts on 1970-01-01.
 CREATE OR REPLACE VIEW bb.author_day AS
 SELECT DISTINCT folder.day(created_at) AS day, pubkey[1:16] AS pubkey_prefix, (SELECT as_of FROM folder.cut) AS as_of
-FROM bb.event WHERE kind <> 1059;
+FROM bb.event WHERE kind NOT IN ({one_time});
 
 CREATE OR REPLACE VIEW bb.active_authors AS
 SELECT p.period, greatest(CAST(date_trunc(p.period, a.day) AS DATE), DATE '1970-01-01') AS start,
        CAST(count(DISTINCT a.pubkey) AS UBIGINT) AS authors, (SELECT as_of FROM folder.cut) AS as_of
-FROM (SELECT DISTINCT folder.day(created_at) AS day, pubkey FROM bb.event WHERE kind <> 1059) AS a
+FROM (SELECT DISTINCT folder.day(created_at) AS day, pubkey FROM bb.event WHERE kind NOT IN ({one_time})) AS a
 CROSS JOIN (VALUES ('day'), ('week'), ('month')) AS p(period)
 GROUP BY ALL;
 
@@ -43,7 +43,7 @@ CREATE OR REPLACE VIEW bb.author_relay AS
 SELECT e.pubkey[1:16] AS pubkey_prefix, p.relay, CAST(count(*) AS UBIGINT) AS events,
        min(p.insert_day) AS first_insert_day, (SELECT as_of FROM folder.cut) AS as_of
 FROM folder.pair AS p JOIN bb.event AS e ON e.id = p.id AND e.created_at = p.created_at
-WHERE e.kind <> 1059 GROUP BY ALL;
+WHERE e.kind NOT IN ({one_time}) GROUP BY ALL;
 
 -- The months that ended by the cut, as the instance counts them, among the 1,000 relays with the most events of each.
 -- The time before 2020 is one month, 1970-01-01, and that from 2040 has no end. A folder does not say how much of a month

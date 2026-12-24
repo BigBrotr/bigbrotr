@@ -54,7 +54,7 @@ pub struct IndexItem {
     pub links: QuestionLinks,
 }
 
-/// The time that the items of a question are of. A closed list.
+/// The time that the items of a question are of. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
@@ -64,6 +64,8 @@ pub enum Axis {
     AskedAt,
     /// The ended UTC days of the census.
     CensusDay,
+    /// The day on which this installation wrote the event; the answer is of one day, that of `as_of`.
+    InsertDay,
 }
 
 /// Whether an answer at an earlier insert day can be asked. A closed list.

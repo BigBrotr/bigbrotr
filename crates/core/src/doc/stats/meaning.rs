@@ -2,9 +2,8 @@
 //! numbers count, its sentence, the value of `meaning` of its document (what is counted, on which axis and among what),
 //! and, for a question of this build, what a reader can ask of it and which number stands for it.
 
-use super::Period;
 use super::headline::Headline;
-use super::index::Axis;
+use super::{Axis, Period};
 use crate::doc::{CountBy, Question};
 
 // The tokens of docs/spec/web.md#stats-index.
@@ -56,8 +55,9 @@ pub struct StatsQuestion {
 #[derive(Clone, Copy, Debug)]
 pub struct Built {
     pub question: Question,
+    /// Whose day an item is about.
     pub axis: Axis,
-    /// The periods of an item; none for a question about the last days.
+    /// The periods of an item; none for the answer of one insert day, and for one of the last days.
     pub periods: &'static [Period],
     /// The parameters of this question. `as_of`, `limit` and `cursor` go with every one, and `since`, `until` and `month`
     /// with each one that has periods.
@@ -213,7 +213,7 @@ meanings! {
             headline: Some((Headline::OneRelayShare, &[("kinds", "1")])),
         });
     AuthorsMeaning = "authors", Keys, Published,
-        "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.",
+        "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
         Some(Built {
             question: Question::Authors,
             axis: Axis::CreatedAt,
@@ -225,7 +225,7 @@ meanings! {
             headline: Some((Headline::AuthorsMonth, &[("period", "month")])),
         });
     AuthorVolumeMeaning = "author_volume", Keys, Published,
-        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out.",
+        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out.",
         Some(Built {
             question: Question::AuthorVolume,
             axis: Axis::CreatedAt,
@@ -235,6 +235,18 @@ meanings! {
             views: &["bb.author_volume_month", "bb.coverage_month"],
             field: Some("authors"),
             headline: Some((Headline::AuthorsNoteMonth, &[("kinds", "1")])),
+        });
+    CitedMeaning = "cited", Protocol, Published,
+        "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+        Some(Built {
+            question: Question::Cited,
+            axis: Axis::InsertDay,
+            periods: &[],
+            params: &[words("reference", "any", &["any", "reply", "quote", "reaction", "repost", "zap"])],
+            denominator: None,
+            views: &["bb.cited_day"],
+            field: None,
+            headline: None,
         });
     DelayMeaning = "delay", Speed, Published,
         "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
@@ -280,7 +292,7 @@ meanings! {
             periods: &[Period::Day, Period::Month],
             params: &[any("relay")],
             denominator: None,
-            views: &["bb.relay_day", "bb.relay_kind_month", "bb.seen_on_no_other", "bb.overlap", "bb.coverage_month"],
+            views: &["bb.relay_day(relay)", "bb.relay_kind_month(relay)", "bb.seen_on_no_other", "bb.overlap", "bb.coverage_month"],
             field: None,
             headline: None,
         });
@@ -352,7 +364,7 @@ meanings! {
             periods: &[],
             params: &[any("relay"), any("network"), count("days", REACH_DAYS), count("min_checks", MIN_CHECKS)],
             denominator: Some("reachable_s + unreachable_s, per relay"),
-            views: &["bb.relay_reach"],
+            views: &["bb.relay_reach(days)"],
             field: None,
             headline: None,
         });

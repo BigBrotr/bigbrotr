@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorVolumeDoc,
-    AuthorsDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited,
+    AuthorsDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
     ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut,
     DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance, DeletionComplianceDoc,
     DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
@@ -158,6 +158,7 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.authors" => through::<AuthorsDoc>(text, pretty),
         "stats.author_volume" => through::<AuthorVolumeDoc>(text, pretty),
         "kinds" => through::<KindsDoc>(text, pretty),
+        "stats.cited" => through::<CitedDoc>(text, pretty),
         "stats.delay" => through::<StatsDelayDoc>(text, pretty),
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
@@ -415,7 +416,7 @@ fn v04_documents() -> Vec<&'static str> {
                 || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 22, "{names:?}");
+    assert_eq!(names.len(), 23, "{names:?}");
     names
 }
 
@@ -560,10 +561,10 @@ fn statistics_keys_in_order() {
     ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
-        ("authors", &["gift_wrap_keys"]),
+        ("authors", &["one_time_keys"]),
         ("delay", &["not_recorded"]),
         ("deletions", &["targets", "marked"]),
-        ("summary", &["changes"]),
+        ("summary", &["changes", "unknown_names"]),
         ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
             "relay",
@@ -626,7 +627,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, keys, "{}", doc.name);
     }
-    assert_eq!(questions, 16);
+    assert_eq!(questions, 17);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
@@ -1163,7 +1164,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 8] = [
+    let cases: [(&str, &[&str]); 9] = [
         (
             "status",
             &[
@@ -1240,7 +1241,17 @@ fn value_without_source_is_null() {
             "stats.relay",
             &["/since", "/arrival_delay", "/removals", "/reach"],
         ),
-        ("stats.authors", &["/gift_wrap_keys"]),
+        ("stats.authors", &["/one_time_keys", "/items/0/two_days"]),
+        (
+            "stats.cited",
+            &[
+                "/items/0/replies",
+                "/items/0/quotes",
+                "/items/0/reactions",
+                "/items/0/reposts",
+                "/items/0/zaps",
+            ],
+        ),
     ];
     for (name, paths) in cases {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -2491,6 +2502,7 @@ fn cite_format() {
     }
     for question in [
         Question::Events,
+        Question::Cited,
         Question::Delay,
         Question::Deletions,
         Question::Relay,
@@ -2613,6 +2625,16 @@ fn cite_format() {
                     covered: 1294,
                     collected: 1482,
                 },
+            },
+        ),
+        (
+            "stats.cited",
+            Cited {
+                question: Question::Cited,
+                filter: "reference any",
+                args: "--reference any",
+                oldest_run: None,
+                denominator: Denominator::None,
             },
         ),
         (
@@ -2770,6 +2792,7 @@ mod cut {
             Question::Replication(CountBy::SeenAtAnyTime),
             Question::Authors,
             Question::AuthorVolume,
+            Question::Cited,
             Question::Delay,
             Question::Deletions,
             Question::Overlap,
@@ -4663,7 +4686,7 @@ fn meanings_are_one_list() {
             (question.to_owned(), sentence)
         })
         .collect();
-    assert_eq!(specified.len(), 8, "{specified:?}");
+    assert_eq!(specified.len(), 9, "{specified:?}");
     for question in QUESTIONS {
         let (sentence, name) = (question.meaning, format!("stats.{}", question.name));
         let doc: Value = serde_json::from_str(&golden(&name)).unwrap();

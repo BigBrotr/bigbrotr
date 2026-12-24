@@ -401,13 +401,15 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them, restored
-// into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
-// backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
-// the query log of the server holds the password. The log is read once it holds the two statements that set the
-// password: ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
-// query log of the server.
+// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them,
+// restored into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds
+// the rows of the manifest, each PostgreSQL table the rows of its file, `job` beside them the mark of the restore and
+// the time that the next NIP-85 signing comes after (docs/spec/nip85.md#signing), `doctor` of B exits 0 with every
+// invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no backup
+// before the next migration, the user logs in with the new password only, and neither the document, its text nor the
+// query log of the server holds the password. The log is read once it holds the two statements that set the password:
+// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth:
+// the rows written into A, the manifest, count() on B, the login and the query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -481,7 +483,20 @@ async fn backup_verify_restores_counts() {
                 f.rows
             );
         } else if f.table == "job" {
-            assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
+            let sql = "SELECT concat_ws(' ', name, state, args ->> 'id') FROM job ORDER BY name";
+            let jobs = b.postgres().query(sql, &[]).await.unwrap();
+            let jobs: Vec<String> = jobs.iter().map(|r| r.get(0)).collect();
+            let id = &backup.id;
+            let want = [
+                format!("backup running {id}"),
+                "nip85 done".to_owned(),
+                format!("restore done {id}"),
+            ];
+            assert_eq!(
+                (jobs, f.rows),
+                (want.to_vec(), 1),
+                "the row of the backup and two marks"
+            );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");
         } else {
@@ -2143,13 +2158,13 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 }
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
-// a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
-// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. A name that the
-// schema does not have as a table queues nothing, and the document names it apart. Source of truth: the row "a restore" of
-// the triggers in docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+// a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
+// them again); `statistics_queued` names the same tables. A name that the schema does not have as a table queues
+// nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
+// docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
-    let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
+    let rows = ["relay_day", "id_index", "rank_runs", "current"];
     let more = ["rank", "headline_log", "kind_day", "gone_since"];
     let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
@@ -2163,7 +2178,7 @@ async fn queues_statistics_rebuild() {
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
-    let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
+    let (_b, doc, jobs) = with_derived(&["id_index", "headline_log"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
 }

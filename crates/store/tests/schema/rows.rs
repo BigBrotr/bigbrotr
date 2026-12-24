@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::{Asked, Asks};
-use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
@@ -445,7 +445,7 @@ async fn host_pause_reaches_every_relay() {
     asks.request(id_of(r[2]), ms(noon));
     asks.refusal(id_of(r[0]), ms(noon), Refusal::Http(429));
     asks.refusal(id_of(r[0]), ms(noon), Refusal::Http(403));
-    asks.refusal(id_of(r[1]), ms(noon), Refusal::Notice);
+    asks.refusal(id_of(r[1]), ms(noon), Refusal::Notice(RateWord::Slow));
     let written = relay_status::add_asked(pg, t(noon), &asks.take()).await;
     assert_eq!(written.unwrap(), 3);
 
@@ -647,12 +647,12 @@ async fn tick_adds_its_counts() {
             .unwrap()
     };
     let first = [
-        (r[0], asked(DAY, 3, &[("429", 1), ("notice", 2)])),
+        (r[0], asked(DAY, 3, &[("429", 1), ("notice_slow", 2)])),
         (r[1], asked(DAY, 5, &[])),
         (r[2], asked(DAY, 7, &[])),
     ];
     assert_eq!(write(10, &first).await, 2);
-    let sums = Some(json!({"429": 2, "notice": 2}));
+    let sums = Some(json!({"429": 2, "notice_slow": 2}));
     assert_eq!(counters(r[0]).await, (Some(DAY), (1, 1), 4, sums.clone()));
     assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 5, None));
     assert_eq!(relay_status::read(pg, r[2]).await.unwrap(), None);

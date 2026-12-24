@@ -10,7 +10,7 @@ use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionComplianceAsk,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort, SpotChecksAsk,
     SummaryAsk, When,
@@ -325,6 +325,12 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::Cited(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::cited(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Delay(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::delay(&core, ask, after, budget).await
@@ -416,6 +422,7 @@ enum Ask<'a> {
     Replication(ReplicationAsk, &'a Page),
     Authors(AuthorsAsk, &'a Page),
     AuthorVolume(AuthorVolumeAsk, &'a Page),
+    Cited(CitedAsk, &'a Page),
     Delay(DelayAsk, &'a Page),
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
@@ -472,9 +479,11 @@ fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
 fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    range.map(range_in_order).transpose()?;
+    if let Some(range) = range {
+        range_in_order(range)?;
+    }
     kept_per_insert_day(question, as_of, &command)?;
-    let (since, until) = range.map(ends).unwrap_or_default();
+    let (since, until) = range.map_or((None, None), ends);
     let when = |end: Option<DayOrMonth>, field: &str| {
         end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
             .transpose()
@@ -488,6 +497,12 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         .transpose()?;
     let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
     Ok(match cmd {
+        StatsCmd::Cited {
+            reference, page, ..
+        } => {
+            let reference = (*reference).into();
+            Ask::Cited(CitedAsk { reference, as_of }, page)
+        }
         StatsCmd::Events {
             kinds,
             groups,

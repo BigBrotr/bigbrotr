@@ -16,9 +16,9 @@ use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 use tokio_postgres::{Client, GenericClient};
 
 use super::{
-    COMMIT_CEILING, Epoch, Found, ImportIds, SightingRow, by_arrival_rows, by_author_rows,
-    by_time_rows, content_len, copied_ids, event_months, id_index_rows, insert_client, level_value,
-    registry_rows, row_bytes, send, sighting_method, tag_rows,
+    COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
+    by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
+    level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::calendar::day;
 use crate::chain::{Clock, Wall};
@@ -470,9 +470,9 @@ impl ImportWriter {
         }
         let epoch = &epoch;
         self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
-        for rows in event_months(epoch).into_values() {
-            self.insert_refs("events", &rows).await?;
-        }
+        // `keep_richer` took out each body that changes no stored row.
+        let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
+        self.insert_refs("events", &bodies).await?;
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
         let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &Found::new()));
         let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));

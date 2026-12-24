@@ -29,10 +29,11 @@ use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 7] = [
+const NO_RELAY: [&str; 8] = [
     "active_authors",
     "author_dist",
     "author_volume_month",
+    "cited_day",
     "current",
     "deletion",
     "kind_day",
@@ -118,6 +119,16 @@ pub(super) enum Origin {
     Sightings,
     /// The rounds of the census: its days are the ended UTC days, whatever collect does.
     Census,
+}
+
+impl Origin {
+    /// The role that these rows come from does not run.
+    pub(super) async fn is_off(self, r: Reads<'_>) -> Result<bool, ReadError> {
+        match self {
+            Origin::Census => Ok(!r.within(async { Ok(r.q.runs_census().await?) }).await?),
+            Origin::Record | Origin::Sightings => Ok(!r.q.collect.runs),
+        }
+    }
 }
 
 impl Tables {
@@ -234,17 +245,8 @@ impl<const N: usize> Frame<N> {
         };
         let written = written(&off);
         let of = [tables.needed, tables.daily, tables.monthly, written];
-        let mut states = states(r, &of).await?;
-        let is_off = match tables.origin {
-            Origin::Census => !r.within(async { Ok(r.q.runs_census().await?) }).await?,
-            Origin::Record | Origin::Sightings => !r.q.collect.runs,
-        };
-        let holds_nothing = is_off && states.values().all(|s| s.done_ins == 0);
-        if holds_nothing {
-            // No role is to write a row: every day that ended is closed, and no job comes to say so.
-            let nothing = |table: &&str| ((*table).to_owned(), State::of_nothing(table));
-            states = of.concat().iter().map(nothing).collect();
-        }
+        let is_off = tables.origin.is_off(r).await?;
+        let (states, holds_nothing) = states(r, &of, is_off).await?;
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if let Some(table) = needed.find(|t| done(t) == 0) {
@@ -465,11 +467,13 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
     }
 }
 
-/// The rows of `derived_state` of the tables `names`.
+/// The rows of `derived_state` of the tables `names`, and whether the role that they come from is off (`is_off`) and never
+/// gave a row. No role is then to write one: every day that ended is closed, and no job comes to say so.
 pub(super) async fn states(
     r: Reads<'_>,
     names: &[&[&str]],
-) -> Result<BTreeMap<String, State>, ReadError> {
+    is_off: bool,
+) -> Result<(BTreeMap<String, State>, bool), ReadError> {
     let names = names.concat();
     let sql = format!(
         "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, \
@@ -477,8 +481,13 @@ pub(super) async fn states(
          toUnixTimestamp64Milli(updated) AS updated_ms FROM bigbrotr.derived_state FINAL WHERE derived_state.tbl IN ('{}')",
         names.join("', '")
     );
-    let states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
-    Ok(states.into_iter().map(|s| (s.tbl.clone(), s)).collect())
+    let mut states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
+    let holds_nothing = is_off && states.iter().all(|s| s.done_ins == 0);
+    if holds_nothing {
+        states = names.iter().map(|table| State::of_nothing(table)).collect();
+    }
+    let states = states.into_iter().map(|s| (s.tbl.clone(), s)).collect();
+    Ok((states, holds_nothing))
 }
 
 /// The last insert day of the daily table `table`, and the months from `first` of that day up to it that are not
@@ -520,7 +529,7 @@ pub(super) fn written(off: &[Days]) -> &'static [&'static str] {
 /// Of the months from `from` to `to` each with an event that was first written up to the insert day `day` on one of
 /// the days `off`, with the first such day: without provenance the event has no sighting, so the month is not recorded
 /// (docs/spec/statistics.md#rules, rule 7).
-async fn first_off(
+pub(super) async fn first_off(
     r: Reads<'_>,
     off: &[Days],
     (from, to): (u32, u32),

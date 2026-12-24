@@ -9,13 +9,18 @@ replication    2026-11-01   46.6 % one relay share  -3.0 %  2026-12-09
   content_groups, by the number of distinct content groups of these relays.
 authors        2026-11-01          431,877 authors  +4.8 %  2026-12-09
   Authors with a published event in a day, week or month of created_at, among
-  the authors that this installation stored; a key with only gift wraps is no
-  author.
+  the authors that this installation stored; a key with only events of the kinds
+  that one-time keys sign is no author.
 author-volume  2026-11-01          412,806 authors  +4.2 %  2026-12-09
   Authors with a published event of a kind, a NIP or a family in a month of
   created_at, and how those events are spread over them, among the events that
-  this installation stored; an author counts once in each group, and kind 1059
-  is left out.
+  this installation stored; an author counts once in each group, and the kinds
+  that one-time keys sign are left out.
+cited          —                                 —       —  2026-12-09
+  The most cited events of one insert day: how many different authors, the
+  author of the event left out, referred to each one in the published events
+  that reached this installation on that day. An author is a key, and one person
+  can hold many.
 delay          —                                 —       —  2026-12-09
   Published events by kind and month of created_at, by the time from created_at
   to their first live arrival at this installation, by the clock of its host,

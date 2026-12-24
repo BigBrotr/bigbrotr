@@ -6,7 +6,7 @@ use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
     Health, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
-    RelayScope, RelayState, RelaysBy, words,
+    Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -87,6 +87,8 @@ sets! {
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
+    CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \
+        and an author counts once.", one_of(words::<Reference>()))];
     /// Which relays, for a list and for a count.
     Matching = [
         query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `url` every known \

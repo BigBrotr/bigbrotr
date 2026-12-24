@@ -28,18 +28,25 @@ struct Seen {
     days: Vec<u16>,
 }
 
-/// The read of the sightings of `rows`, with the settings of the walk (`Query::settings`).
-pub(super) fn read(rows: &[&Body], settings: &str) -> String {
+/// The most sightings of a page (docs/spec/api.md#page-bytes); an event with more is alone on its page.
+pub(super) const PAGE_SEEN: usize = 10_000;
+
+/// The read of the sightings of `rows`, items in the order of the page, with the settings of the walk
+/// (`Query::settings`): the first `most` rows, and the others of the last event of them.
+pub(super) fn read(rows: &[&Body], most: usize, settings: &str) -> String {
     let keys = rows
         .iter()
         .map(|b| format!("({}, unhex('{}'))", b.created_at, b.id));
+    let ids = rows.iter().map(|b| format!("'{}'", b.id));
     format!(
         "SELECT lower(hex(s.id)) AS id, r.url AS relay, r.id AS number, replaceOne(toString(s.method), '_auth', '') AS method, \
          toUnixTimestamp64Milli(min(s.first_seen)) AS first_seen_ms, groupUniqArrayIf(s.ins, s.src = 0) AS days \
          FROM bigbrotr.sightings AS s FINAL INNER JOIN bigbrotr.relays AS r \
          ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-         WHERE (s.created_at, s.id) IN ({}) GROUP BY s.id, r.url, r.id, method {settings}",
-        join(keys)
+         WHERE (s.created_at, s.id) IN ({}) GROUP BY s.id, r.url, r.id, method \
+         ORDER BY indexOf([{}], id) LIMIT {most} WITH TIES {settings}",
+        join(keys),
+        join(ids)
     )
 }
 
@@ -51,19 +58,34 @@ fn is_not_recorded(body: &Body, seen: &[Seen], off: &[Days]) -> bool {
 }
 
 impl Reads<'_> {
-    /// The relays of each of `rows`, by the first sighting, then by place (`RelayPlace`); `None` where provenance was off. `sql` is the `read` of
-    /// `rows`, whose estimate is counted.
+    /// The relays of each of the first of `rows` that the page has room for (`PAGE_SEEN`), by the first sighting, then by
+    /// place (`RelayPlace`); `None` where provenance was off. A page with no sighting yet takes one event with any number.
+    /// `sql` is the `read` of `rows` for `most` sightings, whose estimate is counted.
     pub(super) async fn relays_of(
-        &self,
+        &mut self,
         f: &Filter,
         rows: &[&Body],
-        sql: &str,
+        (sql, most): (&str, usize),
     ) -> Result<Vec<Option<Vec<SeenOn>>>, ReadError> {
         let off = provenance::days_off(&self.fetch(provenance::STARTS, f).await?);
         let mut of: HashMap<String, Vec<Seen>> = HashMap::new();
-        for seen in self.fetch::<Seen>(sql, f).await? {
+        let found: Vec<Seen> = self.fetch(sql, f).await?;
+        // a full read ends at its last event: nothing is known of those after it
+        let last = found.last().filter(|_| found.len() >= most);
+        let last = last.and_then(|last| rows.iter().position(|b| b.id == last.id));
+        let rows = last.map_or(rows, |last| &rows[..=last]);
+        for seen in found {
             of.entry(seen.id.clone()).or_default().push(seen);
         }
+        let (is_first, mut n) = (self.seen == 0, 0);
+        for body in rows {
+            let seen = self.seen + of.get(&body.id).map_or(0, Vec::len);
+            if seen > PAGE_SEEN && !(is_first && n == 0) {
+                break;
+            }
+            (self.seen, n) = (seen, n + 1);
+        }
+        let rows = &rows[..n];
         for seen in of.values_mut() {
             let place = |s: &Seen| RelayPlace::of(&s.relay, s.number);
             seen.sort_by_cached_key(|s| (s.first_seen_ms, place(s), s.method.clone()));

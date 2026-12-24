@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
+    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
     RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
@@ -452,6 +452,9 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
             ),
         ]],
     );
+    if let Some(a) = &doc.asked {
+        s.row("asked", &[asked(style, a)]);
+    }
     let mut alerts: Vec<Vec<String>> = doc
         .alerts
         .iter()
@@ -469,6 +472,30 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     s.row("alerts", &alerts);
     s.end()
+}
+
+/// The parts of the line `asked`; the refusals with their answers, the most frequent first.
+fn asked(style: &Style, a: &Asked) -> Vec<String> {
+    let refused: u64 = a.refusals.values().sum();
+    let mut refusals = counted(style, refused, "refusal", "refusals");
+    if refused > 0 {
+        let mut by_answer: Vec<_> = a.refusals.iter().collect();
+        by_answer.sort_by_key(|(answer, n)| (std::cmp::Reverse(**n), *answer));
+        let by_answer: Vec<String> = by_answer
+            .iter()
+            .map(|(answer, n)| format!("{} × {}", inert_line(answer), count(style, **n)))
+            .collect();
+        refusals = format!("{refusals} ({})", by_answer.join(", "));
+    }
+    vec![
+        format!(
+            "today: {}",
+            counted(style, a.connections, "connection", "connections")
+        ),
+        counted(style, a.requests, "request", "requests"),
+        format!("{} of history", bytes(a.history_bytes)),
+        refusals,
+    ]
 }
 
 /// What a relay of the list is to this installation.
@@ -621,16 +648,12 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let Some(now) = &shown.now else {
         return lines;
     };
-    let mut comes = Vec::new();
-    comes.extend(
+    lines.push(
         now.live_rate
-            .map(|r| format!("{} events/s now", count(style, whole(f64::from(r))))),
+            .iter()
+            .map(|r| format!("{} events/s now", count(style, whole(f64::from(*r)))))
+            .collect(),
     );
-    comes.extend(
-        now.served_today_bytes
-            .map(|b| format!("{} of history today", bytes(unsigned(b)))),
-    );
-    lines.push(comes);
     lines.push(
         now.live_filter
             .iter()

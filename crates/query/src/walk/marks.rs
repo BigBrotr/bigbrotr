@@ -228,7 +228,8 @@ impl Reads<'_> {
     }
 
     /// The marks of `rows`, items of a page in its order, and with `with=relays` their sightings. Where these reads do
-    /// not fit what is left of the budget, those of the first half of the rows, down to one; then `422`.
+    /// not fit what is left of the budget, those of the first half of the rows, down to one; then `422`. With no room for
+    /// the sightings of the first row beside those of the page there is none.
     pub(crate) async fn beside(
         &mut self,
         f: &Filter,
@@ -246,7 +247,8 @@ impl Reads<'_> {
 
     async fn beside_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Beside>, ReadError> {
         let settings = self.q.settings(FINAL);
-        let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, settings));
+        let most = seen::PAGE_SEEN.saturating_sub(self.seen).max(1);
+        let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, most, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let n = self
             .fitting(f, &groups, |n| {
@@ -279,10 +281,12 @@ impl Reads<'_> {
                 winners.insert((kind, pubkey, d), (at, id));
             }
         }
-        let mut relays = match sightings(rows) {
-            Some(sql) => Some(self.relays_of(f, rows, &sql).await?.into_iter()),
+        let relays = match sightings(rows) {
+            Some(sql) => Some(self.relays_of(f, rows, (&sql, most)).await?),
             None => None,
         };
+        let rows = relays.as_ref().map_or(rows, |of| &rows[..of.len()]);
+        let mut relays = relays.map(Vec::into_iter);
         let now = now();
         let beside = |b: &&Body| {
             let marks = of(b).marks(now, requests, &winners);

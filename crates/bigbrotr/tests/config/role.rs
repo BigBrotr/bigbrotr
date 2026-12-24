@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 41] = [
+pub(super) const SET: [(&str, &str); 43] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -44,6 +44,7 @@ pub(super) const SET: [(&str, &str); 41] = [
         "collect.kinds",
         "{ \"9\" = \"meta\", \"10002\" = \"full\", \"30000-30099\" = \"skip\", replaceable = \"full\", encrypted = \"skip\" }",
     ),
+    ("collect.content_max", "\"16KiB\""),
     ("collect.max_event_size", "\"256KiB\""),
     ("collect.auth", "\"on\""),
     ("identity.name", "\"Example \\\"Observatory\\\"\""),
@@ -58,6 +59,7 @@ pub(super) const SET: [(&str, &str); 41] = [
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
+    ("resources.arrivals", "\"60 days\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -150,6 +152,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         },
         cores,
         quiet_hour,
+        arrivals,
     } = config;
     // The line of a rule is where it stands, not what it says.
     let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
@@ -163,6 +166,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("provenance", format!("{provenance:?}")),
         ("default", kinds::text(&levels.default)),
         ("kinds", rules.join(", ")),
+        ("content_max", format!("{:?}", levels.content_max)),
+        ("arrivals", format!("{arrivals:?}")),
         ("max_event_size", format!("{max_event_size:?}")),
         ("name", format!("{name:?}")),
         ("auth", format!("{auth:?}")),

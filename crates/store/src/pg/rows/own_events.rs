@@ -443,3 +443,18 @@ pub async fn delete_keys(c: &impl GenericClient, pubkeys: &[[u8; 32]]) -> Result
     .await
     .map_err(pg_error("remove the own events of keys"))
 }
+
+/// The keys that signed an own event, of every publication.
+pub async fn signers(c: &impl GenericClient) -> Result<Vec<[u8; 32]>, Error> {
+    let at = "read the keys of the own events";
+    let rows = c
+        .query(
+            "SELECT DISTINCT pubkey FROM own_events ORDER BY pubkey",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| get::<Id>(r, 0, at).map(|id| id.0))
+        .collect()
+}

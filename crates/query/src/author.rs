@@ -30,7 +30,6 @@ use crate::{Budget, Query, ReadError};
 const PROFILE: u16 = 0;
 const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
-const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
 const TABLES: [&str; 6] = [
     "author_kind",
@@ -92,12 +91,12 @@ impl Query {
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
         let (mut doc, day) = doc.await.map_err(refused)?;
         // Last, so that a count that takes the time of the request takes it from no other part.
-        match author.months(doc.gift_wrap_key).await.map_err(refused)? {
+        match author.months(doc.one_time_key).await.map_err(refused)? {
             Ok(months) => doc.months = Some(months),
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
         let day = day.filter(|_| doc.events.is_some());
-        let marked = author.marked(day, doc.gift_wrap_key).await;
+        let marked = author.marked(day, doc.one_time_key).await;
         let (marked, words) = marked.map_err(refused)?;
         doc.marked = marked;
         let words = words.into_iter().map(|(field, w)| (field.to_owned(), w));
@@ -157,12 +156,12 @@ impl<'a> Author<'a> {
         as_of_ms: i64,
     ) -> Result<(AuthorDoc, Option<u16>), LookupError> {
         let stored = self.stored().await?;
-        let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);
+        let one_time_key = stored.iter().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
         let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
-        let kinds = self.kinds(gift_wrap_key).await?;
+        let kinds = self.kinds(one_time_key).await?;
         let events = kinds.iter().map(|(k, first, last)| AuthorEvents {
             total: k.events,
             first_created_at: *first,
@@ -214,8 +213,8 @@ impl<'a> Author<'a> {
         }
 
         let found_on = match day {
-            // The job has no pair yet, or has none by its rule for a gift wrap: `[]` would read as "found nowhere".
-            _ if events.is_none() || gift_wrap_key => Err(MissingWord::NotMeasured),
+            // The job has no pair yet, or has none by its rule for a one-time key: `[]` would read as "found nowhere".
+            _ if events.is_none() || one_time_key => Err(MissingWord::NotMeasured),
             Some(day) if !self.has_unrecorded(day, &off).await? => Ok(self.found_on(day).await?),
             Some(_) => Err(MissingWord::NotRecorded),
             None => Err(MissingWord::NotMeasured),
@@ -232,7 +231,7 @@ impl<'a> Author<'a> {
             events,
             marked: None,
             follows,
-            gift_wrap_key,
+            one_time_key,
             last: "90d".to_owned(),
             relay_list,
             found_on,
@@ -280,7 +279,7 @@ impl<'a> Author<'a> {
     }
 
     /// Kinds of the stored events, by the full key: 0, 3 and 10002 whenever one is stored, and enough of the others to
-    /// tell a key with only gift wraps from every other one. `NotFound` for a key with no stored event.
+    /// tell a one-time key from every other one. `NotFound` for a key with no stored event.
     async fn stored(&self) -> Result<BTreeSet<u16>, LookupError> {
         let (key, pk8) = (&self.key, &self.pk8);
         // The newest event of each kind up to the last closed day: few rows, however many events the author has.
@@ -295,10 +294,10 @@ impl<'a> Author<'a> {
             .q
             .read(&newest, "newest kinds of the author", self.rest)
             .await?;
-        if kinds.iter().any(|kind| *kind != GIFT_WRAP) {
+        if kinds.iter().any(|kind| !Kind(*kind).has_one_time_key()) {
             return Ok(kinds.into_iter().collect());
         }
-        // Nothing yet, or gift wraps alone: every event of the key decides.
+        // Nothing yet, or events of one-time keys alone: every event of the key decides.
         let before = self.look().await?;
         let every = format!(
             "SELECT DISTINCT kind FROM bigbrotr.events WHERE pubkey = {key} AND kind IN ( \
@@ -317,13 +316,13 @@ impl<'a> Author<'a> {
     }
 
     /// The events per kind, the most first, with the first and the last `created_at` of each. A key that has other
-    /// kinds is counted without its gift wraps (docs/spec/README.md#vocabulary).
-    async fn kinds(&self, gift_wrap_key: bool) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
+    /// kinds is counted without its events of those kinds (docs/spec/README.md#vocabulary).
+    async fn kinds(&self, one_time_key: bool) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
         let key = &self.key;
         let sql = format!(
             "WITH counts AS ( \
                SELECT kind, sum(n) AS events, min(first_ca) AS first, max(last_ca) AS last \
-               FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
+               FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
                GROUP BY kind HAVING events > 0), \
              newest AS ( \
                SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
@@ -434,7 +433,7 @@ impl<'a> Author<'a> {
         let sql = format!(
             "SELECT kind FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN ( \
                SELECT kind, pubkey, created_at, id FROM bigbrotr.events \
-               WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind != {GIFT_WRAP}) \
+               WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind NOT IN bigbrotr.one_time_kinds) \
                  AND pubkey = {key} AND ins <= {day} AND {}) \
              GROUP BY kind, created_at, id HAVING {} LIMIT 1",
             is_in("ins", off),
@@ -453,7 +452,7 @@ impl<'a> Author<'a> {
     async fn marked(
         &self,
         day: Option<u16>,
-        gift_wrap_key: bool,
+        one_time_key: bool,
     ) -> Result<(Option<AuthorMarked>, Vec<(&'static str, MissingWord)>), LookupError> {
         let Some(day) = day else {
             return Ok((None, vec![("marked", MissingWord::NotMeasured)]));
@@ -461,7 +460,7 @@ impl<'a> Author<'a> {
         let sql = include_str!("../sql/author_marks.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
-            .replace("{W}", if gift_wrap_key { "1" } else { "0" });
+            .replace("{W}", if one_time_key { "1" } else { "0" });
         let reads = async {
             let rows: Vec<(u64, u64, u64, u64)> =
                 self.q.read(&sql, "marks of the author", self.rest).await?;
@@ -496,11 +495,11 @@ impl<'a> Author<'a> {
     /// `by_author` can lack rows (docs/spec/api.md#read-paths).
     async fn months(
         &self,
-        gift_wrap_key: bool,
+        one_time_key: bool,
     ) -> Result<Result<Vec<MonthEvents>, MissingWord>, LookupError> {
         let sql = format!(
             "SELECT toYYYYMM(toDateTime(least(created_at, 4294967295), 'UTC')) AS month, uniqExact(created_at, kind, id8) \
-             FROM bigbrotr.by_author WHERE pk8 = {} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
+             FROM bigbrotr.by_author WHERE pk8 = {} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
              GROUP BY month ORDER BY month",
             self.pk8
         );

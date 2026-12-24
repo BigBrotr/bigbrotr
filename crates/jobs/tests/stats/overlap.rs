@@ -85,11 +85,11 @@ async fn groups(rig: &Rig) -> Vec<Vec<u32>> {
         .collect()
 }
 
-const REPLICATION: &str = "\
+pub(crate) const REPLICATION: &str = "\
 SELECT month, kind, k, sum(delta) AS n FROM replication FINAL WHERE ins <= {x} GROUP BY month, kind, k HAVING n != 0 \
 ORDER BY month, kind, k";
 /// Relay 3 is an alias of 1, and 4 a pseudo relay.
-const REPLICATION_DIRECT: &str = "\
+pub(crate) const REPLICATION_DIRECT: &str = "\
 SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, k, count()
 FROM (SELECT created_at, id, any(kind) AS kind, uniqExact(if(relay = 3, 1, relay)) AS k
       FROM sightings WHERE relay != 4 AND ins <= {x} GROUP BY created_at, id)

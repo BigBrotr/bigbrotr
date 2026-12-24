@@ -6,6 +6,7 @@ mod arrival_spread;
 mod ask;
 mod author_volume;
 mod authors;
+mod cited;
 mod collection;
 mod cursor;
 mod delay;
@@ -30,6 +31,7 @@ pub use arrival_spread::{ArrivalSpreadAsk, arrival_spread};
 pub use ask::{Paging, Range, When, day_number, insert_day};
 pub use author_volume::{AuthorVolumeAsk, author_volume};
 pub use authors::{AuthorsAsk, authors};
+pub use cited::{CitedAsk, cited};
 pub(crate) use collection::collections;
 pub use delay::{DelayAsk, delay};
 pub use deletion_compliance::{DeletionComplianceAsk, deletion_compliance};
@@ -53,6 +55,7 @@ pub(crate) fn daily_tables() -> Vec<&'static str> {
     let of = [
         &arrival_spread::TABLES,
         &authors::TABLES,
+        &cited::TABLES,
         &delay::TABLES,
         &deletions::TABLES,
         &events::TABLES,

@@ -44,8 +44,8 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
         let first = day(secs_ms(e.first_created_at));
         let created = format!("created {first} to {}", day(secs_ms(e.last_created_at)));
         row("events", &[events, vec![created]]);
-    } else if doc.gift_wrap_key {
-        let only = "none published: the key signed only gift wraps (kind 1059)";
+    } else if doc.one_time_key {
+        let only = "none published: a one-time key, of kinds 445 and 1059 alone";
         row("events", &[vec![only.to_owned()]]);
     }
     if let Some(kinds) = &doc.kinds {

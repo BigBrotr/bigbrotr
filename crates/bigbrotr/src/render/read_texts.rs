@@ -2,10 +2,10 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionComplianceDoc,
-    DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc, RelayReachDoc, ReplicationDoc,
-    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc,
+    ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc,
+    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -104,6 +104,7 @@ fn text_renders_from_document() {
         &golden::<AuthorVolumeDoc>("stats.author_volume"),
         page,
     );
+    same("stats cited", &golden::<CitedDoc>("stats.cited"), page);
     same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
     same("kinds", &golden("kinds"), kinds::kinds);
     same(
@@ -203,7 +204,7 @@ pub(crate) fn references() -> Vec<Reference> {
         }
         doc["missing"] = missing;
     });
-    let only_wraps: AuthorDoc = changed("author", |doc| {
+    let one_time: AuthorDoc = changed("author", |doc| {
         for key in [
             "profile",
             "events",
@@ -216,7 +217,7 @@ pub(crate) fn references() -> Vec<Reference> {
         ] {
             doc[key] = Value::Null;
         }
-        (doc["rank"], doc["follows_change"], doc["gift_wrap_key"]) =
+        (doc["rank"], doc["follows_change"], doc["one_time_key"]) =
             (Value::Null, Value::Null, true.into());
     });
     // the budget ended after one event
@@ -271,9 +272,9 @@ pub(crate) fn references() -> Vec<Reference> {
         Reference::new("query/events", query.clone(), &events_page(), of_events),
         Reference::new("query/relays", relays, &events_with_relays(), of_events),
         Reference::new(
-            "author/gift-wraps",
+            "author/one-time-key",
             format!("bigbrotr author {npub}"),
-            &only_wraps,
+            &one_time,
             of_author,
         ),
         Reference::new("query/short", query, &short, of_events),
@@ -328,6 +329,7 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats author-volume --month 2026-11 --kinds 1",
             "stats.author_volume",
         ),
+        of::<CitedDoc>("stats/cited", "stats cited", "stats.cited"),
         of::<StatsDelayDoc>(
             "stats/delay",
             "stats delay --month 2026-11 --kinds 1",
@@ -705,13 +707,26 @@ fn first_screen_fits() {
     });
     fits("stats overlap", &page(&doc, &TTY));
     let doc: StatsRelayDoc = changed("stats.relay", |doc| doc["relay"] = far.clone().into());
-    let text = stats::relay(&doc, &TTY);
-    // the relay itself is the object of the text: it stands whole on the first line
-    fits("stats relay", text.split_once('\n').unwrap().1);
+    fits("stats relay", &stats::relay(&doc, &TTY));
     fits(
         "stats authors",
         &page(&golden::<AuthorsDoc>("stats.authors"), &TTY),
     );
+    let doc: CitedDoc = changed("stats.cited", |doc| {
+        let item = &mut doc["items"][0];
+        for field in [
+            "authors",
+            "replies",
+            "quotes",
+            "reactions",
+            "reposts",
+            "zaps",
+        ] {
+            item[field] = 1_000_000.into();
+        }
+        (item["event"]["kind"], item["event"]["content"]) = (39_701.into(), far.clone().into());
+    });
+    fits("stats cited", &page(&doc, &TTY));
     fits(
         "stats deletions",
         &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
@@ -728,6 +743,7 @@ fn first_screen_fits() {
             "replication",
             "authors.now",
             "author-volume.now",
+            "cited",
             "delay",
             "deletions",
             "overlap",
@@ -809,7 +825,7 @@ fn first_screen_fits() {
 
 // Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
 // number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
-// summary` prints the first value where it is another one, and what changed. A pipe has the bare values, and no unit in
+// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A pipe has the bare values, and no unit in
 // them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
@@ -858,7 +874,7 @@ fn headlines_in_words() {
         ]
     );
     let piped = stats::index(&index, &PIPE);
-    assert_eq!(piped.lines().count(), 8, "{piped}");
+    assert_eq!(piped.lines().count(), 9, "{piped}");
     let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
     assert!(piped.starts_with(first), "{piped}");
     assert!(
@@ -872,6 +888,8 @@ fn headlines_in_words() {
         doc["changes"].as_array_mut().unwrap().push(json!({
             "what": "coverage_fell", "name": null, "start": "2026-11-01", "before": shares(0.9), "last": shares(0.84)
         }));
+        let names = doc["unknown_names"].as_array_mut().unwrap();
+        names.push("relays_to_come".into());
     });
     let text = page(&summary, &TTY);
     assert_eq!(text.matches("first shown as").count(), 4, "{text}");
@@ -886,6 +904,8 @@ fn headlines_in_words() {
     let fell =
         " coverage month from 2026-11-01: 84 % of the relays covered, 90 % the month before ";
     assert!(words.contains(fell), "{text}");
+    let unknown = " unknown relays_gone, relays_to_come: not shown, another build wrote it ";
+    assert!(words.contains(unknown), "{text}");
     let piped = page(&summary, &PIPE);
     let last = piped.lines().last().unwrap();
     let want = "one_relay_share\t2026-11-01\t0.46578774811643026\t2026-12-09\t-0.029608858090770265\tshare\t0.47\t2026-12-01\tfalse\t1294\t1482\tfalse";

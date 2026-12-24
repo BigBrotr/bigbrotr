@@ -13,10 +13,11 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 16] = [
+const QUESTIONS: [&str; 17] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11 --by nip --sort events",
     "author-volume --month 2026-11 --by family",
+    "cited",
     "delay --month 2026-11 --kinds 1",
     "replication --month 2026-11 --kinds 1",
     "authors --period month --since 2026-10 --until 2026-11",
@@ -317,9 +318,9 @@ fn commands_of(path: &str) -> Vec<String> {
 // Property: `stats` with no question lists each question that the binary answers, one item and one row each, with the
 // sentence of its own document and a theme of the page; the number now is that of the log, `null` with its word where
 // there is none. An installation where collect has nothing to read has each question that counts events as not
-// collected, and the reach as not measured while no census runs. Source
-// of truth: the help of `bigbrotr stats`, the documents of the questions, the table of docs/spec/web.md#stats-index, the
-// row of the log written here.
+// collected, and the reach as not measured while no census runs. Source of truth: the help of `bigbrotr stats`, the
+// routes of the OpenAPI document, the documents of the questions, the table of docs/spec/web.md#stats-index, the row of
+// the log written here.
 #[tokio::test]
 async fn stats_index_is_the_list() {
     let (_db, env, _) = installed().await;
@@ -342,6 +343,17 @@ async fn stats_index_is_the_list() {
     commands.sort();
     listed.sort();
     assert_eq!(listed, commands);
+    let served = pages::printed(&["schema", "openapi"], &env);
+    let served: Value = serde_json::from_str(&served).unwrap();
+    let paths = served["paths"].as_object().unwrap().keys();
+    let mut routes: Vec<&str> = paths.filter_map(|p| p.strip_prefix("/v1/stats/")).collect();
+    routes.retain(|route| *route != "summary");
+    let mut asked: Vec<&str> = listed.iter().map(String::as_str).collect();
+    asked.retain(|question| *question != "relay");
+    asked.push("relays/{relay}");
+    routes.sort_unstable();
+    asked.sort_unstable();
+    assert_eq!(routes, asked);
 
     let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/web.md");
     let web = std::fs::read_to_string(web).unwrap();

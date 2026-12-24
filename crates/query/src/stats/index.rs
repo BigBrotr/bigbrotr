@@ -1,22 +1,23 @@
 //! `stats` with no question: the list of the statistics questions with what this installation can answer of them, and the
 //! number that stands for each (docs/spec/api.md#res-stats-index).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now,
-    Question, QuestionLinks, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
+    Question, QuestionLinks, Reference, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
     questions_of_the_build,
 };
 use bigbrotr_core::{Kind, Level};
 
-use super::frame::{Origin, Reads, Tables, states, written};
+use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
-    arrival_spread, author_volume, authors, delay, deletion_compliance, deletions, events,
+    arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
     no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks,
 };
 use crate::error::date;
+use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
 /// Every question of the build. The headline log is read once for all of them.
@@ -25,14 +26,20 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
         .collect();
-    let written = written(&r.within(q.unrecorded_days(r.rest)).await?);
-    let tables = of.iter().map(|(_, _, source)| source.tables);
-    let tables = tables.flat_map(|tables| tables.needed.iter().chain(tables.daily));
-    let tables: BTreeSet<&str> = tables.chain(written).copied().collect();
-    let tables: Vec<&str> = tables.into_iter().collect();
-    let states = states(r, &[&tables]).await?;
+    let off = r.within(q.unrecorded_days(r.rest)).await?;
+    let written = written(&off);
+    let has_census = !Origin::Census.is_off(r).await?;
+    let mut states = BTreeMap::new();
+    for (of_census, is_off) in [(false, !q.collect.runs), (true, !has_census)] {
+        let tables = of.iter().map(|(_, _, source)| source.tables);
+        let tables = tables.filter(|tables| (tables.origin == Origin::Census) == of_census);
+        let tables = tables.flat_map(|tables| tables.needed.iter().chain(tables.daily));
+        let written = written.iter().filter(|_| !of_census);
+        let tables: BTreeSet<&str> = tables.chain(written).copied().collect();
+        let tables: Vec<&str> = tables.into_iter().collect();
+        states.extend(self::states(r, &[&tables], is_off).await?.0);
+    }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
-    let has_census = r.within(async { Ok(q.runs_census().await?) }).await?;
     // why there is no number of `kinds` from `source`, as `Frame::known` says it; `None`: it is known that none exists
     let cause = |source: &Source, kinds: &[u16]| {
         let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
@@ -46,7 +53,13 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         }
     };
     let can_be_empty = |(_, _, source): &&(_, _, Source)| cause(source, source.kinds).is_some();
-    let with_items = with_items(r, of.iter().filter(can_be_empty)).await?;
+    let mut can_have = Vec::new();
+    for (_, built, source) in of.iter().filter(can_be_empty) {
+        let newest = source.tables.newest(built.question, written, done);
+        let months = not_recorded(r, source, &off, newest).await?;
+        can_have.push((built.question.word(), source.item.replace("{off}", &months)));
+    }
+    let with_items = with_items(r, &can_have).await?;
     let log = Log::read(r, u16::MAX).await?;
 
     let mut missing = Missing::default();
@@ -60,8 +73,15 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
+        // its references are in the tags of their events
+        let unread = match built.question {
+            Question::Cited => cited::unknown(q, Reference::Any),
+            _ => None,
+        };
         let why = if newest.is_none() {
             Some(MissingWord::NotMeasured)
+        } else if unread.is_some() {
+            unread
         } else if with_items.contains(word) && !of_census {
             None
         } else {
@@ -114,7 +134,8 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
 struct Source {
     tables: &'static Tables,
     /// A `FROM` that has a row when the question, asked with no filter, has an item. The rows of a table that grows with
-    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough.
+    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough. `{off}`: the months
+    /// that have no number of sightings.
     item: &'static str,
     /// The kinds that it counts; empty for every kind.
     kinds: &'static [u16],
@@ -139,13 +160,17 @@ impl Source {
             Question::Events => of(&events::TABLES, "bigbrotr.kind_day WHERE n > 0"),
             Question::Replication(_) => of(
                 &replication::SEEN,
-                "(SELECT delta FROM bigbrotr.replication LIMIT 1000000) WHERE delta > 0",
+                "(SELECT delta FROM bigbrotr.replication WHERE month NOT IN ({off}) LIMIT 1000000) WHERE delta > 0",
             ),
             Question::Authors => of(&authors::TABLES, "bigbrotr.active_authors WHERE n > 0"),
             Question::AuthorVolume => of(&author_volume::TABLES, "bigbrotr.author_volume_month"),
+            Question::Cited => Source {
+                kinds: Reference::Any.kinds(),
+                ..of(&cited::TABLES, "bigbrotr.cited_day WHERE ref = 'any'")
+            },
             Question::Delay => of(
                 &delay::TABLES,
-                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059",
+                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059 AND toYYYYMM(day) NOT IN ({off})",
             ),
             Question::Deletions => Source {
                 kinds: &deletions::KINDS,
@@ -157,7 +182,8 @@ impl Source {
             // a relay has one row with itself for each month: of a million rows some are pairs
             Question::Overlap => of(
                 &overlap::TABLES,
-                "(SELECT r1, r2, n FROM bigbrotr.overlap LIMIT 1000000) WHERE r1 != r2 AND n > 0",
+                "(SELECT r1, r2, n FROM bigbrotr.overlap WHERE month NOT IN ({off}) LIMIT 1000000) \
+                 WHERE r1 != r2 AND n > 0",
             ),
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
             Question::ArrivalSpread => by_month(
@@ -189,19 +215,38 @@ fn kinds_of(args: &[(&str, &str)]) -> Vec<u16> {
     kinds.filter_map(|kind| kind.parse().ok()).collect()
 }
 
-/// The words of the questions that have an item.
-async fn with_items<'a>(
+/// The months that the document of the question of `source` leaves out as not recorded, for a list of SQL; a list of no
+/// month when there is none.
+async fn not_recorded(
     r: Reads<'_>,
-    of: impl Iterator<Item = &'a (&'a StatsQuestion, &'a Built, Source)>,
-) -> Result<BTreeSet<String>, ReadError> {
-    let one = |(_, built, source): &(&StatsQuestion, &Built, Source)| {
-        let word = built.question.word();
-        format!("(SELECT '{word}' FROM {} LIMIT 1)", source.item)
-    };
-    let sql: Vec<String> = of.map(one).collect();
-    if sql.is_empty() {
+    source: &Source,
+    off: &[Days],
+    newest: u16,
+) -> Result<String, ReadError> {
+    const EVERY: (u32, u32) = (0, 999_912);
+    const NO_MONTH: u32 = 0;
+    if !source.item.contains("{off}") {
+        return Ok(NO_MONTH.to_string());
+    }
+    let mut months = first_off(r, off, EVERY, newest).await?;
+    let tables = source.tables;
+    if let Some(month) = tables.by_run {
+        // a run has the events of its month up to its own day
+        let runs = runs(r, (tables.needed[0], month), EVERY).await?;
+        months.retain(|month, day| *day <= *runs.get(month).unwrap_or(&newest));
+    }
+    let months = [NO_MONTH].into_iter().chain(months.into_keys());
+    let months: Vec<String> = months.map(|month| month.to_string()).collect();
+    Ok(months.join(", "))
+}
+
+/// Of the questions `of`, each with the `FROM` of its items, the words of those that have an item.
+async fn with_items(r: Reads<'_>, of: &[(&str, String)]) -> Result<BTreeSet<String>, ReadError> {
+    if of.is_empty() {
         return Ok(BTreeSet::new());
     }
+    let one = |(word, item): &(&str, String)| format!("(SELECT '{word}' FROM {item} LIMIT 1)");
+    let sql: Vec<String> = of.iter().map(one).collect();
     let sql = sql.join(" UNION ALL ");
     let found: Vec<String> = r.rows("questions with an answer", &sql, &[]).await?;
     Ok(found.into_iter().collect())

@@ -1,5 +1,5 @@
 $ bigbrotr stats relay wss://relay.example.com --since 2026-10 --until 2026-11
-wss://relay.example.com
+relay      wss://relay.example.com
 One relay, by the published events that this installation saw on it.
 since      2024-03
 

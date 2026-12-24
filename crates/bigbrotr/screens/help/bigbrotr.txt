@@ -28,7 +28,7 @@ Read (read-only ClickHouse user):
   query         Run a NIP-01 filter through the query core
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
-                events | replication | authors | author-volume | delay |
+                events | replication | authors | author-volume | cited | delay |
                 deletions | overlap | summary | relay | arrival-spread |
                 spot-checks | deletion-compliance | no-holder-left |
                 selective-absence | relay-reach

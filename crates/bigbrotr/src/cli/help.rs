@@ -278,6 +278,16 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[("stats author-volume --month 2026-11 --by family", "")],
     ),
     (
+        "stats cited",
+        &[
+            ("stats cited --day 2026-12-09", ""),
+            (
+                "stats cited --reference zap",
+                "the most zapped of the last closed day",
+            ),
+        ],
+    ),
+    (
         "stats delay",
         &[("stats delay --month 2026-11 --kinds 1", "")],
     ),

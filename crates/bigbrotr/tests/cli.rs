@@ -1570,6 +1570,30 @@ fn kinds_say_the_running_level() {
     assert_eq!(wrong["type"], "/docs/problems#config");
 }
 
+/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference; it has no
+/// period, no event kind and no unknown reference, no engine asked for. Source of truth: the row of
+/// docs/spec/cli.md#stats.
+#[test]
+fn cited_args() {
+    for line in [
+        "stats cited",
+        "stats cited --day 2026-12-09 --reference reply --limit 3",
+        "stats cited --as-of 2026-12-09 --reference any --cursor abc",
+        "stats cited --reference zap",
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    for line in [
+        "stats cited --reference like",
+        "stats cited --month 2026-11",
+        "stats cited --kinds 1",
+        "stats cited --day 2026-12",
+        "stats cited --day 2026-12-09 --as-of 2026-12-09",
+    ] {
+        refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
+    }
+}
+
 /// Property: `relay alias` takes exactly one of `--of` and `--none`, and refuses an address or a target that the URL
 /// rules refuse, before any engine is asked for. Source of truth: the row of docs/spec/cli.md#command-tree and
 /// docs/spec/census.md#url-rules.

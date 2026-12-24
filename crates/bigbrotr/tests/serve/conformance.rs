@@ -316,6 +316,13 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         stats("stats.author_volume", "author-volume"),
         stats("stats.authors", "authors"),
+        of(
+            "stats.cited",
+            "stats cited --reference reaction",
+            "/v1/stats/cited?reference=reaction".to_owned(),
+            "/params/reference",
+            "reaction".into(),
+        ),
         stats("stats.delay", "delay"),
         of(
             "stats.deletion_compliance",

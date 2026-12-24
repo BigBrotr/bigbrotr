@@ -10,7 +10,6 @@ aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
 twin        same host also as ws://relay.example.com
 live        socket backoff · sockets live 0, history 0
             no live session
-            3.40 GB of history today
             asks the known kinds
             4 attempts failed · next attempt 2026-12-09 10:45:17 UTC
             last error: timeout: no TCP connect in 10 s
@@ -24,4 +23,5 @@ checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
 alerts      none

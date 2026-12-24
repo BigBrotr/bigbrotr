@@ -71,6 +71,7 @@ fn document(new: Checked, install: Install) -> ConfigCheckDoc {
         publish: None,
         rank: None,
         search: None,
+        large: None,
     };
     let install = Some(install);
     let exposed = new

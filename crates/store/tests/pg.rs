@@ -15,7 +15,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, RelayId, unix_ms};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self as gov, Governor, Limits};
+use bigbrotr_store::governor::{self as gov, ChainTimes, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status::Tick;
@@ -2307,7 +2307,7 @@ async fn reopens_after_terminate() {
     // The governor: a row at the first tick, none while the database takes no new connection, a row at the first
     // tick after it takes them again.
     let pool = Pool::new(1 << 20, 1 << 30, 1 << 20);
-    let (_ended, ended_rx) = mpsc::channel(1);
+    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
     let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let (_collect, collect_rx) = watch::channel(serde_json::Value::Null);
@@ -2841,7 +2841,7 @@ async fn governor_row_carries_the_commit_limit() {
     let db = TempDb::new().await;
     let m = StoreMetrics::default();
     let pool = Pool::new(1_000_000, 1_000_000_000, 1_000_000);
-    let (_ended, ended) = mpsc::channel(1);
+    let (_ended, ended) = watch::channel(ChainTimes::default());
     let (_running, running) = watch::channel(None);
     let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let (_collect, collect) = watch::channel(serde_json::Value::Null);

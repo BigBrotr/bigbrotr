@@ -532,8 +532,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.stats/1",
         "what a question takes: its `--help` says it, and the lines under the table which one has no answer",
-        "/items/*/as_of /items/*/available /items/*/axis /items/*/counts /items/*/denominator /items/*/params /items/*/periods \
-         /items/*/views",
+        "/items/*/as_of /items/*/available /items/*/axis /items/*/counts /items/*/denominator /items/*/params \
+         /items/*/periods /items/*/views",
     ),
     (
         "bigbrotr.stats/1",
@@ -554,6 +554,12 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.stats.author_volume/1",
         "the line has the authors of each bucket",
         "/items/*/buckets/*/events",
+    ),
+    (
+        "bigbrotr.stats.cited/1",
+        "a row names the event and has the start of its content, `event` the rest and the marks",
+        "/items/*/event/created_at /items/*/event/id /items/*/event/sig /items/*/event/tags /items/*/level \
+         /items/*/marks",
     ),
     (
         "bigbrotr.stats.delay/1",
@@ -750,6 +756,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.relay/1",
         "the line `live` says it for a relay that is not collected",
         "/collected",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `asked` says `today`, the day of the read",
+        "/asked/day",
     ),
     (
         "bigbrotr.relay/1",

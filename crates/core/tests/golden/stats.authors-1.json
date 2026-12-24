@@ -1,18 +1,20 @@
 {
   "format": "bigbrotr.stats.authors/1",
-  "meaning": "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.",
+  "meaning": "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
   "params": {
     "period": "month"
   },
-  "gift_wrap_keys": 2940117,
+  "one_time_keys": 2940117,
   "items": [
     {
       "start": "2026-10-01",
-      "authors": 412004
+      "authors": 412004,
+      "two_days": 263410
     },
     {
       "start": "2026-11-01",
-      "authors": 431877
+      "authors": 431877,
+      "two_days": 274002
     }
   ],
   "coverage": [

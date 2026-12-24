@@ -1304,19 +1304,20 @@ async fn provenance_off_is_no_miss() {
     assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
 }
 
-// Property: a key with only kind 1059 events is a gift-wrap key and still shows its kinds; any other key is counted
-// without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
+// Property: a key with only events of kinds 445 and 1059 is a one-time key and still shows its kinds; any other key is
+// counted without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
 // shares its first 8 bytes with a stored author. `declared_since` is the version from which each list named the
 // relay, `first_insert_day` the first day of a sighting on it. Source of truth: the events written here, and a
 // direct query over the sightings.
 #[tokio::test]
-async fn gift_wrap_key() {
+async fn one_time_key() {
     let db = database().await;
     relays(&db, [1, 2]).await;
     let wraps = [0xbb; 32];
     for n in 1..=3 {
         event(&db, n, wraps, 1059, ago(n.into()), TAGS).await;
     }
+    event(&db, 4, wraps, 445, ago(2), TAGS).await;
     event(&db, 0x11, A, 10_002, ago(70), "[['r', 'wss://r1.example']]").await;
     event(&db, 0x12, A, 10_002, ago(40), "[['r', 'wss://r2.example']]").await;
     event(
@@ -1329,6 +1330,7 @@ async fn gift_wrap_key() {
     )
     .await;
     event(&db, 0x14, A, 1059, ago(9), TAGS).await;
+    event(&db, 0x16, A, 445, ago(8), TAGS).await;
     event(&db, 0x15, A, 1, ago(200), TAGS).await;
     // r1 left the list and came back
     let versions: &[(u64, u8, &[u32])] = &[
@@ -1356,20 +1358,21 @@ async fn gift_wrap_key() {
     let q = query(&db).await;
 
     let doc = author(&q, wraps).await;
-    assert!(doc.gift_wrap_key);
+    assert!(doc.one_time_key);
     let kinds = |doc: &AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
         let kinds = doc.kinds.iter().flatten();
         kinds.map(|k| (k.kind, k.events, k.level)).collect()
     };
-    assert_eq!(kinds(&doc), [(1059, 3, Some(Stored::Full))]);
-    assert_eq!(doc.events.unwrap().total, 3);
-    assert_eq!(doc.months.as_ref().unwrap()[0].events, 3);
+    let full = Some(Stored::Full);
+    assert_eq!(kinds(&doc), [(1059, 3, full), (445, 1, full)]);
+    assert_eq!(doc.events.unwrap().total, 4);
+    assert_eq!(doc.months.as_ref().unwrap()[0].events, 4);
     // no statistic holds its relays, which is not "found nowhere"
     assert_eq!(doc.found_on, None);
     assert_eq!(missing(&doc), [("found_on", MissingWord::NotMeasured)]);
 
     let doc = author(&q, A).await;
-    assert!(!doc.gift_wrap_key);
+    assert!(!doc.one_time_key);
     assert_eq!(
         kinds(&doc),
         [(10_002, 3, Some(Stored::Full)), (1, 1, Some(Stored::Full))]
@@ -1542,9 +1545,9 @@ async fn parts_and_their_words() {
 // each mark: 100 events, 10 of them that the author asked to delete by id or by coordinate, 2 expired and 3 replaced.
 // Marked by nothing are an event that another author asked to delete, a request that a request names, a version newer
 // than the request for its coordinate, a target that is no id, and an `expiration` that is no number. An event on a later
-// day is in no number, a request to vanish at every relay marks what is not newer, and one to some relays marks nothing.
-// With kind 5 at `meta` its count alone is not known. Source of truth: docs/spec/data.md#current-state, read by hand
-// against the events below.
+// day is in no number, nor one of a kind that one-time keys sign; a request to vanish at every relay marks what is not
+// newer, and one to some relays marks nothing. With kind 5 at `meta` its count alone is not known. Source of truth:
+// docs/spec/data.md#current-state, read by hand against the events below.
 #[tokio::test]
 async fn counts_with_marks() {
     let db = database().await;
@@ -1586,7 +1589,7 @@ async fn counts_with_marks() {
             ),
         ),
         (101, format!("[['a', '30023:{me}:a']]")),
-        (102, format!("[['e', '{}']]", id(100))),
+        (102, format!("[['e', '{}'], ['a', '']]", id(100))),
     ];
     for (n, tags) in &requests {
         event(&db, *n, A, 5, ago(15), tags).await;
@@ -1603,8 +1606,11 @@ async fn counts_with_marks() {
         &format!("[['e', '{}'], ['a', '30023:{me}:b']]", id(80)),
     )
     .await;
-    // after the last closed day
+    // after the last closed day, and of the kinds that one-time keys sign
     insert(&db, 201, A, 1, ago(1), &expires(ago(1)), "full", D + 1).await;
+    for (n, kind) in [(202, 445), (203, 1059)] {
+        event(&db, n, A, kind, ago(4), &expires(ago(1))).await;
+    }
     // two authors who asked to vanish: from every relay, and from one
     let (c, d) = ([0xcc; 32], [0xdd; 32]);
     for (key, first, relay) in [(c, 210, "ALL_RELAYS"), (d, 220, "wss://r1.example")] {

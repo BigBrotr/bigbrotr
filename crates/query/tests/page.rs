@@ -837,6 +837,77 @@ mod events {
         }
     }
 
+    // Property: a page has at most 10,000 sightings, or one event alone, however many it has; the pages of a walk by
+    // `created_at` and by arrival have each event once, in order, with all of its own. Source of truth:
+    // docs/spec/api.md#page-bytes, and the sightings written here: 4,000 relays saw each event, but the third, which
+    // 6,000 saw by two methods, and the sixth, which none did.
+    #[tokio::test]
+    async fn page_ends_at_its_sightings() {
+        let db = database().await;
+        let author = format!("unhex('{A1}')");
+        let at = format!("{T0} - number");
+        bodies(&db, "s", 8, ["1", &author, &at, "[]"]).await;
+        run(
+            &db,
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+             SELECT number, concat('wss://r', toString(number), '.example.com'), 'clearnet', number, now64(3), 'test' \
+             FROM numbers(1, 6000)",
+        )
+        .await;
+        for (method, of) in [
+            (
+                "live",
+                format!("n <= if(created_at = {T0} - 2, 6000, 4000) AND created_at != {T0} - 5"),
+            ),
+            ("req", format!("created_at = {T0} - 2")),
+        ] {
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                     SELECT created_at, id, n, '{method}', 0, \
+                     fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + n), {INS}, kind \
+                     FROM events CROSS JOIN (SELECT number AS n FROM numbers(1, 6000)) AS r WHERE {of}"
+                ),
+            )
+            .await;
+        }
+        rebuild(&db, &ALL).await;
+        arrive(&db, &format!("{E0} + {T0} - created_at"), "1").await;
+        let q = query(&db).await;
+        let ids = direct(&db, "1").await;
+        let sizes = [4_000, 4_000, 12_000, 4_000, 4_000, 0, 4_000, 4_000];
+        for json in [
+            r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#,
+            r#"{"sort": "arrived_ms", "limit": 100, "with": ["relays"]}"#,
+            // the first batch by arrival is not the whole page
+            r#"{"sort": "arrived_ms", "limit": 3, "with": ["relays"]}"#,
+        ] {
+            let f = filter(json);
+            let (mut found, mut pages, mut after) = (Vec::new(), Vec::new(), None);
+            loop {
+                let page = q.events(&f, after.as_ref(), ANSWER).await.unwrap();
+                let items = page.items.as_ref().unwrap();
+                let of_page: Vec<usize> = items.iter().map(|i| of_item(i).unwrap().len()).collect();
+                assert!(
+                    of_page.iter().sum::<usize>() <= 10_000 || of_page.len() == 1,
+                    "{json}: {of_page:?}"
+                );
+                let of = items.iter().map(|item| item.event.id.clone());
+                found.extend(of.zip(of_page.clone()));
+                let next = next_of(&page);
+                if next.is_none() || next == after {
+                    break;
+                }
+                pages.push(of_page.len());
+                after = next;
+            }
+            let want: Vec<(String, usize)> = ids.iter().cloned().zip(sizes).collect();
+            assert_eq!(found, want, "{json}");
+            assert_eq!(pages[..2], [2, 1], "{json}");
+        }
+    }
+
     // Property: a page with the sightings stays inside its budget: where they do not fit, it ends after the first items
     // whose sightings do, and the walk gives every event once with its own. Source of truth: the sightings written here,
     // one relay for each event by its `created_at`, and `system.query_log`, as admin.

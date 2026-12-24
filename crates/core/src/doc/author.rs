@@ -32,15 +32,16 @@ pub struct AuthorDoc {
     pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
     pub follows: Option<u64>,
-    /// Every stored event of the key is a kind 1059 gift wrap: no author, and in no author statistic.
-    pub gift_wrap_key: bool,
+    /// Every stored event of the key is of a kind that a fresh key signs (445, 1059): no author, and in no author
+    /// statistic.
+    pub one_time_key: bool,
     /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.
     pub last: String,
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
     /// The relays where the author's events are found (`author_relay`), the most events first; null when one of the
-    /// events was first written on a day without provenance, for a gift-wrap key, and with `events`.
+    /// events was first written on a day without provenance, for a one-time key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
     /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
@@ -97,7 +98,7 @@ pub struct AuthorEvents {
     pub last_created_at: u64,
 }
 
-/// The events of an author with each mark of [`Marks`](super::Marks).
+/// The events of an author with each mark; an event with two marks counts in both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorMarked {
     /// The author asked to delete it, by its id or its coordinate; null when a kind 5 was stored without its tags.
