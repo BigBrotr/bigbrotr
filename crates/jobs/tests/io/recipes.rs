@@ -188,8 +188,9 @@ async fn v04_run() {
 async fn one_time_kinds_are_seen() {
     let rig = Rig::new().await;
     let mut events = Vec::new();
+    let mut n = 0;
     let mut add = |kind: u16, key: u64| {
-        let n = events.len() as u64;
+        n += 1;
         events.push(Ev::new(kind, &hex32(1, key), T + n, &hex32(2, n), D));
     };
     for key in 0..40 {
