@@ -1139,7 +1139,7 @@ pub const GRAPH: [Table; 4] = [
             col(
                 "first_created_at",
                 "UBIGINT",
-                "Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.",
+                "Smallest created_at of the events of the key, those of the kinds 4, 78, 445, 1059 and 30078 left out; NULL when no other is stored.",
             ),
             col("run", "UINTEGER", "The run (rank_runs.run)."),
         ],
