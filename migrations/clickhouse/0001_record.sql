@@ -4024,7 +4024,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT t_from, t_to, sessions FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
   ('bb.relay_reach', 'lookup', 'days UInt16',
    'Which share of the last days was each relay reachable from here, and how fast did it answer?',
-   'ms: one row per address and day',
+   'about 2 s with 20,000 relays and 30 days: one row per address and day',
    'SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = ''clearnet'' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20'),
   ('bb.kind_day', 'statistics', NULL,
    'How many events have a created_at on this day, per kind, NIP or family?',
