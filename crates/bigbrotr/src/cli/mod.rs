@@ -159,7 +159,7 @@ pub(crate) enum Command {
     Query(QueryArgs),
     /// The kind registry: name, NIP, family and the storage level here
     Kinds(KindsArgs),
-    /// The statistics: every question with its answer now, or one question
+    /// Every statistic with its answer now, or one question
     Stats(StatsArgs),
     /// The references that come from the code
     #[command(subcommand)]

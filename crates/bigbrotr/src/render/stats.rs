@@ -760,6 +760,8 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
             row.extend([field, word(&i.theme), inert(&i.meaning)]);
         } else if !style.quiet {
             row.push(inert(&i.meaning));
+            let older = now.filter(|now| i.complete_to.as_ref() != Some(&now.as_of));
+            row.extend(older.map(|now| format!("as shown on {}", inert_line(&now.as_of))));
             let is_low = now.is_some_and(|now| now.low_coverage == Some(true));
             row.extend(is_low.then(|| "low coverage".to_owned()));
             let is_other = now.is_some_and(|now| now.coverage_changed == Some(true));

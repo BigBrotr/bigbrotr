@@ -1680,17 +1680,21 @@ fn spec_line(file: &str, anchor: &str, prefix: &str) -> String {
         .to_owned()
 }
 
-/// The first line of a reference screen of the terminal (docs/spec/cli.md#reference-screens) that starts with `prefix`.
-fn screen_line(screen: &str, prefix: &str) -> String {
+/// A reference screen of the terminal (docs/spec/cli.md#reference-screens).
+fn screen_text(screen: &str) -> String {
     let path = format!(
         "{}/../bigbrotr/screens/{screen}.txt",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// The first line of a reference screen that starts with `prefix`.
+fn screen_line(screen: &str, prefix: &str) -> String {
+    screen_text(screen)
         .lines()
         .find(|l| l.starts_with(prefix))
-        .unwrap_or_else(|| panic!("{path}: no line {prefix:?}"))
+        .unwrap_or_else(|| panic!("{screen}: no line {prefix:?}"))
         .to_owned()
 }
 
@@ -2411,7 +2415,7 @@ fn quoted_value(text: &str, key: &str) -> String {
 /// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
 /// `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
-/// cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
+/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
 /// of api.md#cut.
 #[test]
 fn cite_format() {
@@ -2442,18 +2446,12 @@ fn cite_format() {
     assert_ne!(want, line);
     assert_eq!(removed.cite(&replication), want);
 
-    // The citations that `stats events` and `stats replication` print in cli.md#stats, in lines of a terminal, unchanged.
-    let stats = section("cli.md", "stats");
-    let printed: Vec<String> = stats
-        .split("\ncite\n")
-        .skip(1)
-        .take(2)
-        .map(|after| {
-            let lines = after.lines();
-            let of_cite = lines.take_while(|l| !l.starts_with("$ ") && *l != "```");
-            of_cite.collect::<Vec<&str>>().join(" ")
-        })
-        .collect();
+    // The citations that the screens of `stats events` and `stats replication` end with, in lines of a terminal.
+    let printed = ["stats/events", "stats/replication"].map(|screen| {
+        let text = screen_text(screen);
+        let (_, cite) = text.split_once("\ncite\n").unwrap();
+        cite.lines().collect::<Vec<&str>>().join(" ")
+    });
     let events = Cited {
         question: Question::Events,
         filter: "2026-11-28..2026-11-30, kinds 1",

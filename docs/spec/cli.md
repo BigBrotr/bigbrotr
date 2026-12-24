@@ -123,14 +123,6 @@ The first help has the commands in the groups `Start`, `Configure`, `Relays`, `R
 Start:
   meta         What this installation is and has: version, access, record
 Read (read-only ClickHouse user):
-  author       An author's summary (hex, npub, nprofile)
-  kinds        The kind registry: name, NIP, family, class and level here
-  coverage     What was collected per relay and month, and what is unknown
-  stats        every question with its answer now, or one question:
-               events | replication | authors | author-volume | delay
-               deletions | overlap | summary | relay | arrival-spread
-               spot-checks | deletion-compliance | no-holder-left
-               selective-absence | relay-reach | zaps
   rank         The newest ranking run, one key in it, or --from a key
 ```
 
@@ -639,64 +631,19 @@ Release: v0.3 (`--at`, `unknown_by_reason`); v0.4 (marks, references, `--relays`
 
 `author` prints `bigbrotr.author/1`, the summary of one author ([api.md#res-author](api.md#res-author)); the list of the author's events is `query` with an `authors` filter.
 
-```
-$ ./bigbrotr author npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
-npub       npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
-hex        74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
-profile    mara · mara@example.org
-           "…"
-           kind 0 of 2026-11-18 · 4 versions
-events     1,840 published, 21 of them with a deletion request · 2 expired
-           37 replaced
-           created 2023-01-01 to 2026-12-08
-kinds      1: 1,203 · 7: 590 (meta) · 3: 41 · 0: 4 · 10002: 2
-months     2026-12: 14 · 2026-11: 61
-follows    412 keys
-writes to  wss://relay.damus.io · seen 54 of 61 in 90 d (89 %)
-           wss://paid.example.net · not covered
-reads from wss://inbox.example.org
-found on   wss://relay.damus.io · 1,771 events
-           wss://relay.example.net · 1,102 events · not declared
-           41 % of the authors with events there declare it
-rank       25 of 100 · position 20,518 · run 412 of 2026-12-09
-followers  41 gained · 9 lost
-complete   to insert day 2026-12-09
-more:      bigbrotr query --authors
-           74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
-```
+Screens: [author/author.txt](../../crates/bigbrotr/screens/author/author.txt), [author/gift-wraps.txt](../../crates/bigbrotr/screens/author/gift-wraps.txt).
 
-The example is the document of [api.md#res-author](api.md#res-author). A line of a fact that the document does not have is not printed: `rank` and `followers` come with v0.10. The `writes to` lines are the outbox check: of the events of the last 90 days that the relay had to hold, those seen on it, or the reason why there is no share. A part that is `null` for a known cause stands on the line `missing` with its word ([web.md#states](web.md#states)). A terminal names the first 10 kinds, the 5 newest months and the first 5 relays of `found on`, with the number of the others; a pipe has all. `-q` prints the npub.
+The screen is the document of [api.md#res-author](api.md#res-author). A line of a fact that the document does not have is not printed: `rank` and `followers` come with v0.10. The `writes to` lines are the outbox check: of the events of the last 90 days that the relay had to hold, those seen on it, or the reason why there is no share. A part that is `null` for a known cause stands on the line `missing` with its word ([web.md#states](web.md#states)). A terminal names the first 10 kinds, the 5 newest months and the first 5 relays of `found on`, with the number of the others; a pipe has all. `-q` prints the npub.
 
 `query` takes a NIP-01 filter (JSON) and runs it through the query core with the request budget of the API. It prints the events newest first, with `--limit` and `--cursor`; the cursor is bound to the filter and carries no meaning for the reader, as in the API. `--sort arrived_ms` walks by arrival instead (epoch number, then id), so a script that follows new data with `--cursor` also gets the events with an old `created_at` that history finds; `--arrived-since` and `--arrived-until` start and end that walk at an instant ([api.md#arrival](api.md#arrival)). A page that the budget ended before it was full says so with the time that it read down to, on a terminal before its cursor and in a pipe on stderr; `--all` goes on without a word. `--count` prints the exact count of the filter and its basis instead of the events, a `bigbrotr.count/1` document ([api.md#counts](api.md#counts)); with `--by day|month|kind` it prints a row for each UTC day, UTC month or kind too, and in a pipe these rows alone. `--json` prints a `bigbrotr.events/1` page, the body of `POST /v1/events/query` with the same filter. Over budget it exits 2 with the estimate and the fields to add, as the API's `query-too-broad` error (a retry without a change fails again); an invalid filter exits 2. The filter is one JSON argument or the flags of the GET parameters, never both (exit 2): `--ids`, `--coordinates`, `--authors`, `--kinds`, `--tag <letter>=<value>` (repeatable), `--since`, `--until`, `--month`, `--relay`, `--sort created_at|arrived_ms`, `--arrived-since`, `--arrived-until`, `--limit`, `--cursor`, `--all`, `--count`. In a JSON filter the keys are `coordinates` and `sort`. The fields of a filter and the values of `--sort` are those of the event list ([api.md#res-events](api.md#res-events)); a value of `--sort` is the name of a field. The text has no column that no field of `bigbrotr.events/1` holds (the count of relays comes with `--with relays`), and a page asked by `--ids` or `--coordinates` ends with `not found: <n> ids, <n> coordinates` from `not_found`, the part that is not zero. With `--with relays` a page has at most 100 rows.
 
-```
-$ ./bigbrotr query --authors 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --limit 3
-CREATED (UTC)        KIND   LEVEL  CONTENT
-2027-05-14 08:58:21      1  full   first light from the relay in the attic. b…
-2027-05-14 07:12:09      7  full   +
-2027-05-13 19:02:44  30078  full   app data
-next: --cursor eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0
-```
+Screens: [query/events.txt](../../crates/bigbrotr/screens/query/events.txt), [query/relays.txt](../../crates/bigbrotr/screens/query/relays.txt), [query/short.txt](../../crates/bigbrotr/screens/query/short.txt), [query/skipped.txt](../../crates/bigbrotr/screens/query/skipped.txt).
 
 The content is the last column and the one that a narrow terminal cuts; `event` prints it whole. With `--with relays` the column `RELAYS` before it is the number of relays on which the event was seen, `—` where provenance was off when it arrived; `--json` has each relay with its method and its first time ([api.md#res-events](api.md#res-events)).
 
 `coverage` reads the coverage tables `coverage_month` and `coverage_span` ([statistics.md](statistics.md)), the same core function as `GET /v1/coverage` ([api.md#res-coverage](api.md#res-coverage)), with the same filters: `--by relay|month`, `--relay`, `--network`, `--state`, `--method`, `--status`, `--since`, `--until`, `--month`, `--limit`, `--cursor`. `--json` prints a `bigbrotr.coverage/1` page.
 
-```
-$ ./bigbrotr coverage --by month --month 2026-11
-MONTH    RELAYS  COVERED     PARTIAL  REFUSED  PAUSED  NOT ASKED  EVENTS
-2026-11   1,482  1,294 87 %       92       40      12         44  58.2 M
-
-covered: sessions cover at least 90 % of the month for every kind not skipped,
-and the relay could have held the month's events
-partial: sessions cover a part of it
-refused: no covering session; a session over the month ended refused_auth,
-refused_size or refused_age
-paused: no covering session; a session over the month stopped at a host pause
-not asked: no session over the month yet; a count that needs these relays is
-unknown, not zero
-complete to insert day 2026-12-09
-```
+Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt).
 
 The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay and method, with its newest windows under it; a pipe has all of them in the last column. A pipe has the shares of the document in place of the percent.
 
@@ -731,119 +678,7 @@ Release: v0.4
 
 The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_month`) fills `stats delay` and the parts of `stats relay` that read it ([api.md#res-stats](api.md#res-stats)).
 
-```
-$ ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1
-Published events by kind, NIP or family, or all together, and by the day or
-month of their created_at, among the events that this installation stored.
-
-DAY         KIND  NAME             EVENTS   CONTENT
-2026-11-28     1  short text note  502,118   141 MB
-2026-11-29     1  short text note  488,904   131 MB
-2026-11-30     1  short text note  471,330   128 MB
-
-coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
-complete   to insert day 2026-12-09
-cite
-observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
-bigbrotr 0.4.0 · events 2026-11-28..2026-11-30, kinds 1 ·
-as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c ·
-schema 8 · relays covered 1,294 of 1,482 ·
-bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds
-1 --as-of 2026-12-09
-$ ./bigbrotr stats replication --month 2026-11 --kinds 1
-Published events by kind and month of created_at, by the number of relays on
-which this installation saw each one at any time; with count_by content_groups,
-by the number of distinct content groups of these relays.
-
-MONTH    KIND  EVENTS     MEAN  MEDIAN  90TH  ON ONE RELAY
-2026-11     1  9,918,932   2.1       2     4  4,620,117 (47 %)
-
-counted    relays seen holding an event at any time
-events on  1: 4,620,117 · 2: 2,190,044 · 3: 1,402,118 · 4: 1,001,337
-           5: 705,316
-coverage   2026-11 kind 1: relays covered 1,301 of 1,482 collected (93 % by
-           events)
-complete   to insert day 2026-12-09
-cite
-observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
-bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 ·
-map 14 · imports 1 · config e67d23e7820c · schema 8 ·
-relays covered 1,301 of 1,482 ·
-bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09
-$ ./bigbrotr stats author-volume --month 2026-11 --kinds 1
-Authors with a published event of a kind, a NIP or a family in a month of
-created_at, and how those events are spread over them, among the events that
-this installation stored; an author counts once in each group, and kind 1059 is
-left out.
-
-MONTH    KIND  NAME             AUTHORS  EVENTS     TOP 10
-2026-11     1  short text note  412,806  4,809,521   0.4 %
-
-by events  1: 150,212 · 2-3: 98,110 · 4-7: 61,044 · 8-15: 41,220 · 16-31: 28,390
-           32-63: 18,244 · 64-127: 10,102 · 128-255: 4,205 · 256-511: 960
-           512-1,023: 264 · 1,024-2,047: 55
-coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
-complete   to insert day 2026-12-09
-cite
-observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
-bigbrotr 0.4.0 · author-volume 2026-11, kinds 1 · as of insert day 2026-12-09 ·
-map 14 · imports 1 · config e67d23e7820c · schema 8 ·
-relays covered 1,294 of 1,482 ·
-bigbrotr stats author-volume --month 2026-11 --kinds 1
-$ ./bigbrotr stats delay --month 2026-11 --kinds 1
-Published events by kind and month of created_at, by the time from created_at to
-their first live arrival at this installation, by the clock of its host, also
-while that clock was wrong.
-
-MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
-2026-11     1  9,918,932  5,989,067  < 2.0 s  < 2 h 17 min  433,992
-
-delay      early: 18,204 · < 1.0 s: 2,210,417 · < 2.0 s: 1,904,332
-           < 4.0 s: 1,102,008 · < 8.0 s: 320,114 · < 2 h 17 min: 402,118
-           < 4 h 33 min: 31,874
-late       402,118 sent in bulk by a relay · 22,004 backdated
-           9,870 of no class
-complete   to insert day 2026-12-09
-cite
-observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
-bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 ·
-imports 1 · config e67d23e7820c · schema 8 · denominator none ·
-bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09
-$ ./bigbrotr stats
-QUESTION       PERIOD FROM  NOW                     CHANGE  COMPLETE TO
-events         2026-11-01        56,204,118 events  +7.7 %  2026-12-09
-  Published events by kind, NIP or family, or all together, and by the day or
-  month of their created_at, among the events that this installation stored.
-replication    2026-11-01   46.6 % one relay share  -3.0 %  2026-12-09
-  Published events by kind and month of created_at, by the number of relays on
-  which this installation saw each one at any time; with count_by
-  content_groups, by the number of distinct content groups of these relays.
-authors        2026-11-01          431,877 authors  +4.8 %  2026-12-09
-  Authors with a published event in a day, week or month of created_at, among
-  the authors that this installation stored; a key with only gift wraps is no
-  author.
-author-volume  2026-11-01          412,806 authors  +4.2 %  2026-12-09
-  Authors with a published event of a kind, a NIP or a family in a month of
-  created_at, and how those events are spread over them, among the events that
-  this installation stored; an author counts once in each group, and kind 1059
-  is left out.
-delay          —                                 —       —  2026-12-09
-  Published events by kind and month of created_at, by the time from created_at
-  to their first live arrival at this installation, by the clock of its host,
-  also while that clock was wrong.
-deletions      —                                 —       —  2026-12-09
-  Published deletion and vanish requests by month of created_at, among the
-  events that this installation stored.
-overlap        —                                 —       —  2026-12-09
-  Pairs of relays by month of created_at, by the published events that this
-  installation saw on both.
-relay          —                                 —       —  2026-12-09
-  One relay, by the published events that this installation saw on it.
-
-missing    delay: not recorded
-$ ./bigbrotr stats summary --name events_total,events_month,one_relay_share
-SUMMARY
-```
+Screens: [stats/stats.txt](../../crates/bigbrotr/screens/stats/stats.txt), [stats/first.txt](../../crates/bigbrotr/screens/stats/first.txt), [stats/events.txt](../../crates/bigbrotr/screens/stats/events.txt), [stats/replication.txt](../../crates/bigbrotr/screens/stats/replication.txt), [stats/authors.txt](../../crates/bigbrotr/screens/stats/authors.txt), [stats/author-volume.txt](../../crates/bigbrotr/screens/stats/author-volume.txt), [stats/delay.txt](../../crates/bigbrotr/screens/stats/delay.txt), [stats/deletions.txt](../../crates/bigbrotr/screens/stats/deletions.txt), [stats/overlap.txt](../../crates/bigbrotr/screens/stats/overlap.txt), [stats/relay.txt](../../crates/bigbrotr/screens/stats/relay.txt), [stats/summary.txt](../../crates/bigbrotr/screens/stats/summary.txt), [stats/rebuilding.txt](../../crates/bigbrotr/screens/stats/rebuilding.txt), [stats/not-stored.txt](../../crates/bigbrotr/screens/stats/not-stored.txt).
 
 The answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays, as `by events` is by the events that an author signed and `delay` by the time to the first live arrival: with more items in the page only `--json` has it. `HALF IN` and `95 % IN` are the ends of the buckets that hold the median and the 95th percentile, `early` for a first arrival before `created_at`; `LATE` counts the first live arrivals of 1 h and more, by class in `late`. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
 
@@ -868,13 +703,7 @@ Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`,
 
 `kinds` prints the kind registry of the build ([data.md#kind-registry](data.md#kind-registry)) with the level at which this installation stores each kind: `bigbrotr.kinds/1` ([api.md#res-kinds](api.md#res-kinds)). It reads the configuration and no engine, so it answers while they are down. `--kinds <list>` asks for some kinds, also for one that no line names (`—`); `--family <list>` keeps the lines of some families; the two do not go together.
 
-```
-$ ./bigbrotr kinds --kinds 1,1059,30023
-KIND   NAME               NIP  FAMILY   CLASS        KEPT
-1      short text note    10   note     regular      full
-1059   gift wrap          59   message  regular      lean
-30023  long-form content  23   note     addressable  full
-```
+Screen: [kinds/kinds.txt](../../crates/bigbrotr/screens/kinds/kinds.txt).
 
 `KEPT` is the storage level, `skip` for a kind that is not collected. A terminal of 100 columns or more also shows the marks of a kind; a pipe always has them.
 

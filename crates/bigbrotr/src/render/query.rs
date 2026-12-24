@@ -8,6 +8,8 @@ use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy};
 
 use super::event::content;
 use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
+use super::inert::inert;
+use super::screen::{WIDTH, words};
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here, and with `--with relays` the number of its
@@ -18,7 +20,7 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     let items = doc.items.as_deref().unwrap_or_default();
     if style.quiet {
         for item in items {
-            let _ = writeln!(s, "{}", item.event.id);
+            let _ = writeln!(s, "{}", inert(&item.event.id));
         }
         return s;
     }
@@ -76,7 +78,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
             skipped(&doc.skipped_kinds)
         );
     } else if let Some(short) = short(doc, limit) {
-        let _ = writeln!(s, "{short}");
+        for line in words(&short, WIDTH) {
+            let _ = writeln!(s, "{line}");
+        }
     } else if listing.first() && doc.page.next.is_some() {
         let _ = writeln!(s, "no events in this part of the walk; it goes on");
     } else if listing.first() {

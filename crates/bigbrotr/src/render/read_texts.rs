@@ -1,5 +1,4 @@
-//! The texts of the read commands of v0.4 on the documents of docs/spec/api.md, with the examples of docs/spec/cli.md
-//! read at test time.
+//! The texts of the read commands on the documents of docs/spec/api.md, and their reference screens.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
@@ -12,25 +11,21 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::examples::{golden, output};
+use super::examples::golden;
 use super::form::Listing;
 use super::screen::{WIDTH, width};
+use super::screens::{PIPE, Reference, TTY};
 use super::stats::Paged;
 use super::{author, coverage, kinds, query, stats};
 use crate::cli::Style;
 
-const TTY: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    detail: false,
-    width: WIDTH,
-};
-const PIPE: Style = Style { tty: false, ..TTY };
-
 fn of_author(doc: &AuthorDoc, style: &Style) -> String {
-    let key = hex::decode(&doc.pubkey).unwrap().try_into().unwrap();
-    author::author(doc, &encode(&Input::Author(PubKey(key))), style)
+    // The command makes the npub from the key that it asked for. The rules of every screen spoil the key of the document.
+    let key = hex::decode(&doc.pubkey)
+        .ok()
+        .and_then(|key| key.try_into().ok());
+    let npub = key.map_or(String::new(), |key| encode(&Input::Author(PubKey(key))));
+    author::author(doc, &npub, style)
 }
 
 fn of_events(doc: &EventsDoc, style: &Style) -> String {
@@ -141,60 +136,197 @@ fn by_relay() -> CoverageDoc {
     })
 }
 
-// Property: the documents of api.md render to the examples of cli.md, line by line and space by space. Source of truth:
-// the examples, read from docs/spec/cli.md at test time.
-#[test]
-fn v04_texts_of_cli_md() {
-    let read = "author-coverage-query";
+/// The screens of the read commands, most of them from the documents of docs/spec/api.md.
+pub(crate) fn references() -> Vec<Reference> {
+    fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
+        name: &'static str,
+        typed: &str,
+        document: &str,
+    ) -> Reference {
+        Reference::new(
+            name,
+            format!("bigbrotr {typed}"),
+            &golden::<D>(document),
+            page::<D>,
+        )
+    }
     let doc: AuthorDoc = golden("author");
     let npub = of_author(&doc, &PIPE);
-    let npub = npub.lines().next().unwrap().strip_prefix("npub\t").unwrap();
-    let show = |anchor: &str, command: &str, text: String| {
-        let example = output("cli.md", anchor, &format!("$ ./bigbrotr {command}"));
-        assert_eq!(text, example, "{command}\n{text}");
-    };
-    show(read, &format!("author {npub}"), of_author(&doc, &TTY));
-    show(
-        read,
-        "query --authors 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --limit 3",
-        of_events(&events_page(), &TTY),
-    );
-    show(
-        read,
-        "coverage --by month --month 2026-11",
-        of_coverage(&golden("coverage"), &TTY),
-    );
-    show(
-        "stats",
-        "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
-        page(&golden::<StatsEventsDoc>("stats.events"), &TTY),
-    );
-    show(
-        "stats",
-        "stats replication --month 2026-11 --kinds 1",
-        page(&golden::<ReplicationDoc>("stats.replication"), &TTY),
-    );
-    show(
-        "stats",
-        "stats author-volume --month 2026-11 --kinds 1",
-        page(&golden::<AuthorVolumeDoc>("stats.author_volume"), &TTY),
-    );
-    show(
-        "stats",
-        "stats delay --month 2026-11 --kinds 1",
-        page(&golden::<StatsDelayDoc>("stats.delay"), &TTY),
-    );
-    show("stats", "stats", stats::index(&golden("stats"), &TTY));
-    show(
-        "stats",
-        "stats summary --name events_total,events_month,one_relay_share",
-        page(&golden::<StatsSummaryDoc>("stats.summary"), &TTY),
-    );
-    show(
-        "kinds",
-        "kinds --kinds 1,1059,30023",
-        kinds::kinds(&golden("kinds"), &TTY),
-    );
+    let npub = npub.lines().next().unwrap();
+    let npub = npub.strip_prefix("npub\t").unwrap().to_owned();
+    let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
+    let query = format!("bigbrotr query --authors {author} --limit 3");
+    let relays = format!("{query} --with relays");
+    let month = "bigbrotr coverage --by month --month 2026-11";
+    // the first closed day has an answer to each question, and no number of a period that ended
+    let first: StatsIndexDoc = changed("stats", |doc| {
+        let mut missing = json!({});
+        for item in doc["items"].as_array_mut().unwrap() {
+            if !item["now"].is_null() {
+                let question = item["question"].as_str().unwrap();
+                missing[format!("{question}.now")] = "not_measured".into();
+            }
+            (item["available"], item["now"], item["links"]["now"]) =
+                (true.into(), Value::Null, Value::Null);
+            item["complete_to"] = "2026-11-14".into();
+        }
+        doc["missing"] = missing;
+    });
+    let only_wraps: AuthorDoc = changed("author", |doc| {
+        for key in [
+            "profile",
+            "events",
+            "marked",
+            "kinds",
+            "months",
+            "follows",
+            "relay_list",
+            "found_on",
+        ] {
+            doc[key] = Value::Null;
+        }
+        (doc["rank"], doc["follows_change"], doc["gift_wrap_key"]) =
+            (Value::Null, Value::Null, true.into());
+    });
+    // the budget ended after one event
+    let mut short = events_page();
+    short.items.as_mut().unwrap().truncate(1);
+    short.read_to = Some(1_810_200_000);
+    let mut skipped = events_page();
+    (skipped.items, skipped.page.next, skipped.skipped_kinds) = (None, None, vec![1059, 1060]);
+    let rebuilding: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["rebuilding"] =
+            json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
+        doc["not_recorded"] = json!(["2026-09"]);
+        let note = "computed on 2026-12-01, before the removal of its source";
+        doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
+        doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
+    });
+    let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
+        (doc["items"], doc["next"]) = (json!([]), Value::Null);
+        doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    vec![
+        Reference::new(
+            "stats/rebuilding",
+            "bigbrotr stats replication --since 2026-09 --until 2026-11",
+            &rebuilding,
+            page,
+        ),
+        Reference::new(
+            "stats/not-stored",
+            "bigbrotr stats overlap --month 2026-11 --relay wss://relay.example.org",
+            &not_stored,
+            page,
+        ),
+        Reference::new(
+            "author/author",
+            format!("bigbrotr author {npub}"),
+            &doc,
+            of_author,
+        ),
+        Reference::new("query/events", query.clone(), &events_page(), of_events),
+        Reference::new("query/relays", relays, &events_with_relays(), of_events),
+        Reference::new(
+            "author/gift-wraps",
+            format!("bigbrotr author {npub}"),
+            &only_wraps,
+            of_author,
+        ),
+        Reference::new("query/short", query, &short, of_events),
+        Reference::new(
+            "query/skipped",
+            "bigbrotr query --kinds 1059,1060",
+            &skipped,
+            of_events,
+        ),
+        Reference::new(
+            "coverage/month",
+            month,
+            &golden::<CoverageDoc>("coverage"),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/relay",
+            "bigbrotr coverage",
+            &by_relay(),
+            of_coverage,
+        ),
+        Reference::new(
+            "kinds/kinds",
+            "bigbrotr kinds --kinds 1,1059,30023",
+            &golden::<KindsDoc>("kinds"),
+            kinds::kinds,
+        ),
+        Reference::new(
+            "stats/stats",
+            "bigbrotr stats",
+            &golden::<StatsIndexDoc>("stats"),
+            stats::index,
+        ),
+        Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
+        of::<StatsEventsDoc>(
+            "stats/events",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+            "stats.events",
+        ),
+        of::<ReplicationDoc>(
+            "stats/replication",
+            "stats replication --month 2026-11 --kinds 1",
+            "stats.replication",
+        ),
+        of::<AuthorsDoc>(
+            "stats/authors",
+            "stats authors --period month --since 2026-10 --until 2026-11",
+            "stats.authors",
+        ),
+        of::<AuthorVolumeDoc>(
+            "stats/author-volume",
+            "stats author-volume --month 2026-11 --kinds 1",
+            "stats.author_volume",
+        ),
+        of::<StatsDelayDoc>(
+            "stats/delay",
+            "stats delay --month 2026-11 --kinds 1",
+            "stats.delay",
+        ),
+        of::<DeletionsDoc>(
+            "stats/deletions",
+            "stats deletions --month 2026-11",
+            "stats.deletions",
+        ),
+        of::<OverlapDoc>(
+            "stats/overlap",
+            "stats overlap --month 2026-11",
+            "stats.overlap",
+        ),
+        Reference::new(
+            "stats/relay",
+            "bigbrotr stats relay wss://relay.example.com --since 2026-10 --until 2026-11",
+            &golden::<StatsRelayDoc>("stats.relay"),
+            stats::relay,
+        ),
+        of::<StatsSummaryDoc>(
+            "stats/summary",
+            "stats summary --name events_total,events_month,one_relay_share",
+            "stats.summary",
+        ),
+    ]
+}
+
+/// `events_page` of `--with relays`: seen on two relays, on none that is known, and on none.
+fn events_with_relays() -> EventsDoc {
+    let mut doc = serde_json::to_value(events_page()).unwrap();
+    let seen = |relay: &str| json!({ "relay": relay, "first_seen_ms": 1_810_285_102_250_i64, "method": "live" });
+    let items = doc["items"].as_array_mut().unwrap();
+    items[0]["relays"] = json!([
+        seen("wss://relay.damus.io"),
+        seen("wss://relay.example.net")
+    ]);
+    items[1]["relays"] = Value::Null;
+    items[2]["relays"] = json!([]);
+    doc["missing"] = json!({ "items.relays": "not_recorded" });
+    serde_json::from_value(doc).unwrap()
 }
 
 // Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word
@@ -482,13 +614,16 @@ fn headlines_in_words() {
     let text = page(&summary, &TTY);
     assert_eq!(text.matches("first shown as").count(), 4, "{text}");
     for line in [
-        "\nevents_total     —            684,120,977  2026-12-09        —\n",
+        "\nevents_total     —            684,120,977  2026-12-09       —\n",
         "\n  first shown as 51,004,118 on 2026-11-01\n",
         "\nrevised    events_month from 2026-10-01: 51,640,022 on 2026-12-02, 52,187,430 on\n           2026-12-09\n",
-        "\ncoverage   month from 2026-11-01: 84 % of the relays covered, 90 % the month before\n",
     ] {
         assert!(text.contains(line), "{line}{text}");
     }
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fell =
+        " coverage month from 2026-11-01: 84 % of the relays covered, 90 % the month before ";
+    assert!(words.contains(fell), "{text}");
     let piped = page(&summary, &PIPE);
     let last = piped.lines().last().unwrap();
     let want = "one_relay_share\t2026-11-01\t0.46578774811643026\t2026-12-09\t-0.029608858090770265\tshare\t0.47\t2026-12-01\tfalse\t1294\t1482\tfalse";

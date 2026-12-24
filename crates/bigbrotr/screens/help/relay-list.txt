@@ -24,6 +24,7 @@ Options:
       --cursor <CURSOR>      The next value of the page before
       --all                  Every row, page after page; with --json one page
                              per line
+      --format <FORM>        One row per item as CSV, under one header [csv]
       --candidates           List the URLs that are found and not validated
                              instead: no relays, so no filter and no order of
                              relays
