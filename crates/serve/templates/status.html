@@ -126,8 +126,16 @@
 {%- if let Some(index) = m.text_index -%}
 <dt>text index</dt><dd class="w">{{ self.word(index.state) }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">{{ bigbrotr_query::status::index_stopped(stop) }}&nbsp;· {{ self.at(stop.at_ms) }}</span>{% endif %}</dd>
 {%- endif -%}
-{%- if let Some(run) = m.rank -%}
-<dt>rank</dt><dd class="w">run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}converged{% else %}not converged{% endif %} after {{ fmt::number(run.passes) }} passes</dd>
+{%- if let Some(rank) = m.rank -%}
+<dt>rank</dt><dd class="w">
+{%- if let Some(over) = rank.over -%}
+not computed: the graph of <span class="d nowrap">{{ over.as_of }}</span> needs {{ self.size(over.need_bytes) }}, more than the bound of {{ self.size(over.bound_bytes) }}<span class="note">{{ fmt::number(over.nodes) }} nodes&nbsp;· {{ fmt::number(over.edges) }} edges</span>
+{%- else if let Some(run) = rank.last -%}
+run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}converged{% else %}not converged{% endif %} after {{ fmt::number(run.passes) }} passes
+{%- else -%}
+no run yet
+{%- endif -%}
+<span class="note">{% if let Some(run) = rank.in_force %}run {{ fmt::number(run) }} in force{% else %}no run in force{% endif %}</span></dd>
 {%- endif -%}
 </dl>
 {% endcall %}

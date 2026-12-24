@@ -30,6 +30,9 @@ disk      999 TB used · 41 GB free of 999 TB ✗
 backup    s3 · last ok 31 h ago
           4,294,967,295 of 4,294,967,295 partitions not proven
           ✗ the verify of 1970-01-01 00:00 UTC failed
+rank      not computed: the graph of 2027-07-08 needs 10.00 TB (4,294,967,295
+          nodes, 4,294,967,295 edges), more than the bound of 10.00 TB
+          run 4294967295 in force
 memory    collect 1.6 of 1.64 GB !
 alerts    CollectionPaused · critical · since 1970-01-01 00:00 UTC
             fix: bigbrotr config env && docker compose up -d

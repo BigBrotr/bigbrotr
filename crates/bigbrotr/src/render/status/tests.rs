@@ -42,7 +42,8 @@ fn first_start() -> StatusDoc {
     doc["setup"] = json!([
         { "id": "backup", "state": "none", "fix": fix },
         { "id": "notify", "state": "off", "fix": fix },
-        { "id": "heartbeat", "state": "off", "fix": fix }
+        { "id": "heartbeat", "state": "off", "fix": fix },
+        { "id": "ranking", "state": "off", "fix": fix }
     ]);
     let roles = &mut doc["roles"];
     for role in ["collect", "census", "maintain"] {
@@ -116,9 +117,12 @@ fn stale() -> StatusDoc {
     doc
 }
 
-/// Every role works and one warning fires, which the verdict names.
+/// Every role works and one warning fires, which the verdict names; the last run of the ranking did not converge.
 fn warned() -> StatusDoc {
     let mut doc = first_screen();
+    let last = json!({ "run": 413, "as_of": "2027-05-17", "passes": 256, "converged": false });
+    let rank = json!({ "state": "ready", "in_force": 412, "last": last, "over": null });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     let fix = vec![
         "bigbrotr status collect -v".to_owned(),
         "bigbrotr status history".to_owned(),
@@ -500,7 +504,9 @@ fn late_proof() -> BackupDoc {
 fn no_backup() -> BackupDoc {
     let mut doc = good_backup(true);
     doc.target = Some("none".to_owned());
-    doc.fix = crate::status::setup_gaps(false, true, true).remove(0).fix;
+    doc.fix = crate::status::setup_gaps(false, true, true, true)
+        .remove(0)
+        .fix;
     doc
 }
 
@@ -800,6 +806,10 @@ fn largest_first_screen() -> StatusDoc {
     let c = &mut census.relays;
     let most = Some(u32s);
     (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
+    // A graph over the bound, behind it the run that stays in force.
+    let over = json!({ "as_of": "2027-07-08", "nodes": u32s, "edges": u32s, "need_bytes": LARGEST, "bound_bytes": LARGEST });
+    let rank = json!({ "state": "ready", "in_force": u32s, "last": null, "over": over });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);

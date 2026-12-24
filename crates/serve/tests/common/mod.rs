@@ -171,6 +171,7 @@ fn about() -> About {
         web: true,
         geo: false,
         nip66: false,
+        nip85: false,
         has_seeds: false,
     }
 }

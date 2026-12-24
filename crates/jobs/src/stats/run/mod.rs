@@ -16,7 +16,7 @@ use std::time::Duration;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Turn, Turns};
-use clickhouse::query::Query;
+use clickhouse::query::{Query, RowCursor};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -24,9 +24,10 @@ use crate::Error;
 use crate::stats::sql;
 
 pub use session::Session;
-pub(crate) use session::pg_failed;
-pub(in crate::stats) use sliced::{Cut, Statement, halves, in_parts, is_over_memory};
+pub(crate) use session::{pg_failed, set_position};
+pub(crate) use sliced::{Cut, Statement, between, in_parts};
 pub use sliced::{Sliced, sliced};
+pub(in crate::stats) use sliced::{halves, is_over_memory};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -112,6 +113,19 @@ pub async fn rows<T: RowOwned + RowRead>(
 ) -> Result<Vec<T>, Error> {
     let _turn = may_start(job).await;
     read(job, sql, params, kind).await
+}
+
+/// The rows of `sql`, a `SELECT` sent as a block (`statement`), one after the other: for an answer that no memory holds
+/// whole. The block ends with the last row: the caller holds its turn up to there.
+pub(crate) async fn stream<'s, T: RowOwned + RowRead>(
+    job: Job<'s>,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<(Option<Turn<'s>>, RowCursor<T>), Error> {
+    let turn = may_start(job).await;
+    let rows = open(job.store, sql, params, kind)?.fetch();
+    Ok((turn, rows.map_err(failed(kind))?))
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.

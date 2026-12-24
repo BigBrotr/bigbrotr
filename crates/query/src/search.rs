@@ -6,9 +6,11 @@ pub mod analyzer;
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
 use bigbrotr_store::pg::rows::role_status::Role;
+use serde::de::DeserializeOwned;
 
 use crate::error::NoSearch;
 use crate::filter::{Filter, invalid};
+use crate::status::field;
 use crate::{Query, ReadError};
 use analyzer::v1;
 
@@ -156,9 +158,16 @@ impl Query {
 
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.
     pub(crate) async fn text_index(&self) -> Result<Option<TextIndex>, ReadError> {
+        self.of_maintain(TEXT_INDEX).await
+    }
+
+    /// What maintain last said under `key` of its status row; `None` when it said nothing there.
+    pub(crate) async fn of_maintain<T: DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, ReadError> {
         let roles = self.coordination.lock().await.role_statuses().await?;
-        let fields = roles.into_iter().find(|r| r.role == Role::Maintain);
-        let index = fields.and_then(|r| r.fields.get(TEXT_INDEX).cloned());
-        Ok(index.and_then(|v| serde_json::from_value(v).ok()))
+        let row = roles.iter().find(|r| r.role == Role::Maintain);
+        Ok(row.and_then(|r| field(r, key)))
     }
 }

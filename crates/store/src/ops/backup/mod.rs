@@ -954,11 +954,12 @@ struct Copied {
 }
 
 /// The active parts by partition of the record tables: those on the storage policy record, and the ledger, so a
-/// restore brings its migrations.
+/// restore brings its migrations. The slices of a ranking that runs now are no table of the record, and go while a
+/// backup copies.
 const RECORD_PARTS: &str = "FROM system.parts \
      WHERE database = currentDatabase() AND active AND table IN ( \
          SELECT name FROM system.tables WHERE database = currentDatabase() \
-         AND (storage_policy = 'record' OR name = 'schema_migrations')) \
+         AND (storage_policy = 'record' OR name = 'schema_migrations') AND NOT endsWith(name, '_slice')) \
      GROUP BY table, partition_id ORDER BY table, partition_id";
 
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an

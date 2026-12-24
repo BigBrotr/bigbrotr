@@ -1133,10 +1133,10 @@
         },
         "rank": {
           "title": "Rank",
-          "description": "The last run of the ranking; null with no seeds.",
+          "description": "Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.",
           "anyOf": [
             {
-              "$ref": "#/$defs/RankRun"
+              "$ref": "#/$defs/RankStatus"
             },
             {
               "type": "null"
@@ -1294,13 +1294,59 @@
         "fires_ms"
       ]
     },
-    "RankRun": {
-      "description": "The last run of `rank_runs`.",
+    "RankOver": {
+      "description": "A graph over the memory bound of the ranking: nothing was computed.",
       "type": "object",
       "properties": {
         "as_of": {
           "title": "As of",
-          "description": "A day, `YYYY-MM-DD`.",
+          "description": "Its cut: an insert day, `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "bound_bytes": {
+          "title": "Bound",
+          "description": "The memory that it may have: `memory` / 16.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "edges": {
+          "title": "Edges",
+          "description": "The follows between them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "need_bytes": {
+          "title": "Need",
+          "description": "The memory that the graph needs, 4 bytes an edge and 24 a node.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nodes": {
+          "title": "Nodes",
+          "description": "The keys of the graph.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "as_of",
+        "nodes",
+        "edges",
+        "need_bytes",
+        "bound_bytes"
+      ]
+    },
+    "RankRun": {
+      "description": "A run of `rank_runs`.",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "title": "As of",
+          "description": "The cut of its graph: an insert day, `YYYY-MM-DD`.",
           "type": "string"
         },
         "converged": {
@@ -1308,29 +1354,66 @@
           "description": "The run ended because the scores no longer moved, not at the limit of passes.",
           "type": "boolean"
         },
-        "in_force": {
-          "title": "In force",
-          "description": "The newest converged run; null when there is none.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
         "passes": {
           "title": "Passes",
           "description": "The passes that the run made over the graph.",
           "type": "integer",
-          "format": "uint32",
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 0
         },
         "run": {
           "title": "Run",
           "description": "The number of the run, counted from 1 in this installation.",
           "type": "integer",
-          "format": "uint64",
+          "format": "uint32",
           "minimum": 0
+        }
+      },
+      "required": [
+        "run",
+        "as_of",
+        "passes",
+        "converged"
+      ]
+    },
+    "RankStatus": {
+      "description": "Where the ranking stands.",
+      "type": "object",
+      "properties": {
+        "in_force": {
+          "title": "In force",
+          "description": "The newest converged run, whose keys every surface shows; null when there is none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last": {
+          "title": "Last",
+          "description": "The newest run, converged or not; null before the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "over": {
+          "title": "Over",
+          "description": "The graph that did not fit in the memory bound, when no run came after it; else null.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankOver"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "state": {
           "title": "State",
@@ -1339,12 +1422,10 @@
         }
       },
       "required": [
-        "run",
-        "as_of",
-        "passes",
-        "converged",
+        "state",
         "in_force",
-        "state"
+        "last",
+        "over"
       ]
     },
     "RankSurface": {

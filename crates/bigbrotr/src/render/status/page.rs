@@ -251,6 +251,32 @@ fn the_text_index_says_its_stop() {
     assert!(stopped.contains(line), "{stopped}");
 }
 
+// Property: the part of maintain gives the last run of the ranking and the run in force, or in its place the graph over the
+// bound with its need. Source of truth: `maintain.rank` of docs/spec/api.md#res-status.
+#[test]
+fn the_ranking_says_its_run() {
+    let mut doc = documents().remove(0).1;
+    let mut rank = |rank: Value| {
+        let maintain = doc.roles.maintain.as_mut().unwrap();
+        maintain.rank = serde_json::from_value(rank).unwrap();
+        said(within(&page(&doc, true), "main"))
+    };
+    let last = json!({ "run": 413, "as_of": "2026-12-10", "passes": 256, "converged": false });
+    let ran = rank(json!({ "state": "ready", "in_force": 412, "last": last, "over": null }));
+    let line = "run 413 of 2026-12-10\u{a0}· not converged after 256 passes";
+    assert!(ran.contains(line), "{ran}");
+    assert!(ran.contains("run 412 in force"), "{ran}");
+    let over = json!({ "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
+                       "bound_bytes": 250_000_000 });
+    let state = "over_memory_bound";
+    let over = rank(json!({ "state": state, "in_force": null, "last": null, "over": over }));
+    assert!(
+        over.contains("not computed: the graph of 2026-12-10 needs"),
+        "{over}"
+    );
+    assert!(over.contains("no run in force"), "{over}");
+}
+
 // Property (`web::status_pause`, `web::status_without_script`): `refresh=off` is the same page without its script,
 // block for block, and each of the two leads to the other. Source of truth: docs/spec/web.md#status.
 #[test]

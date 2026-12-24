@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::{
     AccessMode, BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf,
     CollectionRole, CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat,
-    Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankSurface, RecordSpan,
-    SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState, Surfaces,
+    Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankStatus, RankSurface,
+    RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState, Surfaces,
 };
 use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -20,6 +20,7 @@ use serde::Deserialize;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::filter::{DEFAULT_LIMIT, MAX_LIMIT, MAX_VALUES};
+use crate::status::RANK;
 use crate::{Budget, Query, ReadError, Rest, stats};
 
 /// The largest body of a request (docs/spec/security.md#input-limits).
@@ -39,6 +40,8 @@ pub struct About {
     pub geo: bool,
     /// The census signs its measures.
     pub nip66: bool,
+    /// maintain signs the assertions of the ranking and the census sends them.
+    pub nip85: bool,
     /// `[rank] seeds` holds a key.
     pub has_seeds: bool,
 }
@@ -98,6 +101,7 @@ impl Query {
         let index = self.text_index().await?;
         let search = index.as_ref().map_or(SearchSurface::Disabled, |i| i.state);
         let index = index.filter(|_| search != SearchSurface::Disabled);
+        let rank: Option<RankStatus> = self.of_maintain(RANK).await?;
         let rest = Rest::of(budget);
         let recorded = match rest.within(self.recorded(rest)).await {
             Ok(recorded) => Some(recorded),
@@ -140,9 +144,13 @@ impl Query {
                 relay: false,
                 search,
                 nip66: about.nip66,
-                nip85: Nip85Surface::Off,
+                nip85: if about.nip85 {
+                    Nip85Surface::Pushed
+                } else {
+                    Nip85Surface::Off
+                },
                 rank: if about.has_seeds {
-                    RankSurface::NoConvergedRun
+                    rank.map_or(RankSurface::NoConvergedRun, |r| r.state)
                 } else {
                     RankSurface::NoSeeds
                 },

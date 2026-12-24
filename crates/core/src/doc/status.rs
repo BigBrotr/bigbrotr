@@ -338,8 +338,8 @@ pub struct MaintainStatus {
     pub keep: Option<KeepNext>,
     /// The build of the text index; null while the search is off and was not stopped.
     pub text_index: Option<TextIndex>,
-    /// The last run of the ranking; null with no seeds.
-    pub rank: Option<RankRun>,
+    /// Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.
+    pub rank: Option<RankStatus>,
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
@@ -437,20 +437,44 @@ pub struct TextIndexStop {
 }
 
 // docs/spec/statistics.md#rank.
-/// The last run of `rank_runs`.
+/// Where the ranking stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RankRun {
-    pub run: u64,
-    /// A day, `YYYY-MM-DD`.
-    pub as_of: String,
-    /// The passes that the run made over the graph.
-    pub passes: u32,
-    /// The run ended because the scores no longer moved, not at the limit of passes.
-    pub converged: bool,
-    /// The newest converged run; null when there is none.
-    pub in_force: Option<u64>,
+pub struct RankStatus {
     /// The word of `surfaces.rank` of `bigbrotr.meta/1`.
     pub state: RankSurface,
+    /// The newest converged run, whose keys every surface shows; null when there is none.
+    pub in_force: Option<u32>,
+    /// The newest run, converged or not; null before the first.
+    pub last: Option<RankRun>,
+    /// The graph that did not fit in the memory bound, when no run came after it; else null.
+    pub over: Option<RankOver>,
+}
+
+/// A run of `rank_runs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RankRun {
+    pub run: u32,
+    /// The cut of its graph: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// The passes that the run made over the graph.
+    pub passes: u16,
+    /// The run ended because the scores no longer moved, not at the limit of passes.
+    pub converged: bool,
+}
+
+/// A graph over the memory bound of the ranking: nothing was computed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RankOver {
+    /// Its cut: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// The keys of the graph.
+    pub nodes: u64,
+    /// The follows between them.
+    pub edges: u64,
+    /// The memory that the graph needs, 4 bytes an edge and 24 a node.
+    pub need_bytes: u64,
+    /// The memory that it may have: `memory` / 16.
+    pub bound_bytes: u64,
 }
 
 // docs/spec/api.md#res-status.

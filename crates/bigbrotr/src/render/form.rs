@@ -5,8 +5,8 @@
 pub(crate) use bigbrotr_core::num::{float, whole};
 use std::fmt::Write;
 
-use bigbrotr_core::doc::SetupGap;
 pub(crate) use bigbrotr_core::doc::thousands;
+use bigbrotr_core::doc::{SetupGap, SetupId};
 pub(crate) use bigbrotr_core::time::age;
 use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
@@ -249,7 +249,12 @@ pub(crate) fn word<T: Serialize>(value: &T) -> String {
 
 /// A setup gap in the words of the `setup` line: `backup none`, `notify off`.
 pub(crate) fn gap(g: &SetupGap) -> String {
-    format!("{} {}", word(&g.id), word(&g.state))
+    let gap = format!("{} {}", word(&g.id), word(&g.state));
+    // The only gap that no part of the name explains.
+    match g.id {
+        SetupId::Ranking => format!("{gap}: set [rank] seeds, for example your own key"),
+        SetupId::Backup | SetupId::Notify | SetupId::Heartbeat => gap,
+    }
 }
 
 /// The day of a time in ms: `2026-12-09`.

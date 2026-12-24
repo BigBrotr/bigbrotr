@@ -1440,7 +1440,7 @@ async fn alert_targets() {
         .await
         .unwrap();
     stopped(&db, Role::Census).await;
-    let gaps = |backup, notify, heartbeat| Some(json!(setup_gaps(backup, notify, heartbeat)));
+    let gaps = |backup, notify, heartbeat| Some(json!(setup_gaps(backup, notify, heartbeat, true)));
     let read_back = async |fields: Option<Value>, rows: &[Alert]| {
         c.upsert_role_status(&maintain(fields)).await.unwrap();
         db.postgres()
@@ -1679,6 +1679,118 @@ async fn migration_line() {
     assert!(lines.iter().all(|l| !l.contains('\u{1b}')), "{lines:?}");
     for none in [None, Some(Value::Null), Some(json!("waiting"))] {
         assert_eq!(of(none, &PIPE).await, (None, Vec::new()));
+    }
+}
+
+// status::ranking_off_setup_line. Property: with no `[rank] seeds` and every other part set, the line `setup` says that the
+// ranking is off and what to set, with the page of the setup; the document has the steps, and the verdict is the one with
+// the ranking on. Source of truth: docs/spec/config.md#rank (the line), docs/spec/deploy.md#setup-gaps.
+#[test]
+fn ranking_off_setup_line() {
+    let of = |ranking: bool| {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.roles = vec![maintain(Some(json!(setup_gaps(true, true, true, ranking))))];
+        build(&rows, &derived().limits(), NOW).unwrap().doc
+    };
+    let (off, on) = (of(false), of(true));
+    let line = |doc: &StatusDoc| -> Option<String> {
+        let text = text::status(doc, &PIPE);
+        text.lines()
+            .find(|l| l.starts_with("setup\t"))
+            .map(str::to_owned)
+    };
+    let want = "setup\tranking off: set [rank] seeds, for example your own key\thow: https://";
+    let shown = line(&off).unwrap();
+    assert!(shown.starts_with(want), "{shown}");
+    assert_eq!(line(&on), None);
+    assert_eq!(off.verdict, on.verdict);
+    let steps = [
+        "set [rank] seeds in bigbrotr.toml, for example your own key",
+        "bigbrotr config env",
+        "docker compose up -d",
+    ];
+    let gap = json!([{ "id": "ranking", "state": "off", "fix": steps }]);
+    assert_eq!(json!(off.setup), gap);
+}
+
+// status::rank_over_bound. Property: the line `rank` of the default text has the last run with its insert day and its
+// passes; behind a run that did not converge, and behind a graph over the bound with its counts, its need and the bound,
+// the run that stays in force; before the first run it says so. A day with control characters
+// prints inert, and there is no line with `null` and with a value of another shape. The document holds the value of the
+// row. Source of truth: docs/spec/cli.md#status (the line `rank`), docs/spec/api.md#res-status (`maintain.rank`).
+#[test]
+fn rank_over_bound() {
+    let of = |rank: Value| {
+        let mut row = maintain(None);
+        row.fields.insert(RANK.to_owned(), rank);
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.roles = vec![row];
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        let text = text::status(&doc, &PIPE);
+        let line = text.lines().find_map(|l| l.strip_prefix("rank\t"));
+        let shown = json!(doc.roles.maintain.as_ref().unwrap().rank);
+        (shown, line.map(str::to_owned))
+    };
+    let run = |run: u32, passes: u16, converged: bool| json!({ "run": run, "as_of": "2026-12-09", "passes": passes, "converged": converged });
+    let over = json!({ "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898,
+                       "need_bytes": 364_184_992, "bound_bytes": 250_000_000 });
+    let graph = "not computed: the graph of 2026-12-10 needs 364 MB (6728225 nodes, 50676898 edges), more than the \
+                 bound of 250 MB";
+    let none = Value::Null;
+    for (state, in_force, last, over, want) in [
+        (
+            "ready",
+            json!(412),
+            run(412, 80, true),
+            &none,
+            "run 412 of 2026-12-09\t80 passes".to_owned(),
+        ),
+        (
+            "ready",
+            json!(411),
+            run(412, 256, false),
+            &none,
+            "run 412 of 2026-12-09\t256 passes\tconverged: false\trun 411 in force".to_owned(),
+        ),
+        (
+            "no_converged_run",
+            none.clone(),
+            run(1, 256, false),
+            &none,
+            "run 1 of 2026-12-09\t256 passes\tconverged: false\tno run in force".to_owned(),
+        ),
+        (
+            "no_converged_run",
+            none.clone(),
+            none.clone(),
+            &none,
+            "no run yet".to_owned(),
+        ),
+        (
+            "ready",
+            json!(412),
+            run(412, 80, true),
+            &over,
+            format!("{graph}\trun 412 in force"),
+        ),
+        (
+            "over_memory_bound",
+            none.clone(),
+            none.clone(),
+            &over,
+            graph.to_owned(),
+        ),
+    ] {
+        let value = json!({ "state": state, "in_force": in_force, "last": last, "over": over });
+        assert_eq!(of(value.clone()), (value, Some(want)));
+    }
+    let mut hostile = run(412, 80, true);
+    hostile["as_of"] = json!("a\u{1b}[31m\nb");
+    let value = json!({ "state": "ready", "in_force": 412, "last": hostile, "over": null });
+    let (_, line) = of(value);
+    assert!(!line.unwrap().contains('\u{1b}'));
+    for value in [none, json!("ready"), json!({ "state": "on" })] {
+        assert_eq!(of(value), (Value::Null, None));
     }
 }
 
@@ -2542,6 +2654,7 @@ fn backup_of_the_rows() {
     let of = |target: Option<Value>, backup: BackupStatus| {
         let mut row = maintain(Some(json!(setup_gaps(
             target != Some(Value::Null),
+            true,
             true,
             true
         ))));

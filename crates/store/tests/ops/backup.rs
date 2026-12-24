@@ -2806,6 +2806,13 @@ async fn rank_runs_come_back() {
     for (n, converged) in [(1, true), (2, false), (3, true)] {
         ranking_run(&a, n, converged).await;
     }
+    // What a run that goes on fills: no table of the record.
+    for q in [
+        "CREATE TABLE rank_slice AS rank",
+        "INSERT INTO rank_slice SELECT * FROM rank",
+    ] {
+        a.clickhouse().query(q).execute().await.unwrap();
+    }
     let first = run(a.store(), &target, plan(t0 + 60)).await.unwrap();
     let m1 = manifest(&target, &first.id).await;
     assert_eq!(
