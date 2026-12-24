@@ -505,6 +505,29 @@ async fn a_killed_run_leaves_nothing() {
     assert_eq!(rig.read(NAMES).await, ["author_dist"]);
 }
 
+// Property: a run whose last statement fails leaves no working table and the rows of the run before, and the next one ends
+// with the right numbers. Source of truth: `system.tables`, the rows of the run before.
+#[tokio::test]
+async fn a_failed_run_drops_its_table() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    // `author_dist_next` takes the constraint, and only the metrics of the lists have such a row.
+    rig.ch("ALTER TABLE author_dist ADD CONSTRAINT held CHECK metric != 'mutual'")
+        .await;
+    let mine = session(&rig).await;
+    let run = Box::pin(whole::run(rig.job(), &mine, TABLES[1], &[], ONE));
+    let failed = rig.beside_collect(run).await.unwrap_err();
+    assert!(failed.to_string().contains("held"), "{failed}");
+    let part = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'author_dist_part'";
+    assert_eq!(rig.read(part).await, ["0"]);
+    assert_eq!(rig.read(ALL).await, rows);
+    rig.ch("ALTER TABLE author_dist DROP CONSTRAINT held").await;
+    let run = Box::pin(run_k(&rig, 1, ONE));
+    assert_eq!(rig.beside_collect(run).await, Some(D));
+    assert_eq!(rig.read(ALL).await, rows);
+}
+
 // Property: with too little free space no run starts, neither at a month end nor in a rebuild: the error names the table, the
 // space that it needs, 80 B for each row of the lists, and what is missing up to the history guard, 5/3 of
 // `disk_free_min`; the rows and the state stay, and what a killed run left goes, for it holds the space. With room the

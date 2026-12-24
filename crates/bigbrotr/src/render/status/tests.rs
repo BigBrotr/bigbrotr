@@ -1247,7 +1247,7 @@ fn a_wait_for_space_on_the_maintain_line() {
     let text = with(of("author_dist"));
     for fact in [
         "author_dist waits for 3.7 GB of free space",
-        "410 MB more than the disk has",
+        "0.4 GB more than the disk has",
     ] {
         assert!(text.contains(fact), "{text}");
     }

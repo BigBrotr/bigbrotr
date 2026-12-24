@@ -136,7 +136,8 @@ impl Groups {
     /// Whether the disk has room for the `<table>_part` of the lists as they are now.
     async fn fit(&self, job: Job<'_>, table: &'static str) -> Result<(), Error> {
         const ROWS: &str = "list_rows";
-        // What a run that stopped left takes the room of this one.
+        // What a killed run left takes the room of this one. The engine gives it back some minutes after the drop, so at
+        // worst this run waits an hour for it.
         place::drop_part(job.store, table).await?;
         let mut need: u64 = 0;
         for &kind in self.kinds {
@@ -165,10 +166,15 @@ impl Groups {
         d: u16,
     ) -> Result<(), Error> {
         place::part(job.store, table, self.form).await?;
-        run::statement(job, session, sql::load(self.fill)?, &[], self.fill).await?;
-        let day = [("d", d.into())];
-        run::statement(job, session, sql::load(self.count)?, &day, self.count).await?;
-        place::drop_part(job.store, table).await
+        let ran = async {
+            run::statement(job, session, sql::load(self.fill)?, &[], self.fill).await?;
+            let day = [("d", d.into())];
+            run::statement(job, session, sql::load(self.count)?, &day, self.count).await
+        }
+        .await;
+        // After an error too: the table is large, and the next run can be far.
+        let dropped = place::drop_part(job.store, table).await;
+        ran.and(dropped)
     }
 }
 

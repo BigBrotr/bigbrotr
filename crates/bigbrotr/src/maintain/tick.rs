@@ -551,8 +551,8 @@ impl Maintain<'_> {
     }
 
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, a run that waits for space, the last runs of the ranking and the text index. A write that fails is written
-    /// at the next tick.
+    /// heavy migration that is not done, a run that waits for space, the last runs of the ranking and the text index. A
+    /// write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         if let Err(e) = self.write_status(now, state).await {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
