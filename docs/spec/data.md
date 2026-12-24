@@ -684,10 +684,13 @@ CREATE TABLE bigbrotr.headline_log (
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart);
--- from v0.5 with kind and pubkey (#marked-level)
+-- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart): the key
+-- of events, so that a statement on it reads only their granules. An import names an event by its sightings: its rows
+-- have no kind and no pubkey
 CREATE TABLE bigbrotr.prune_keys (
   run        UInt64,                       -- prune_log.id
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
@@ -1225,7 +1228,8 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
-  PRIMARY KEY (tbl, part)                -- reset when the partition is compacted; from v0.5 also compacted_at (#marked-level)
+  compacted_at timestamptz,              -- end of the last compaction of the partition, for the base of the backup; NULL when none
+  PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
 );
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
@@ -1992,17 +1996,7 @@ An event that becomes marked after a run, or whose first copy comes in after it,
 
 **The lowered row** has the lower of the stored level and `--to`, the stored `ins`, and `lowered = 1`. By the version rule ([#events](#events)) it wins over every other row of its id, so nothing raises it again: not a body that the chain repeats ([collect.md#dedupe-map](collect.md#dedupe-map)), not an import, not a raised level; `refetch` does not ask for it. For this reason an event that is stored at or below `--to` gets its lowered row too, at its own level.
 
-What it adds to the tables, inside their `CREATE` statements ([#fold](#fold)):
-
-```sql
--- events: the version rule
-ver UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
-                        + (65535 - ins) CODEC(ZSTD(1))
--- prune_keys: the full key of events, so a statement on events reads only the granules of the keys
-kind UInt16 CODEC(ZSTD(3)), pubkey FixedString(32) CODEC(ZSTD(3))
--- repeats (PostgreSQL): the end of the last compaction of the partition (deploy.md#backup)
-compacted_at timestamptz
-```
+**A copy that comes later** writes neither a body nor a row of `tags`: the chain reads the stored key of each body that its map cannot tell, before it writes the bodies of the epoch ([flow.md#epoch](flow.md#epoch), step 1), an import before each block ([#import](#import)), a refetch before it takes the body ([collect.md#refetch](collect.md#refetch)), and each leaves an id with a lowered row as it is. The sighting is written as always. Only a body that was read before the lowering and lands after it is written: it loses in `events`, and its rows of `tags` go with the rebuild that the command queues ([#marked-gone](#marked-gone)). Test: `writer::lowered_row_wins`.
 
 **A prune by kind keeps it.** `prune --kinds <list> --to T` copies `lowered` with the row, and its copy and its delete count a row as copied by one rule: by a row at T, or by a lowered row below T; a lowered row only by a lowered one. Without the last part, an id with a `meta` row of an earlier level of its kind, a `full` row and a lowered `lean` row lost its lowered row to `--to meta`, and the next `full` copy won. With it, that id and four other mixes stayed lowered (measured, ClickHouse 26.8.59.11).
 

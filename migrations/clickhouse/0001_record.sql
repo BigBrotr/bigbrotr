@@ -268,9 +268,12 @@ CREATE TABLE IF NOT EXISTS prune_log (
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes, written before any delete
+-- The keys of the events that one prune action removes or lowers, written before any change: the key of events, so that a
+-- statement on it reads only their granules. An import names an event by its sightings: its rows have no kind and no pubkey
 CREATE TABLE IF NOT EXISTS prune_keys (
   run        UInt64,                       -- prune_log.id
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
@@ -599,7 +602,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   created_at  UInt64                                       COMMENT 'created_at of the event.',
   id          FixedString(32)                              COMMENT 'Event id.',
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row that counts, as events keeps it.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',

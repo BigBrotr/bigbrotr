@@ -1,6 +1,7 @@
-//! The level copy of `prune --kinds <list> --to lean|meta` (docs/spec/code.md#level-copy, docs/spec/data.md#prune): the
-//! one insert into `events` that is not an epoch. It copies stored rows to a poorer level inside the engine, one
-//! partition at a time, so it takes no event: only a kind, a level, a partition and a month, as typed values.
+//! The level copy (docs/spec/code.md#level-copy): the one insert into `events` that is not an epoch. It copies stored
+//! rows to a poorer level inside the engine, one partition at a time, so it takes no event. Two forms, both of typed
+//! values: the rows of a kind (`Rewrite`, `prune --kinds <list> --to lean|meta`), and the rows of the keys of one prune
+//! (`Lowering`, `prune --marked --to lean|meta`), which win over each other row of their events for good.
 
 use crate::calendar::Month;
 use crate::ops::PER_PARTITION;
@@ -21,6 +22,83 @@ pub(crate) async fn lower(store: &Store, id: &bigbrotr_core::EventId) -> Result<
         .execute()
         .await
         .map_err(ch_error("lower an event"))
+}
+
+/// Lowers the stored events `ids` to `to` by `Lowering`, as the prune `u64::MAX`, which is none of `prune_log`.
+#[cfg(feature = "testkit")]
+pub(crate) async fn lower_to(
+    store: &Store,
+    ids: &[bigbrotr_core::EventId],
+    to: Poorer,
+) -> Result<(), Error> {
+    let (ch, at) = (store.clickhouse(), "lower the events of a test");
+    let ids: Vec<String> = ids.iter().map(|id| hex::encode(id.0)).collect();
+    let run = u64::MAX;
+    ch.query(&format!(
+        "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
+         SELECT DISTINCT {run}, kind, pubkey, created_at, id FROM events WHERE has(?, lower(hex(id)))"
+    ))
+    .bind(&ids)
+    .execute()
+    .await
+    .map_err(ch_error(at))?;
+    let partitions: Vec<u32> = ch
+        .query("SELECT DISTINCT toUInt32(_partition_id) FROM events WHERE has(?, lower(hex(id)))")
+        .bind(&ids)
+        .fetch_all()
+        .await
+        .map_err(ch_error(at))?;
+    for p in partitions {
+        Lowering { run, to }.copy(store, p).await?;
+    }
+    ch.query(&format!("DELETE FROM prune_keys WHERE run = {run}"))
+        .execute()
+        .await
+        .map_err(ch_error(at))
+}
+
+/// The kinds of the requests to delete and to vanish, as a list in SQL. They are never lowered: the marks of the other
+/// events come from their tags (docs/spec/data.md#marked-level).
+pub(crate) const REQUESTS: &str = "(5, 62)";
+
+/// The columns that a copy at `to` writes in place of the stored `sig`, `tags` and `content`, as `Epoch::body` strips a new
+/// row (docs/spec/data.md#levels): `lean` has no content; `meta` has no content, a signature of zeros, and the tags of
+/// `Level::tags`. A row that is at `to` or below it already keeps what it has.
+fn poorer_columns(to: Poorer) -> &'static str {
+    match to {
+        Poorer::Lean => "sig, tags, ''",
+        Poorer::Meta => {
+            "toFixedString('', 64), \
+             arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2), \
+                      arrayFilter(n -> has(arrayMap(t -> t[1], tags), n), \
+                                  if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration']))), \
+             ''"
+        }
+    }
+}
+
+/// Copies the stored rows that `filter` keeps to `to`, with their `ins`: one `INSERT` into the one partition that the
+/// filter names, below the engine's limit of partitions per insert. `level` and `lowered` are the values of the copy as
+/// expressions over the stored row.
+async fn copy_rows(
+    store: &Store,
+    to: Poorer,
+    level: &str,
+    lowered: &str,
+    filter: &str,
+    at: String,
+) -> Result<(), Error> {
+    store
+        .clickhouse()
+        .query(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+             SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
+             WHERE {filter} {PER_PARTITION}",
+            poorer_columns(to)
+        ))
+        .execute()
+        .await
+        .map_err(ch_error(at))
 }
 
 /// The rows of a kind above a level, and the level they are written at.
@@ -54,51 +132,79 @@ impl Rewrite {
         )
     }
 
-    /// The columns that the poorer copy writes in place of the stored ones, as `Epoch::body` strips a new row
-    /// (docs/spec/data.md#levels): `lean` has no content; `meta` has no content, a signature of zeros, and the tags of
-    /// `Level::tags`.
-    fn poorer_columns(self) -> &'static str {
-        match self.to {
-            Poorer::Lean => "sig, tags, ''",
-            Poorer::Meta => {
-                "toFixedString('', 64), \
-                 arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2), \
-                          arrayFilter(n -> has(arrayMap(t -> t[1], tags), n), \
-                                      if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration']))), \
-                 ''"
-            }
-        }
+    /// The keys in `window` with a copy, each with the `lowered` of the rows that it stands for (docs/spec/data.md#marked-level,
+    /// "A prune by kind keeps it"): a row at the target, or a lowered row below it, which wins over one at the target. A
+    /// lowered row stands for both, any other only for a row that is not lowered: else the copy of a marked event could
+    /// lose its mark.
+    fn copies(self, window: &str) -> String {
+        let to = self.to.as_str();
+        let below = match self.to {
+            Poorer::Lean => &["lean", "meta"][..],
+            Poorer::Meta => &["meta"],
+        };
+        format!(
+            "(SELECT created_at, id, arrayJoin(range(toUInt8(lowered + 1))) FROM events \
+             WHERE {window} AND {} AND (level = '{to}' OR lowered = 1))",
+            self.rows(below)
+        )
     }
 
     /// The rows above the target in `window` that have no poorer copy yet: what `copy` writes there.
     pub(crate) fn uncopied(self, window: &str) -> String {
         format!(
-            "{window} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {})",
+            "{window} AND {} AND (created_at, id, lowered) NOT IN {}",
             self.rows(self.richer()),
-            self.rows(&[self.to.as_str()])
+            self.copies(window)
         )
     }
 
-    /// Writes the poorer copy of each row of `partition` above the target that has none yet, with its `ins`: one
-    /// `INSERT` into one partition, below the engine's limit of partitions per insert. The caller has checked the room
-    /// of the partition and proved its lock.
+    /// The rows above the target in `window` whose poorer copy is there: what the prune deletes after the copy.
+    pub(crate) fn copied(self, window: &str) -> String {
+        format!(
+            "{window} AND {} AND (created_at, id, lowered) IN {}",
+            self.rows(self.richer()),
+            self.copies(window)
+        )
+    }
+
+    /// Writes the poorer copy of each row of `partition` above the target that has none yet; a lowered row stays lowered.
+    /// The caller has checked the room of the partition and proved its lock.
     pub(crate) async fn copy(self, store: &Store, partition: u32) -> Result<(), Error> {
-        store
-            .clickhouse()
-            .query(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT kind, pubkey, created_at, id, {}, content_len, '{}', ins FROM events FINAL \
-                 WHERE {} {PER_PARTITION}",
-                self.poorer_columns(),
-                self.to.as_str(),
-                self.uncopied(&window(partition))
-            ))
-            .execute()
-            .await
-            .map_err(ch_error(format!(
-                "write the {} rows of kind {}",
-                self.to.as_str(),
-                self.kind
-            )))
+        let to = self.to.as_str();
+        let level = format!("'{to}'");
+        let filter = self.uncopied(&window(partition));
+        let at = format!("write the {to} rows of kind {}", self.kind);
+        copy_rows(store, self.to, &level, "lowered", &filter, at).await
+    }
+}
+
+/// The events of the keys that the prune `run` wrote into `prune_keys`, and the level that they are lowered to for good
+/// (docs/spec/data.md#marked-level).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lowering {
+    pub(crate) run: u64,
+    pub(crate) to: Poorer,
+}
+
+impl Lowering {
+    /// The rows of `partition` that `copy` writes there: those of the keys that are not lowered that far yet. The
+    /// requests never are, whatever the keys name.
+    pub(crate) fn missing(self, partition: u32) -> String {
+        let window = window(partition);
+        format!(
+            "{window} AND kind NOT IN {REQUESTS} AND NOT (lowered = 1 AND level <= '{}') \
+             AND (kind, pubkey, created_at, id) IN \
+             (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {} AND {window})",
+            self.to.as_str(),
+            self.run
+        )
+    }
+
+    /// Writes the lowered row of each event of `missing`, at the lower of its level and the target: also of one that is
+    /// at the target or below it, so that no later copy raises it. The caller has checked the room and proved its lock.
+    pub(crate) async fn copy(self, store: &Store, partition: u32) -> Result<(), Error> {
+        let level = format!("if(level = 'meta', 'meta', '{}')", self.to.as_str());
+        let at = "lower the marked events".to_owned();
+        copy_rows(store, self.to, &level, "1", &self.missing(partition), at).await
     }
 }

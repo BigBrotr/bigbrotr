@@ -164,17 +164,6 @@ pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Op
         .copied())
 }
 
-impl Rewrite {
-    /// The rows above the target in `window` whose poorer copy is there: what step 3 deletes there.
-    fn copied(self, window: &str) -> String {
-        format!(
-            "{window} AND {} AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {})",
-            self.rows(self.richer()),
-            self.rows(&[self.to.as_str()])
-        )
-    }
-}
-
 /// Step 2: the poorer copy of each row above the target that has none yet, with its `ins`, one partition at a time,
 /// smallest first, each under a check of its room and a proof of the lock: one `INSERT` writes into one partition,
 /// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing,

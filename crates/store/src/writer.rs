@@ -40,7 +40,7 @@ pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use level::Rewrite;
 #[cfg(feature = "testkit")]
-pub(crate) use level::lower;
+pub(crate) use level::{lower, lower_to};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 pub(crate) use stopped::Runs;
@@ -568,6 +568,16 @@ impl Epoch {
             *out.entry(partition(b.row.created_at)).or_default() += 1;
         }
         out
+    }
+
+    /// The bodies that the epoch writes: all but those of an event that a prune lowered for good. Its row stays, and a
+    /// body written beside it would bring its tags back into `tags` (docs/spec/data.md#marked-level).
+    fn kept<'a>(&'a self, found: &'a Found) -> impl Iterator<Item = &'a EventRow> {
+        let is_lowered = |b: &&Body| found.get(&b.row.id).is_some_and(Stored::is_lowered);
+        self.bodies
+            .iter()
+            .filter(move |b| !is_lowered(b))
+            .map(|b| &b.row)
     }
 
     /// The `events` keys of the bodies that came `Unsure`.
@@ -1647,7 +1657,8 @@ impl Writer {
     /// Step 2, after `by_arrival`: the bodies, one INSERT per month partition, so each insert makes one part. A row of an
     /// id in `found` is a copy with the first insert day, for the time of the insert of its month.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
-        for (month, rows) in event_months(epoch) {
+        let mut sent = 0;
+        for (month, rows) in event_months(epoch, found) {
             let rows: Vec<Cow<'_, EventRow>> = rows
                 .into_iter()
                 .map(|row| match first_ins(row, found) {
@@ -1663,8 +1674,9 @@ impl Writer {
                 &rows,
             )
             .await?;
+            sent += count(rows.len());
         }
-        Ok(count(epoch.bodies.len()))
+        Ok(sent)
     }
 
     async fn insert_sightings(&self, epoch: &Epoch) -> Result<u64, Error> {
@@ -1990,13 +2002,13 @@ async fn registry_rows(
 }
 
 /// The body rows by month partition: one INSERT per partition makes one part.
-fn event_months(epoch: &Epoch) -> BTreeMap<u32, Vec<&EventRow>> {
+fn event_months<'a>(epoch: &'a Epoch, found: &'a Found) -> BTreeMap<u32, Vec<&'a EventRow>> {
     let mut months: BTreeMap<u32, Vec<&EventRow>> = BTreeMap::new();
-    for b in &epoch.bodies {
+    for row in epoch.kept(found) {
         months
-            .entry(partition(b.row.created_at))
+            .entry(partition(row.created_at))
             .or_default()
-            .push(&b.row);
+            .push(row);
     }
     months
 }
@@ -2076,9 +2088,7 @@ enum Rows {
 /// The `tags` rows: the single-letter tags with a value that each body row keeps.
 fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
     epoch
-        .bodies
-        .iter()
-        .map(|b| &b.row)
+        .kept(found)
         .flat_map(|b| {
             b.tags.iter().filter_map(move |t| match t.as_slice() {
                 [name, value, ..] if is_single_letter(name) => Some(TagRow {

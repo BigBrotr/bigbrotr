@@ -470,11 +470,13 @@ impl ImportWriter {
         }
         let epoch = &epoch;
         self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
-        for rows in event_months(epoch).into_values() {
+        // `keep_richer` took out each body that changes no stored row.
+        let found = Found::new();
+        for rows in event_months(epoch, &found).into_values() {
             self.insert_refs("events", &rows).await?;
         }
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &Found::new()));
+        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &found));
         let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));
         tokio::try_join!(
             self.insert_refs("sightings", &sightings),

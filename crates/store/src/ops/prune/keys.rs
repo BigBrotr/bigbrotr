@@ -1,5 +1,5 @@
 //! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
-//! kind, by author, by id"): step 1 writes the keys `(created_at, id)` of the events that the selection finds into
+//! kind, by author, by id"): step 1 writes the keys of the events that the selection finds into
 //! `prune_keys`; step 2 deletes their sightings and transitions, step 3 the events, each with a lightweight delete that
 //! names the rows by the keys; the end deletes the sightings and transitions of the keys again and then the run's keys.
 //! Space returns when maintain compacts each marked partition.
@@ -99,16 +99,6 @@ impl Select {
                      WHERE id8 = substring(unhex('{hex}'), 1, 8)) AND id = unhex('{hex}')"
                 )
             }
-        }
-    }
-
-    /// The column of the selection that a delete of `events` adds to the keys, so the engine skips the granules of
-    /// other kinds, authors or ids. No locator: a step names its rows by the arguments and the keys only.
-    fn narrow(self) -> String {
-        match self {
-            Select::Kind { kind, .. } => format!("kind = {kind}"),
-            Select::Author(pubkey) => format!("pubkey = unhex('{}')", hex::encode(pubkey.0)),
-            Select::Id(id) => format!("id = unhex('{}')", hex::encode(id.0)),
         }
     }
 
@@ -227,7 +217,8 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -
     store
         .clickhouse()
         .query(&format!(
-            "INSERT INTO prune_keys (run, created_at, id) SELECT DISTINCT {id}, created_at, id FROM events WHERE {}",
+            "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
+             SELECT DISTINCT {id}, kind, pubkey, created_at, id FROM events WHERE {}",
             select.find()
         ))
         .execute()
@@ -308,10 +299,14 @@ fn pointer_rows(id: u64, months: &[u32]) -> [Rows; 2] {
     POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)))
 }
 
-/// The events of the keys.
-fn event_rows(id: u64, months: &[u32], select: Select) -> Rows {
+/// The events of the keys, by the key of `events`, so the engine reads only their granules.
+fn event_rows(id: u64, months: &[u32]) -> Rows {
     Rows::new(Table::Events, "id", months, |p| {
-        format!("{} AND {}", select.narrow(), keys(id, p))
+        format!(
+            "(kind, pubkey, created_at, id) IN \
+             (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
+            window(p)
+        )
     })
 }
 
@@ -325,14 +320,9 @@ pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64,
 }
 
 /// Step 3: the events of the keys. Returns the events removed, each id once.
-pub(super) async fn events(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    select: Select,
-) -> Result<u64, Stop> {
+pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let months = months(store, id).await?;
-    event_rows(id, &months, select).delete(store, lock).await
+    event_rows(id, &months).delete(store, lock).await
 }
 
 /// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
@@ -360,7 +350,7 @@ pub(super) async fn next(
     }
     let months = months(store, id).await?;
     let [sightings, transitions] = pointer_rows(id, &months);
-    let events = event_rows(id, &months, select);
+    let events = event_rows(id, &months);
     let steps = match step {
         1 => vec![sightings, transitions, events],
         2 => vec![events, sightings, transitions],

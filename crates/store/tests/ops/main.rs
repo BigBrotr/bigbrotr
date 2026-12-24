@@ -18,6 +18,7 @@ mod restore;
 mod scrub;
 mod unmigrated;
 mod verify;
+mod writer;
 
 use std::sync::OnceLock;
 

@@ -1912,7 +1912,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             drop_partitions(store, lock, "events", run.form.months()).await?
         }
         (Form::Provenance(_), _) => 0,
-        (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
+        (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
         (Form::Import(_), _) => import::events(store, lock, run.id).await?,
         (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
     })

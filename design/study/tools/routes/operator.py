@@ -160,7 +160,7 @@ def anon_block(public=False):
         ("the record", "as it is stored: every kind at its level, and an event that its author asked to delete or to vanish, or "
                        "that expired, with its mark",
          f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}; "
-         "<code>[collect] marked</code> is <code>full</code>: a mark takes nothing away"),
+         "a mark takes nothing away"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",

@@ -229,7 +229,8 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   tbl   text,                            -- 'events' | 'sightings' | 'transitions'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
-  pruned_at timestamptz,                 -- last prune action with lightweight deletes on the partition; NULL when none
+  pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
+  compacted_at timestamptz,              -- end of the last compaction of the partition, for the base of the backup; NULL when none
   PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
 );
 

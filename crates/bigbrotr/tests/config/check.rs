@@ -3002,6 +3002,13 @@ fn errors_v03() {
             "relay",
         ),
         (
+            "`marked` in [collect]; remove it",
+            collect("marked = \"meta\"\n"),
+            "unknown-key",
+            3,
+            "marked",
+        ),
+        (
             "write it in [census]",
             collect("geohash_precision = 4\n"),
             "unknown-key",

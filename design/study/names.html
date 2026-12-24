@@ -1060,7 +1060,7 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <p class="rule">Only <code>memory</code> is required. A missing key takes its default; <code>bigbrotr config check</code> prints every value used with its origin: a line of the file, the default, or a computation.</p>
 <p class="rule">An unknown key is an error; a renamed key is an error that names the new key.</p>
 <p class="rule">There is one set of defaults: the default installation is the key defaults, and <code>init</code> writes no value in place of a default. There are no presets.</p>
-<p class="rule">The file never deletes data; only <code>bigbrotr prune</code> deletes, and <code>keep</code> is the one automatic form, off by default (<span class="nowrap">R-14</span>). <code>marked</code>, off by default too, lowers the level of deleted, vanished and expired events.</p>
+<p class="rule">The file never deletes data; only <code>bigbrotr prune</code> deletes, and <code>keep</code> is the one automatic form, off by default (<span class="nowrap">R-14</span>).</p>
 
 <h3>Value forms</h3>
 <div class="scroll-x"><table class="k2">
@@ -1087,7 +1087,6 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <tr><td><code>[collect] networks</code></td><td data-label="Default"><code>["clearnet"]</code></td></tr>
 <tr><td><code>[collect] since</code></td><td data-label="Default"><code>"all"</code></td></tr>
 <tr><td><code>[collect] keep</code></td><td data-label="Default"><code>"off"</code></td></tr>
-<tr><td><code>[collect] marked</code></td><td data-label="Default"><code>"full"</code></td></tr>
 <tr><td><code>[collect] provenance</code></td><td data-label="Default"><code>"all"</code></td></tr>
 <tr><td><code>[collect] default</code></td><td data-label="Default"><code>"full"</code></td></tr>
 <tr><td><code>[collect] max_event_size</code></td><td data-label="Default"><code>"512KiB"</code></td></tr>
