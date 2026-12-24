@@ -310,7 +310,7 @@ async fn clean_stop_is_no_fault() {
     assert_eq!(judged(&db, &urls).0, "running");
     // No other role of this installation runs, by its operator, so collect alone can be down.
     let others = "INSERT INTO role_status (role, at, state, since, fields) \
-                  SELECT role, now(), 'stopped', now(), '{}' FROM unnest(ARRAY['census', 'maintain']) AS role";
+                  SELECT role, now(), 'stopped', now(), '{}' FROM unnest(ARRAY['census', 'maintain', 'serve']) AS role";
     db.postgres().batch_execute(others).await.unwrap();
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "{log}");

@@ -642,6 +642,7 @@ async fn status_now(db: &TempDb, urls: &[String]) -> Value {
     let evaluated = json!({ "evaluated_ms": ms, "setup": [] });
     for (role, state, fields) in [
         (Role::Census, State::Stopped, json!({})),
+        (Role::Serve, State::Stopped, json!({})),
         (Role::Maintain, State::Idle, evaluated),
     ] {
         let fields = fields.as_object().unwrap().clone();
