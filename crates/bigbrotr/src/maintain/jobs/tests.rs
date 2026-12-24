@@ -484,7 +484,8 @@ async fn no_heavy_step_without_go_ahead() {
     queue(&db, Locator::Tags).await;
     mark(&db, Locator::ByTime).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(TODAY).unwrap();
     db.postgres()
         .execute(epoch, &[&(NOW - HOUR_MS), &today])
@@ -1106,7 +1107,7 @@ async fn queued_locator_is_rebuilt() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, epoch_ms, live, \
+             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
                CASE WHEN EXISTS (SELECT 1 FROM derived WHERE state = 'rebuilding') THEN 'pause' ELSE bulk END AS bulk, \
                guard, p, m, l, delayed, rejected, disk_free, wanted, reason, stages FROM governor_row",
         )
@@ -2022,7 +2023,8 @@ async fn rank_daily_after_follow_span() {
     // The third day: the governor stops the bulk work when the day job has ended.
     bring(list(2, second(1), &[0]), 1).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(day(2) / DAY_MS).unwrap();
     db.postgres()
         .execute(epoch, &[&(NOW + 400 * DAY_MS), &today])

@@ -42,7 +42,7 @@ The test corpus was collected by an earlier crawler. Its limits came from design
 | Relay URLs | 19,286 on 1,969 host names (measured) | a registry with URL rules v1 and aliases ([census.md](census.md)) |
 | Collection speed | 21 events/s on average: 167,425,709 events in 92 days (7,948,800 s); 224 events/s in the busiest 48 h: 38,668,488 events first seen from 2026-03-15 14:18 UTC (measured on the archive, first `seen_at` of each event); 40 relays in parallel (configured: `max_tasks` 30 clearnet + 10 Tor) | one actor per relay with a persistent socket, thousands in parallel |
 | Events downloaded per event kept | 3.4 (measured) | NIP-77 first, then each missing body once ([deploy.md#sizing](deploy.md#sizing)) |
-| Index inserts per row, one writer | 9 (measured) | one write chain every 2 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
+| Index inserts per row, one writer | 9 (measured) | one write chain for each epoch, of live every 2 s and of history every 10 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
 | Archive delay | 24 h (measured) | live p95 target 5 s |
 
 Release: —

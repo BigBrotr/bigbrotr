@@ -22,7 +22,8 @@ async fn stored(db: &TempDb, e: &Event) -> (u64, u64) {
 }
 
 // stop::engine_away. Property: a SIGTERM while an epoch cannot be stored ends collect within the 30 s of a clean stop:
-// exit 1, a log that says that the epoch is not stored and that the next start asks for it again, no line of a clean
+// exit 1, a log that says that the newest rows are not stored and that the next start asks for them again (each lane of
+// the writer can have an epoch that waits, so it names no number), no line of a clean
 // stop, and `status` reads `stopped`. The next start, with the engine back, stores the event of that epoch once. Race:
 // the event comes while ClickHouse is away, so its epoch is sent again and again when the signal comes. Source of
 // truth: docs/spec/collect.md#start-stop-crash, the record by SQL.
@@ -57,7 +58,7 @@ async fn engine_away() {
     .await;
     let (status, log) = c.term_within(CLEAN_STOP).await;
     assert_eq!(status.code(), Some(1), "{log}");
-    let said = "one epoch not stored, the next start asks for it again";
+    let said = "the newest rows are not stored, the next start asks for them again";
     assert!(log.contains(said), "{log}");
     assert!(!log.contains("the last epoch is acknowledged"), "{log}");
     assert_eq!(judged(&db, &urls).0, "stopped");

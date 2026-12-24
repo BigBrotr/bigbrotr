@@ -132,7 +132,7 @@ async fn last_epochs(pg: &impl GenericClient) -> Result<String, Error> {
 }
 
 /// Waits until no epoch with an open number at the call can store a body any more. A writer writes the rows of
-/// `by_arrival` before the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
+/// `by_arrival` beside the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
 /// acknowledged, or its writer has stopped (docs/spec/data.md#writer-stopped), the body is there or never comes.
 async fn bodies_landed(
     store: &Store,

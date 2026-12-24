@@ -303,7 +303,7 @@ pub struct Window { pub t_from: u64, pub t_to: u64 }   // created_at range [t_fr
 pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub raw: bytes::Bytes,
                       pub recv_ms: i64, pub permit: permit::Permit }
 pub mod permit {
-    pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total is at its quota
+    pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total of history is at its quota
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
     pub struct Credit;   // set by the governor every 10 s
 }
@@ -451,7 +451,7 @@ impl Writer {
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
-    pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
+    pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // of its lane, per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
     pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: the record holds no body of it (collect.md#known-read);
@@ -470,14 +470,15 @@ pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
     let pool = permit::Pool::new(cfg.collect.live_bytes, cfg.collect.history_bytes);
     let (tx, rx) = mpsc::channel(cfg.collect.queue);            // bounded; the permits bound the bytes
     let actors = scheduler::start(&store, &cfg.collect, cfg.net.limits(), pool.clone(), tx);  // registry every 30 s, windows, credit
-    let governor = Governor::new(pool.credit(), chain_times, chain_in_flight, epoch_tx, /* … */);  // the chain times
-    tokio::spawn(store::governor::run(&store, governor, clock));     // every 10 s; sends the epoch length
-    let epochs = admit::stage(rx, &cfg.collect.kinds, store.dedupe(), actors);  // filters, dedupe, wanted (each copy is Admitted)
-    store::chain::run(epochs, writer, acks, closed).await       // epochs in order; `closed`: their ended sessions, to the scheduler
+    let governor = Governor::new(pool.credit(), chain_times, chain_in_flight, /* … */);  // the chain times of history
+    tokio::spawn(store::governor::run(&store, governor, clock));     // every 10 s
+    let (rows, items) = store::chain::queues(&writers);         // one queue for each lane: live, bulk
+    admit::stage(rx, rows, &cfg.collect.kinds, store.dedupe(), actors);  // filters, dedupe, wanted (each copy is Admitted)
+    store::chain::run(items, writers, acks, closed).await       // the epochs of each lane in order; `closed`: their ended sessions, to the scheduler
 }
 ```
 
-A sketch, not the signatures: the governor reads the chain times and the chain in flight, and sets the epoch length that the stage seals by (from 2 s up to 10 s, [flow.md#governor](flow.md#governor)). The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
+A sketch, not the signatures: the governor reads the chain times and the chain in flight of history, and sets its credit ([flow.md#governor](flow.md#governor)). Each lane seals by a fixed length ([flow.md#epoch-length](flow.md#epoch-length)). The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
 
 The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call `store::lookup`, which runs the `bb.*` lookup views as `reader` and fills a `core::doc` type; `bigbrotr sql` calls `store::sql::run`. From v0.4 `query::Query` calls the same `store::lookup` functions for those reads (`event`, `event_scan`, `relay`, `relays`, `checks`, `sessions`) and gives them the limits of the request, which the lookup sends with each statement ([api.md#budget](api.md#budget)); it adds the other read paths, budgets and cursors. The CLI commands then call `Query`. A read is written once.
 
@@ -1234,12 +1235,12 @@ A `TIMEOUT` line is a mutant whose tests ran past 5 × T: a hang, or a survivor 
 |---|---|---|---|---|
 | `core`, every test | every file of `core` | 15 s | 11 s | 2,768 |
 | `net`, every test (`bandwidth` 128 s) | every file of `net` | 180 s | 43 s | 321 |
-| `store`, writer and chain: `census_epoch`, `chain_1` to `chain_4`, `collect_lock` | `writer.rs`, `writer/`, `chain.rs`, `chain/` | 1,178 s | 73 s | 55 |
+| `store`, writer and chain: `census_epoch`, `chain_1` to `chain_5`, `collect_lock` | `writer.rs`, `writer/`, `chain.rs`, `chain/` | 1,204 s | 73 s | 54 |
 | `store`, operations: `ops` | `ops/` | 822 s | 73 s | 78 |
 | `store`, migrate: `migrate`, `schema` | `migrations/` | at most 464 s | 73 s | 132 |
-| `store`, the rest: every test binary but `census_epoch`, `chain_1` to `chain_4`, `migrate`, `ops` and `schema` | every other file of `store` | at most 696 s | 73 s | 91 |
+| `store`, the rest: every test binary but `census_epoch`, `chain_1` to `chain_5`, `migrate`, `ops` and `schema` | every other file of `store` | at most 696 s | 73 s | 91 |
 
-Every test of `store` takes 2,519 s (n_max 25). The tests of `store` wait on the `/work` disk: on a hosted runner `chain` (before its split into `chain_1` to `chain_4`) took 74 s and `ops` 101 s. A new measure of T (engines with their data in memory, `--test-tool nextest`, faster tests) changes only the last column.
+Every test of `store` takes 2,519 s (n_max 25). `chain_5` came later: 26 s of the 1,204 s are the sum of its first six tests on 2026-12-24 (load 55, engines with their data in memory). The tests of `store` wait on the `/work` disk: on a hosted runner `chain` (before its split into `chain_1` to `chain_4`) took 74 s and `ops` 101 s. A new measure of T (engines with their data in memory, `--test-tool nextest`, faster tests) changes only the last column.
 
 **The scope of a stage.** The critical paths are the files of the critical crates `core`, `net` and `store` (`query` from v0.4, when it joins the workspace), but the two files below. A file stays when it holds a mechanism of [Mechanisms that need an independent review](#critical), or when an exit row is judged by what it writes. Four groups stay by the second rule only:
 

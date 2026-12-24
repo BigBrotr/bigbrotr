@@ -226,7 +226,7 @@ pub(super) async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime 
         if role.gauges.live_lag_seconds.get() == 0.0 {
             return at;
         }
-        role.acks.changed().await.unwrap();
+        changed(&mut role.acks).await;
     }
 }
 
@@ -358,7 +358,7 @@ async fn in_the_row() {
             first.elapsed() < DEADLINE,
             "no tick saw the copies acknowledged"
         );
-        role.acks.changed().await.unwrap();
+        changed(&mut role.acks).await;
     };
     assert_eq!(c.at_ms, unix_ms(at));
     assert!((before..=started).contains(&c.since_ms), "{c:?}");
@@ -375,14 +375,12 @@ async fn in_the_row() {
     role.stop().await;
 
     // A job's tick: the row moves on, its `collect` part stays.
-    let (epoch, _) = watch::channel(governor::EPOCH_MIN);
     let mut job = Governor::new(
         Pool::new(0, calm().max, 0).credit(),
         calm(),
         bigbrotr_store::transfer::Received::default(),
         watch::channel(governor::ChainTimes::default()).1,
         watch::channel(None).1,
-        epoch,
         watch::channel(serde_json::Value::Null).1,
         StoreMetrics::default(),
     );
@@ -549,7 +547,7 @@ async fn rule_values_from_state() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(store_chain::Wall),
+        clock: wall(),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: Some((table.clone(), clock)),

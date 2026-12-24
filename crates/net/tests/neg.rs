@@ -2052,9 +2052,9 @@ fn late_count() -> Play {
     }
 }
 
-/// Race: collect holds the relay (`Handle::hold_reads`) between the `COUNT` of a session and its `NEG-OPEN`: the session
-/// waits out the hold with no room of the lists, so no other session waits for it; after the hold it covers its window.
-/// Source of truth: the room's own count; the tap, which answers the `COUNT` 5 s late.
+/// Race: collect holds the relay (`Handle::hold_history`) between the `COUNT` of a session and its `NEG-OPEN`: the
+/// session waits out the hold with no room of the lists, so no other session waits for it; after the hold it covers its
+/// window. Source of truth: the room's own count; the tap, which answers the `COUNT` 5 s late.
 #[tokio::test(start_paused = true)]
 async fn held_relay_has_no_room() {
     let w = eight_days();
@@ -2062,12 +2062,12 @@ async fn held_relay_has_no_room() {
     let mut one = Beside::new(spread(80, w, 63), late_count(), limits(), &rooms, false).await;
     one.start(w, None).await;
     logged(&one.tap, "COUNT").await;
-    one.run.actor.hold_reads(true);
+    one.run.actor.hold_history(true);
     tokio::time::sleep(Duration::from_secs(60)).await;
     settle().await;
     assert_eq!((counts(&one.tap), one.opened()), (vec![80], 0));
     assert_eq!(rooms.1.in_use(), 0);
-    one.run.actor.hold_reads(false);
+    one.run.actor.hold_history(false);
     let (_, end) = one.run.until_end().await;
     assert_eq!((end.status, end.window), (Status::Ok, w));
 }

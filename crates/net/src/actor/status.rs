@@ -160,7 +160,7 @@ pub struct Status {
     /// history socket for the new connections of the hour of the relay or of the host (`Table::holding`). collect
     /// counts the host in `stages.hosts.holding` (docs/spec/flow.md#status, the bottleneck rule, step 3). A wait for
     /// credit or for the bandwidth budget is no wait for the host, nor is a live request that waits for the ceiling,
-    /// nor any wait while collect holds the relay (`Handle::hold_reads`): the request waits for collect too. The
+    /// nor any wait while collect holds the relay (`Handle::hold_history`): the request waits for collect too. The
     /// refusal pause of the host is not in it either: collect reads it from `Table::paused`.
     pub host_wait: bool,
 }

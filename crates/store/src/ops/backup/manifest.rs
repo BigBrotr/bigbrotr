@@ -198,13 +198,15 @@ impl Manifest {
     }
 }
 
-/// The last acknowledged epoch and its insert day; `null` before the first epoch.
+/// The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting;
+/// `null` before the first epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
     /// The last acknowledged epoch, in Unix milliseconds; null before the first.
     pub last_acked: Option<i64>,
-    /// `YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the
-    /// events without a sighting of that day unrepaired.
+    /// `YYYY-MM-DD`: the day of that epoch, or that of the lane of collect that is behind while collect runs. A
+    /// manifest without this key does not read: a restore that did not know the cut would leave the events without a
+    /// sighting of that day unrepaired.
     #[serde(with = "calendar::insert_day")]
     #[schemars(with = "Option<String>")]
     pub insert_day: Option<i32>,

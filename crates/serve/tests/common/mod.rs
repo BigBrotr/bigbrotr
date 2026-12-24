@@ -287,7 +287,6 @@ pub(crate) fn tick() -> Governor {
         at: SystemTime::now(),
         credit: 1 << 29,
         cap: 1 << 30,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,

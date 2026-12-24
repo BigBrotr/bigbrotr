@@ -514,7 +514,7 @@ impl Store {
             ch: client,
             pg: shared,
             pg_config: pg.clone(),
-            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
+            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), None)),
             ch_password: ch.password.clone(),
             ch_url: ClickHouseUrl {
                 password: String::new(),
@@ -525,14 +525,19 @@ impl Store {
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
-        let pg = pg::Connection::new(self.pg_config.clone(), false);
+        let pg = pg::Connection::new(self.pg_config.clone(), None);
         writer::Writer::open(self.ch.clone(), pg).await
     }
 
-    /// The writer of collect: its connection holds the collect lock of `lock` and takes it again on each new connection
-    /// (`Store::collect_lock`, docs/spec/collect.md#role).
-    pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
-        writer::Writer::open(self.ch.clone(), lock.0).await
+    /// The writers of the two lanes of collect: the connection of each holds the collect lock of `lock` and takes it
+    /// again when it is a new one (`Store::collect_lock`, docs/spec/collect.md#role).
+    pub async fn collect_writers(
+        &self,
+        lock: pg::CollectLock,
+    ) -> Result<writer::Lanes<writer::Writer>, Error> {
+        let bulk = lock.beside();
+        let connections = writer::Lanes { live: lock.0, bulk };
+        writer::Writer::lanes(self.ch.clone(), connections).await
     }
 
     /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
@@ -541,7 +546,7 @@ impl Store {
     pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
         self.pg
             .run(pg::Again::Always, |c| {
-                writer::ChainIds::read(&self.ch, c, writer::Form::Collect)
+                writer::ChainIds::read(&self.ch, c, writer::Form::Collect(writer::Lane::Live))
             })
             .await?
             .running(&self.ch)

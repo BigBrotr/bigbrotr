@@ -543,7 +543,6 @@ async fn governor(pg: &Client, bulk: Bulk) {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk,
         guard: Guard::None,

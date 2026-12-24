@@ -31,7 +31,7 @@ pub(super) async fn live_role(
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(store_chain::Wall),
+        clock: wall(),
         stage,
         checks: false,
         table: None,

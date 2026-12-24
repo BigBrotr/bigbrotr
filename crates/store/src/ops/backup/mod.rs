@@ -1123,9 +1123,16 @@ async fn copy_postgres(
         .iter()
         .map(|r| r.get(0))
         .collect();
+    // A lane can have an epoch with no journal row in this copy, that is sealed on the day of its last `batch` row, while
+    // the other lane is a day ahead: it has no number yet, or, in `bulk`, its number and not yet the row. The bodies of
+    // that epoch are repaired only from the older day on.
     let cut = pg
         .query_opt(
-            "SELECT epoch, ins FROM batch ORDER BY epoch DESC LIMIT 1",
+            "SELECT epoch, least(ins, ( \
+               SELECT min(top.ins) FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
+                 (SELECT b.ins FROM batch AS b WHERE b.writer = lane.name ORDER BY b.epoch DESC LIMIT 1) AS top \
+               WHERE NOT (SELECT clean FROM collect_stop WHERE id = 1))) \
+             FROM batch ORDER BY epoch DESC LIMIT 1",
             &[],
         )
         .await
