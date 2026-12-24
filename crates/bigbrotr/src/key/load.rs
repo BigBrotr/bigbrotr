@@ -6,12 +6,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::PubKey;
+use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::{Nip85Secret, RANK_ALGORITHM, SecretKey, Signer, derive_service_key};
 use bigbrotr_store::migrations::secret::Refused;
 
 use super::{npub_text, parse_key, shown};
-use crate::config::Finding;
+use crate::config::{Finding, IDENTITY_NPUB};
 
 /// The folder of the Compose secrets in a role. The `cli` service has the same files in `BIGBROTR_SECRETS_DIR`.
 pub(crate) const MOUNTED: &str = "/run/secrets";
@@ -140,12 +141,15 @@ pub(crate) struct Needs {
 
 /// The keys that a role signs with; `Signer` shows its npub only. For `KeyFile::Nip85` it is the service key of the view.
 #[derive(Debug, Default)]
-pub(crate) struct Keys(Vec<(KeyFile, Signer)>);
+pub(crate) struct Keys {
+    signers: Vec<(KeyFile, Signer)>,
+    nip85: Option<Nip85Secret>,
+}
 
 impl Keys {
     /// Logs the npub of each key, so a new key is visible in the log of its role (docs/spec/census.md#keys).
     pub(crate) fn log(&self) {
-        for (file, signer) in &self.0 {
+        for (file, signer) in &self.signers {
             let npub = super::npub_text(signer.public_key());
             tracing::info!(key = file.word(), npub, "key loaded");
         }
@@ -153,8 +157,14 @@ impl Keys {
 
     /// The key of `file`, when a value of the role needs it.
     pub(crate) fn take(&mut self, file: KeyFile) -> Option<Signer> {
-        let at = self.0.iter().position(|(held, _)| *held == file)?;
-        Some(self.0.swap_remove(at).1)
+        let at = self.signers.iter().position(|(held, _)| *held == file)?;
+        Some(self.signers.swap_remove(at).1)
+    }
+
+    /// The secret of every service key, when a value of the role needs it: the one of the view that a change of the
+    /// seeds ended signs its end (docs/spec/nip85.md#signing).
+    pub(crate) fn nip85(&mut self) -> Option<Nip85Secret> {
+        self.nip85.take()
     }
 }
 
@@ -179,6 +189,7 @@ impl Needs {
         let mut errors = Vec::new();
         let mut held: Vec<(KeyFile, PubKey)> = Vec::new();
         let mut signers: Vec<(KeyFile, Signer)> = Vec::new();
+        let mut nip85 = None;
         for file in KeyFile::ALL {
             let Some(path) = file.path(self.key_file.as_deref(), &env) else {
                 continue;
@@ -200,6 +211,7 @@ impl Needs {
                             if let Some(service) = &service {
                                 apart(service.public_key(), "the service key of the ranking");
                             }
+                            nip85 = self.needing(file).next().map(|_| Nip85Secret::from(&key));
                             service
                         }
                         _ => Some(Signer::from(key)),
@@ -216,7 +228,7 @@ impl Needs {
             return Err(errors);
         }
         signers.retain(|(file, _)| self.needing(*file).next().is_some());
-        Ok(Keys(signers))
+        Ok(Keys { signers, nip85 })
     }
 
     fn needing(&self, file: KeyFile) -> impl Iterator<Item = &Need> {
@@ -271,6 +283,14 @@ pub(crate) fn identity(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
     let path = KeyFile::Identity.path(None, env)?;
     let key = read(KeyFile::Identity, &path).ok()?;
     Some(key.public_key())
+}
+
+/// The public identity key as `config env` writes it into `.env`, for a role that does not hold the file.
+pub(crate) fn identity_npub(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
+    match decode(env(IDENTITY_NPUB)?.trim()).ok()? {
+        Input::Author(key) => Some(key),
+        _ => None,
+    }
 }
 
 /// The mode of `file`, as `0600`, with the `[census.publish] key_file` of the file; `None`: there is none.

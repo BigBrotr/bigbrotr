@@ -232,7 +232,7 @@
   "missing": {},
   "links": {
     "checks": "/v1/relays/wss/relay.example.com/-/checks",
-    "docs": "/v1/relays/wss/relay.example.com/-/docs",
+    "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
     "sessions": "/v1/relays/wss/relay.example.com/-/sessions"
   },
   "as_of_ms": 1796825190104

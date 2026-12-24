@@ -29,7 +29,9 @@ pub struct Candidate {
     pub network: Network,
     /// Where the URL came from: `seed`, `operator`, `directory`, or the source of the event that named it.
     pub source: String,
+    /// When the URL was found first, in Unix milliseconds.
     pub discovered_ms: i64,
+    /// When a source named the URL last, in Unix milliseconds.
     pub last_mentioned_ms: i64,
     /// `waiting` for an attempt, or `expired`.
     pub status: Status,
@@ -47,6 +49,7 @@ pub struct Candidates {
     pub ok: bool,
     /// The candidates of the whole queue.
     pub matching: u64,
+    /// The candidates of this page, in the order of the URL.
     pub items: Vec<Candidate>,
     /// The `--cursor` of the next page; `null` on the last one.
     pub next: Option<String>,

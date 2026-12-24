@@ -1,15 +1,20 @@
 {% extends "base.html" %}
-{% import "blocks.html" as b %}
 {% block main %}
 {{ title }}
-<div class="state-page">
-{% if refused %}
-<p class="lede" id="refused">This token opens nothing: it is mistyped, or its line left the tokens file.</p>
-{% endif %}
-<form method="post" action="/login"><label for="token">Token</label> <input class="field" id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required{% if refused %} aria-invalid="true" aria-describedby="refused"{% endif %}> <button class="btn primary">Log in</button></form>
-{% call b::block("how", "Where the token is") %}<ul class="marks">
-{% call b::line() %}On the host, <code>bigbrotr open</code> prints a link that logs this browser in.{% endcall %}
-{% call b::line() %}The session ends after 12 hours, or when the token leaves the tokens file.{% endcall %}
-</ul>{% endcall %}
+<p class="lede">{% if page.context.reader.in_public() %}The public pages need no token: the status and the configuration do.{% else %}This installation runs in <code>private</code> mode: every page needs a token.{% endif %}</p>
+<form class="form" action="/login" method="post"><div class="f wide"><label for="f-token">Token</label><input class="field" id="f-token" name="token" type="password" autocomplete="current-password" spellcheck="false" required placeholder="the secret of a line of secrets/serve_tokens" aria-describedby="token-note"{% if refused %} aria-invalid="true"{% endif %}>{% if refused %}<p class="field-note" id="token-note"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span>This token was not accepted: it is not a token of <code>secrets/serve_tokens</code>, or it was removed from the file. Nothing was stored.</span></p>{% else %}<p class="hint" id="token-note">Only the secret: not the name, not the quota.</p>{% endif %}</div><div class="f go"><button class="btn primary">Log in</button></div></form>
+{%- if refused %}
+<p class="cap">HTTP <span class="d">401</span> <code>token-required</code></p>
+{%- endif %}
+<div class="grid">
+<section class="block c-6" id="open" aria-labelledby="h-open">
+  <div class="head"><h2 id="h-open">The quick way</h2></div>
+  <ul class="marks"><li><span class="m"><span class="d">1</span></span><div><p>On the host, run <code class="nowrap">bigbrotr open</code>. It prints a link with <code>/login?token=…</code>.</p></div></li><li><span class="m"><span class="d">2</span></span><div><p>Open the link once. The browser gets a session cookie and lands on the home, with the token gone from the address bar.</p></div></li></ul>
+</section>
+<section class="block c-6" id="cookie" aria-labelledby="h-cookie">
+  <div class="head"><h2 id="h-cookie">The session</h2></div>
+  <dl class="facts"><dt>lasts</dt><dd class="w">{{ fmt::quantity(hours.as_str(), "h") }}<span class="note">it survives a restart of <code>serve</code></span></dd><dt>ends</dt><dd class="w">at <b>log out</b>, or when the token leaves the tokens file</dd><dt>holds</dt><dd class="w">the token name, the expiry and a signature; never the token</dd></dl>
+  <p class="cap">Scripts send <code class="nowrap">Authorization: Bearer …</code> instead.</p>
+</section>
 </div>
 {% endblock %}

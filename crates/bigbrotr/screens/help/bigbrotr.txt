@@ -10,6 +10,7 @@ Start:
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -34,7 +35,7 @@ Care:
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 Roles (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66

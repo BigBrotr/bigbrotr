@@ -16,6 +16,7 @@ pub(crate) struct NormalizeDoc {
     pub(crate) format: NormalizeFormat,
     /// No URL was rejected.
     pub(crate) ok: bool,
+    /// The URLs, in the order that they were given.
     pub(crate) items: Vec<Normalized>,
 }
 
@@ -28,6 +29,7 @@ pub(crate) enum NormalizeFormat {
 /// One URL as given and its canonical form, or the rule that rejects it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Normalized {
+    /// The text as it was given.
     pub(crate) input: String,
     /// Null when rejected.
     pub(crate) url: Option<String>,

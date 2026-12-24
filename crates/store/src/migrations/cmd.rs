@@ -51,8 +51,8 @@ impl MigrateCmd {
     }
 }
 
-/// `bigbrotr.migrate/1`: what one `migrate` applied, or with `--dry-run` what it would apply
-/// (docs/spec/cli.md#migrate).
+// docs/spec/cli.md#migrate.
+/// `bigbrotr.migrate/1`: what one `migrate` applied, or with `--dry-run` what it would apply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MigrateDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
@@ -80,6 +80,7 @@ pub enum MigrateFormat {
 pub struct Applied {
     /// `clickhouse` or `postgres`.
     pub engine: String,
+    /// The number of the migration.
     pub version: u32,
     /// The name part of the file, `record` of `0001_record.sql`.
     pub name: String,
@@ -87,7 +88,9 @@ pub struct Applied {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaAfter {
+    /// The number of the last migration of ClickHouse.
     pub clickhouse: u32,
+    /// The number of the last migration of PostgreSQL.
     pub postgres: u32,
 }
 
@@ -103,7 +106,9 @@ pub struct Planned {
     pub tables: Vec<String>,
     /// Their active partitions, rows and bytes on disk now.
     pub partitions: u64,
+    /// The rows of these partitions.
     pub rows: u64,
+    /// The size of these partitions on the disk, in bytes.
     pub bytes: u64,
     /// The free disk that the rewrite needs at most: it rewrites one partition at a time, so for the largest one 1.4 ×
     /// its size above the history guard; 0 when the tables hold no part.
@@ -114,9 +119,11 @@ pub struct Planned {
     pub estimate_s: u64,
 }
 
-/// The backup `pre-<release>` before a migration (docs/spec/deploy.md#upgrade).
+// docs/spec/deploy.md#upgrade.
+/// The backup `pre-<release>` before a migration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupCheck {
+    /// What the check found.
     pub result: BackupResult,
     /// The tag that the check looks for, `pre-<version of this binary without its suffix>`.
     pub tag: String,
@@ -124,6 +131,7 @@ pub struct BackupCheck {
     pub id: Option<String>,
 }
 
+/// What the check of the backup found. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackupResult {

@@ -16,7 +16,8 @@ use super::target::Target;
 use crate::lookup::cursor;
 use crate::{Error, Store, pg_error};
 
-/// `bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract).
+// docs/spec/cli.md#json-contract.
+/// `bigbrotr.backups/1`: a page of the list form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListDoc {
     pub format: ListFormat,
@@ -37,12 +38,15 @@ pub enum ListFormat {
 /// One complete backup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
+    /// The id of the backup: its start in UTC, to the minute.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// `bytes_written` of its manifest: its own pieces, PostgreSQL files and config files.
     pub bytes_written: u64,
     /// The pieces that its manifest names, and how many of them earlier backups wrote.
     pub pieces: u64,
+    /// Those of the pieces that earlier backups wrote.
     pub pieces_shared: u64,
     /// The partitions whose last proof in `backup_proof` passed on the piece that this manifest names.
     pub verified_partitions: u64,

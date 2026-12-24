@@ -24,7 +24,8 @@ pub enum RankAnswer {
     Estimate(RankEstimate),
 }
 
-/// The newest converged run (`rank_runs`, docs/spec/statistics.md#rank) and a page of its keys.
+// docs/spec/statistics.md#rank.
+/// The newest converged run (`rank_runs`) and a page of its keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RankedRun {
     pub run: u32,
@@ -36,7 +37,8 @@ pub struct RankedRun {
     pub seeds: Vec<String>,
     /// SHA-256 of the concatenated seed keys in that order, hex.
     pub seeds_hash: String,
-    /// 1: docs/spec/statistics.md#rank.
+    // docs/spec/statistics.md#rank.
+    /// The number of the algorithm.
     pub algorithm: u16,
     /// n: the keys of an edge and the seeds.
     pub nodes: u32,
@@ -44,15 +46,19 @@ pub struct RankedRun {
     pub listed: u32,
     /// The nodes with no out-edge: their mass goes back to the seeds.
     pub dangling: u32,
+    /// The follows between the keys of the graph.
     pub edges: u64,
     /// The listed follow lists that were older than 365 days at the cut.
     pub aged_lists: u32,
+    /// The passes that the run made over the graph.
     pub passes: u16,
     /// The L1 change of the last pass.
     pub l1: f64,
+    /// The run ended because the scores no longer moved, not at the limit of passes.
     pub converged: bool,
     /// The keys with a score above 1/n.
     pub floor: u32,
+    /// The largest score of the run: that of the key at position 1.
     pub max_score: f64,
     /// The NIP-85 service key of the view as an npub; absent while NIP-85 publication is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +79,7 @@ pub struct RankedKey {
     pub position: u32,
     /// The scaled rank, 0 to 100.
     pub rank: u8,
+    /// The share of the ranking mass that the key holds, 0 to 1.
     pub score: f64,
     /// The in-edges of the key in the graph of the run.
     pub followers: u32,
@@ -93,14 +100,14 @@ pub struct RankEstimate {
     pub items: Vec<EstimatedKey>,
 }
 
-/// How the scores were computed: the walks are [`WALKS`](crate::rank::WALKS).
+/// How the scores were estimated. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum EstimateMethod {
     #[serde(rename = "estimate by 1000000 walks")]
     Walks,
 }
 
-/// The measured error of an estimate by that method, the same in every answer.
+/// The measured error of an estimate by that method, the same in every answer. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum EstimateError {
     #[serde(
@@ -115,7 +122,9 @@ pub struct EstimateRun {
     pub run: u32,
     /// `YYYY-MM-DD`.
     pub as_of: String,
+    /// The keys of the graph.
     pub nodes: u32,
+    /// The follows between the keys of the graph.
     pub edges: u64,
 }
 
@@ -128,5 +137,6 @@ pub struct EstimatedKey {
     pub position: u32,
     /// The scaled rank with n of the run and the largest score of this answer.
     pub rank: u8,
+    /// The estimated share of the ranking mass that the key holds, 0 to 1.
     pub score: f64,
 }

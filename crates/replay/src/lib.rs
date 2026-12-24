@@ -73,7 +73,8 @@ pub struct Config {
     pub served_log: Option<ServedLog>,
 }
 
-/// How a relay serves history beside paged `REQ` (docs/spec/collect.md#class).
+// docs/spec/collect.md#class.
+/// How a relay serves history beside paged `REQ`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// Answers `COUNT` and `NEG-*`.

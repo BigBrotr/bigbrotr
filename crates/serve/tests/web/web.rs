@@ -1,14 +1,17 @@
 use askama::Template;
 use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
-use bigbrotr_serve::http::{Asked, Problem, Routes};
-use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
+use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_query::missing::{self, Reason};
+use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
+use bigbrotr_serve::web::blocks::{Add, Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
-use bigbrotr_serve::web::{self, Html, Page, Place, Reader, avatar, fmt, state};
+use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::common::{Answer, bare, get, send, start};
+use crate::common::{Answer, OPS, app, asked, bare, get, send, start};
 use crate::markup::{Tag, tags};
+use crate::story::{WRITTEN, id, story};
 
 /// What a stranger wrote: the texts of an event, of its author and of a relay.
 #[derive(Clone)]
@@ -19,11 +22,18 @@ struct Written {
 }
 
 impl Written {
+    /// The hostile texts with a letter in place of each character that could end or begin something, so every page has
+    /// the same parts with both.
     fn harmless() -> Written {
+        let calm = |text: String| {
+            let dangerous = |c: char| "<>\"'`&{}!".contains(c) || !c.is_ascii() || c == '\u{7f}';
+            text.replace(dangerous, "x")
+        };
+        let hostile = Written::hostile();
         Written {
-            name: "a name of a stranger".to_owned(),
-            url: "wss://relay.example".to_owned(),
-            content: "a text".to_owned(),
+            name: calm(hostile.name),
+            url: calm(hostile.url),
+            content: calm(hostile.content),
         }
     }
 
@@ -67,7 +77,7 @@ struct Blocks {
     chart: Html,
 }
 
-fn blocks(written: &Written, reader: Reader) -> Html {
+fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
     let (name, url) = (fmt::visible(&written.name), fmt::visible(&written.url));
     let source = Source {
         json: Some(format!("/v1/events?{name}")),
@@ -100,11 +110,15 @@ fn blocks(written: &Written, reader: Reader) -> Html {
     let page = Blocks {
         page: Page {
             title: name.clone(),
-            reader,
+            context: Context {
+                reader,
+                mounted,
+                ..Context::default()
+            },
             place: Some(Place::Events),
-            own_box: false,
             json: vec![format!("/v1/relays/{url}")],
             cli: Some(format!("bigbrotr relay {url}")),
+            ..Page::default()
         },
         title: Title {
             kind: name.clone(),
@@ -117,6 +131,11 @@ fn blocks(written: &Written, reader: Reader) -> Html {
             tone: Tone::Warning,
             lead: name.clone(),
             lines: vec![Html::text(&url)],
+            adds: vec![Add {
+                href: Some(format!("/events?{name}")),
+                text: name.clone(),
+                why: url.clone(),
+            }],
             ways: vec![format!("bigbrotr event {name}")],
         }
         .into(),
@@ -125,17 +144,54 @@ fn blocks(written: &Written, reader: Reader) -> Html {
         name,
         content: fmt::visible(&written.content),
         source: source.into(),
-        missing: state::block(&url, bigbrotr_core::doc::MissingWord::NotRecorded),
+        missing: state::block(
+            &url,
+            bigbrotr_core::doc::MissingWord::NotRecorded,
+            &Reason {
+                text: url.clone(),
+                fix: Some(missing::START_CENSUS),
+            },
+        ),
         value: state::unknown(&url),
         chart,
     };
     Html::of(&page)
 }
 
-/// Every page there is, with its texts of strangers: the answers of a serve to each address. #812, #810 and #815 add
-/// the event, author and relay pages.
+/// The pages of the record whose events hold the texts of strangers, and the ones whose address does.
+async fn recorded(written: &Written) -> Vec<(String, Answer)> {
+    let db = story(&written.name, &written.content).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let encoded: String = written.name.bytes().map(|b| format!("%{b:02X}")).collect();
+    let event = format!("/events/{}", id(WRITTEN));
+    let author = nip19::encode(&Input::Author(PubKey([0x11; 32])));
+    let mut out = Vec::new();
+    for (target, status) in [
+        (event.clone(), 200),
+        (format!("/authors/{author}"), 200),
+        (format!("/authors/{encoded}"), 400),
+        (format!("/go?q={encoded}"), 200),
+        (format!("{event}?content=all"), 200),
+        (format!("{event}?presence=unknown"), 200),
+        ("/events?kinds=1".to_owned(), 200),
+        (
+            format!("/events?kinds=1&%23x={encoded}&%23t={encoded}"),
+            200,
+        ),
+        (format!("/events?search={encoded}"), 422),
+        (format!("/events?relay={encoded}"), 400),
+        (format!("/events/{encoded}"), 400),
+    ] {
+        let answer = asked(addr, &target, OPS).await;
+        assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());
+        out.push((target.chars().take(90).collect(), answer));
+    }
+    out
+}
+
+/// Every other page, with its texts of strangers: the answers of a serve to each address.
 async fn pages(written: &Written) -> Vec<(String, Answer)> {
-    let mut pages = web::pages();
+    let mut pages = web::with_api(web::pages());
     for (path, reader) in [
         ("/probe/stranger", Reader::Stranger),
         ("/probe/visitor", Reader::Visitor),
@@ -147,7 +203,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
             },
         ),
     ] {
-        let page = blocks(written, reader);
+        let page = blocks(written, reader, pages.mounted());
         pages = pages.public(path, on_get(async move || page));
     }
     let pages = pages
@@ -184,6 +240,8 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/static/{encoded}/bigbrotr.css"),
         "/static/%FF/bigbrotr.css".to_owned(),
         format!("/{}", "a".repeat(9000)),
+        "/docs".to_owned(),
+        "/docs/problems".to_owned(),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),
         "/probe/problem/store".to_owned(),
@@ -232,8 +290,11 @@ fn addresses(tag: &Tag) -> impl Iterator<Item = &str> {
 // docs/spec/security.md#output, read back by a tokenizer that knows no template.
 #[tokio::test]
 async fn hostile_content_is_inert() {
-    let harmless = pages(&Written::harmless()).await;
-    let hostile = pages(&Written::hostile()).await;
+    let every = async |written: Written| {
+        let pages = Box::pin(pages(&written)).await;
+        [pages, Box::pin(recorded(&written)).await].concat()
+    };
+    let (harmless, hostile) = tokio::join!(every(Written::harmless()), every(Written::hostile()));
     for ((target, harmless), (_, hostile)) in harmless.iter().zip(&hostile) {
         let (safe, found) = (tags(harmless.text()), tags(hostile.text()));
         assert_eq!(harmless.status, hostile.status, "{target}");
@@ -249,6 +310,12 @@ async fn hostile_content_is_inert() {
         );
         for tag in &found {
             for address in addresses(tag) {
+                // the address of the page itself, which another site shows, has the host of the request, and the contact
+                // of the operator is no text of a stranger
+                let address = address.strip_prefix("http://serve").unwrap_or(address);
+                if address == "mailto:ops@example.org" {
+                    continue;
+                }
                 assert!(
                     address.starts_with(['/', '#']) && !address.starts_with("//"),
                     "{target}: {address:.80}"
@@ -349,7 +416,11 @@ fn visible_escapes() {
         url: "wss://relay\u{200b}.example".to_owned(),
         content: String::new(),
     };
-    let page = blocks(&written, Reader::Visitor);
+    let page = blocks(
+        &written,
+        Reader::Visitor,
+        web::with_api(web::pages()).mounted(),
+    );
     let text: String = tags(page.as_str()).into_iter().map(|t| t.text).collect();
     for shown in ["al\\u{202e}ice\\u{2066}", "wss://relay\\u{200b}.example"] {
         assert!(text.contains(shown), "{shown}");
@@ -456,23 +527,72 @@ async fn files_of_the_design_system() {
     }
 }
 
-// Property: the bar and the footer offer a reader only what the reader can open. Source of truth: the table of
-// docs/spec/web.md#access.
+/// Whether a keyboard stops at `tag`.
+fn is_stop(tag: &Tag) -> bool {
+    match tag.name.as_str() {
+        "a" => tag.get("href").is_some(),
+        "button" | "input" | "select" | "textarea" | "summary" => tag.get("type") != Some("hidden"),
+        _ => tag.get("tabindex") == Some("0"),
+    }
+}
+
+// Property (`web::page_semantics`): every page has one `main`, whose skip link is the first stop of a keyboard; a page
+// of a place of the bar marks that place and no other; and a text of a stranger names no language and takes its
+// direction from itself. Source of truth: docs/spec/web.md#accessibility.
+#[tokio::test]
+async fn page_semantics() {
+    for (target, page) in pages(&Written::harmless()).await {
+        let tags = tags(page.text());
+        let mains: Vec<&Tag> = tags.iter().filter(|t| t.name == "main").collect();
+        assert_eq!(mains.len(), 1, "{target}");
+        let first = tags.iter().find(|t| is_stop(t)).unwrap();
+        assert!(first.is("skip"), "{target}: {first:?}");
+        let to = first.get("href").and_then(|href| href.strip_prefix('#'));
+        assert_eq!(to, mains[0].get("id"), "{target}");
+        let current: Vec<_> = tags
+            .iter()
+            .filter(|t| t.name == "a" && t.get("aria-current").is_some())
+            .map(|t| (t.get("aria-current").unwrap(), t.get("href").unwrap()))
+            .collect();
+        let place = ["/probe/visitor", "/probe/operator"].contains(&target.as_str());
+        let expected: &[_] = if place { &[("page", "/events")] } else { &[] };
+        assert_eq!(current, expected, "{target}");
+        for text in tags.iter().filter(|t| t.is("content")) {
+            assert_eq!(
+                (text.get("lang"), text.get("dir")),
+                (Some(""), Some("auto"))
+            );
+        }
+    }
+}
+
+// Property: the bar and the footer offer a reader only what the reader can open, and only what the serve has. Source of
+// truth: the table of docs/spec/web.md#access, and the pages mounted here.
 #[test]
 fn the_bar_hides_what_is_closed() {
-    let links = |reader| -> Vec<String> {
-        tags(blocks(&Written::harmless(), reader).as_str())
+    let of = |reader, mounted| -> Vec<String> {
+        tags(blocks(&Written::harmless(), reader, mounted).as_str())
             .into_iter()
             .filter(|t| t.name == "a")
             .filter_map(|t| t.get("href").map(ToOwned::to_owned))
             .filter(|h| !h.starts_with("/v1/") && h != "#main" && h != "/")
+            // what the notice of the fixture offers
+            .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
     let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
+    let mut all = web::with_api(web::pages());
+    for path in public {
+        if !all.mounted().has(path) {
+            all = all.public(path, on_get(async || ""));
+        }
+    }
+    let all = all.mounted();
+    let links = |reader| of(reader, all.clone());
     assert_eq!(links(Reader::Stranger), ["/login"]);
     assert_eq!(
         links(Reader::Visitor),
-        [&public[..], &["/docs", "/login"]].concat()
+        [&public[..], &["/about", "/docs", "/login"]].concat()
     );
     for mode in [false, true] {
         assert_eq!(
@@ -480,7 +600,7 @@ fn the_bar_hides_what_is_closed() {
                 public: mode,
                 ops: true
             }),
-            [&public[..], &["/status", "/config", "/docs"]].concat()
+            [&public[..], &["/status", "/config", "/status", "/docs"]].concat()
         );
         assert_eq!(
             links(Reader::Token {
@@ -490,6 +610,15 @@ fn the_bar_hides_what_is_closed() {
             [&public[..], &["/docs"]].concat()
         );
     }
+    let api = web::with_api(web::base()).mounted();
+    assert_eq!(of(Reader::Visitor, api.clone()), ["/docs"]);
+    assert_eq!(of(Reader::Stranger, api), [""; 0]);
+    let has_twin = |mounted| {
+        let page = blocks(&Written::harmless(), Reader::Visitor, mounted);
+        let tags = tags(page.as_str());
+        tags.iter().any(|t| t.text.contains("this page as JSON"))
+    };
+    assert!(has_twin(all) && !has_twin(web::pages().mounted()));
 }
 
 // Property: an error page says what happened, its type and its status, and holds the same document as the API, as text.
@@ -497,7 +626,8 @@ fn the_bar_hides_what_is_closed() {
 #[tokio::test]
 async fn error_pages_hold_the_problem() {
     for (target, answer) in pages(&Written::hostile()).await {
-        if target.starts_with("/probe/") && answer.status == 200 {
+        let is_page = target.starts_with("/probe/") || target.starts_with("/docs");
+        if is_page && answer.status == 200 {
             continue;
         }
         let tags = tags(answer.text());

@@ -4,6 +4,7 @@
 
 use std::fmt::Write;
 
+use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, TrafficPlan};
 use serde_json::Value;
 
 use super::form::{
@@ -19,8 +20,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, LargePlan, MemorySplit,
-    PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source, Threshold, TrafficPlan,
+    ConfigCheckDoc, EstimateDoc, KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan,
+    SearchPlan, Source,
 };
 use crate::site::here;
 

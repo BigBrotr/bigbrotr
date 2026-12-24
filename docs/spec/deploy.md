@@ -235,6 +235,7 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
+                  BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}",   # no identity key: empty
                   BIGBROTR_EDGE_SUBNET: "172.31.255.0/28",   # trust rule: security.md#public-mode
                   COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
     networks: [default, edge]
@@ -641,7 +642,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention`, `prune_kept` and `headline_log` from v0.4, `transitions` from v0.5, `rank_runs` and `rank` from v0.10); the other statistics tables are built again after a restore ([statistics.md#rebuild](statistics.md#rebuild)) | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention`, `prune_kept` and `headline_log` from v0.4, `transitions` from v0.5, `rank_runs`, `rank` and `rank_edges` from v0.10); the other statistics tables are built again after a restore ([statistics.md#rebuild](statistics.md#rebuild)) | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table but `part_snapshot` itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `part_snapshot` | not copied: it holds block numbers of this ClickHouse, and `RESTORE` gives each part new ones; maintain writes it again each day ([data.md#postgresql](data.md#postgresql)) | — |
 | `bigbrotr.toml` and your lines of `.env` | copied as the last `config env` read them: the two files of `deploy/config/` ([The copy for the backup](#install-files)) | with each backup |
@@ -778,7 +779,7 @@ The gap between the backup and now is fetched again from the relays; those event
 
 **A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again (test `restore_says_what_is_back`).
 
-After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: a table `[census.publish]` or `[rank.publish]` that the backup has with `enabled = true` is in `bigbrotr.toml.restored` with `enabled = false`, below a comment line that names the restore; nothing else of the file changes ([security.md#secrets](security.md#secrets)). `restore` removes the NIP-66 own events of the backup: the relays can hold newer ones, so a publication that is turned on again signs each anew and sends none of the backup.
+After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: a table `[census.publish]` or `[rank.publish]` that the backup has with `enabled = true` is in `bigbrotr.toml.restored` with `enabled = false`, below a comment line that names the restore; nothing else of the file changes ([security.md#secrets](security.md#secrets)). `restore` removes the NIP-66 own events of the backup: the relays can hold newer ones, so a publication that is turned on again signs each anew and sends none of the backup. It keeps those of NIP-85, because a key that is in them and leaves the floor set needs its deletion, and writes its own time beside them: the next signing dates every event after it ([nip85.md#signing](nip85.md#signing)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
 

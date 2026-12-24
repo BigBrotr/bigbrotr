@@ -486,6 +486,7 @@ So **`up` means: the relay answered this installation, and no 3 rounds in a row 
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |
+| `active`, with the census off | "its health is not measured by this installation" |
 
 <a id="seen-by"></a>
 **Who else sees it.** A relay that is `down` here can answer others: this installation has one place in the network. The other monitors of the network say so already, in the events of kind 30166 that collect stores: a monitor gives one to a relay that it reaches and none to another ([NIP-66](nip66.md#readers)). So the document of a `down` relay has `seen_up_by`: the number of other keys with such an event of the last 24 h whose `d` tag is the URL of the relay. The keys of this installation do not count. `relay show` prints "seen up by 3 other monitors in 24 h", and 0 as it is: it says that no monitor whose events are stored here sees the relay. It is a hint and never evidence: it changes no health.
@@ -1185,7 +1186,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
                "vantage": { "families": ["v4", "v6"], "geohash": "u0", "asn": 24940 } },
   "open_success": { "last": "7d", "attempted": 336, "ok": 329, "limited": 2, "refused": 2, "unknown": 3 },
   "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks",
-             "docs": "/v1/relays/wss/relay.example.com/-/docs",
+             "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
              "sessions": "/v1/relays/wss/relay.example.com/-/sessions" },
   "as_of_ms": 1796825200000
 }

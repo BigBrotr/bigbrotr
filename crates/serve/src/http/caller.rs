@@ -4,6 +4,7 @@
 //! its quotas (`share`).
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{FromRequestParts, Request};
@@ -11,7 +12,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use bigbrotr_query::{Budget, Query, RowCount};
+use bigbrotr_core::doc::CallerLimits;
+use bigbrotr_query::{Budget, Installation, Query, RowCount, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
@@ -32,6 +34,9 @@ pub struct App {
     read: Arc<Query>,
     /// As `reader_public`; `None` in `private` mode, in which nobody asks without a token.
     anonymous: Option<Arc<Query>>,
+    /// What this serve is and runs with, for the resources about the installation.
+    pub installation: Installation,
+    requests: AtomicU64,
     trust: Trust,
     /// `[serve] allowed_origins`.
     origins: Vec<Origin>,
@@ -40,9 +45,11 @@ pub struct App {
 
 impl App {
     /// `private` mode. `operator` reads as `reader`.
-    pub fn private(access: Access, operator: Query) -> App {
+    pub fn private(access: Access, operator: Query, installation: Installation) -> App {
         App {
             access,
+            installation,
+            requests: AtomicU64::new(0),
             read: Arc::new(operator.hiding_paths()),
             ops: Arc::new(operator),
             anonymous: None,
@@ -53,11 +60,25 @@ impl App {
     }
 
     /// `public` mode. `anonymous` reads as `reader_public`, the user of every request without a token.
-    pub fn public(access: Access, operator: Query, anonymous: Query) -> App {
+    pub fn public(
+        access: Access,
+        operator: Query,
+        anonymous: Query,
+        installation: Installation,
+    ) -> App {
         App {
             anonymous: Some(Arc::new(anonymous.anonymous())),
-            ..App::private(access, operator)
+            ..App::private(access, operator, installation)
         }
+    }
+
+    /// The requests since the start, also the refused ones.
+    pub fn requests(&self) -> u64 {
+        self.requests.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn count(&self) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The peers whose forwarded headers count. None without this.
@@ -90,6 +111,10 @@ impl App {
             shares: Arc::new(Shares::new(limits)),
             ..self
         }
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.shares.limits()
     }
 
     /// The client of a request from `peer`.
@@ -184,7 +209,19 @@ impl Caller {
 
     /// The budget of one request of this caller (docs/spec/api.md#budget).
     pub fn budget(&self) -> Budget {
-        budget(self.has_token())
+        self.visit.shares.budget(self.has_token())
+    }
+
+    /// The limits that the documents of this caller name; a token has no limit of requests at once.
+    pub fn limits(&self) -> CallerLimits {
+        let (per_minute, at_once) = match &self.holder {
+            Some(holder) => (holder.rows_per_minute, None),
+            None => {
+                let (rows, open) = self.visit.shares.of_address();
+                (Some(rows), u32::try_from(open).ok())
+            }
+        };
+        meta::limits(self.budget(), per_minute, at_once)
     }
 
     /// The reader of a page for this caller.
@@ -202,6 +239,16 @@ impl Caller {
             .shares
             .enter(holder, visit.address, visit.rows.clone())
             .await?;
+        *visit.pass() = Some(pass);
+        Ok(())
+    }
+
+    /// Takes a place among the requests at once of its address, and no slot (`Unread`).
+    fn hold(&self) -> Result<(), Problem> {
+        let (visit, holder) = (&self.visit, self.holder.as_ref());
+        let pass = visit
+            .shares
+            .open(holder, visit.address, visit.rows.clone())?;
         *visit.pass() = Some(pass);
         Ok(())
     }
@@ -250,6 +297,20 @@ impl<S: Sync> FromRequestParts<S> for Caller {
         let caller = caller.ok_or_else(Problem::token_required)?;
         caller.enter().await?;
         Ok(caller)
+    }
+}
+
+/// For a handler with a large answer that reads no table: serve holds the answer until its client has read it, so the
+/// request is one of those at once of its address, as one that reads.
+pub(crate) struct Unread;
+
+impl<S: Sync> FromRequestParts<S> for Unread {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Unread, Problem> {
+        let caller = parts.extensions.get::<Caller>();
+        caller.ok_or_else(Problem::token_required)?.hold()?;
+        Ok(Unread)
     }
 }
 

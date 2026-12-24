@@ -14,8 +14,9 @@ pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
+mod loaded;
 mod phase_two;
-mod rank;
+pub(crate) mod rank;
 mod reference;
 mod role;
 pub(crate) mod seeds;
@@ -38,6 +39,7 @@ use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
+use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -46,6 +48,7 @@ use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::alerts;
 use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::key::{KeyFile, Needs};
@@ -66,6 +69,7 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
+pub(crate) use loaded::loaded;
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
@@ -89,7 +93,8 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 /// `bandwidth = "5MB/s"`.
 const BANDWIDTH: u64 = 5_000_000;
 
-/// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
+// docs/spec/config.md#which-relays.
+/// `relays`: every relay that the registry holds, or a list.
 #[derive(Clone, Debug)]
 pub(crate) enum Relays {
     /// At v0.3 and v0.4 the relays of the seed list plus the relays the user adds.
@@ -241,6 +246,16 @@ pub(crate) enum Window {
     From(Date),
 }
 
+impl fmt::Display for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Window::All => f.write_str("all"),
+            Window::LiveOnly => f.write_str("none"),
+            Window::From(day) => write!(f, "{day}"),
+        }
+    }
+}
+
 /// As the file writes it: `all`, `none`, a day, or a duration in its long form, singular for 1.
 impl fmt::Display for Since {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -284,8 +299,8 @@ pub(crate) struct Derived {
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run
-    /// (docs/spec/config.md#shares).
+    // docs/spec/config.md#shares.
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
     pub(crate) need: u64,
     /// The text that the index of the search reads; `None` with search off, and where collect does not run.
     pub(crate) text: Option<Result<Text, String>>,
@@ -356,6 +371,22 @@ impl Derived {
         }
     }
 
+    /// What `status` takes from the file, for the command, the alert rules and the serve role.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            bandwidth: self.bandwidth.filter(|b| *b > 0),
+            live_pool: self.collect.live_bytes,
+            cold_quota: self.collect.cold_total,
+            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
+            new_connections_per_second: self.new_connections_per_second,
+            collect_memory: self.split.collect,
+            clickhouse_memory: self.split.clickhouse,
+            postgres_memory: self.split.postgres,
+            collects: self.collects,
+            rules: alerts::said(),
+        }
+    }
+
     /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.
     pub(crate) fn text_per_event(&self) -> u64 {
         match &self.text {
@@ -378,6 +409,7 @@ pub(crate) struct Finding {
     pub(crate) key: String,
     /// 1-based; `null` for a key that is missing.
     pub(crate) line: Option<u32>,
+    /// The column in the line, counted from 1; null when the finding has no place in the file.
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `since-future`,
@@ -389,14 +421,18 @@ pub(crate) struct Finding {
     /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
     /// `origin`, `proxy-address`, `surface`.
     pub(crate) rule: String,
+    /// What is wrong and how to repair it.
     pub(crate) message: String,
 }
 
 /// A value used, with its origin: `<file>:<line>`, `default` or `computed: <inputs>`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub(crate) struct Setting {
+    /// The path of the key, as `collect.kinds`.
     pub(crate) key: String,
+    /// The value that is used.
     pub(crate) value: Value,
+    /// Where the value comes from: the file and its line, `default`, or `computed` with its inputs.
     pub(crate) origin: String,
     /// Why collect of this build does not apply the value yet; `null` when it does.
     pub(crate) not_applied: Option<String>,
@@ -493,12 +529,16 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
     file.finish(valid)
 }
 
-/// Every setup gap of docs/spec/deploy.md#monitoring that is open: no backup target, no `notify_url`, no `heartbeat_url`. `env` reads a variable; an alert target counts when its variable names a file
-/// that holds a line, and a missing file is a target that is off (maintain reads each "only when its file exists",
-/// docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of docs/spec/security.md#secrets is an
-/// error (rule `secret-file`), as it stops the role that reads it with exit 2. The error names the file and the rule,
-/// never a byte of it.
-pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>, Vec<Finding>) {
+/// Every setup gap of docs/spec/deploy.md#setup-gaps that is open: no backup target, no `notify_url`, no
+/// `heartbeat_url`, and no ranking, when the file does not give one (`ranking`). `env` reads a variable; an alert
+/// target counts when its variable names a file that holds a line, and a missing file is a target that is off (maintain
+/// reads each "only when its file exists", docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of
+/// docs/spec/security.md#secrets is an error (rule `secret-file`), as it stops the role that reads it with exit 2. The
+/// error names the file and the rule, never a byte of it.
+pub(crate) fn setup_gaps(
+    env: impl Fn(&str) -> Option<String>,
+    ranking: bool,
+) -> (Vec<SetupGap>, Vec<Finding>) {
     let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
     let mut errors = Vec::new();
     // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
@@ -524,6 +564,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>
         set(BACKUP_URL).is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
+        ranking,
     );
     (gaps, errors)
 }
@@ -1903,8 +1944,9 @@ pub(crate) mod edit_tests;
 pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
+    use super::loaded::disk_plan;
     use super::*;
-    use crate::doc::{DiskPlan, Threshold};
+    use bigbrotr_query::config::Threshold;
 
     fn spec(file: &str) -> String {
         std::fs::read_to_string(format!(
@@ -2165,7 +2207,7 @@ pub(crate) mod tests {
     #[test]
     fn disk_thresholds_match_spec() {
         let bytes = |min| {
-            let d = DiskPlan::of(min);
+            let d = disk_plan(min);
             [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
                 Threshold::Bytes(b) => b,
                 Threshold::Percent(p) => panic!("{p}% is no size"),
@@ -2175,7 +2217,7 @@ pub(crate) mod tests {
             bytes(DiskFreeMin::Bytes(180 * GB)).map(|b| b as f64 / 1e9),
             disk_column(1)
         );
-        let d = DiskPlan::of(DiskFreeMin::Percent(15));
+        let d = disk_plan(DiskFreeMin::Percent(15));
         let percent = [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
             Threshold::Percent(p) => p,
             Threshold::Bytes(b) => panic!("{b} B is no percent"),

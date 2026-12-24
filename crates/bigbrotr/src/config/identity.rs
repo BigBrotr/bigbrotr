@@ -33,12 +33,21 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    /// The `User-Agent` that relays see, in the words of `config check`.
-    pub(crate) fn relays_see(&self) -> String {
+    /// The `User-Agent` that relays see.
+    pub(crate) fn user_agent(&self) -> String {
         let agent = bigbrotr_net::user_agent(self.contact.as_deref());
-        match (&self.contact, agent.as_ref().map(|agent| agent.to_str())) {
-            (Some(_), Ok(Ok(agent))) => agent.to_owned(),
-            _ => format!("{}, no operator contact", bigbrotr_net::USER_AGENT),
+        match agent.as_ref().map(|agent| agent.to_str()) {
+            Ok(Ok(agent)) => agent.to_owned(),
+            // The parser took only a contact that the header can carry.
+            _ => bigbrotr_net::USER_AGENT.to_owned(),
+        }
+    }
+
+    /// The same in the words of `config check`.
+    pub(crate) fn relays_see(&self) -> String {
+        match self.contact {
+            Some(_) => self.user_agent(),
+            None => format!("{}, no operator contact", self.user_agent()),
         }
     }
 }
@@ -72,8 +81,15 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, Vec<Finding>> {
 pub(crate) fn source(identity: &Identity, env: impl Fn(&str) -> Option<String>) -> Source {
     Source {
         name: identity.name.clone(),
-        npub: env(IDENTITY_NPUB).filter(|npub| !npub.trim().is_empty()),
+        npub: env(IDENTITY_NPUB).and_then(|line| npub(&line)),
     }
+}
+
+/// The key of a line that a person can edit: what is no npub, a secret key by mistake too, stands in no answer.
+fn npub(line: &str) -> Option<String> {
+    let npub = line.trim();
+    let is_one = npub.starts_with("npub1") && matches!(decode(npub), Ok(Input::Author(_)));
+    is_one.then(|| npub.to_owned())
 }
 
 /// The keys that the file at `path` needs, for the key commands; none with no file. `Err`: the errors of the file.
@@ -211,7 +227,7 @@ mod tests {
     use super::*;
 
     // Property: the source of an answer is `[identity] name` and the npub of `.env`; the name of the install folder is
-    // in neither. Source of truth: docs/spec/api.md#cut, "The cut names its source".
+    // in neither, and a line that is no npub gives none. Source of truth: docs/spec/api.md#cut, "The cut names its source".
     #[test]
     fn source_of_the_installation() {
         let env = |npub: Option<&'static str>| {
@@ -229,12 +245,15 @@ mod tests {
             name: name.map(str::to_owned),
             npub: npub.map(str::to_owned),
         };
+        let npub = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
         assert_eq!(
-            source(&named, env(Some("npub1x"))),
-            of(Some("observatory"), Some("npub1x"))
+            source(&named, env(Some(npub))),
+            of(Some("observatory"), Some(npub))
         );
         let none = Identity::default();
-        assert_eq!(source(&none, env(Some(""))), of(None, None));
+        for no_npub in ["", "npub1x", "nsec1notapublickey"] {
+            assert_eq!(source(&none, env(Some(no_npub))), of(None, None));
+        }
         assert_eq!(source(&none, env(None)), of(None, None));
     }
 }

@@ -1,0 +1,312 @@
+//! The relays by country and by network (docs/spec/web.md#map): the second tab of Relays. The relays behind a CDN are one
+//! group outside the countries: the place of their address is the place of the edge.
+
+use std::sync::Arc;
+
+use askama::Template;
+use axum::extract::{RawQuery, State};
+use bigbrotr_core::doc::{Network, RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts};
+use bigbrotr_query::RelayFilter;
+
+use super::address::Address;
+use super::blocks::{Source, Title};
+use super::chart::{self, Compared, Frame, Rank, Ranking, Tables, Under, Whole};
+use super::fmt;
+use super::head::{Share, Visit};
+use super::html::Html;
+use super::page::{Page, Place};
+use crate::http::params::{self, Params};
+use crate::http::{App, Problem};
+
+pub(super) const PATH: &str = "/map";
+const JSON: &str = "/v1/relays/counts";
+/// The countries that the ranked list shows; the numbers under it have them all.
+const COUNTRIES: usize = 10;
+/// The value of the relays behind a CDN, with `by=country`.
+const CDN: &str = "cdn";
+
+pub(super) async fn map(
+    visit: Visit,
+    State(app): State<Arc<App>>,
+    RawQuery(query): RawQuery,
+    tables: Tables,
+    mut p: Params,
+) -> Result<Html, Problem> {
+    let scope: RelayScope = p.one("scope", params::word).unwrap_or_default();
+    p.one("tables", params::word::<String>);
+    p.done()?;
+    let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
+    let (q, budget) = (visit.query(), visit.budget());
+    let all = RelayFilter {
+        scope,
+        ..RelayFilter::default()
+    };
+    // An overlay relay has no address to place, so the countries are those of the clearnet.
+    let clearnet = RelayFilter {
+        network: vec![Network::Clearnet],
+        ..all.clone()
+    };
+    // One after the other: a request has one slot of its ClickHouse user.
+    let networks = q.relay_counts(&all, RelaysBy::Network, budget).await?;
+    let countries = q.relay_counts(&clearnet, RelaysBy::Country, budget).await?;
+    let base = visit.page("Relays by country and network");
+    let page = MapPage::new(
+        base,
+        &address,
+        &networks,
+        &countries,
+        app.installation.about.geo,
+        tables,
+    );
+    Ok(Html::of(&page))
+}
+
+/// The relays of one scope, as a link.
+struct Choice {
+    name: &'static str,
+    href: String,
+    relays: u64,
+    is_on: bool,
+}
+
+/// The countries of a scope, when an address has one.
+struct Countries {
+    chart: Html,
+    /// The relays of the clearnet that the geo check gave no country.
+    unplaced: u64,
+}
+
+#[derive(Template)]
+#[template(path = "map.html")]
+struct MapPage<'a> {
+    page: Page,
+    title: Html,
+    scope: &'static str,
+    choices: [Choice; 2],
+    networks: &'a RelayCountsDoc,
+    countries: Option<Countries>,
+    /// The census has a database that gives a place to an address.
+    has_geo: bool,
+    /// The relays behind a CDN and their addresses.
+    cdn: (u64, u64),
+    networks_source: Html,
+    countries_source: Html,
+}
+
+impl<'a> MapPage<'a> {
+    fn new(
+        base: Page,
+        address: &Address,
+        networks: &'a RelayCountsDoc,
+        countries: &'a RelayCountsDoc,
+        has_geo: bool,
+        tables: Tables,
+    ) -> MapPage<'a> {
+        let scope = match networks.scope {
+            RelayScope::Collected => "collected",
+            RelayScope::Known => "known",
+        };
+        let by_network = format!("{JSON}?by=network&scope={scope}");
+        let by_country = format!("{JSON}?by=country&network=clearnet&scope={scope}");
+        let source = |json: &str| Source {
+            json: Some(json.to_owned()),
+            ..Source::new(&["bigbrotr.relay_counts/1"], networks.as_of_ms)
+        };
+        let ScopeCounts { collected, known } = networks.scopes;
+        let choice = |name, relays| Choice {
+            name,
+            href: address.to(PATH, &[], &[("scope", name)]),
+            relays,
+            is_on: name == scope,
+        };
+        let cdn = countries
+            .items
+            .iter()
+            .find(|i| i.value.as_deref() == Some(CDN));
+        let placed = placed(countries);
+        let shown = has_geo && !placed.is_empty();
+        MapPage {
+            page: Page {
+                as_of_ms: Some(networks.as_of_ms),
+                place: Some(Place::Relays),
+                json: vec![by_network.clone(), by_country.clone()],
+                share: Some(Share {
+                    path: PATH.to_owned(),
+                    description:
+                        "The relays that this installation knows, by country and by network."
+                            .to_owned(),
+                }),
+                ..base
+            },
+            title: Title {
+                kind: "Relays".to_owned(),
+                json: Some(if shown { &by_country } else { &by_network }.clone()),
+                ..Title::default()
+            }
+            .into(),
+            scope,
+            choices: [choice("collected", collected), choice("known", known)],
+            countries: shown.then(|| {
+                let unplaced = countries.items.iter().find(|i| i.value.is_none());
+                Countries {
+                    chart: ranked(&placed, scope, source(&by_country), tables),
+                    unplaced: unplaced.map_or(0, |i| i.relays),
+                }
+            }),
+            has_geo,
+            cdn: cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn)),
+            networks_source: source(&by_network).into(),
+            countries_source: source(&by_country).into(),
+            networks,
+        }
+    }
+
+    fn is_overlay(&self, network: &RelayCount) -> bool {
+        network.value.as_deref() != Some(Network::Clearnet.as_str())
+    }
+}
+
+/// The items that are a country.
+fn placed(countries: &RelayCountsDoc) -> Vec<&RelayCount> {
+    let is_country = |i: &&RelayCount| i.value.as_deref().is_some_and(|value| value != CDN);
+    countries.items.iter().filter(is_country).collect()
+}
+
+fn ranked(countries: &[&RelayCount], scope: &str, source: Source, tables: Tables) -> Html {
+    let named: Vec<(&str, String, u64)> = countries
+        .iter()
+        .filter_map(|country| {
+            let code = country.value.as_deref()?;
+            let link = Address(vec![("country".to_owned(), code.to_owned())]);
+            let link = link.to("/relays", &[], &[("scope", scope)]);
+            Some((code, link, country.relays))
+        })
+        .collect();
+    let rows: Vec<Rank<'_>> = named
+        .iter()
+        .map(|(name, link, value)| Rank {
+            name,
+            link: Some(link),
+            value: *value,
+            before: None,
+        })
+        .collect();
+    let frame = Frame {
+        id: "by-country",
+        what: "Relays by country",
+        source,
+        tables,
+    };
+    let ranking = Ranking {
+        things: "Country",
+        unit: "Relays",
+        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        rows: COUNTRIES,
+        compared: Compared::Nothing,
+    };
+    let numbers = Under {
+        heads: &["Relays", "Addresses"],
+        rows: countries
+            .iter()
+            .filter_map(|c| Some((c.value.as_deref()?, vec![c.relays, c.addresses])))
+            .collect(),
+    };
+    chart::ranked_over(&frame, &ranking, &rows, &numbers)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A value with its relays, their addresses and those of a CDN.
+    type Item = (Option<&'static str>, u64, u64, u64);
+
+    fn counts(by: &str, items: &[Item]) -> RelayCountsDoc {
+        let sum = |of: fn(&Item) -> u64| items.iter().map(of).sum::<u64>();
+        let list: Vec<_> = items
+            .iter()
+            .map(|(value, relays, addresses, cdn)| {
+                json!({"value": value, "relays": relays, "addresses": addresses, "addresses_cdn": cdn})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "format": "bigbrotr.relay_counts/1", "by": by, "scope": "collected", "items": list,
+            "total": sum(|i| i.1), "addresses": sum(|i| i.2), "addresses_cdn": sum(|i| i.3),
+            "scopes": {"collected": 1_482, "known": 21_604}, "as_of_ms": 1_796_812_937_104_i64
+        }))
+        .unwrap()
+    }
+
+    fn text(countries: &RelayCountsDoc, has_geo: bool) -> String {
+        let networks = [
+            (Some("clearnet"), 1_388, 1_009, 58),
+            (Some("tor"), 89, 89, 0),
+        ];
+        let networks = counts("network", &networks);
+        let address = Address(Vec::new());
+        let (base, tables) = (Page::default(), Tables::Closed);
+        let page = MapPage::new(base, &address, &networks, countries, has_geo, tables);
+        let html = Html::of(&page).to_string();
+        let main = html.split("<main").nth(1).unwrap().replace("&nbsp;", " ");
+        let parts = main.split('<').filter_map(|part| part.split_once('>'));
+        let words: Vec<&str> = parts
+            .flat_map(|(_, text)| text.split_whitespace())
+            .collect();
+        words.join(" ")
+    }
+
+    // Property (`web::map_cdn_apart`): the relays behind a CDN are in no country, the countries after the tenth are one
+    // row, each country has its addresses, and the relays with no place are named. Source of truth: the numbers here.
+    #[test]
+    fn a_cdn_is_no_country() {
+        let mut items = vec![
+            (Some("US"), 402, 340, 0),
+            (Some("DE"), 291, 228, 0),
+            (Some("cdn"), 118, 0, 58),
+        ];
+        let more = ["FI", "FR", "NL", "CA", "JP", "GB", "SG", "CH", "PL", "AT"];
+        items.extend(more.map(|code| (Some(code), 20, 11, 0)));
+        items.push((None, 33, 30, 0));
+        let text = text(&counts("country", &items), true);
+        // 402 + 291 + 10 × 20 = 893, and the last two of them are the others
+        for words in [
+            "1 US 402 45.0 % 2 DE 291 32.6 %",
+            "10 CH 20 2.2 % others 40 4.5 %",
+            "US 402 340",
+            "AT 20 11",
+            "33 relays have no place",
+            "Behind a CDN 118 relays on 58 addresses",
+            "clearnet 1,388 1,009 58",
+            "tor 89 89 –",
+        ] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        assert!(
+            !text.contains("cdn 118") && !text.contains("not measured"),
+            "{text}"
+        );
+    }
+
+    // Property (`web::map_cdn_apart`): with no geo database the page says so and keeps the networks and the CDN group; with
+    // one that placed no relay yet it says that. Source of truth: docs/spec/web.md#map.
+    #[test]
+    fn no_database_is_no_country() {
+        let items = [(Some("cdn"), 118, 0, 58), (None, 1_270, 951, 0)];
+        let doc = counts("country", &items);
+        let none = text(&doc, false);
+        assert!(
+            none.contains("Location not measured: no geo database in [census]"),
+            "{none}"
+        );
+        assert!(
+            none.contains("Behind a CDN 118 relays on 58 addresses"),
+            "{none}"
+        );
+        assert!(none.contains("clearnet 1,388"), "{none}");
+        let early = text(&doc, true);
+        assert!(early.contains("No relay has a country yet"), "{early}");
+        assert!(!none.contains("By country </") && !early.contains("not measured: no geo"));
+    }
+}

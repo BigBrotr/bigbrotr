@@ -676,14 +676,13 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status/1",
-        "the server is of v0.6",
-        "/roles/serve/access_mode /roles/serve/heartbeat_age_s /roles/serve/listen /roles/serve/requests \
-        ",
+        "of v0.4 and later",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index",
     ),
     (
         "bigbrotr.status/1",
-        "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/rank /roles/maintain/text_index",
+        "the line `rank` says it by the run in force and by the graph over the bound",
+        "/roles/maintain/rank/state",
     ),
     (
         "bigbrotr.status/1",

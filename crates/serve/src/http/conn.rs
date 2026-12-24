@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
+use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -25,6 +26,11 @@ const IDLE_TIME: Duration = Duration::from_secs(60);
 /// The most bytes that one connection holds of a head. Below it a head over a limit of `front` gets its status; a
 /// head that is longer still ends its connection.
 const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// The most bytes that the kernel takes of an answer before it can send them. Without it the kernel takes a whole answer
+/// of 1 MiB from serve and keeps it for a client that does not read. Its request then counts no more among those at once
+/// of its address, and 1024 such answers are more than the memory of serve. The bytes on their way have no bound here,
+/// so a client that reads is as fast as before.
+const MAX_UNSENT_BYTES: u32 = 64 * 1024;
 
 /// The listener of serve. Beyond the limit a new connection waits in the queue of the kernel until one ends.
 pub(super) struct Door {
@@ -53,6 +59,7 @@ impl Listener for Door {
         let (stream, addr) = Listener::accept(&mut self.listener).await;
         // An answer is written whole; without this the last part of it can wait for an acknowledgement.
         let _ = stream.set_nodelay(true);
+        let _ = SockRef::from(&stream).set_tcp_notsent_lowat(MAX_UNSENT_BYTES);
         (Conn::new(stream, permit), addr)
     }
 

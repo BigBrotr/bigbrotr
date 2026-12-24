@@ -24,6 +24,7 @@ pub(crate) struct Change {
     pub(crate) key: String,
     /// The value before; of a rule of `[collect.kinds]` the level that its kinds had. `null`: not set, with no default.
     pub(crate) old: Value,
+    /// The value after; null: not set, with no default.
     pub(crate) new: Value,
     /// Where the new value comes from: `<file>:<line>`, or `line removed: default`.
     pub(crate) origin: String,
@@ -51,6 +52,7 @@ pub(crate) struct Stored {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct Effect {
+    /// What the change does, as a sentence.
     pub(crate) text: String,
     /// The command that the text names.
     pub(crate) run: Option<String>,
@@ -60,6 +62,7 @@ pub(crate) struct Effect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct Probe {
     pub(crate) run: String,
+    /// The HTTP status that the command must print.
     pub(crate) status: u16,
 }
 

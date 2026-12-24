@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::locator::Incomplete;
 
+use crate::status::{Unread, start};
 use crate::{Budget, Plan};
 
 /// The rows of the reads of a plan, as the core estimated them.
@@ -149,6 +150,8 @@ pub enum ReadError {
     NotFound { what: Sought },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
+    /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
+    Status { why: Unread, writer: &'static str },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
     /// An engine did not answer (`503 store-unavailable`), refused the read (`503 store-refused`) or lacks a grant
@@ -325,10 +328,15 @@ impl ReadError {
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
-                format!(
-                    "no {} with this reference, and the index is complete",
-                    what.as_str()
-                ),
+                match what {
+                    Sought::Nip11 => {
+                        "this relay never gave a NIP-11 document with this sha256".to_owned()
+                    }
+                    what => format!(
+                        "no {} with this reference, and the index is complete",
+                        what.as_str()
+                    ),
+                },
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
@@ -338,6 +346,33 @@ impl ReadError {
                     "Not found".to_owned(),
                     format!("no relay {url} in the registry"),
                     vec!["look for it in the relay list of scope known".to_owned()],
+                )
+            }
+            ReadError::Status {
+                why: Unread::NoRow,
+                writer,
+            } => ProblemDoc::new(
+                ProblemType::NoStatus,
+                format!("{writer} has written no status row yet"),
+                format!(
+                    "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
+                ),
+                start(writer).to_vec(),
+            ),
+            ReadError::Status { why, writer } => {
+                let (part, detail) = match why {
+                    Unread::Store(key) => (
+                        "the store",
+                        format!("stages.store has no {key}: the governor writes it with each row"),
+                    ),
+                    Unread::Collect(why) => ("collect", format!("stages.collect: {why}")),
+                    Unread::NoRow => ("the governor", "there is no row".to_owned()),
+                };
+                ProblemDoc::new(
+                    ProblemType::StatusRow,
+                    format!("the part of {part} in the governor row cannot be read"),
+                    detail,
+                    vec![format!("docker compose logs {writer} --tail 50")],
                 )
             }
             ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
@@ -385,6 +420,7 @@ impl ReadError {
             ReadError::IndexIncomplete { .. }
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
+            | ReadError::Status { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
         }

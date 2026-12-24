@@ -9,7 +9,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
 use crate::access::{__path_relays, checked, relays};
-use crate::common::{Answer, COOKIE_KEY, HOUR, OPS, get, query, send, start};
+use crate::common::{Answer, COOKIE_KEY, HOUR, OPS, get, installation, query, send, start};
 use crate::record::database;
 
 /// A serve over `db` whose token `ops` has 1 M rows a minute.
@@ -18,7 +18,8 @@ async fn serve(db: &TempDb, limits: Limits) -> std::net::SocketAddr {
     let access = Access::new(tokens, COOKIE_KEY);
     let reader = db.reader().await;
     let (operator, anonymous) = (query(db, &reader).await, query(db, &reader).await);
-    let app = App::public(access, operator, anonymous).limited(limits);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access, operator, anonymous, about).limited(limits);
     let app = Arc::new(app.trusting(Trust::default()));
     let pages = bigbrotr_serve::web::pages();
     start(app, Routes::default().public(__path_relays, relays), pages).await

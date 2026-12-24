@@ -32,8 +32,8 @@ pub struct SelectiveAbsenceDoc {
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months that a removal of their source kept as they were (docs/spec/statistics.md#month-kept); `[]` when
-    /// none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
@@ -41,7 +41,8 @@ pub struct SelectiveAbsenceDoc {
     pub page: StatsPage,
 }
 
-/// The read parameters of `selective-absence` (docs/spec/api.md#res-stats).
+// docs/spec/api.md#res-stats.
+/// The read parameters of `selective-absence`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SelectiveAbsenceParams {
     /// The least missing share of an (author, kind) cell; start value 0.9.
@@ -193,12 +194,16 @@ pub struct AuthorCellFields {
     /// Hex, lower case.
     pub author: String,
     pub kind: u16,
+    /// The events of the cell that the relay was expected to hold.
     pub expected: u64,
     /// The distinct `created_at` days of the expected events: twenty events on one day are one failure of one
     /// client.
     pub days: u64,
+    /// The expected events that the relay refused or never had.
     pub refused_or_never: u64,
+    /// The expected events that the relay held and dropped.
     pub removed: u64,
+    /// The events of the cell for which an audit gives an answer.
     pub audited: u64,
     /// `(refused_or_never + removed) / expected`.
     pub missing_share: f64,
@@ -264,8 +269,12 @@ impl TryFrom<AuthorCellFields> for AuthorCell {
 /// `StatedLimit::try_from` checks that one is a limit. `false` or `0`: the document does not state that limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StatedLimitFields {
+    /// The relay states that it asks for a payment.
     pub payment_required: bool,
+    /// The relay states that it takes events only on some condition.
     pub restricted_writes: bool,
+    /// The least proof of work of an event, in bits, as the relay states it.
+    #[schemars(title = "Least proof of work")]
     pub min_pow_difficulty: u64,
 }
 
@@ -304,7 +313,8 @@ impl TryFrom<StatedLimitFields> for StatedLimit {
     }
 }
 
-/// One of the other explanations of an expected event missing on a relay (docs/spec/statistics.md#selective-absence).
+// docs/spec/statistics.md#selective-absence.
+/// One of the other explanations of an expected event missing on a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Explanation {
     #[serde(rename = "the author's client may not have sent the events to R")]

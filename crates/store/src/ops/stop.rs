@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 /// The key `stop` of the document of a command that runs long.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Stop {
+    /// Whether a stop now is safe.
     pub state: StopState,
     /// What a stop leaves and how to go on, one sentence.
     pub detail: String,
 }
 
+/// Whether a stop now is safe. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StopState {

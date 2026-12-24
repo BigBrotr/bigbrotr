@@ -401,13 +401,15 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them, restored
-// into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
-// backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
-// the query log of the server holds the password. The log is read once it holds the two statements that set the
-// password: ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
-// query log of the server.
+// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them,
+// restored into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds
+// the rows of the manifest, each PostgreSQL table the rows of its file, `job` beside them the mark of the restore and
+// the time that the next NIP-85 signing comes after (docs/spec/nip85.md#signing), `doctor` of B exits 0 with every
+// invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no backup
+// before the next migration, the user logs in with the new password only, and neither the document, its text nor the
+// query log of the server holds the password. The log is read once it holds the two statements that set the password:
+// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth:
+// the rows written into A, the manifest, count() on B, the login and the query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -481,7 +483,20 @@ async fn backup_verify_restores_counts() {
                 f.rows
             );
         } else if f.table == "job" {
-            assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
+            let sql = "SELECT concat_ws(' ', name, state, args ->> 'id') FROM job ORDER BY name";
+            let jobs = b.postgres().query(sql, &[]).await.unwrap();
+            let jobs: Vec<String> = jobs.iter().map(|r| r.get(0)).collect();
+            let id = &backup.id;
+            let want = [
+                format!("backup running {id}"),
+                "nip85 done".to_owned(),
+                format!("restore done {id}"),
+            ];
+            assert_eq!(
+                (jobs, f.rows),
+                (want.to_vec(), 1),
+                "the row of the backup and two marks"
+            );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");
         } else {
@@ -2269,7 +2284,8 @@ async fn interrupted_restore_says_what_it_left() {
 // Property (docs/spec/data.md#write-chain, "never reused"; docs/spec/statistics.md#rank): the number of a ranking run
 // after a restore is above every restored one, also when PostgreSQL is of an earlier moment than ClickHouse. While the
 // sequence is behind, `doctor` counts it in `identity_sequences_behind_data` and names the repair by its exit code, and
-// `reconcile` moves it; a second run moves nothing. Source of truth: the runs written here and nextval of the sequence.
+// `reconcile` moves it; a second run moves nothing. An installation that never signed gets the time that its first
+// signing comes after. Source of truth: the runs written here and nextval of the sequence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_run_goes_on() {
     use bigbrotr_store::pg::rows::rank_run;
@@ -2285,6 +2301,13 @@ async fn rank_run_goes_on() {
     let doc = onto(&b, &target, &backup.id).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(rank_run::next(b.postgres()).await.unwrap(), 4);
+    let sql = "SELECT count(*), min((checkpoint->>'after')::bigint) FROM job WHERE name = 'nip85'";
+    let row = b.postgres().query_one(sql, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
+    assert!(
+        row.get::<_, Option<i64>>(1).is_some(),
+        "the time that the first signing comes after"
+    );
 
     let behind = async || {
         let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
@@ -2311,11 +2334,12 @@ async fn rank_run_goes_on() {
 
 // Property (test `restore::rank_publication_off`): a backup taken with a publication on restores to a
 // `bigbrotr.toml.restored` with it off, below a line that names the restore, and every other byte as it was; the
-// document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup took
-// it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other tests
-// here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
-// (`restore::no_send_until_on`), and those of another publication come back with their sends. Source of truth: the text and
-// the rows written here and docs/spec/deploy.md#restore.
+// document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup
+// took it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other
+// tests here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
+// (`restore::no_send_until_on`), and those of another publication come back with their sends; the position of their
+// signing gets the time of the restore as `after` and keeps the rest. Source of truth: the text and the rows written
+// here, the clock of the engine, and docs/spec/deploy.md#restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_publication_off() {
     let a = seeded().await;
@@ -2326,7 +2350,10 @@ async fn rank_publication_off() {
                FROM (VALUES ('nip66', ARRAY[0, 10002, 10166, 30166]), ('nip85', ARRAY[0, 30382])) AS v(p, kinds), \
                  unnest(kinds) AS kind; \
              INSERT INTO own_event_send (event, relay_url, publication, created_at) \
-               SELECT id, 'wss://out.example.com', publication, created_at FROM own_events",
+               SELECT id, 'wss://out.example.com', publication, created_at FROM own_events; \
+             INSERT INTO job (name, state, started, ended, checkpoint) VALUES \
+               ('nip85', 'done', now(), now(), jsonb_build_object('run', 2, 'after', 4)), \
+               ('nip85', 'done', now(), now(), jsonb_build_object('run', 3, 'after', 5))",
         )
         .await
         .unwrap();
@@ -2344,6 +2371,8 @@ async fn rank_publication_off() {
     let user = User::new(&b, &secrets);
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
+    let sql = "SELECT ceil(extract(epoch FROM clock_timestamp()))::bigint";
+    let started: i64 = a.postgres().query_one(sql, &[]).await.unwrap().get(0);
     let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
     let after = before.replace(
         "enabled = true\n",
@@ -2357,6 +2386,12 @@ async fn rank_publication_off() {
            FROM own_events o JOIN own_event_send s ON s.event = o.id";
     let row = b.postgres().query_one(sql, &[]).await.unwrap();
     assert_eq!(row.get::<_, String>(0), "nip85 0: nip85 30382:");
+    let sql = "SELECT (checkpoint->>'run')::bigint, (checkpoint->>'after')::bigint FROM job \
+               WHERE name = 'nip85' ORDER BY id";
+    let rows = b.postgres().query(sql, &[]).await.unwrap();
+    let rows: Vec<(i64, i64)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!((rows.len(), rows[0], rows[1].0), (2, (2, 4), 3));
+    assert!(rows[1].1 >= started, "{rows:?}");
     let off: Vec<(&str, &str)> = doc
         .publication_off
         .iter()

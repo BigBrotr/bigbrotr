@@ -443,17 +443,12 @@ impl File {
             Relays::Listed(list) => (urls(list), "listed relays"),
         };
         let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
-        let since = match derived.since {
-            Window::All => "all".to_owned(),
-            Window::LiveOnly => "none".to_owned(),
-            Window::From(d) => d.to_string(),
-        };
         let kinds = &config.kinds;
         let level = |rule: &Rule| json!(kinds::level_name(rule.level));
         let mut values = vec![
             plain("collect.relays", relays),
             plain("collect.networks", json!(networks)),
-            plain("collect.since", json!(since)),
+            plain("collect.since", json!(derived.since.to_string())),
             plain("collect.keep", json!(config.keep.written)),
             plain(
                 "collect.provenance",

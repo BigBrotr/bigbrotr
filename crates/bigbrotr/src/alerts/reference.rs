@@ -11,6 +11,7 @@ use super::{RULES, Severity, anchor};
 pub(crate) struct AlertRulesDoc {
     format: Format,
     ok: bool,
+    /// The rules, in the order of the documentation.
     pub(crate) rules: Vec<AlertRule>,
 }
 
@@ -23,6 +24,7 @@ enum Format {
 /// One rule.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct AlertRule {
+    /// The name of the alert.
     pub(crate) name: &'static str,
     /// `critical` or `warn`, the state of the verdict while it fires (`critical` gives `fail`).
     pub(crate) severity: &'static str,
@@ -34,7 +36,7 @@ pub(crate) struct AlertRule {
     pub(crate) says: &'static str,
     /// What to do first, in words; its commands, which `status` lists, stand in backticks.
     pub(crate) fix: &'static str,
-    /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
+    /// The page about the alert.
     pub(crate) doc: String,
 }
 
