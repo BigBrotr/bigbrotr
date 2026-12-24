@@ -264,7 +264,7 @@ pub async fn run_with(
 }
 
 /// The job lock and the `job` rows of the rebuild of `tbl`.
-pub(super) fn job_name(tbl: Locator) -> String {
+pub(crate) fn job_name(tbl: Locator) -> String {
     format!("rebuild:{}", tbl.as_str())
 }
 

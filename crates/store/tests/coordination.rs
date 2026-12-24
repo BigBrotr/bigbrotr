@@ -11,11 +11,12 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
@@ -160,6 +161,8 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             epochs: batches(db).await,
             marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
+            sessions: Sessions::new(),
+            open_epoch: None,
             seen: seen::read(pg).await.unwrap(),
         }
     );
@@ -531,6 +534,8 @@ async fn snapshot_is_one_state() {
                     .unwrap(),
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
+                sessions: Sessions::new(),
+                open_epoch: None,
                 seen: seen::read(&plain).await.unwrap(),
             }
         };
@@ -1189,4 +1194,56 @@ async fn role_statuses_with_the_chain_held() {
         _ = c.snapshot(1) => panic!("a snapshot ended under the lock"),
     }
     lock.batch_execute("COMMIT").await.unwrap();
+}
+
+// coordination::sessions_of_the_roles. Property: a role is alive from the take of its schema lock to the end of its
+// connection, by its name and with the start of its session, beside a row of any age: none before, two roles, one after
+// the other let go. A session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
+// is that of collect, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
+// of `open_epoch` written here with SQL.
+#[tokio::test]
+async fn sessions_of_the_roles() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let other = connect(&db.postgres_url()).await;
+    other
+        .batch_execute("SET application_name = 'bigbrotr serve'; SELECT pg_advisory_lock_shared(1)")
+        .await
+        .unwrap();
+    let s = c.snapshot(1).await.unwrap();
+    assert_eq!((s.sessions, s.open_epoch), (Sessions::new(), None));
+
+    let collect = SchemaLock::shared(db.store(), "collect").await.unwrap();
+    let census = SchemaLock::shared(db.store(), "census").await.unwrap();
+    let started: Vec<(String, Option<SystemTime>)> = pg
+        .query(
+            "SELECT substr(application_name, 10), backend_start FROM pg_stat_activity \
+             WHERE datname = current_database() AND application_name IN ('bigbrotr census', 'bigbrotr collect') \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(started.len(), 2);
+    pg.batch_execute(
+        "INSERT INTO open_epoch (epoch, writer) VALUES (7, 'import:3'), (9, 'collect'), (12, 'collect')",
+    )
+    .await
+    .unwrap();
+    let s = c.snapshot(1).await.unwrap();
+    assert_eq!(s.sessions, started.iter().cloned().collect());
+    assert_eq!(s.open_epoch, Some(9));
+    assert_eq!(
+        db.store().roles_alive().await.unwrap(),
+        (vec![], s.sessions)
+    );
+
+    census.unwrap().release().await.unwrap();
+    let (_, alive) = db.store().roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
+    drop(collect);
 }

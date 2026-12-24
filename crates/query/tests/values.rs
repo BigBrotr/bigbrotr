@@ -1,16 +1,17 @@
 //! The sorted reads of several key values (docs/spec/api.md#read-paths, "The rest of the range of a sorted read" to
-//! "The refusal") on the engines of compose.yaml: quiet values get their page in a few statements, a rare match too,
+//! "A short page, and the refusal") on the engines of compose.yaml: quiet values get their page in a few statements, a rare match too,
 //! and a refusal names fewer values. Every expected answer is a direct query over `events`.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
 
+use bigbrotr_query::plan::Table;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, query, quiet, rebuild,
-    relay_month, rows, run, too_broad,
+    ALL, Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, path_of, query,
+    quiet, rebuild, relay_month, rows, run, too_broad,
 };
 
 fn quoted(authors: &[String]) -> String {
@@ -77,20 +78,20 @@ fn unhexed(authors: &[String]) -> String {
 // Property: when ten values do not fit, `fix` names fewer of them and no field to add, and each half of them passes
 // under the same budget with its whole answer; so also under a budget below one granule for each value. The refusal
 // says that the read is over the budget only when it is. Source of truth: a direct query over `events`, and
-// docs/spec/api.md#read-paths ("The refusal") and #errors.
+// docs/spec/api.md#read-paths ("A short page, and the refusal") and #errors.
 #[tokio::test]
 async fn refusal_names_fewer() {
     let db = quiet_authors().await;
     let q = query(&db).await;
     let authors: Vec<String> = (0..10).map(quiet).collect();
     let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(&authors)));
-    for rows in [200_000, 5_000] {
+    for rows in [90_000, 5_000] {
         let err = q.events(&f, None, budget(rows)).await.unwrap_err();
         let (estimate, fix) = too_broad(&err);
         let estimate = estimate.unwrap();
         assert!(estimate > 10_000, "{estimate}");
         assert_eq!(fix, ["fewer authors", "use SQL for scans"]);
-        // the first budget has room for one slice and not for all of them, the second for none
+        // the first budget has room for the read and not for the bodies after it, the second for none
         let why = if estimate <= rows {
             format!("the next read of the plan by_author takes about {estimate} rows, more than")
         } else {
@@ -98,12 +99,12 @@ async fn refusal_names_fewer() {
                 "the plan by_author would read about {estimate} rows; the budget is {rows} rows"
             )
         };
-        assert_eq!(estimate <= rows, rows == 200_000, "{estimate}");
+        assert_eq!(estimate <= rows, rows == 90_000, "{estimate}");
         assert!(err.to_string().starts_with(&why), "{err}");
     }
     for half in authors.chunks(5) {
         let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(half)));
-        let page = q.events(&f, None, budget(200_000)).await.unwrap();
+        let page = q.events(&f, None, budget(100_000)).await.unwrap();
         let expected = direct(&db, &format!("pubkey IN ({})", unhexed(half))).await;
         assert_eq!(expected.len(), 40);
         assert_eq!(ids_of(&page), expected);
@@ -112,7 +113,7 @@ async fn refusal_names_fewer() {
 
 // Property: a small page whose match is rare takes no more statements than a large one: the first statement takes the
 // rows of the page, the next one up to 500, and the batch is cut until its bodies and their sightings fit together. So
-// ten authors with a tag that only their oldest event has give it in two reads of the locator, and an author on one
+// ten authors with a tag that only their oldest event has give it in two reads of `by_author` on that path, and an author on one
 // relay its page. Source of truth: a direct query over `events` and `sightings`, and `system.query_log`, as admin.
 #[tokio::test]
 async fn rare_match_small_page() {
@@ -127,7 +128,10 @@ async fn rare_match_small_page() {
             quoted(&authors)
         ));
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, None, budget(340_000)).await.unwrap();
+        let page = q
+            .events_by(&f, None, path_of(&f, Table::ByAuthor), budget(340_000))
+            .await
+            .unwrap();
         assert!(page.page.next.is_none());
         assert_eq!(ids_of(&page), expected, "limit {n}");
         let reads = reads.of(&db, "by_author").await;
@@ -135,6 +139,7 @@ async fn rare_match_small_page() {
     }
 
     let db = relay_month().await;
+    rebuild(&db, &ALL).await;
     let q = query(&db).await;
     let author = quiet(0);
     let expected = direct(

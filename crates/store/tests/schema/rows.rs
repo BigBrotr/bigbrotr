@@ -559,8 +559,10 @@ async fn tick_writes_only_changed_rows() {
 
 // Property: the counts of a tick go on top of the day counters that other roles wrote in the same rows, each answer on
 // its own; a row whose only change is a count is written, one with no change and no count is not, and a count with no
-// tick is left out; the first count of a later day starts the day again, and one of the day before adds to the row's
-// day. Source of truth: the day counters of docs/spec/data.md#postgresql, and the counts made here, summed by hand.
+// tick is left out. A connection counts at its dial, so the hour and the day of a row can begin before the counts of
+// the tick come: the first of a later day starts the day again, those that memory still held of the day before count
+// nowhere, as if each had been written at once, and those of a process whose clock is behind are added. Source of
+// truth: the counters of docs/spec/data.md#postgresql, and the counts made here, summed by hand.
 #[tokio::test]
 async fn tick_adds_its_counts() {
     let db = TempDb::postgres_only().await;
@@ -571,23 +573,34 @@ async fn tick_adds_its_counts() {
         requests,
         refusals: refusals.iter().copied().collect(),
     };
+    // (day, connections of the hour and of the day, requests, refusals)
     let counters = async |relay: i32| {
         let s = relay_status::read(pg, relay).await.unwrap().unwrap();
-        (s.day, s.conns_day, s.requests_day, s.refusals_day)
+        let conns = (s.conns_hour, s.conns_day);
+        (s.day, conns, s.requests_day, s.refusals_day)
+    };
+    let connect = async |after_s: u64| {
+        relay_status::count_connection(pg, r[0], t(DAY_START + after_s))
+            .await
+            .unwrap();
     };
     // The census asked the first relay once, on a connection of its own, and was refused.
-    relay_status::count_connection(pg, r[0], t(DAY_START))
-        .await
-        .unwrap();
+    connect(0).await;
     let census = HashMap::from([(id_of(r[0]), asked(DAY, 1, &[("429", 1)]))]);
     relay_status::add_asked(pg, t(DAY_START), &census)
         .await
         .unwrap();
 
-    let ticks = [full_tick(r[0]), Tick::new(r[1])];
+    // A new day starts the spot checks again too: with none, the tick says the same on both days.
+    let full = Tick {
+        spot_checks_day: None,
+        ..full_tick(r[0])
+    };
+    let ticks = [full, Tick::new(r[1])];
     let write = async |after_s: u64, counts: &[(i32, Asked)]| {
-        let counts = counts.iter().map(|(r, a)| (id_of(*r), a.clone())).collect();
-        relay_status::upsert_counted(pg, t(DAY_START + after_s), &ticks, &counts)
+        let counts: HashMap<RelayId, Asked> =
+            counts.iter().map(|(r, a)| (id_of(*r), a.clone())).collect();
+        relay_status::upsert_counted(pg, t(DAY_START + after_s), &ticks, &[], &counts)
             .await
             .unwrap()
     };
@@ -598,28 +611,46 @@ async fn tick_adds_its_counts() {
     ];
     assert_eq!(write(10, &first).await, 2);
     let sums = Some(json!({"429": 2, "notice_slow": 2}));
-    assert_eq!(counters(r[0]).await, (Some(DAY), 1, 4, sums.clone()));
-    assert_eq!(counters(r[1]).await, (Some(DAY), 0, 5, None));
+    assert_eq!(counters(r[0]).await, (Some(DAY), (1, 1), 4, sums.clone()));
+    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 5, None));
     assert_eq!(relay_status::read(pg, r[2]).await.unwrap(), None);
 
     assert_eq!(write(20, &[(r[1], asked(DAY, 1, &[]))]).await, 1);
-    assert_eq!(counters(r[1]).await, (Some(DAY), 0, 6, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 6, None));
     let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
     assert_eq!((s.at, &s.tick), (t(DAY_START + 10), &ticks[0]));
-    assert_eq!(counters(r[0]).await, (Some(DAY), 1, 4, sums));
 
-    let next = asked(DAY + 1, 2, &[]);
-    assert_eq!(write(86_400, &[(r[0], next)]).await, 1);
-    assert_eq!(counters(r[0]).await, (Some(DAY + 1), 0, 2, None));
+    // The next hour.
+    connect(3_605).await;
+    assert_eq!(write(3_610, &[(r[0], asked(DAY, 1, &[]))]).await, 1);
+    assert_eq!(counters(r[0]).await, (Some(DAY), (1, 2), 5, sums));
+
+    // The next day, with counts of its last seconds in memory: at the dial that begins it, and with no dial.
+    connect(86_402).await;
     let late = asked(DAY, 3, &[("503", 1)]);
-    assert_eq!(write(86_410, &[(r[0], late)]).await, 1);
+    let both = [(r[0], late.clone()), (r[1], late.clone())];
+    assert_eq!(write(86_405, &both).await, 0);
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 0, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 6, None));
+    let next = [
+        (r[0], asked(DAY + 1, 2, &[])),
+        (r[1], asked(DAY + 1, 4, &[])),
+    ];
+    assert_eq!(write(86_410, &next).await, 2);
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 2, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY + 1), (0, 0), 4, None));
+    // A process whose clock is behind.
+    assert_eq!(write(86_399, &[(r[0], late)]).await, 1);
     let sums = Some(json!({"503": 1}));
-    assert_eq!(counters(r[0]).await, (Some(DAY + 1), 0, 5, sums));
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 5, sums));
 }
 
-// Property: a tick of 5,000 relays, the most that one installation follows, is one statement, whether every row is new
-// or 30 changed, and it writes only the changed rows. Source of truth: a trigger of this test that counts each
-// statement on the table, and the ticks and counts written here.
+// Property: a tick of 5,000 relays that all changed, the most that one installation follows, is one statement and one
+// commit, and so is one with 30 changed rows, the counts of 20 relays and the share of a relay that left: it writes
+// these rows alone, and the row of the relay that left keeps its time. A tick with no change writes nothing, not even
+// a lock on a row. Source of truth: a trigger of this test that counts each statement on the table; `xact_commit` of
+// the database; the system columns of PostgreSQL (`xmin`: the transaction that wrote the row; `xmax`: one that locked
+// it).
 #[tokio::test]
 async fn one_statement_a_tick() {
     let db = TempDb::postgres_only().await;
@@ -646,36 +677,61 @@ async fn one_statement_a_tick() {
     )
     .await
     .unwrap();
-    let statements = async || -> i64 {
-        pg.query_one("SELECT last_value FROM statements", &[])
+    let number = async |sql: &str| -> i64 { pg.query_one(sql, &[]).await.unwrap().get(0) };
+    let statements = async || number("SELECT last_value FROM statements").await;
+    let commits = async || {
+        pg.batch_execute("SELECT pg_stat_force_next_flush()")
             .await
-            .unwrap()
-            .get(0)
+            .unwrap();
+        number("SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()").await
     };
     let mut ticks: Vec<Tick> = relays.iter().map(|&r| full_tick(r)).collect();
     let none = HashMap::new();
-    let written = relay_status::upsert_counted(pg, t(DAY_START), &ticks, &none).await;
+    let before = commits().await;
+    let written = relay_status::upsert_counted(pg, t(DAY_START), &ticks, &[], &none).await;
     assert_eq!((written.unwrap(), statements().await), (5_000, 1));
+    // Beside the one that wrote, each step of the protocol and each read of this test ends a transaction, and so does
+    // an autovacuum.
+    let commits = commits().await - before;
+    assert!(commits < 50, "{commits} commits");
+    let writers = "SELECT count(DISTINCT xmin::text) FROM relay_status";
+    assert_eq!(number(writers).await, 1);
 
-    for tick in ticks.iter_mut().step_by(500) {
+    let left = ticks.remove(0);
+    assert!(left.seen_on_no_other.is_some());
+    let left = Tick {
+        seen_on_no_other: None,
+        ..left
+    };
+    for tick in ticks.iter_mut().skip(100).step_by(500) {
         tick.attempts += 1;
     }
     let asks = Asks::default();
     for &relay in &relays[1..=20] {
         asks.request(id_of(relay), ms(DAY_START));
     }
-    let counts = asks.take();
-    let written = relay_status::upsert_counted(pg, t(DAY_START + 10), &ticks, &counts).await;
-    assert_eq!((written.unwrap(), statements().await), (30, 2));
-    let at_this_tick: i64 = pg
-        .query_one(
-            "SELECT count(*) FROM relay_status WHERE at = $1",
-            &[&t(DAY_START + 10)],
-        )
+    let (at, counts) = (t(DAY_START + 10), asks.take());
+    let left = [(t(DAY_START), left)];
+    let written = relay_status::upsert_counted(pg, at, &ticks, &left, &counts).await;
+    assert_eq!((written.unwrap(), statements().await), (31, 2));
+    let row = relay_status::read(pg, relays[0]).await.unwrap().unwrap();
+    assert_eq!((row.at, &row.tick), (left[0].0, &left[0].1));
+    let changed: i64 = pg
+        .query_one("SELECT count(*) FROM relay_status WHERE at = $1", &[&at])
         .await
         .unwrap()
         .get(0);
-    assert_eq!(at_this_tick, 30);
+    assert_eq!((changed, number(writers).await), (30, 2));
+
+    let system = async || -> String {
+        let columns = "string_agg(concat_ws(' ', ctid, xmin, xmax), ',' ORDER BY relay)";
+        let sql = format!("SELECT md5({columns}) FROM relay_status");
+        pg.query_one(&sql, &[]).await.unwrap().get(0)
+    };
+    let before = system().await;
+    let later = t(DAY_START + 20);
+    let written = relay_status::upsert_counted(pg, later, &ticks, &left, &none).await;
+    assert_eq!((written.unwrap(), system().await), (0, before));
 }
 
 /// The event `b` of the test key at address `addr`, signed at `created_at`; its bytes say which one it is.

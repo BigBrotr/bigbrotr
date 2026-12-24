@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{VerdictState, schema_of};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -215,7 +215,7 @@ async fn notify_delivers() {
         .unwrap(),
     )
     .unwrap();
-    let printed = serde_json::to_value(schemars::schema_for!(NotifyDoc)).unwrap();
+    let printed = serde_json::to_value(schema_of::<NotifyDoc>()).unwrap();
     assert_eq!(
         schema, printed,
         "schemas/notify-1.json is not the schema of the body"
@@ -404,14 +404,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut warn = calm();
     warn.repeated_bodies = Some(0.5);
     let mut fail = calm();
-    fail.roles = vec![crate::alerts::RoleRow {
-        role: "collect",
-        age_ms: Some(31_000),
-        stopped: false,
-        since_ms: NOW,
-        restarts: 0,
-        restarts_known: true,
-    }];
+    fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
     let mut beats = Vec::new();
     let mut prev = Previous::default();
     for k in 0..=240 {

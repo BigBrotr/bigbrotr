@@ -5,9 +5,8 @@ use super::*;
 
 // counts::requests_match_replay. Property: `requests_day` of a relay is the number of requests that the relay got from
 // the whole role: the live `REQ`, the four steps of the probe, the pages of the walks and their spot checks on a paged
-// relay, the `NEG-OPEN`, the samples and the bodies by ids on a NIP-77 relay; a clean stop writes those since the last
-// tick. Source of truth: the request log of each replay relay. Race: the ticks take the counts while the actors add to
-// them.
+// relay, the `NEG-OPEN`, the samples and the bodies by ids on a NIP-77 relay. Source of truth: the request log of each
+// replay relay. Race: the ticks take the counts while the actors add to them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_match_replay() {
     // The day counters start again at 00:00 UTC: a run that meets it starts again.
@@ -50,7 +49,7 @@ async fn counts() -> [(&'static str, usize, usize); 2] {
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, OCT_1, wiring).await;
-    let mut rows = role.rows(&db).await;
+    let rows = role.rows(&db).await;
     let ids = hex_ids(&events);
     let deadline = tokio::time::Instant::now() + DEADLINE;
     loop {
@@ -83,7 +82,7 @@ async fn counts() -> [(&'static str, usize, usize); 2] {
     })
     .await;
     let last = role.stop().await;
-    rows.last(SystemTime::now(), last).await;
+    rows.write(SystemTime::now(), last).await;
     let mut out = [("paged", 0, 0), ("nip77", 0, 0)];
     for (i, (relay, _)) in relays.iter().enumerate() {
         out[i].1 = net.counters(i).requests.len();

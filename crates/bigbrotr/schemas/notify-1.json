@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.notify/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NotifyDoc",
   "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay\nappears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
@@ -102,7 +103,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is down or a critical alert fires; `warn`: a role is late, or any other alert or warning fires.",
       "type": "string",
       "enum": [
         "ok",

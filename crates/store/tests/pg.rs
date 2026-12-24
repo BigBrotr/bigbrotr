@@ -2606,17 +2606,17 @@ async fn no_second_count() {
     assert_eq!(requests_refusals(&db, a).await, (3, 3));
 
     let tick = [Tick::new(key(a))];
-    c.tick_relay_status(t(DAY_START + 6), &tick, &asked(6))
+    c.tick_relay_status(t(DAY_START + 6), &tick, &[], &asked(6))
         .await
         .unwrap();
     proxy.set(Fault::DropAnswer(COUNT_TICK));
     lost(
-        c.tick_relay_status(t(DAY_START + 7), &tick, &asked(7))
+        c.tick_relay_status(t(DAY_START + 7), &tick, &[], &asked(7))
             .await
             .unwrap_err(),
     );
     assert_eq!(requests_refusals(&db, a).await, (5, 5), "counted once");
-    c.tick_relay_status(t(DAY_START + 8), &tick, &asked(8))
+    c.tick_relay_status(t(DAY_START + 8), &tick, &[], &asked(8))
         .await
         .unwrap();
     assert_eq!(requests_refusals(&db, a).await, (6, 6));

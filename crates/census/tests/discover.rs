@@ -114,10 +114,7 @@ impl Run {
         self.clock.set(ms);
         let sent = self.ticks.send(SystemTime::now());
         let sent = tokio::time::timeout(DEADLINE, sent).await;
-        let Ok(sent) = sent else {
-            panic!("the run takes no tick");
-        };
-        sent.unwrap();
+        assert!(matches!(sent, Ok(Ok(()))), "the run takes no tick");
     }
 
     /// Returns once the pass of `ms` has written its position in `job` and has freed the lock of discovery.

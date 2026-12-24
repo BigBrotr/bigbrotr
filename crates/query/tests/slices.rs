@@ -6,11 +6,12 @@
 
 mod common;
 
+use bigbrotr_query::plan::Table;
 use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Read, Reads, T0, bodies, budget, database, direct, estimated, filter,
-    ids_of, merge, next_of, now, query, rebuild, rows, run, too_broad,
+    ids_of, merge, next_of, now, path_of, query, rebuild, rows, run, too_broad,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -104,7 +105,7 @@ async fn paths_equal_direct() {
 
 // Property: the slices leave a quarter of the budget to the bodies, so the newest page of a kind of many authors passes
 // where its whole range fits the budget and its bodies then would not; when the bodies do not fit what is left, the
-// request is refused with "lower limit". Source of truth: a direct query over `events`, and the rows of docs/spec/api.md
+// page has as many as do. Source of truth: a direct query over `events`, and the rows of docs/spec/api.md
 // #read-paths: 98,000 in the range, 9,936 in its newest hour, 60,112 for the bodies.
 #[tokio::test]
 async fn bodies_keep_their_share() {
@@ -120,11 +121,17 @@ async fn bodies_keep_their_share() {
     let page = q.events(&f, None, budget(100_000)).await.unwrap();
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let bodies = rows(&reads.of(&db, "events").await);
-    let (estimate, fix) = too_broad(&q.events(&f, None, budget(50_000)).await.unwrap_err());
-    // the bodies alone, without the slice before them
-    assert_eq!(estimate, Some(bodies));
     assert!(bodies > 50_000, "{bodies}");
-    assert_eq!(fix[0], "lower limit", "{fix:?}");
+    // a budget for a part of the bodies: a shorter page, and the next one goes on after its last item
+    let reads = Reads::from_now(&db).await;
+    let short = q.events(&f, None, budget(50_000)).await.unwrap();
+    assert!(rows(&reads.so_far(&db).await) <= 50_000);
+    let ids = ids_of(&short);
+    assert!((1..100).contains(&ids.len()), "{}", ids.len());
+    let next = next_of(&short);
+    let rest = q.events(&f, next.as_ref(), budget(100_000)).await.unwrap();
+    let all = [ids, ids_of(&rest)].concat();
+    assert_eq!(all, direct(&db, "1").await[..all.len()]);
 }
 
 // Property: a path whose key holds one value stops at its `LIMIT`: the newest page of a kind reads a few granules of
@@ -177,7 +184,9 @@ async fn key_order_reads_little() {
     let f = filter(&format!(
         r##"{{"authors": ["{A3}"], "#t": ["rare"], "limit": 1}}"##
     ));
-    let page = q.events(&f, None, ANSWER).await.unwrap();
+    // the path of the author, which a table of tags with more rows leaves
+    let path = path_of(&f, Table::ByAuthor);
+    let page = q.events_by(&f, None, path, ANSWER).await.unwrap();
     assert!(page.page.next.is_none());
     assert_eq!(
         ids_of(&page),
@@ -256,7 +265,7 @@ async fn sorted_read_starts_with_an_hour() {
 // a read in key order and for a sorted one, inside a budget that only a slice fits; a second with more rows than the
 // budget is refused with the estimate of that slice, also when it is the first one before it; and a range with `since`
 // above `until` is refused, with no read of the record. Source of truth: the fixture, and docs/spec/api.md#read-paths
-// ("The first slice", "The refusal") and #time-values (`since` is not after `until`).
+// ("The first slice", "A short page, and the refusal") and #time-values (`since` is not after `until`).
 #[tokio::test]
 async fn future_and_crowded_second() {
     let db = fixture().await;
@@ -365,7 +374,12 @@ async fn walk_to_the_end() {
             let f = filter(&format!(r#"{{{field}, "until": {END}, "limit": {n}}}"#));
             let (got, requests) = walk(&q, &f, budget(max_rows)).await;
             assert_eq!(got, expected, "{field}, limit {n}");
-            assert_eq!(requests, expected.len().div_ceil(n), "{field}, limit {n}");
+            // more requests where the budget ends a page before it is full
+            let full = expected.len().div_ceil(n);
+            assert!(
+                (full..=2 * full).contains(&requests),
+                "{field}, limit {n}: {requests} of {full}"
+            );
         }
     }
 }
@@ -470,9 +484,8 @@ async fn statements_of_a_request() {
 }
 
 // Property: for a user whose profile fixes the row limit, as `reader_public` has it, the newest page still comes where
-// the whole range is over the limit, and a second that does not fit is refused: with its estimate on a locator, with
-// none on the key of `events`, where the engine refuses to estimate it. Source of truth: docs/spec/api.md#sql-limits
-// (which `EXPLAIN ESTIMATE` fails with `TOO_MANY_ROWS`, measured), and a direct query over `events`.
+// the whole range is over the limit, and a second that does not fit is refused with its estimate, on a locator and on
+// the key of `events`. Source of truth: docs/spec/api.md#sql-limits, and a direct query over `events`.
 #[tokio::test]
 async fn row_limit_of_the_user() {
     let db = fixture().await;
@@ -509,10 +522,6 @@ async fn row_limit_of_the_user() {
     let f = filter(&format!(
         r#"{{"authors": ["{A2}"], "kinds": [3], "until": {END}}}"#
     ));
-    let err = q.events(&f, None, limited).await.unwrap_err();
-    assert_eq!(too_broad(&err).0, None);
-    assert!(
-        err.to_string().starts_with("ClickHouse counted more rows"),
-        "{err}"
-    );
+    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
+    assert!(estimate.unwrap() >= 30_000, "{estimate:?}");
 }

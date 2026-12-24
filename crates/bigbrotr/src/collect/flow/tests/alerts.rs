@@ -28,6 +28,8 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
         marked_days: 0,
         postgres_schema: None,
         roles: Vec::new(),
+        sessions: rows::role_status::Sessions::new(),
+        open_epoch: None,
         alerts: Vec::new(),
         growth_per_day: None,
         backup: rows::job::BackupStatus::default(),

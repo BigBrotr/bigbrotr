@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.scrub/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ScrubDoc",
   "description": "`bigbrotr.scrub/1` (docs/spec/api.md#documents).",

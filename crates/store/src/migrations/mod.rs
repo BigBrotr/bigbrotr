@@ -35,6 +35,7 @@ pub use self::cmd::{
     SchemaAfter,
 };
 pub use self::limits::Machine;
+pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
