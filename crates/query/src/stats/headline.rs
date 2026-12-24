@@ -1,7 +1,7 @@
 //! `stats summary`: the headline numbers as this installation showed them (docs/spec/api.md#res-stats-summary), from
 //! `headline_log`. The log has some rows for each insert day, so a request reads it once and whole, up to its cut.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     AvailableDays, Change, Compared, Complete, Denominator, Grain, Headline, Instead, Missing,
@@ -134,6 +134,7 @@ pub async fn summary(
             coverage_fell_share: f64::from(COVERAGE) / 100.0,
         },
         changes: log.changes(),
+        unknown_names: log.unknown,
         items,
         missing: Missing::default(),
         complete: Complete {
@@ -160,6 +161,8 @@ async fn days(r: Reads<'_>) -> Result<Option<(u16, u16)>, ReadError> {
 pub(super) struct Log {
     /// By headline, then by period.
     entries: Vec<Entry>,
+    /// The names that are no headline of this build, each once.
+    unknown: Vec<String>,
 }
 
 /// A headline in one period.
@@ -220,10 +223,14 @@ impl Log {
     /// `before`: the insert day 7 days before the cut.
     fn of(found: Vec<Logged>, before: u16) -> Log {
         let mut entries: Vec<Entry> = Vec::new();
+        let mut unknown = BTreeSet::new();
         for row in found {
-            // a name of another release has no place in the list
             let name = Headline::ALL.iter().find(|n| n.as_str() == row.name);
-            let Some(name) = name.copied() else { continue };
+            let Some(name) = name.copied() else {
+                // a name of another build has no unit, no period and no place in the list
+                unknown.insert(row.name);
+                continue;
+            };
             let is_whole = name.grain() == Grain::Whole;
             let entry = Entry {
                 name,
@@ -256,7 +263,8 @@ impl Log {
             }
         }
         entries.sort_by_key(Entry::key);
-        Log { entries }
+        let unknown = unknown.into_iter().collect();
+        Log { entries, unknown }
     }
 
     /// The periods of `name`, the oldest first.

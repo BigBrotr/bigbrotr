@@ -27,6 +27,9 @@
       }
     }
   ],
+  "unknown_names": [
+    "relays_gone"
+  ],
   "items": [
     {
       "name": "events_total",

@@ -563,7 +563,7 @@ fn statistics_keys_in_order() {
         ("authors", &["gift_wrap_keys"]),
         ("delay", &["not_recorded"]),
         ("deletions", &["targets", "marked"]),
-        ("summary", &["changes"]),
+        ("summary", &["changes", "unknown_names"]),
         ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
             "relay",

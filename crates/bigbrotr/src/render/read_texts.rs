@@ -545,7 +545,7 @@ fn first_screen_fits() {
 
 // Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
 // number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
-// summary` prints the first value where it is another one, and what changed. A pipe has the bare values, and no unit in
+// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A pipe has the bare values, and no unit in
 // them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
@@ -608,6 +608,8 @@ fn headlines_in_words() {
         doc["changes"].as_array_mut().unwrap().push(json!({
             "what": "coverage_fell", "name": null, "start": "2026-11-01", "before": shares(0.9), "last": shares(0.84)
         }));
+        let names = doc["unknown_names"].as_array_mut().unwrap();
+        names.push("relays_to_come".into());
     });
     let text = page(&summary, &TTY);
     assert_eq!(text.matches("first shown as").count(), 4, "{text}");
@@ -622,6 +624,8 @@ fn headlines_in_words() {
     let fell =
         " coverage month from 2026-11-01: 84 % of the relays covered, 90 % the month before ";
     assert!(words.contains(fell), "{text}");
+    let unknown = " unknown relays_gone, relays_to_come: not shown, another build wrote it ";
+    assert!(words.contains(unknown), "{text}");
     let piped = page(&summary, &PIPE);
     let last = piped.lines().last().unwrap();
     let want = "one_relay_share\t2026-11-01\t0.46578774811643026\t2026-12-09\t-0.029608858090770265\tshare\t0.47\t2026-12-01\tfalse\t1294\t1482\tfalse";

@@ -856,7 +856,12 @@ impl Answer for StatsSummaryDoc {
             };
             (label.to_owned(), vec![text])
         };
-        self.changes.iter().map(fact).collect()
+        let names: Vec<String> = self.unknown_names.iter().map(|n| inert_line(n)).collect();
+        let unknown = (!names.is_empty()).then(|| {
+            let text = format!("{}: not shown, another build wrote it", names.join(", "));
+            ("unknown".to_owned(), vec![text])
+        });
+        self.changes.iter().map(fact).chain(unknown).collect()
     }
 }
 

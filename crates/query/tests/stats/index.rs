@@ -19,8 +19,8 @@ async fn log(db: &TempDb, day: u16) {
     run(db, &target.statement(&sql)).await;
 }
 
-// Property: each number that the job writes down is in the list of the headlines, and no other: the answers leave out a
-// row whose name the list does not have. Source of truth: the statement of the job.
+// Property: each number that the job writes down is in the list of the headlines, and no other: the answers have
+// no number for a row whose name the list does not have. Source of truth: the statement of the job.
 #[test]
 fn headlines_of_the_job() {
     let written = LOG

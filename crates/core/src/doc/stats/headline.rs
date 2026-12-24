@@ -138,6 +138,9 @@ pub struct StatsSummaryDoc {
     pub params: SummaryParams,
     /// What moved behind the newest numbers, whatever the parameters: the newest first, `[]` when nothing passes.
     pub changes: Vec<Change>,
+    /// The names of the log that are no headline of this build, whatever the parameters: a newer or an older build wrote
+    /// them, and their numbers are not in `items`. `[]` for none.
+    pub unknown_names: Vec<String>,
     /// One item per headline and period, by `name` in the order of the list of the headlines, then the oldest period
     /// first.
     pub items: Vec<SummaryItem>,

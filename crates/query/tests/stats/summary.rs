@@ -263,6 +263,46 @@ async fn summary_changes() {
     assert_eq!(doc["items"][1]["coverage_changed"], false);
 }
 
+// Property: a name of the log that is no headline of this build is in `unknown_names`, once for all its rows and also
+// when a request asks for one headline, from the day of its first row on; it is no item and no change, and the known
+// names have their numbers, in the index too. Source of truth: the rows by hand; the list of
+// docs/spec/statistics.md#headline-log, which has neither name.
+#[tokio::test]
+async fn summary_says_unknown_names() {
+    let db = world().await;
+    let (november, c) = ("2026-11-01", (2, 3));
+    shown(
+        &db,
+        &[
+            ("2026-12-02", "relays_to_come", november, 1.0, c),
+            ("2026-12-09", "relays_to_come", november, 9.0, c),
+            ("2026-12-09", "relays_to_come", "2026-10-01", 9.0, c),
+            ("2026-12-09", "relays_gone", ALL_TIME, 4.0, NONE),
+            ("2026-12-08", "events_month", november, 20.0, c),
+        ],
+    )
+    .await;
+    let q = query(&db).await;
+    for names in [&[][..], &[Headline::EventsMonth], &[Headline::EventsDay]] {
+        let doc = summary_of(&q, &of(names)).await;
+        assert_eq!(
+            doc["unknown_names"],
+            json!(["relays_gone", "relays_to_come"])
+        );
+        assert_eq!(doc["changes"], json!([]));
+        let known = names != [Headline::EventsDay];
+        assert_eq!(doc["items"].as_array().unwrap().len(), usize::from(known));
+    }
+    let before = SummaryAsk {
+        as_of: Some(D - 1),
+        ..SummaryAsk::default()
+    };
+    let before = summary_of(&q, &before).await;
+    assert_eq!(before["unknown_names"], json!(["relays_to_come"]));
+    let index = doc_of(stats::index(&q, ANSWER).await);
+    assert_eq!(index["items"][0]["now"]["value"], 20);
+}
+
 // Property: the pages of a walk hold each item of the whole answer once, by headline in the order of the list and then
 // from the oldest period; a total of authors whose first month a removal moved is one item, with the oldest month that
 // it still covers; `since`, `until` and `month` keep the periods that start in them and leave out what has no period;
