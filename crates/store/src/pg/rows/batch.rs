@@ -64,6 +64,29 @@ pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64
     .collect()
 }
 
+/// The rows of the acknowledged epochs of each insert day `first` to `last`, of any writer, in the order of the days:
+/// (`ins`, the rows). A day with no epoch is absent.
+pub async fn rows_of_days(
+    c: &impl GenericClient,
+    first: i32,
+    last: i32,
+) -> Result<Vec<(i32, u64)>, Error> {
+    let at = "read the rows of the insert days";
+    let days = c
+        .query(
+            "SELECT ins, sum(rows)::bigint FROM batch WHERE ins BETWEEN $1 AND $2 GROUP BY ins ORDER BY ins",
+            &[&first, &last],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    days.iter()
+        .map(|r| {
+            let rows: i64 = get(r, 1, at)?;
+            Ok((get(r, 0, at)?, u64::try_from(rows).unwrap_or(0)))
+        })
+        .collect()
+}
+
 /// The insert day of the first acknowledged epoch with rows, of any writer; `None`: there is none. It is the first
 /// insert day of the record, with no read of the record: an epoch has the number of its seal, so the order of the
 /// primary key is that of the days.
