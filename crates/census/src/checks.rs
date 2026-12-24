@@ -227,6 +227,11 @@ impl<R> Net<R> {
         }
     }
 
+    /// Whether `url` is the archive relay of this installation, which nothing here dials.
+    pub fn is_own(&self, url: &RelayUrl) -> bool {
+        self.guard.is_own(url)
+    }
+
     /// The dialer of the census role: `HOST_GAP` between two opens on a host, and the part of the census in the new
     /// connections of a host (docs/spec/census.md#host-part). `collects`: collect runs in this installation.
     pub fn in_role(mut self, collects: bool) -> Net<R> {

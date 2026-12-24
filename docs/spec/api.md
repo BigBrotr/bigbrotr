@@ -2177,19 +2177,20 @@ Release: v0.4 (the documentation page).
 <a id="archive-relay"></a>
 ## Archive relay
 
-`serve` runs a read-only Nostr relay at `ws://host:7070/relay`: same port, same token, the root path stays with the web interface. It serves only `full` events, and the installation's own events ([nip66.md#own-events](nip66.md#own-events)).
+`serve` runs a read-only Nostr relay at `ws://host:7070/relay`: same port, same token, the root path stays with the web interface. The path answers the upgrade and the NIP-11 document (`Accept: application/nostr+json`) to everyone in both modes, because a client reads the document and the challenge before it can prove a key; in `private` mode nothing else is sent before the proof. Any other request there gets HTTP 426. It serves only `full` events, and the installation's own events ([nip66.md#own-events](nip66.md#own-events)).
 
 | Message | Behaviour | Limit |
 |---|---|---|
-| `REQ` | each filter runs through the core with its own `limit`, page after page while a page is short and has a `next`, then the results are merged as a distinct union, `created_at` DESC; then `EOSE`, never for a short page; then the live tail | `max_limit` 500, default 100; 20 subscriptions per connection |
+| `REQ` | each filter runs through the core with its own `limit`, page after page while a page is short and has a `next`, and the results are merged as a distinct union, `created_at` DESC, sent page after page; then `EOSE`, never for a short page; then the live tail | `max_limit` 500, default 100; 20 subscriptions per connection; 10 filters per message (start value) |
 | `CLOSE` | ends the subscription | — |
-| `COUNT` | NIP-45 `{"count": n}`, always exact: the number of events that a `REQ` of the same filters would serve with no `limit` | the request budget; over it, `CLOSED` with `blocked:` (NIP-45: a refusal is a `CLOSED`) |
-| `NEG-OPEN` | NIP-77 on the filter set; the client asks for what it lacks with `REQ {ids}` | 1,000,000 records per session, 2 sessions per connection, 16 per instance (start values, see the `Open:` line below) |
+| `COUNT` | NIP-45 `{"count": n}`, always exact: the number of events that a `REQ` of the same filters would serve with no `limit` | the request budget; over it, `CLOSED` with `blocked:` (NIP-45: a refusal is a `CLOSED`). Several filters are counted by their ids, at most 100,000 in one message (start value): over it, `CLOSED` with `blocked:`, and each filter alone has no such limit |
+| `NEG-OPEN` | NIP-77 on the filter set; the client asks for what it lacks with `REQ {ids}` | 1,000,000 records per session, 2 sessions per connection, 4 per client address, 16 per instance (start values, see the `Open:` line below); a session that gets no message for 60 s ends with `NEG-ERR` `closed:` (start value). Each message of a session counts its records as rows of its address |
 | `EVENT` | refused: `["OK", id, false, "blocked: read-only archive"]` | — |
-| `AUTH` | needed in `private` mode: a token in the `Authorization` header of the upgrade request, or NIP-42 with a pubkey listed in the tokens file. The relay sends its challenge at the connection, only in `private` mode; the `relay` tag of the answer must name `[serve] url` ([config.md#serve](config.md#serve)), and its `created_at` must be within 10 minutes | 8 connections per client address; one more gets HTTP 429 with `Retry-After: 60` (start value) at the upgrade |
+| `AUTH` | needed in `private` mode: a token in the `Authorization` header of the upgrade request, or NIP-42 with a pubkey listed in the tokens file. The relay sends its challenge at the connection, only in `private` mode; the `relay` tag of the answer must name `[serve] url` ([config.md#serve](config.md#serve)), and its `created_at` must be within 10 minutes | 8 connections per client address; one more gets HTTP 429 with `Retry-After: 60` (start value) at the upgrade. 256 connections in all (start value); one more gets HTTP 503. In `private` mode a connection that has proven nothing after 120 s is closed (start value) |
 
 Conformance rules:
 
+- A connection reads 20 messages a second, 100 at once (start values): the rest wait in its socket. The relay pings each connection every 30 s and closes one that is silent for 90 s. A message over 128 KiB closes the connection with the code 1009; at the stop of serve each connection is closed with 1001.
 - Same subscription id: the new `REQ` replaces the old one; the old `EOSE` never reaches the new one.
 - `limit: 0`: no history, `EOSE` at once, then the live tail.
 - Replaceable and addressable kinds: only the current version (the `current` table).
@@ -2200,8 +2201,8 @@ Conformance rules:
 - A slow client whose send buffer passes 1 MiB (start value): `CLOSED` with `"error: slow consumer"`. No unbounded buffer.
 - The live tail is the arrival walk of the core ([Following new data](#arrival)) at each acknowledged epoch (2 s): events with an old `created_at` that history finds are included, and the bodies of an import. Only acknowledged rows go out, so no event leaves the relay before it is in the store.
 - Prefixes are the NIP-01 ones: `blocked`, `rate-limited`, `invalid`, `restricted`, `auth-required`, `unsupported`, `error`.
-- **The relay sends the signals that collect obeys** ([collect.md#backoff](collect.md#backoff), [collect.md#nip77](collect.md#nip77)): a `CLOSED` with `rate-limited:` carries the wait in milliseconds as its 4th element (NIP-01: its absence "MUST NOT be read as an instruction to retry immediately"); a `NEG-ERR` for size carries the cap as its 4th element (NIP-77), beside the text; a connection over the cap of its address gets HTTP 429 with `Retry-After`.
-- **What a wrong request gets.** Before AUTH in `private` mode: `CLOSED` or `NEG-ERR` with `auth-required:`. An AUTH by a pubkey outside the tokens file: `OK false` with `restricted:`; with a wrong `relay` tag, challenge or time: `OK false` with `invalid:`. The 21st subscription of a connection: `CLOSED` with `blocked:` and the limit. A filter that is not valid: `CLOSED` with `invalid:`. A frame that is no JSON array, or an unknown verb: a `NOTICE` with `invalid:`, and the connection stays.
+- **The relay sends the signals that collect obeys** ([collect.md#backoff](collect.md#backoff), [collect.md#nip77](collect.md#nip77)): a `CLOSED` with `rate-limited:` carries the wait in milliseconds as its 4th element (NIP-01: its absence "MUST NOT be read as an instruction to retry immediately"); a `NEG-ERR` for size carries the cap as its 4th element (NIP-77, a number), beside the text; a connection over the cap of its address gets HTTP 429 with `Retry-After`.
+- **What a wrong request gets.** Before AUTH in `private` mode: `CLOSED` or `NEG-ERR` with `auth-required:`. An AUTH by a pubkey outside the tokens file: `OK false` with `restricted:`; with a wrong `relay` tag, challenge or time: `OK false` with `invalid:`. A token that the file does not hold: HTTP 401 at the upgrade. The 21st subscription of a connection: `CLOSED` with `blocked:` and the limit. One session of NIP-77 over a limit of its connection, its address or the instance: `NEG-ERR` with `rate-limited:` and the limit. A filter that is not valid: `CLOSED` with `invalid:`. A frame that is no JSON array, or an unknown verb: a `NOTICE` with `invalid:`, and the connection stays.
 - **NIP-67.** `EOSE` carries the completeness hint: `["EOSE", <sub>, ["finish"]]` when every stored event of the filters was sent, `["more"]` when the answer ended at a `limit` or at `max_limit`; the core knows it from its cursor. A filter with `limit: 0` asks for no stored event: its `EOSE` has two elements and no hint. An old client reads the first two elements. A `created_at` second that holds more matching events than `max_limit` cannot be paged with `until` on any NIP-01 relay: the hint is `more`, and NIP-77 or an export reads such a second whole.
 - **One set for `REQ`, `COUNT` and NIP-77.** The set of a `NEG-OPEN` and the number of a `COUNT` are the events that a `REQ` of the same filters would serve: `full` events, current versions, and the own events for a filter whose `authors` names a signing key. So every id of a NIP-77 set is served by `REQ {ids}`, and the relay passes the spot checks that collect runs on other relays ([collect.md#spot-checks](collect.md#spot-checks)).
 - The live tail carries old events while history runs: a client that wants only new events sets `since`.
@@ -2221,11 +2222,11 @@ Conformance rules:
 t      dir  message
 0.000  →    ["REQ","old",{"authors":["74b5e5ee…9742"],"kinds":[1],"until":1704067200,"limit":3}]
 0.031  ←    ["EVENT","old",{"id":"5e0b…","kind":1,"created_at":1703980811,…}]
-0.032  ←    ["EOSE","old"]
+0.032  ←    ["EOSE","old",["finish"]]
 0.410  →    ["COUNT","c1",{"kinds":[7],"#e":["9d2dc522…f06b"]}]
 0.433  ←    ["COUNT","c1",{"count":409}]
 1.020  →    ["NEG-OPEN","n1",{"kinds":[1],"since":1793491200,"until":1796083200},"6100…"]
-1.044  ←    ["NEG-ERR","n1","blocked: 61228311 records, limit 1000000; narrow the filter","1000000"]
+1.044  ←    ["NEG-ERR","n1","blocked: 61228311 records, limit 1000000; narrow the filter",1000000]
 2.100  →    ["EVENT",{"id":"ffe0…","kind":1,…}]
 2.101  ←    ["OK","ffe0…",false,"blocked: read-only archive"]
 ```

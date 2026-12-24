@@ -123,6 +123,7 @@ pub(crate) fn about(config: &Config) -> About {
         contact: config.identity.contact.clone(),
         api: serves(Surface::Api),
         web: serves(Surface::Web),
+        relay: serves(Surface::Relay),
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
         has_seeds: !config.rank.seeds.is_empty(),

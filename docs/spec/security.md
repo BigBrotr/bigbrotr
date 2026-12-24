@@ -68,7 +68,7 @@ Release: v0.1 onward, as in the table.
 | Filter lists | 1,000 values per list (start value); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md#pagination](api.md#pagination) |
 | Words of a `search` (v0.9) | 32 KiB together after analysis (start value) | `400 invalid-filter` | this file; the grammar in [api.md#search](api.md#search) |
 | Cursor | at most 512 bytes after decoding (start value); the filter hash must match | `400 cursor-filter-mismatch` or `400 invalid-filter` | this file; hash in [api.md#pagination](api.md#pagination) |
-| Archive relay frames (v0.9) | 20 subscriptions per connection, 8 connections per client address ([api.md#archive-relay](api.md#archive-relay)); 128 KiB per client message, 1 MiB send buffer (start values, this file) | `CLOSED`, `NOTICE` or close; a connection over the 8 of its address gets HTTP 429 with `Retry-After` at the upgrade | [api.md#archive-relay](api.md#archive-relay) |
+| Archive relay frames (v0.9) | 20 subscriptions per connection, 8 connections per client address, 256 in all ([api.md#archive-relay](api.md#archive-relay)); 128 KiB and 10 filters per client message, 20 messages a second, 1 MiB send buffer (start values, this file) | `CLOSED`, `NOTICE` or close; a connection over the 8 of its address gets HTTP 429 with `Retry-After` at the upgrade | [api.md#archive-relay](api.md#archive-relay) |
 
 Every parser of outside bytes has a fuzz target that runs every night ([code.md#fuzz](code.md#fuzz)). A crash becomes an issue with the minimized input and then a unit test.
 

@@ -68,6 +68,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         subscribe: [10_002, 30_166]
             .iter()
             .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
+        own: config.serve.url.clone(),
     };
     let tor = match tor_proxy(&config) {
         Ok(tor) => tor,
@@ -193,6 +194,7 @@ pub(crate) fn publish(config: &Config) -> Publish {
             .iter()
             .map(|url| (url.clone(), Limits::default()))
             .collect(),
+        served_at: config.serve.relay().cloned(),
         extended: publish.extended,
         geohash_precision: census.geohash_precision.into(),
         write_probe: census.write_probe,

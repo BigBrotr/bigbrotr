@@ -158,8 +158,13 @@ fn reads(serve: &Settings) -> Effect {
     let surfaces = serve.surfaces.iter().map(|surface| match surface {
         Surface::Web => "the pages",
         Surface::Api => "/v1",
+        Surface::Relay => "the archive relay",
     });
-    let surfaces = surfaces.collect::<Vec<_>>().join(" and ");
+    let surfaces = surfaces.collect::<Vec<_>>();
+    let surfaces = match surfaces.as_slice() {
+        [first, second, last] => format!("{first}, {second} and {last}"),
+        few => few.join(" and "),
+    };
     effect(
         format!("anyone who reaches the port reads {surfaces} with no token"),
         None,
@@ -181,6 +186,11 @@ pub(crate) fn probes(changes: &[Change], serve: &Settings, name: Option<&str>) -
         Surface::Api => Probe {
             run: format!("curl -s  https://{name}/v1/status"),
             status: 401,
+        },
+        Surface::Relay => Probe {
+            // no upgrade: what the path says to a browser
+            run: format!("curl -s  https://{name}/relay"),
+            status: 426,
         },
     };
     serve.surfaces.iter().map(probe).collect()

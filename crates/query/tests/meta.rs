@@ -35,6 +35,7 @@ fn about() -> About {
         contact: Some("mailto:ops@example.org".to_owned()),
         api: true,
         web: false,
+        relay: false,
         geo: false,
         nip66: true,
         has_seeds: false,

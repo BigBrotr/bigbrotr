@@ -35,6 +35,7 @@ pub struct About {
     /// The surfaces that serve opens.
     pub api: bool,
     pub web: bool,
+    pub relay: bool,
     /// The census has a file to place relays with.
     pub geo: bool,
     /// The census signs its measures.
@@ -137,7 +138,7 @@ impl Query {
                 web: about.web,
                 census,
                 geo: about.geo,
-                relay: false,
+                relay: about.relay,
                 search,
                 nip66: about.nip66,
                 nip85: Nip85Surface::Off,

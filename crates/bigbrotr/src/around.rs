@@ -12,6 +12,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
@@ -470,10 +471,12 @@ fn rank(
                 warnings.push(("rank.publish.relays", "not-own-relay", message));
             }
             let pushed = floor.filter(|_| !publish.relays.is_empty());
+            let is_served = config.serve.surfaces.contains(&Surface::Relay);
             Some(RankPublishPlan {
                 secret_mode: file_mode(KeyFile::Nip85, None, &env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
+                served: is_served.then(|| config.serve.access.as_str().to_owned()),
                 relays: publish.relays.iter().map(RelayUrl::shown).collect(),
                 first_push_events: pushed,
                 first_push_bytes: pushed.map(|events| events * ASSERTION),

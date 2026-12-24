@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::role::for_role;
-use crate::config::{Service, Setting, identity};
+use crate::config::{Service, Setting, alone};
 
 const RELAYS: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
 const MEMORY: &str = "[resources]\nmemory = \"11GB\"\n";
@@ -91,7 +91,10 @@ fn identity_and_user_agent() {
         let (_, text) = shown(&path, &[]);
         assert!(text.contains(&format!("relays see\t{see}\n")), "{text}");
         on_terminal_of_contact(&path);
-        assert_eq!(identity(&path).unwrap().contact.as_deref(), Some(contact));
+        assert_eq!(
+            alone(&path).unwrap().identity.contact.as_deref(),
+            Some(contact)
+        );
         for service in [Service::Collect, Service::Census, Service::Maintain] {
             let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
             assert_eq!(start.config.identity.contact.as_deref(), Some(contact));
@@ -147,7 +150,7 @@ fn identity_and_user_agent() {
             !text.contains(&NSEC[6..]) && !text.contains("pass@"),
             "{line}: {text}"
         );
-        assert!(identity(&path).is_err(), "{line}");
+        assert!(alone(&path).is_err(), "{line}");
     }
 
     for nip05 in ["_@example.org", "ops.team-1@relay.example.org", ""] {
@@ -155,7 +158,7 @@ fn identity_and_user_agent() {
         assert_eq!(check(&path, &[]).0, 0, "{nip05}");
     }
     let none = named("outward-gone", "").with_file_name("none.toml");
-    assert!(identity(&none).unwrap().contact.is_none());
+    assert!(alone(&none).unwrap().identity.contact.is_none());
 }
 
 /// The contact stands on a line of its own, whole when it fits.
@@ -180,12 +183,13 @@ fn errors_v05() {
     );
     let own = "[census.publish]\nenabled = true\n";
     let to = "relays = [\"wss://out.example.com\"]\n";
+    let no_relay = "[serve]\nsurfaces = [\"web\", \"api\"]\n";
     let cases = [
         ("auth", "auth = \"yes\"\n", String::new(), "type", 3, "collect.auth"),
         ("i2p", "networks = [\"i2p\"]\n", String::new(), "later-release", 3, "collect.networks[0]"),
         ("loki", "networks = [\"clearnet\", \"loki\"]\n", String::new(), "later-release", 3, "collect.networks[1]"),
-        ("publish-relays", "", publish.clone(), "publish-relays", 6, "census.publish.enabled"),
-        ("publish-empty", "", format!("{publish}relays = []\n"), "publish-relays", 6, "census.publish.enabled"),
+        ("publish-relays", "", format!("{publish}{no_relay}"), "publish-relays", 6, "census.publish.enabled"),
+        ("publish-empty", "", format!("{publish}relays = []\n{no_relay}"), "publish-relays", 6, "census.publish.enabled"),
         ("no-key", "", format!("{own}{to}vantage = \"\"\n"), "key-file", 6, "census.publish.enabled"),
         ("auth-no-key", "auth = \"on\"\n", String::new(), "key-file", 3, "collect.auth"),
         ("probe-no-key", "", "[census]\nwrite_probe = true\n".into(), "key-file", 6, "census.write_probe"),
@@ -333,7 +337,11 @@ fn errors_v05() {
     assert_eq!(of_mounted(&[secrets]).0, 0);
 
     // The census does not start on a publication with no relay; collect does not read those keys.
-    let bad = whole("role", "", publish);
+    let bad = whole(
+        "role",
+        "",
+        &format!("{publish}[serve]\nsurfaces = [\"api\"]\n"),
+    );
     let of = |service| for_role(&bad, service, today(), Some(Ok(fixture(3_000_000))));
     let errors = of(Service::Census).unwrap_err();
     assert_eq!(errors[0].rule, "publish-relays");

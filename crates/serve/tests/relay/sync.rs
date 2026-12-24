@@ -108,7 +108,8 @@ async fn neg_sync() {
     other.sort();
     assert_eq!(need, other);
     let mut ten: Vec<EventId> = extra.into_iter().map(|(_, id)| id).collect();
-    (ten.sort(), have.sort());
+    ten.sort();
+    have.sort();
     assert_eq!(have, ten);
 
     let ids: Vec<String> = need.iter().map(|id| hex::encode(id.0)).collect();

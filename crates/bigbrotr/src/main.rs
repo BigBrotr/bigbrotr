@@ -237,7 +237,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
         Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
-        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
+        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, global, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
         Command::Token(cmd) => ended(token::command(&cmd, out), out),

@@ -5,6 +5,8 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
+use bigbrotr_core::url::RelayUrl;
+
 /// The keys of `[serve]`, each with its value or its default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -15,6 +17,16 @@ pub struct Settings {
     pub trusted_proxies: Vec<Block>,
     /// Never empty; in the order of `Surface::ALL`, each once.
     pub surfaces: Vec<Surface>,
+    /// Where clients reach the archive relay.
+    pub url: Option<RelayUrl>,
+}
+
+impl Settings {
+    /// Where clients read the archive relay of this installation; `None` when serve does not open it, or no line says so.
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        let is_open = self.surfaces.contains(&Surface::Relay);
+        self.url.as_ref().filter(|_| is_open)
+    }
 }
 
 impl Default for Settings {
@@ -24,6 +36,7 @@ impl Default for Settings {
             allowed_origins: Vec::new(),
             trusted_proxies: Vec::new(),
             surfaces: Surface::ALL.to_vec(),
+            url: None,
         }
     }
 }

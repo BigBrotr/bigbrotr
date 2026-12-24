@@ -354,14 +354,21 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
 
 fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
     let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
-    let (surfaces, operators) = match (on("web"), on("api")) {
-        (true, true) => ("pages, api", "the status and configuration pages,"),
-        (true, false) => ("pages", "the status and configuration pages,"),
-        (false, _) => ("api", "the status and the configuration,"),
+    let surfaces = match (on("web"), on("api")) {
+        (true, true) => Some(("pages, api", "the status and configuration pages,")),
+        (true, false) => Some(("pages", "the status and configuration pages,")),
+        (false, true) => Some(("api", "the status and the configuration,")),
+        (false, false) => None,
     };
+    let full = "only events that are stored full, each as its author signed it";
     let published = [("NIP-66", x.publishes_nip66), ("NIP-85", x.publishes_nip85)];
     let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
-        let mut lines = vec![(surfaces, vec!["with a token only".to_owned()])];
+        let with = surfaces.map(|(label, _)| (label, vec!["with a token only".to_owned()]));
+        let mut lines = Vec::from_iter(with);
+        if on("relay") {
+            let who = "with a token, or by NIP-42 with a key of the tokens file";
+            lines.push(("relay", vec![who.to_owned()]));
+        }
         let on = published.iter().filter(|(_, on)| *on);
         let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
         if !on.is_empty() {
@@ -387,16 +394,17 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         ),
     };
     let published = published.map(|(name, on)| format!("{name} {}", if on { "on" } else { "off" }));
-    let mut lines = vec![
-        (
-            surfaces,
-            vec![
-                "to anyone, read-only: the record as it is stored".to_owned(),
-                format!("with a token only: {operators}"),
-                "the path of a relay with a secret path".to_owned(),
-                "never on this port: SQL, /metrics".to_owned(),
-            ],
-        ),
+    let pages = surfaces.map(|(label, operators)| {
+        let lines = vec![
+            "to anyone, read-only: the record as it is stored".to_owned(),
+            format!("with a token only: {operators}"),
+            "the path of a relay with a secret path".to_owned(),
+            "never on this port: SQL, /metrics".to_owned(),
+        ];
+        (label, lines)
+    });
+    let mut lines = Vec::from_iter(pages);
+    lines.extend([
         (
             "one request",
             vec![format!(
@@ -427,14 +435,17 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
                 ),
             ],
         ),
-    ];
+    ]);
     if x.events.is_some() {
         lines.push(("events", MARKED.map(str::to_owned).to_vec()));
     }
     lines.extend([
         (
             "relay",
-            vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+            match on("relay") {
+                true => vec!["to anyone, read-only:".to_owned(), full.to_owned()],
+                false => vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+            },
         ),
         ("published", vec![published.join(DOT)]),
         ("proxy", vec![format!("{} {proxy}", mark.show(style))]),
@@ -1012,12 +1023,16 @@ fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
             }
         }
     }
-    let served = "no: the relay interface comes with v0.9".to_owned();
-    [
-        ("service", service),
-        ("served", vec![served]),
-        ("pushed", pushed),
-    ]
+    let by_key = "the relay interface answers REQ by the service key";
+    let served = match publish.served.as_deref() {
+        None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
+        Some("private") => vec![
+            format!("{by_key} (access private:"),
+            "NIP-42 with a pubkey of the tokens file, or a token)".to_owned(),
+        ],
+        Some(access) => vec![format!("{by_key} (access {access})")],
+    };
+    [("service", service), ("served", served), ("pushed", pushed)]
 }
 
 /// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;

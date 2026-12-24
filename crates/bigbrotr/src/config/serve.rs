@@ -1,5 +1,6 @@
 //! `[serve]` (docs/spec/config.md#serve): who may read, and through what. The values are `bigbrotr_serve::settings`.
 
+use bigbrotr_core::url::{self, RelayUrl, UrlError};
 use bigbrotr_serve::settings::{Access, Block, NotABlock, NotAnOrigin, Origin, Settings, Surface};
 use serde_json::{Value, json};
 use toml::de::DeValue;
@@ -16,7 +17,7 @@ pub(crate) fn public_without_proxy(serve: &Settings, proxied: bool) -> bool {
 }
 
 /// The values of a key of `[serve]` as `config check` prints them.
-pub(super) fn shown(serve: &Settings) -> [(&'static str, Value); 4] {
+pub(super) fn shown(serve: &Settings) -> [(&'static str, Value); 5] {
     let origins: Vec<&str> = serve.allowed_origins.iter().map(Origin::as_str).collect();
     let proxies: Vec<String> = serve.trusted_proxies.iter().map(Block::to_string).collect();
     let surfaces: Vec<&str> = serve.surfaces.iter().map(|s| s.as_str()).collect();
@@ -25,6 +26,7 @@ pub(super) fn shown(serve: &Settings) -> [(&'static str, Value); 4] {
         ("serve.allowed_origins", json!(origins)),
         ("serve.trusted_proxies", json!(proxies)),
         ("serve.surfaces", json!(surfaces)),
+        ("serve.url", json!(serve.url.as_ref().map(RelayUrl::as_str))),
     ]
 }
 
@@ -86,23 +88,15 @@ impl File {
         let read: Vec<Surface> = self.texts(
             "serve.surfaces",
             item,
-            "[\"web\", \"api\"]",
-            |text| match text {
-                "web" => Ok(Surface::Web),
-                "api" => Ok(Surface::Api),
-                "relay" => Err((
-                    "later-release",
-                    "the relay interface comes with v0.9; write \"web\", \"api\" or both"
-                        .to_owned(),
-                )),
-                _ => Err((
-                    "surface",
-                    "unknown surface; the surfaces are \"web\" and \"api\"".to_owned(),
-                )),
+            "[\"web\", \"api\", \"relay\"]",
+            |text| {
+                let of = Surface::ALL.into_iter().find(|s| s.as_str() == text);
+                let why = "unknown surface; the surfaces are \"web\", \"api\" and \"relay\"";
+                of.ok_or_else(|| ("surface", why.to_owned()))
             },
         )?;
         if read.is_empty() {
-            let message = "surfaces = []: serve opens nothing; write \"web\", \"api\" or both, or remove the line";
+            let message = "surfaces = []: serve opens nothing; write one of \"web\", \"api\" and \"relay\", or remove the line";
             self.error_at(
                 "serve.surfaces",
                 item.span().start,
@@ -118,6 +112,42 @@ impl File {
                 .filter(|s| read.contains(s))
                 .collect(),
         )
+    }
+
+    pub(super) fn serve_url(&mut self, item: &Item<'_>) -> Option<RelayUrl> {
+        const KEY: &str = "serve.url";
+        let written = self.written_relay(item);
+        let fix = "write the URL at which clients reach the relay, as \"wss://observatory.example.org/relay\"";
+        let read = match item.get_ref() {
+            DeValue::String(text) => url::typed(text).map_err(|e| match e {
+                UrlError::Userinfo => ("credentials", e.to_string()),
+                _ => ("url-rules", e.to_string()),
+            }),
+            _ => Err(("type", "wrong type".to_owned())),
+        };
+        match read {
+            Ok(url) => Some(url),
+            Err((rule, why)) => {
+                let message = format!("url = {written}: {why}; {fix}");
+                self.error_at(KEY, item.span().start, rule, message);
+                None
+            }
+        }
+    }
+
+    /// A public relay whose URL no line names (docs/spec/config.md#serve).
+    pub(super) fn relay_without_url(&mut self, serve: &Settings) {
+        let is_open = serve.surfaces.contains(&Surface::Relay);
+        if self.reads(&["serve.access"])
+            && serve.access == Access::Public
+            && is_open
+            && serve.url.is_none()
+        {
+            let message = "the archive relay is public and has no url: this installation can collect from itself, and its \
+                           relay list does not name it; write url = \"wss://…/relay\" in [serve], or leave \"relay\" out \
+                           of surfaces";
+            self.warn("serve.access", "relay-url", message.into());
+        }
     }
 
     /// A list of texts, read by `read`, which gives the rule and the end of the message of one that it refuses. A value

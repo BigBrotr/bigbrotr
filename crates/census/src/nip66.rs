@@ -85,6 +85,8 @@ fn tag<const N: usize>(parts: [&str; N]) -> Tag {
 pub struct Publish {
     /// Where the events go, with the limits that the NIP-11 of each relay states.
     pub relays: Vec<(RelayUrl, Limits)>,
+    /// The archive relay of this installation, which serves the events too.
+    pub served_at: Option<RelayUrl>,
     pub extended: bool,
     /// `[census] geohash_precision`: 0 to 9.
     pub geohash_precision: usize,
@@ -863,11 +865,20 @@ impl Publish {
         }
     }
 
-    /// The kind 10002: the publish relays, marked `write`, but one with a secret path; `None` with no relay to name.
+    /// The kind 10002: the publish relays and the archive relay of this installation, marked `write`, but one with a
+    /// secret path; `None` with no relay to name.
     pub fn relay_list(&self, created_at: u64) -> Option<Template> {
-        let named = self.relays.iter().filter(|(url, _)| !url.secret_path());
+        let relays = self.relays.iter().map(|(url, _)| url);
+        let served = self
+            .served_at
+            .iter()
+            .filter(|own| relays.clone().all(|url| url != *own));
+        let named = relays
+            .clone()
+            .chain(served)
+            .filter(|url| !url.secret_path());
         let tags: Vec<Tag> = named
-            .map(|(url, _)| tag(["r", &published(url), "write"]))
+            .map(|url| tag(["r", &published(url), "write"]))
             .collect();
         (!tags.is_empty()).then_some(Template {
             created_at,

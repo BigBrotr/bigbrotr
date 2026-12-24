@@ -87,7 +87,7 @@ impl Client {
     async fn heard(&mut self) -> Option<Value> {
         loop {
             let message = tokio::time::timeout(COMES, self.0.next()).await;
-            match message.expect("no message came") {
+            match message.unwrap_or_else(|_| panic!("no message came")) {
                 Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
@@ -97,7 +97,8 @@ impl Client {
     }
 
     async fn next(&mut self) -> Value {
-        self.heard().await.expect("the relay closed the connection")
+        let message = self.heard().await;
+        message.unwrap_or_else(|| panic!("the relay closed the connection"))
     }
 
     /// The ids of the events of `sub` up to its next other message, and that message.

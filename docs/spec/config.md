@@ -76,7 +76,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no origin may send a token; an anonymous read in `public` mode answers `*` without it | — |
 | `[serve] trusted_proxies` | `[]` | `X-Forwarded-For` is believed only from a known proxy; the `edge` subnet of the `proxy` service (without its gateway address) is trusted without this key, by the one rule of [security.md#public-mode](security.md#public-mode) | — |
-| `[serve] surfaces` | `["web", "api"]`, every surface of the release | a surface the user does not want is turned off, not turned on | — |
+| `[serve] surfaces` | `["web", "api", "relay"]`, every surface | a surface the user does not want is turned off, not turned on | — |
 
 Release: v0.3
 
@@ -636,9 +636,9 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode). A block with the prefix 0 is refused, because each client could then name itself another address; so is a block whose address has bits after its prefix, and the error writes the block | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"`, at least one | which read surfaces serve opens; the page of the error types (`/docs/problems`) and the files of a page are in every serve, because each error leads there | v0.6 (`web`, `api`), v0.9 (`relay`) |
-| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
-Release: v0.6
+Release: per row
 
 <a id="access-modes"></a>
 ### Access modes
@@ -654,9 +654,9 @@ serve listens on `BIGBROTR_LISTEN`, an address and port, by default `127.0.0.1:7
 
 `config check` has a row for each key of `[serve]` that the file sets; the values at their defaults stand in the block `exposed` ([config check](#config-check)).
 
-Tests: `config::serve_defaults`, `config::serve_errors` (no message holds a token or the path of a URL), `config::proxy_needs_domain`.
+Tests: `config::serve_defaults`, `config::serve_errors` (no message holds a token or the path of a URL), `config::serve_url`, `config::proxy_needs_domain`.
 
-Restart: serve.
+Restart: serve; for `surfaces` also the census, for `url` the census and collect.
 
 Release: v0.6
 
@@ -910,7 +910,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 - the values that the file sets, and with `-v` or `--json` every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` for `connections` and `disk_free_min`, with the inputs on a line under the value. A key of `[identity]`, `[census]` or `[census.publish]` that the file does not set has a line only when its default says something: `canary`, `enabled`, and `vantage` while publication is on. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count (with `"discovered"` the active relays of the registry in `networks`; where the registry is not read, those of the seed list, and the line says `seed list`), networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
-- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only` and a line for each of the relay interface, NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served as they are stored, with their marks ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only`, the line of the relay interface with its two ways in, and a line for each of NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served as they are stored, with their marks ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the live sockets, the history pool and the relays out of live, the memory split, the collect share and, with `-v`, what it holds (sockets, message pool, dedupe map, work, pool floor), the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; a header that does not give the bytes prints `not read` with its line; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
@@ -921,7 +921,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 - in an install folder, each key whose value is another than in the file of the last `config env`, which is the copy in `deploy/config/` ([deploy.md#install-files](deploy.md#install-files)): the key, its old and its new value (a key that a file does not hold has its default) and its line; what a list gains and loses, with the path of a secret relay hidden; and for a level what it does to new events and to the rows already stored ([Changing a level](#change-level)). A raise names the `refetch` command and the derived tables that maintain rebuilds after it ([statistics.md#level-raise](statistics.md#level-raise)). A lower level, and a kind that is no longer collected, give the count of the stored events above the new level, the space of them, and the `prune` command that frees it: the plan of its `--dry-run`. Each command is whole on one line, however long its list of kinds is, so that it can be copied. A key that moves a limit of ClickHouse or PostgreSQL names the engines that Compose makes again. The counts take 15 s at most (start value); after that the check prints the commands alone, and a note says so. The document has these as `changes`, each with the roles that read the key. The line `not applied` is another question: after `config env` no key is left to compare, and the roles that run something older are still named. A copy that is missing or has an error is a note, and no key is named. With no status row read (PostgreSQL down) a note says that no role is compared;
 - an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts (test `check::apply_line_is_the_one_way`); with a file that stores no kind it says that collect stops (test `config::commands_whole_and_collect_stops`).
 
-Screens, the default installation, then with `-v`: [config/check.txt](../../crates/bigbrotr/screens/config/check.txt), [config/check-detail.txt](../../crates/bigbrotr/screens/config/check-detail.txt). Under `file` stand the changes since the last `config env`, the block `exposed` (what a stranger gets: for a private installation the line `pages, api    with a token only`) and the way to apply the file; then what the values give, then the values.
+Screens, the default installation, then with `-v`: [config/check.txt](../../crates/bigbrotr/screens/config/check.txt), [config/check-detail.txt](../../crates/bigbrotr/screens/config/check-detail.txt). Under `file` stand the changes since the last `config env`, the block `exposed` (what a stranger gets: for a private installation the line `pages, api    with a token only` and the one of the relay interface) and the way to apply the file; then what the values give, then the values.
 
 While a role of a build does not apply a value yet, the line `not applied yet: <what it does instead>` stands under the value; under a default there is none.
 
@@ -996,7 +996,8 @@ $ bigbrotr config check
 file        hash 9e04d117 · not applied: serve
 changes since the last bigbrotr config env
   serve.access  private → public                        bigbrotr.toml:61
-      anyone who reaches the port reads the pages and /v1 with no token
+      anyone who reaches the port reads the pages, /v1 and the archive relay
+      with no token
 exposed
   pages, api    to anyone, read-only: the record as it is stored
                 with a token only: the status and configuration pages,
@@ -1008,7 +1009,8 @@ exposed
                 8 requests at once and 64 waiting (then 503)
   events        marked deleted, vanished or expired: served as they are
                 stored, with their marks
-  relay         off: "relay" is not in [serve] surfaces
+  relay         to anyone, read-only:
+                only events that are stored full, each as its author signed it
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d
@@ -1016,11 +1018,12 @@ apply       bigbrotr config env && docker compose up -d
 then        from another network:
               curl -sI https://bigbrotr.example.org/          → 200
               curl -s  https://bigbrotr.example.org/v1/status → 401
+              curl -s  https://bigbrotr.example.org/relay     → 426
 ```
 
 The issue that builds `prune --marked` ([#prune](#prune)) ends the line `events` with the way to take that content out: `To take their content out:` and the command. A screen names no command that its build does not have.
 
-With `"relay"` in `[serve] surfaces` (v0.9) the line `relay` says that it sends only events that are stored full, so a lowered event is never on it.
+The line `relay` says that the archive relay sends only events that are stored full, so a lowered event is never on it; without `"relay"` in `[serve] surfaces` it is `off: "relay" is not in [serve] surfaces`. In `private` mode it names the two ways in: a token, or NIP-42 with a key of the tokens file.
 
 The lines `then` stand for a change from private to public, with the public name of `.env` while the profile `proxy` is on, one for each surface of the file.
 
@@ -1069,7 +1072,8 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
 | `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect, migrate |
 | `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
-| `[serve]` | access, origins, proxies, surfaces | serve |
+| `[serve] access`, `allowed_origins`, `trusted_proxies` | who may read, and through what | serve |
+| `[serve] surfaces` | the surfaces that serve opens; the kind 10002 of the monitor key names the relay interface while it is open | serve, census |
 | `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 | `[search] kinds` | maintain clears the text index and builds it over the new kinds (heavy, in the background); search answers 503 until then | maintain |
@@ -1215,7 +1219,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | Errors (exit 2) | Warnings |
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
-| an empty `relays` list; `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
+| an empty `relays` list; `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse; the `[serve] url` in a list of relays | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live) |
@@ -1223,7 +1227,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; a `key_file` of another folder than `secrets/`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; a key file that a value needs and that breaks a file rule or the key format ([security.md#secrets](security.md#secrets)): the message names the file and the rule; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run); `relays` with `enabled = false`: nothing goes to them, as in a file that `restore` wrote |
-| no tokens file for serve | a list in `[search] kinds` that names a kind stored without its content (the search finds nothing there) |
+| no tokens file for serve | `"relay"` in `[serve] surfaces` in `public` mode with no `url`; a list in `[search] kinds` that names a kind stored without its content (the search finds nothing there) |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)); one whose links lead in a circle | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |

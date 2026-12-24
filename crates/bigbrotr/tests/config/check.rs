@@ -666,9 +666,9 @@ fn refusals_exit_2() {
             4,
         ),
         (
-            "later-key",
-            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own-relay",
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
         ),
         (
@@ -3130,11 +3130,11 @@ fn errors_v03() {
             "alerts",
         ),
         (
-            "later key",
-            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own relay",
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
-            "url in [serve]",
+            "serve.url",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];
@@ -3477,7 +3477,8 @@ const PUBLIC: &str = "access = \"public\"";
 #[test]
 fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
-    let only = "exposed\n  pages, api    with a token only\n";
+    let only = "exposed\n  pages, api    with a token only\n  relay         with a token, or by NIP-42 with a key \
+                of the tokens file\n";
     assert_eq!(exposed(&text), only);
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
@@ -3515,7 +3516,8 @@ fn exposed_block_public() {
         .nth(1)
         .unwrap();
     let example = part.split("```").nth(1).unwrap();
-    let path = serving("public", PUBLIC);
+    let url = "url = \"wss://observatory.example.org/relay\"";
+    let path = serving("public", &format!("{PUBLIC}\n{url}"));
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(
         (code, &doc["warnings"]),
@@ -3555,6 +3557,18 @@ fn exposed_block_public() {
         "{block}"
     );
     assert!(!block.contains("pages"), "{block}");
+    let off = "  relay         off: \"relay\" is not in [serve] surfaces\n";
+    assert!(block.contains(off), "{block}");
+
+    // The relay alone, with no url that names it.
+    let relay = serving("public-relay", &format!("{PUBLIC}\nsurfaces = [\"relay\"]"));
+    let (doc, text) = on_terminal(&relay, &[]);
+    let rules: Vec<&str> = doc.warnings.iter().map(|w| w.rule.as_str()).collect();
+    assert_eq!(rules, ["relay-url"]);
+    assert!(
+        exposed(&text).starts_with("exposed\n  one request "),
+        "{text}"
+    );
 }
 
 /// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once
