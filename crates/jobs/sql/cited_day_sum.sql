@@ -1,38 +1,36 @@
 -- The {places} most cited events of the insert day {d}, by the different authors of all references and of each kind of
--- them (docs/spec/statistics.md#cited-day), from cited_day_part. The author of the event itself does not count: id_index
--- names it by 4 bytes of its key, so a key that begins with the same bytes counts as this author, and the two together are
--- one. An event so loses one author at most: only the events whose count is at most one below that of the last place can
--- have a place, and only these are looked up. toFixedString: a comparison of a FixedString with a String drops the zero
--- bytes at its end.
+-- them (docs/spec/statistics.md#cited-day), from cited_day_part, whose key gives the targets one after the other. The
+-- author of the event itself does not count: id_index names it by 4 bytes of its key, and every key that begins so is
+-- taken for it, together one author. An event so loses one author at most: only the events whose count is at most one
+-- below that of the last place can have a place, and only these are looked up.
 INSERT INTO cited_day_next
-WITH refs AS (
-  SELECT target, pk8, groupBitOr(refs) AS mask FROM cited_day_part WHERE ins = {d:UInt16} GROUP BY target, pk8),
-counted AS (
-  SELECT target, [count(), countIf(bitTest(mask, 0)), countIf(bitTest(mask, 1)), countIf(bitTest(mask, 2)),
-                  countIf(bitTest(mask, 3)), countIf(bitTest(mask, 4))] AS n
-  FROM refs GROUP BY target),
-(SELECT mapFromArrays(groupArray(k), groupArray(least))
- FROM (SELECT k, min(c) - 1 AS least
-       FROM (SELECT c, k FROM counted ARRAY JOIN n AS c, arrayEnumerate(n) AS k WHERE c > 0
-             ORDER BY c DESC LIMIT {places:UInt64} BY k)
-       GROUP BY k)) AS least,
-near AS (SELECT target, n FROM counted WHERE arrayExists((c, k) -> c > 0 AND c >= least[k], n, arrayEnumerate(n))),
+WITH counted AS (
+  SELECT target, [uniqExact(pk8), uniqExactIf(pk8, bitTest(refs, 0)), uniqExactIf(pk8, bitTest(refs, 1)),
+                  uniqExactIf(pk8, bitTest(refs, 2)), uniqExactIf(pk8, bitTest(refs, 3)),
+                  uniqExactIf(pk8, bitTest(refs, 4))] AS n,
+         groupUniqArray((toFixedString(substring(pk8, 1, 4), 4), refs)) AS signed
+  FROM cited_day_part WHERE ins = {d:UInt16} GROUP BY ins, target),
+-- the count of the last place of each kind; a kind with fewer events has none, and the map gives 0
+(SELECT mapFromArrays(groupArray(k), groupArray(c))
+ FROM (SELECT k, max(c) AS c
+       FROM (SELECT k, c, sum(count()) OVER (PARTITION BY k ORDER BY c DESC) AS events
+             FROM counted ARRAY JOIN n AS c, arrayEnumerate(n) AS k WHERE c > 0 GROUP BY k, c)
+       WHERE events >= {places:UInt64} GROUP BY k)) AS last,
+near AS (
+  SELECT target, n, signed FROM counted WHERE arrayExists((c, k) -> c > 0 AND c + 1 >= last[k], n, arrayEnumerate(n))),
+-- toFixedString: a comparison of a FixedString with a String drops the zero bytes at its end
 own AS (
-  SELECT r.target AS target, groupBitOr(r.mask) AS mask FROM refs AS r
-  INNER JOIN (SELECT DISTINCT id8, pk4 FROM id_index
-              WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near)) AS i
-          ON i.id8 = toFixedString(substring(r.target, 1, 8), 8) AND i.pk4 = toFixedString(substring(r.pk8, 1, 4), 4)
-  WHERE r.target IN (SELECT target FROM near)
-  GROUP BY r.target)
+  SELECT id8, groupUniqArray(pk4) AS keys FROM id_index
+  WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) GROUP BY id8)
 SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors, others[2], others[3], others[4], others[5], others[6]
 FROM (
-  SELECT near.target AS target,
-         arrayMap((c, o) -> toUInt64(c - o), near.n,
-                  [own.mask != 0, bitTest(own.mask, 0), bitTest(own.mask, 1), bitTest(own.mask, 2),
-                   bitTest(own.mask, 3), bitTest(own.mask, 4)]) AS others
-  FROM near LEFT JOIN own ON own.target = near.target)
+  SELECT target,
+         arrayReduce('groupBitOr', arrayMap(s -> s.2, arrayFilter(s -> has(own.keys, s.1), signed))) AS mask,
+         arrayMap((c, own) -> toUInt64(c - own), n, [mask != 0, bitTest(mask, 0), bitTest(mask, 1), bitTest(mask, 2),
+                                                     bitTest(mask, 3), bitTest(mask, 4)]) AS others
+  FROM near LEFT JOIN own ON own.id8 = toFixedString(substring(near.target, 1, 8), 8))
 ARRAY JOIN others AS c, arrayEnumerate(others) AS k
 WHERE c > 0
 ORDER BY c DESC, target
 LIMIT {places:UInt64} BY k
-SETTINGS join_use_nulls = 0
+SETTINGS join_use_nulls = 0, optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8000000
