@@ -43,9 +43,8 @@ sets! {
         query("pubkey", "Key", "One key, in any form of a key: its item and the run.", text()),
         query("min_rank", "Least rank", "The least scaled rank of an item: 0 to 100.", whole(0, 100)),
         query("from", "From", "The key to rank from, in any form of a key: the answer is an estimate by walks over the \
-            follow graph of the run. Beside it only `limit`, up to 1000.", text()),
-        ParameterBuilder::from(limit(1)).schema(Some(ObjectBuilder::new().schema_type(Type::Integer)
-            .minimum(Some(1)).maximum(Some(MOST_ESTIMATED)).default(Some(json!(DEFAULT_LIMIT))))).build(),
+            follow graph of the run. Beside it only `limit`.", text()),
+        limit_to(1, MOST_ESTIMATED, "The most items of one page: 500, or 1000 of an estimate."),
         cursor(),
     ];
     /// `{relay}`.
@@ -198,17 +197,16 @@ fn cursor() -> Parameter {
 }
 
 fn limit(least: u16) -> Parameter {
+    limit_to(least, MAX_LIMIT, "The most items of one page.")
+}
+
+fn limit_to(least: u16, most: u16, meaning: &str) -> Parameter {
     let schema = ObjectBuilder::new()
         .schema_type(Type::Integer)
         .minimum(Some(least))
-        .maximum(Some(MAX_LIMIT))
+        .maximum(Some(most))
         .default(Some(json!(DEFAULT_LIMIT)));
-    query(
-        "limit",
-        "Items per page",
-        "The most items of one page.",
-        schema.into(),
-    )
+    query("limit", "Items per page", meaning, schema.into())
 }
 
 fn month() -> Parameter {

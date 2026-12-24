@@ -144,9 +144,12 @@ async fn list_document() {
         ..all.clone()
     };
     let doc = page(&q, &one, 100, None).await;
+    let six = items(&run)
+        .into_iter()
+        .find(|item| item.pubkey == hex::encode(key(6)));
     assert_eq!(
         (doc.run, doc.items, doc.page.next),
-        (7, vec![items(&run)[5].clone()], None)
+        (7, Vec::from_iter(six), None)
     );
     for (least, n) in [
         (0, 12),

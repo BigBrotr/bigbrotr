@@ -33,11 +33,18 @@ pub(super) fn answer(format: &str) -> Response {
 
 /// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
 pub(super) fn either(formats: [String; 2]) -> Response {
-    let names = formats.iter().filter_map(|format| name_of(format));
-    let one = names.fold(OneOfBuilder::new(), |one, name| {
-        one.item(Ref::from_schema_name(name))
+    let names: Vec<&str> = formats
+        .iter()
+        .filter_map(|format| name_of(format))
+        .collect();
+    let one = names.iter().fold(OneOfBuilder::new(), |one, name| {
+        one.item(Ref::from_schema_name(*name))
     });
-    let content = ContentBuilder::new().schema(Some(Schema::from(one)));
+    let example = names.iter().find_map(|name| example(name));
+    let example = example.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let content = ContentBuilder::new()
+        .schema(Some(Schema::from(one)))
+        .example(example);
     ResponseBuilder::new()
         .description(formats.join(" or "))
         .content("application/json", content.build())

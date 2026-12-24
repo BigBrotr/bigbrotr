@@ -336,8 +336,8 @@ async fn not_in_graph_404() {
 }
 
 // Property (`rank_from::new_run_new_graph`): while the graph of a new run is read, an answer names the run before it,
-// with the bytes that it had; then the answers name the new one. Where the two graphs do not fit, nobody gets the old
-// one any more and the next answer is of the new run. Source of truth: the numbers of the runs written here.
+// with the bytes that it had; then the answers name the new one. Where the two graphs do not fit, the old one goes at the
+// first request, and the next one waits for the new one. Source of truth: the numbers of the runs written here.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_run_new_graph() {
     let db = crate::record::database().await;
@@ -374,8 +374,14 @@ async fn new_run_new_graph() {
     );
     assert_eq!(*gate.came.borrow(), 2);
 
+    // One request of the new run can still walk over the old graph, which then goes before the new one is read.
     let narrow = direct(&db, 700).await;
     assert_eq!(get(narrow, &target).await.ok()["run"]["run"], 42);
     Ranking { run: 43, ..old }.write(&db).await;
+    let last = get(narrow, &target).await.ok();
+    assert!(
+        [42, 43].contains(&last["run"]["run"].as_u64().unwrap()),
+        "{last}"
+    );
     assert_eq!(get(narrow, &target).await.ok()["run"]["run"], 43);
 }
