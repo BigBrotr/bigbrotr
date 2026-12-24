@@ -174,6 +174,8 @@ fn path_that_ends_with_the_container() {
         "kind_day",
         "replication",
         "relay_day",
+        "relay_first",
+        "restricted_served",
         "relay_kind_month",
         "delay_first",
         "relay_lag",
