@@ -20,8 +20,8 @@ use super::form::{
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::docs;
 use crate::cli::Style;
+use crate::site::here;
 
 /// The column of the text of the event block, and of what `absent` and `unknown` mean.
 const LABEL: usize = 9;
@@ -222,7 +222,7 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
     let r = &p.unknown_by_reason;
     let restricted = format!(
         "restricted kind: relays serve this kind only to a party, so absence is never claimed: {}",
-        docs(env!("CARGO_PKG_VERSION"), "presence")
+        here("presence")
     );
     let reasons: Vec<Vec<String>> = [
         (r.not_asked, "not asked: no ok session covers that time yet"),
@@ -420,6 +420,7 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        detail: false,
         width: 80,
     };
 

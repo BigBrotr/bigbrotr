@@ -12,11 +12,12 @@ use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::migrations::SchemaLock;
+use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
@@ -1078,6 +1079,7 @@ async fn request_and_refusal_counts() {
     let answers = [
         (Refusal::Http(429), "429"),
         (Refusal::Http(403), "403"),
+        (Refusal::Http(402), "402"),
         (Refusal::Http(503), "503"),
         (Refusal::ClosedRateLimited, "rate-limited"),
         (Refusal::Notice, "notice"),
@@ -1101,7 +1103,7 @@ async fn request_and_refusal_counts() {
     assert_eq!(day_counts(&db, a).await, (day, 3, each.clone()));
     assert_eq!(day_counts(&db, b).await, (day, 3, each.clone()));
     let sums = c.host(host, at).await.unwrap();
-    assert_eq!((sums.requests_day, sums.refusals_day), (6, 10));
+    assert_eq!((sums.requests_day, sums.refusals_day), (6, 12));
 
     // A relay id above the key range, and one with no registry row.
     for gone in [RelayId(u32::MAX), RelayId(1_000_000)] {
@@ -1133,7 +1135,7 @@ async fn request_and_refusal_counts() {
     let mut after = each;
     after["rate-limited"] = json!(21);
     assert_eq!(day_counts(&db, a).await, (day, 23, after));
-    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 30);
+    assert_eq!(c.host(host, at).await.unwrap().refusals_day, 32);
 }
 
 // Property: a count goes to the day of its own time, and a count of a day before the row's day adds to the row's day:
@@ -1182,10 +1184,11 @@ async fn role_statuses_with_the_chain_held() {
         .await
         .unwrap();
     let read = tokio::select! {
-        read = c.role_statuses() => read.unwrap(),
+        read = async { (c.role_statuses().await.unwrap(), db.store().roles_alive().await.unwrap()) } => read,
         () = until_blocked(pg, "batch") => panic!("the read of the role rows waits on batch"),
     };
-    assert_eq!(read, [census, old]);
+    let rows = [census, old];
+    assert_eq!(read, (rows.to_vec(), (rows.to_vec(), Sessions::new())));
     tokio::select! {
         biased;
         () = until_blocked(pg, "batch") => {}
@@ -1196,7 +1199,8 @@ async fn role_statuses_with_the_chain_held() {
 
 // coordination::sessions_of_the_roles. Property: a role is alive from the take of its schema lock to the end of its
 // connection, by its name and with the start of its session, beside a row of any age: none before, two roles, one after
-// the other let go. A session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
+// the other let go; so is a role that waits for a prune, by its own lock, beside the prune that holds the pause. A
+// session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
 // is that of collect, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
 // of `open_epoch` written here with SQL.
 #[tokio::test]
@@ -1243,5 +1247,16 @@ async fn sessions_of_the_roles() {
     census.unwrap().release().await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
     assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
-    drop(collect);
+
+    // A collect that waits for a prune holds no schema lock, and its session is the sign of its life.
+    collect.unwrap().release().await.unwrap();
+    pg.execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
+        .await
+        .unwrap();
+    let (_, alive) = db.store().roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
+    let waits = Waiting::open(db.store(), "collect").await.unwrap();
+    let (_, alive) = db.store().roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
+    drop(waits);
 }

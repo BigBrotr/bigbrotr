@@ -1543,16 +1543,24 @@ async fn announced(clock: &Manual) {
         .unwrap();
 }
 
-/// The sessions of the roles that hold an advisory lock in shared mode in this database, by pid with their application
-/// name: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
-/// for its `batch` row (trigger batch_fence), on the writer's connection, which has no name: it is no hold of a role.
+/// The condition that the row `l` of `pg_locks` is the schema lock of this database, whose key `SCHEMA_KEY` is `$1`, in
+/// shared mode, held or asked for (docs/spec/deploy.md#upgrade). The mode alone does not tell it: a collect that waits
+/// holds `prune_waits` in that mode too (docs/spec/flow.md#late-role).
+const SCHEMA_SHARED: &str = "l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.objsubid = 1 \
+     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+     AND ((l.classid::bigint << 32) | l.objid::bigint) = $1";
+
+/// The sessions of the roles that hold the schema lock in shared mode, by pid with their application name. An epoch
+/// transaction holds it too, for its `batch` row (trigger batch_fence), on the writer's connection, which has no name:
+/// it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
     db.postgres()
         .query(
-            "SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY l.pid",
-            &[],
+            &format!(
+                "SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE {SCHEMA_SHARED} AND l.granted AND a.application_name <> '' ORDER BY l.pid"
+            ),
+            &[&SCHEMA_KEY],
         )
         .await
         .unwrap()
@@ -1945,15 +1953,13 @@ async fn lost_schema_lock_taken_again() {
     assert_eq!(doc.applied.len(), 1, "migrate applied after the release");
 }
 
-/// The advisory locks in shared mode in this database, granted or asked for: only the schema lock is taken in that mode
-/// (docs/spec/deploy.md#upgrade).
+/// How many sessions hold the schema lock in shared mode or ask for it.
 async fn shared_requests(db: &TempDb) -> u64 {
     let n: i64 = db
         .postgres()
         .query_one(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-            &[],
+            &format!("SELECT count(*) FROM pg_locks l WHERE {SCHEMA_SHARED}"),
+            &[&SCHEMA_KEY],
         )
         .await
         .unwrap()
@@ -1966,11 +1972,11 @@ async fn shared_requests(db: &TempDb) -> u64 {
 // among the holders (docs/spec/deploy.md#upgrade, step 4). A session holds the schema lock in exclusive mode, as
 // `migrate` does while it applies, and a `migrate` waits with its live announcement: each tick reads the row and the
 // next tick goes in; a role that asked for the lock at a tick would wait behind the exclusive hold, so the third tick
-// would never go in. Once that `migrate` gives up and deletes the row, the next tick ends the wait. Hostile: a row
-// that a killed `migrate` left (written by SQL) ends the wait at the first tick. Race: the ticks come while `migrate`
-// waits. Restricted: the stores of the wait are the ClickHouse user `collect`. Sources of truth: pg_locks; the
-// `migrate` of the store with one file more than this binary; the key of the schema lock as #624 names it,
-// 0x6262736368656d61 ("bbschema").
+// would never go in. Once that `migrate` gives up and deletes the row, the next tick ends the wait, and the sign of life
+// that it returns, a session of the role, is open while the locks are read. Hostile: a row that a killed `migrate` left
+// (written by SQL) ends the wait at the first tick. Race: the ticks come while `migrate` waits. Restricted: the stores
+// of the wait are the ClickHouse user `collect`. Sources of truth: pg_locks; the `migrate` of the store with one file
+// more than this binary; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paused_role_waits_without_the_lock() {
     let db = TempDb::new().await;
@@ -1985,7 +1991,7 @@ async fn paused_role_waits_without_the_lock() {
         .unwrap();
     let (ticks, rx) = mpsc::channel(1);
     ticks.send(at(0)).await.unwrap();
-    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx))
+    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx, None))
         .await
         .expect("a row left by a killed migrate ends the wait at the first tick");
 
@@ -2011,12 +2017,12 @@ async fn paused_role_waits_without_the_lock() {
         () = announced(&clock) => {}
     }
     let (ticks, rx) = mpsc::channel(1);
-    let mut wait = std::pin::pin!(super::super::gone(stores, rx));
+    let mut wait = std::pin::pin!(super::super::gone(stores, rx, None));
     // One tick waits in the channel: the third goes in only once the read of the first has ended.
     for n in 0..3 {
         tokio::time::timeout(DEADLINE, async {
             tokio::select! {
-                () = &mut wait => panic!("the wait ended while the announcement is live"),
+                _ = &mut wait => panic!("the wait ended while the announcement is live"),
                 sent = ticks.send(at(n)) => sent.unwrap(),
             }
         })
@@ -2031,16 +2037,19 @@ async fn paused_role_waits_without_the_lock() {
         .unwrap()
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
-    tokio::time::timeout(DEADLINE, async {
-        for n in 3.. {
+    let sign = tokio::time::timeout(DEADLINE, async {
+        let mut n = 3;
+        loop {
             tokio::select! {
-                () = &mut wait => return,
+                sign = &mut wait => return sign,
                 sent = ticks.send(at(n)) => sent.unwrap(),
             }
+            n += 1;
         }
     })
     .await
     .expect("the wait ends at a tick after the announcement is gone");
+    let _sign = sign.expect("the wait ends with a sign of life");
     assert_eq!(shared_requests(&db).await, 0);
     db.postgres()
         .execute("SELECT pg_advisory_unlock($1)", &[&key])

@@ -18,7 +18,7 @@ use super::stop::Stop;
 use crate::{Error, Store, ch_error};
 
 /// `bigbrotr.scrub/1` (docs/spec/api.md#documents).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScrubDoc {
     pub format: ScrubFormat,
     /// No bad row.
@@ -38,7 +38,7 @@ pub struct ScrubDoc {
     pub bad_ids: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ScrubFormat {
     #[serde(rename = "bigbrotr.scrub/1")]
     V1,
@@ -169,7 +169,7 @@ pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, 
     }
 }
 
-/// maintain's daily scrub sample, `scrub --sample n` with no bar (docs/spec/code.md#roles): `bad` of the document is
+/// maintain's weekly scrub sample, `scrub --sample n` with no bar (docs/spec/code.md#roles): `bad` of the document is
 /// the count of rows whose id or signature does not verify, which raises `ScrubFailed` (docs/spec/flow.md#alerts).
 /// Its reads carry bulk ids, so `bulk::cancel` stops it.
 pub async fn sample(store: &Store, n: NonZeroU64) -> Result<ScrubDoc, Error> {

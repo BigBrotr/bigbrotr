@@ -27,7 +27,7 @@ SELECT start, authors FROM bb.active_authors WHERE period = 'month' ORDER BY sta
 
 Statistics view.
 
-Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
+Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
 
 Answers: How far apart did the live arrivals of one event on several relays come?
 
@@ -654,7 +654,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 
 Statistics view.
 
-Which list of an author named which key, and from when to when. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
+Which author followed which key, from when to when: one row per unbroken run of lists that name the key. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
 
 Answers: Who followed a key, and from when to when?
 
@@ -666,12 +666,12 @@ SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911
 
 | Column | Type | Comment |
 |---|---|---|
-| followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of the list itself, one per list, also of an empty one. |
-| follower | String | The author of the list, lower-case hex. |
-| t_from | UInt64 | created_at of the list, Unix seconds. |
-| t_to | Nullable(UInt64) | created_at of the next list of the follower; NULL: this is the newest. |
-| list_id | String | Id of the list, a kind 3 event, lower-case hex. |
-| insert_day | Date | The UTC day the list entered. |
+| followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of a list itself, one per list, also of an empty one. |
+| follower | String | The author of the lists, lower-case hex. |
+| t_from | UInt64 | created_at of the first list of the span, Unix seconds. |
+| t_to | Nullable(UInt64) | created_at of the first list after it that does not name the key; NULL: the newest list names it. |
+| list_id | String | Id of the first list of the span, a kind 3 event, lower-case hex. |
+| insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at meta, so its follows are not known. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
@@ -679,7 +679,7 @@ SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911
 
 Statistics view.
 
-The current follows: one row per valid key in the current kind 3 of each author, no self-follow.
+The current follows: one row per valid key in the newest kind 3 of each author, no self-follow.
 
 Answers: Who follows whom now?
 
@@ -1098,7 +1098,7 @@ SELECT state, count() AS relays FROM bb.relay GROUP BY state ORDER BY relays DES
 | network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Network of the address; import for the pseudo relay of an import. |
 | state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State from the latest relay_state_log row; NULL when the address has none. |
 | state_reason | Nullable(String) | Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health from the latest relay_state_log row; NULL when the address has none. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health from the latest relay_state_log row; NULL when the address has none. |
 | round_outcome | Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) | Outcome of the latest census round that changed it; NULL when no round wrote a row. |
 | alias_of | Nullable(String) | The canonical relay of the target when state = alias, else NULL. |
 | discovered_at | DateTime64(3) | When the address entered the registry, UTC milliseconds. |
@@ -1154,7 +1154,7 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay =
 | status | Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) | Result of the check. |
 | reason | Nullable(String) | Why it failed or was skipped, from a closed list; NULL when ok. |
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health of the relay after its latest check; NULL when only its host was checked. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health of the relay after its latest check; NULL when only its host was checked. |
 
 ## bb.relay_cover
 
@@ -1280,7 +1280,7 @@ SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE
 | open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed, milliseconds; NULL with none. |
 | read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed, milliseconds; NULL with none. |
 | state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State at the end of the day; NULL when it had none. |
-| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health at the end of the day; NULL when it had none. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health at the end of the day; NULL when it had none. |
 | doc | Nullable(String) | The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none. |
 | doc_norm | Nullable(String) | Hash of the same document without the fields that change at each read, lower-case hex; NULL with none. |
 

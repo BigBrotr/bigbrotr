@@ -3,23 +3,27 @@
 //! `config check`, and what Docker Compose and the engines make of the result. The compose.yaml is the
 //! one of the release.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::testkit::fresh_name;
+use bigbrotr_store::testkit::{TempDb, fresh_name};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::common::closed_port;
+use super::common::role::clickhouse_admin_url;
 use super::stack::release_compose;
 use super::{Removed, root, until};
 
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
 /// leave, each rounded down (docs/spec/config.md#shares).
 const LIMITS: &str = "\
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory (config.md#shares)
+BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
 BIGBROTR_MEM_POSTGRES=265575490
 BIGBROTR_MEM_COLLECT=2478704578
 BIGBROTR_MEM_CENSUS=1073741824
@@ -52,12 +56,27 @@ impl Install {
         install
     }
 
-    /// `bigbrotr.toml` with `memory`.
+    /// `bigbrotr.toml` with `memory`, and 2 cores, so that every machine gives the same files.
     pub(super) fn memory(&self, memory: &str) {
         let toml = format!(
-            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\n"
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\ncores = 2\n"
         );
         self.write("bigbrotr.toml", &toml);
+    }
+
+    /// `bigbrotr.toml` with `line` in `[census]`.
+    fn census(&self, line: &str) {
+        self.memory("11GB");
+        let toml = self.read("bigbrotr.toml");
+        self.write("bigbrotr.toml", &format!("{toml}[census]\n{line}\n"));
+    }
+
+    /// A publication that the key of `key_file` signs.
+    fn publish(&self, key_file: &str) {
+        self.census(&format!(
+            "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]\nvantage = \"\"\n\
+             key_file = \"{key_file}\""
+        ));
     }
 
     fn uid(&self) -> u32 {
@@ -192,11 +211,24 @@ fn names(doc: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The path of the file of `service` in `deploy/roles/`: the name holds the first 16 hex digits of the SHA-256 over its
+/// `text` and what else it is given (docs/spec/config.md#reload, "The hash of a role").
+fn role_path(service: &str, text: &str, given: &[(&str, &str)]) -> String {
+    let given = given
+        .iter()
+        .map(|(name, value)| format!("\0{name}\0{value}"));
+    let hash = sha256(&(text.to_owned() + &given.collect::<String>()));
+    format!("deploy/roles/{service}.{}.toml", &hash[..16])
+}
+
 // Property: `memory = "11GB"`, a `file://` target and both alert files give these files, with the limits of the shares
-// in bytes; `docker compose config` reads them beside the release compose.yaml, and each service has its limit,
-// maintain the two alert files with their variables, and each service that reads or writes a backup the backup folder,
-// migrate too, which looks for the backup before an upgrade. The hash of the password is in one file, which only its owner reads, and no file or output holds a secret. Sources of truth: the
-// texts here, written from docs/spec/deploy.md#compose, #compose-yaml, #sizing and #monitoring and
+// in bytes. Each service has a file of its own with the keys that it reads, which only the owner reads, and the two
+// lines of `.env` that a service takes are in `deploy/compose.yaml`. `docker compose config` reads them beside the
+// release compose.yaml: each service has its limit and its file, maintain the two alert files with their variables and
+// the copies of a backup, and each service that reads or writes a backup the backup folder and the target, migrate too,
+// which looks for the backup before an upgrade; collect and census have neither line. The hash of the password is in
+// one file, which only its owner reads, and no file or output holds a secret. Sources of truth: the texts here, written
+// from docs/spec/deploy.md#compose, #compose-yaml, #sizing and #monitoring, docs/spec/config.md#reload and
 // docs/spec/security.md#secrets; the hashes, computed here; Compose's own reading of the folder.
 #[test]
 fn config_env_golden() {
@@ -214,6 +246,7 @@ fn config_env_golden() {
         ["./data/clickhouse", "./data/postgres", backups]
     );
     assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
+    assert_eq!(doc["project"], "bigbrotr");
     let wrote = names(&doc, "files");
     let last = wrote.iter().rev().take(2).collect::<Vec<_>>();
     assert_eq!(
@@ -239,32 +272,85 @@ fn config_env_golden() {
     assert_eq!(inputs, format!("{version} toml:{toml} env:{env}"));
     assert_eq!(&end[8..], "\n# <<< bigbrotr config env\n");
 
+    let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    let memory = "[resources]\nmemory = \"11GB\"\n";
+    let machine = format!("{memory}cores = 2\n");
+    let target = ("backup_url", &*format!("file://{backups}"));
+    let of_maintain = [
+        target,
+        ("instance", "attic"),
+        ("secret", "notify_url"),
+        ("secret", "heartbeat_url"),
+    ];
+    let [migrate, collect, census, maintain] = [
+        ("migrate", machine.clone(), &[target][..]),
+        ("collect", format!("{relays}{machine}"), &[]),
+        ("census", relays.to_owned(), &[]),
+        ("maintain", format!("{relays}{memory}"), &of_maintain),
+    ]
+    .map(|(service, text, given)| {
+        let path = role_path(service, &text, given);
+        assert_eq!(install.read(&path), text, "{service}");
+        path
+    });
+    let mut private: Vec<String> = [&migrate, &collect, &census, &maintain]
+        .map(|path| format!("600 {path}"))
+        .to_vec();
+    private.sort();
+    let roles = install
+        .tree()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("deploy/roles") && path != Path::new("deploy/roles"));
+    let roles = roles.map(|(path, (mode, _))| format!("{mode:o} {}", path.display()));
+    assert_eq!(roles.collect::<Vec<_>>(), private);
+
     assert_eq!(
         install.read("deploy/compose.yaml"),
         format!(
             r#"# deploy/compose.yaml · generated by bigbrotr config env {version} · bigbrotr.toml {toml} · .env {env} · do not edit
+x-file: &file {{type: bind, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {{create_host_path: false}}}}
 services:
   clickhouse:
+    cpus: 1.50
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  postgres:
+    command: [postgres, -c, shared_buffers=63MB, -c, work_mem=4052kB]
   migrate:
+    environment:
+      BIGBROTR_BACKUP_URL: "file://{backups}"
     volumes:
+      - {{<<: *file, source: ./{migrate}}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  collect:
+    cpus: 0.50
+    volumes:
+      - {{<<: *file, source: ./{collect}}}
+  census:
+    volumes:
+      - {{<<: *file, source: ./{census}}}
   maintain:
     environment:
+      BIGBROTR_BACKUP_URL: "file://{backups}"
+      BIGBROTR_INSTANCE: "attic"
       BIGBROTR_NOTIFY_URL_FILE: /run/secrets/notify_url
       BIGBROTR_HEARTBEAT_URL_FILE: /run/secrets/heartbeat_url
     secrets:
       - notify_url
       - heartbeat_url
     volumes:
+      - {{<<: *file, source: ./{maintain}}}
+      - {{<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   cli:
+    environment:
+      BIGBROTR_BACKUP_URL: "file://{backups}"
+      BIGBROTR_INSTANCE: "attic"
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
 secrets:
-  notify_url: {{file: ./secrets/notify_url}}
   heartbeat_url: {{file: ./secrets/heartbeat_url}}
+  notify_url: {{file: ./secrets/notify_url}}
 "#
         )
     );
@@ -336,11 +422,34 @@ secrets:
             mounts(service)
         );
     }
-    assert!(
-        !mounts("collect")
-            .iter()
-            .any(|(_, target)| target == "/backups")
-    );
+    let real = fs::canonicalize(&install.dir).unwrap();
+    let real = |path: &str| real.join(path).to_str().unwrap().to_owned();
+    let of_service = |path: &str| (real(path), "/etc/bigbrotr/bigbrotr.toml".to_owned());
+    for (service, path) in [("collect", &collect), ("census", &census)] {
+        assert_eq!(mounts(service), [of_service(path)], "{service}");
+    }
+    let copies = (real("deploy/config"), "/etc/bigbrotr/install".to_owned());
+    for (service, given) in [
+        ("migrate", of_service(&migrate)),
+        ("maintain", of_service(&maintain)),
+        ("maintain", copies),
+        ("cli", of_service("bigbrotr.toml")),
+    ] {
+        let mounts = mounts(service);
+        assert!(mounts.contains(&given), "{service}: {mounts:?}");
+    }
+    let url = format!("file://{backups}");
+    for (service, target, instance) in [
+        ("migrate", Some(&*url), None),
+        ("collect", None, None),
+        ("census", None, None),
+        ("maintain", Some(&*url), Some("attic")),
+        ("cli", Some(&*url), Some("attic")),
+    ] {
+        let env = &stack["services"][service]["environment"];
+        assert_eq!(env["BIGBROTR_BACKUP_URL"].as_str(), target, "{service}");
+        assert_eq!(env["BIGBROTR_INSTANCE"].as_str(), instance, "{service}");
+    }
     let maintain = &stack["services"]["maintain"];
     for (name, variable) in [
         ("notify_url", "BIGBROTR_NOTIFY_URL_FILE"),
@@ -356,6 +465,137 @@ secrets:
             "{name}: {given:?}"
         );
         assert!(stack["services"]["collect"]["environment"][variable].is_null());
+    }
+}
+
+// scale_lines, and the key files of each role. Property: collect has the scale 0 only in a file that stores no event,
+// tor the scale 1 only with "tor" in `networks`, and each edit is stale until `config env` has run; a value that needs
+// a key file gives it to its role alone, `key_file` in place of the identity key; what the default file adds is the
+// same without them. Sources of truth: docs/spec/deploy.md#services, docs/spec/security.md#secrets, written here, and
+// Compose's own reading of the folder.
+#[test]
+fn scale_and_keys_of_each_service() {
+    const COLLECT: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    const MEMORY: &str = "[resources]\nmemory = \"11GB\"\ncores = 2\n";
+    const PUBLISH: &str = "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]\nvantage = \"\"\n";
+    let install = Install::new();
+    for (name, digit) in [
+        ("identity_key", "5"),
+        ("probe_key", "6"),
+        ("nip66_key", "7"),
+    ] {
+        install.secret(name, &digit.repeat(64));
+    }
+    install.config_env();
+    let identity = ("identity_key", "BIGBROTR_IDENTITY_KEY_FILE");
+    let probe = ("probe_key", "BIGBROTR_PROBE_KEY_FILE");
+    let key_file = format!("{PUBLISH}key_file = \"/run/secrets/nip66_key\"\n");
+    let off = key_file.replace("true", "false");
+    type Keys<'a> = &'a [(&'a str, &'a str)];
+    let none: Keys = &[];
+    for (case, collect, census, scales, of_collect, of_census) in [
+        ("the default", "", "", [1, 0], none, none),
+        (
+            "no event",
+            "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n",
+            "",
+            [0, 0],
+            none,
+            none,
+        ),
+        (
+            "tor",
+            "networks = [\"clearnet\", \"tor\"]\n",
+            "",
+            [1, 1],
+            none,
+            none,
+        ),
+        (
+            "no tor",
+            "networks = [\"clearnet\"]\n",
+            "",
+            [1, 0],
+            none,
+            none,
+        ),
+        ("auth", "auth = \"on\"\n", "", [1, 0], &[identity], none),
+        ("a publication", "", PUBLISH, [1, 0], none, &[identity]),
+        (
+            "the probe",
+            "",
+            "[census]\nwrite_probe = true\n",
+            [1, 0],
+            none,
+            &[probe],
+        ),
+        (
+            "a key of its own",
+            "auth = \"on\"\n",
+            &key_file,
+            [1, 0],
+            &[identity],
+            &[("nip66_key", "")],
+        ),
+        ("a publication that is off", "", &off, [1, 0], none, none),
+    ] {
+        let before = install.read("bigbrotr.toml");
+        let text = format!("{COLLECT}{collect}{MEMORY}{census}");
+        install.write("bigbrotr.toml", &text);
+        let (code, check) = install.run(&["config", "check"]);
+        assert_eq!(code, 0, "{case}: {check}");
+        assert_eq!(
+            check.contains("generated files stale"),
+            text != before,
+            "{case}: {check}"
+        );
+        install.config_env();
+        let (_, check) = install.run(&["config", "check"]);
+        assert!(!check.contains("generated files stale"), "{case}: {check}");
+
+        let written = install.read("deploy/compose.yaml");
+        assert_eq!(
+            written.contains("  collect:\n    cpus: 0.50\n    scale: 0\n"),
+            scales[0] == 0,
+            "{written}"
+        );
+        assert_eq!(
+            written.contains("  tor:\n    scale: 1\n"),
+            scales[1] == 1,
+            "{written}"
+        );
+        assert_eq!(
+            written.matches("scale: ").count(),
+            usize::from(scales != [1, 0]),
+            "{written}"
+        );
+        let services = &install.compose()["services"];
+        let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
+        assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
+        for (service, keys) in [
+            ("collect", of_collect),
+            ("census", of_census),
+            ("maintain", none),
+            ("migrate", none),
+            ("cli", none),
+        ] {
+            let of = &services[service];
+            let secrets = of["secrets"].as_array().cloned().unwrap_or_default();
+            let secrets = secrets.iter().map(|s| s["source"].as_str().unwrap());
+            let secrets: Vec<&str> = secrets.filter(|s| s.ends_with("_key")).collect();
+            let names: Vec<&str> = keys.iter().map(|(name, _)| *name).collect();
+            assert_eq!(secrets, names, "{case}: {service}");
+            let env = of["environment"].as_object().unwrap();
+            let named = env.iter().filter(|(name, _)| name.ends_with("_KEY_FILE"));
+            let named: BTreeMap<&str, &str> =
+                named.map(|(k, v)| (&**k, v.as_str().unwrap())).collect();
+            let want = keys.iter().filter(|(_, variable)| !variable.is_empty());
+            let want: Vec<(&str, String)> = want
+                .map(|(n, v)| (*v, format!("/run/secrets/{n}")))
+                .collect();
+            let want = want.iter().map(|(v, path)| (*v, &**path)).collect();
+            assert_eq!(named, want, "{case}: {service}");
+        }
     }
 }
 
@@ -477,6 +717,79 @@ fn config_env_refuses_before_it_writes() {
             "line 4 of .env gives BIGBROTR_BACKUP_URL a value that only the shell",
         ),
         (
+            "an instance of the shell",
+            |i| i.set_env("BIGBROTR_INSTANCE=\"$HOSTNAME\"\n"),
+            "line 4 of .env gives BIGBROTR_INSTANCE a value that only the shell",
+        ),
+        (
+            "a database beside the files of the installation",
+            |i| i.census("geo_database = \"country.mmdb\""),
+            "the census cannot be given the folder of [census] geo_database",
+        ),
+        (
+            "a database in secrets/",
+            |i| i.census("asn_database = \"./secrets/asn.mmdb\""),
+            "the census cannot be given the folder of [census] asn_database",
+        ),
+        (
+            "a database in the folder of the files of the container",
+            |i| i.census("geo_database = \"/etc/country.mmdb\""),
+            "the census cannot be given the folder of [census] geo_database",
+        ),
+        (
+            "a database above the install folder",
+            |i| i.census("geo_database = \"geo/../../country.mmdb\""),
+            "the census cannot be given the folder of [census] geo_database",
+        ),
+        (
+            "a key file of another place",
+            |i| {
+                i.secret("../nip66_key", &"7".repeat(64));
+                i.publish(i.path("nip66_key").to_str().unwrap());
+            },
+            "nip66_key\" names no key file of its own",
+        ),
+        (
+            "a key file above secrets/",
+            |i| {
+                i.secret("../nip66_key", &"7".repeat(64));
+                i.publish("/run/secrets/../nip66_key");
+            },
+            "names no key file of its own",
+        ),
+        (
+            "the folder above secrets/ as the key file",
+            |i| i.publish("/run/secrets/.."),
+            "a folder, not a regular file",
+        ),
+        (
+            "the folder secrets/ as the key file",
+            |i| i.publish("/run/secrets/"),
+            "a folder, not a regular file",
+        ),
+        (
+            "the file of another secret as the key file",
+            |i| {
+                i.secret("serve_cookie_key", &"7".repeat(64));
+                i.publish("/run/secrets/serve_cookie_key");
+            },
+            "names no key file of its own",
+        ),
+        (
+            "a key file that is missing",
+            |i| i.publish("/run/secrets/nip66_key"),
+            "there is no file secrets/nip66_key",
+        ),
+        (
+            "no identity key for a publication",
+            |i| {
+                i.census(
+                    "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]",
+                )
+            },
+            "enabled = true in [census.publish] needs the identity key",
+        ),
+        (
             "a folder that is a volume",
             |i| i.set_env("BIGBROTR_DATA=data\n"),
             "BIGBROTR_DATA of .env is not a folder",
@@ -493,6 +806,11 @@ fn config_env_refuses_before_it_writes() {
                 symlink("./data/", i.path("hop")).unwrap();
             },
             "cannot follow the links of the folder ./data/clickhouse",
+        ),
+        (
+            "a project that Compose refuses",
+            |i| i.set_env("COMPOSE_PROJECT_NAME=My Relays\n"),
+            "COMPOSE_PROJECT_NAME of .env is no name of a project",
         ),
         (
             "a uid that is a name",
@@ -579,6 +897,72 @@ fn config_env_refuses_before_it_writes() {
     assert_eq!(install.tree(), before);
 }
 
+// Property: after a run, a target that a rule refuses, whatever it holds in the place of a credential, ends config check
+// and config env with exit 2; neither prints a part of the line, and no file changes. Sources of truth: the parts of the
+// line; docs/spec/deploy.md#backup (the forms of a target), docs/spec/config.md#reload.
+#[test]
+fn refused_target_writes_nothing() {
+    let install = Install::new();
+    install.config_env();
+    for (line, parts) in [
+        (
+            "s3://bucket7/dir7?endpoint=http://user7:hunter2@host7:9000",
+            &["bucket7", "dir7", "user7", "hunter2", "host7"][..],
+        ),
+        (
+            "s3://bucket7/dir7?secret7=hunter2",
+            &["bucket7", "dir7", "secret7", "hunter2"],
+        ),
+        (
+            "s3://user7:hunter2@bucket7",
+            &["user7", "hunter2", "bucket7"],
+        ),
+        ("ftp7://host7/hunter2", &["ftp7", "host7", "hunter2"]),
+    ] {
+        install.set_env(&format!("BIGBROTR_BACKUP_URL={line}\n"));
+        let before = install.tree();
+        for args in [
+            &["config", "env"][..],
+            &["config", "env", "--json"],
+            &["config", "check"],
+            &["config", "check", "--json"],
+        ] {
+            let (code, text) = install.run(args);
+            assert_eq!(code, 2, "{line}: {args:?}: {text}");
+            assert!(text.contains("BIGBROTR_BACKUP_URL"), "{line}: {text}");
+            for part in parts {
+                assert!(!text.contains(part), "{line}: {args:?}: {text}");
+            }
+        }
+        assert_eq!(install.tree(), before, "{line}");
+    }
+}
+
+// Property: the two files that a backup copies are `bigbrotr.toml` byte for byte, its comments too, and the lines of the
+// operator without the block of config env, with one line end each, also with a run after the block is there, each with
+// mode 0600; a file with only comments added is copied too. Sources of truth: the bytes that the test wrote,
+// docs/spec/deploy.md#install-files.
+#[test]
+fn config_env_writes_the_copy() {
+    let install = Install::new();
+    let own = install.facts("BIGBROTR_INSTANCE='the attic' # upstairs\r\n# no more");
+    install.write(".env", &own);
+    let toml = install.read("bigbrotr.toml");
+    for text in [toml.clone(), format!("# mine: é\r\n{toml}\n\n# the end")] {
+        install.write("bigbrotr.toml", &text);
+        install.config_env();
+        assert_eq!(install.read("deploy/config/bigbrotr.toml"), text);
+        let env = install.read("deploy/config/env");
+        assert!(!env.contains("bigbrotr config env"), "{env}");
+        assert_eq!(env.trim_end(), own.replace("\r\n", "\n"));
+        let tree = install.tree();
+        for file in ["deploy/config/bigbrotr.toml", "deploy/config/env"] {
+            assert_eq!(tree[Path::new(file)].0, 0o600, "{file}");
+        }
+    }
+    assert!(install.read(".env").contains("# >>> bigbrotr config env"));
+}
+
 // Property: the command that a `.env` without one of the three facts of the machine gets adds each fact that is not
 // there and no other, on a line of its own also when the last line of the file has no end: the folder of the operator
 // stays the data folder, and the next run ends well. Sources of truth: the command, run by a shell, and the bytes of
@@ -633,9 +1017,9 @@ fn a_missing_fact_is_added_alone() {
 }
 
 // Property: what config env may not write ends the run with exit 1 and names it: a `.env` that its owner made read-only
-// stays as it is, with nothing else written; a folder of deploy/ with no right to write leaves deploy/compose.yaml and
-// `.env` as they were, and config check says stale until a run ends. Source of truth: docs/spec/deploy.md#one-run and
-// docs/spec/cli.md#short-commands (exit 1).
+// stays as it is, with nothing else written; a folder of deploy/ with no right to write, the one of the files of the
+// services too, leaves deploy/compose.yaml and `.env` as they were, and config check says stale until a run ends.
+// Source of truth: docs/spec/deploy.md#one-run and docs/spec/cli.md#short-commands (exit 1).
 #[test]
 fn config_env_with_no_right_to_write() {
     let install = Install::new();
@@ -648,18 +1032,33 @@ fn config_env_with_no_right_to_write() {
     install.mode(".env", 0o600);
     install.config_env();
     install.memory("32GB");
-    install.mode("deploy/clickhouse/config.d", 0o555);
-    let before = install.tree();
-    let (code, text) = install.run(&["config", "env"]);
-    let file = "deploy/clickhouse/config.d/memory.xml was not written";
-    assert!(code == 1 && text.contains(file), "{text}");
-    assert_eq!(install.tree(), before);
-    let (code, text) = install.run(&["config", "check"]);
-    assert!(
-        code == 0 && text.contains("generated files stale"),
-        "{text}"
-    );
-    install.mode("deploy/clickhouse/config.d", 0o755);
+    let applied = |path: &str| path == ".env" || path == "deploy/compose.yaml";
+    let applied = || {
+        let tree = install.tree().into_iter();
+        tree.filter(|(path, _)| applied(path.to_str().unwrap()))
+            .collect::<Tree>()
+    };
+    let before = applied();
+    for (folder, file) in [
+        ("deploy/roles", "deploy/roles/migrate."),
+        (
+            "deploy/clickhouse/config.d",
+            "deploy/clickhouse/config.d/machine.xml",
+        ),
+    ] {
+        install.mode(folder, 0o555);
+        let (code, text) = install.run(&["config", "env"]);
+        install.mode(folder, 0o755);
+        assert_eq!(code, 1, "{folder}: {text}");
+        assert!(text.contains("was not written"), "{folder}: {text}");
+        assert!(text.contains(file), "{folder}: {text}");
+        assert_eq!(applied(), before, "{folder}");
+        let (code, text) = install.run(&["config", "check"]);
+        assert!(
+            code == 0 && text.contains("generated files stale"),
+            "{folder}: {text}"
+        );
+    }
     install.config_env();
     let (_, text) = install.run(&["config", "check", "--strict"]);
     assert!(!text.contains("generated files stale"), "{text}");
@@ -703,9 +1102,10 @@ fn proxy_needs_domain() {
 
 // Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
 // Prometheus with its profile on, and the folder of a `file://` target; the folder of your own Prometheus rules too, so
-// that Docker does not make it as root. A bind folder of another uid ends config env, config check and doctor with
-// exit 2 and the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner
-// and the mode of each folder as the kernel gives them; /usr, a folder of root on every host.
+// that Docker does not make it as root. A bind folder of another uid ends config env, config check and a doctor whose
+// ClickHouse does not answer with exit 2; each asks first whether the disk of that folder of root is mounted, then gives
+// the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner and the mode
+// of each folder as the kernel gives them; /usr, a folder of root on every host; a port where nothing listens.
 #[test]
 fn config_env_bind_folders() {
     let install = Install::new();
@@ -737,15 +1137,94 @@ fn config_env_bind_folders() {
 
     install.set_env("BIGBROTR_BACKUP_URL=file:///usr\n");
     let before = install.tree();
+    let nowhere = format!("127.0.0.1:{}", closed_port());
     for args in [&["config", "env"][..], &["config", "check"], &["doctor"]] {
-        let (code, text) = install.run(args);
+        let out = install
+            .command(args)
+            .env("BIGBROTR_CLICKHOUSE_URL", format!("http://{nowhere}/none"))
+            .env(
+                "BIGBROTR_POSTGRES_URL",
+                format!("postgres://{nowhere}/none"),
+            )
+            .output()
+            .unwrap();
+        let (code, text) = ended(&out);
         assert_eq!(code, 2, "{args:?}: {text}");
         let owner = format!("the folder /usr is owned by uid 0, not by BIGBROTR_UID {uid}");
         assert!(text.contains(&owner), "{args:?}: {text}");
         let fix = format!("sudo chown -R {uid}:{gid} /usr");
-        assert!(text.contains(&fix), "{args:?}: {text}");
+        let (disk, chown) = (text.find("is its disk mounted?"), text.find(&fix));
+        assert!(disk.is_some() && disk < chown, "{args:?}: {text}");
     }
     assert_eq!(install.tree(), before);
+}
+
+// doctor::one_wrong_folder. Property: with engines that answer, a bind folder of another uid is the first problem of
+// doctor beside every other check, not the end of the command: exit 3, the folder in `wrong_folders`, the disk question
+// before the `chown`, and the engines, the schema, the invariants and the disk in the same document as without the wrong
+// folder. The text has a `✗`-line of it. Source of truth: docs/spec/cli.md#doctor; doctor on the same pair with a folder
+// of this user; /usr, a folder of root on every host.
+#[tokio::test]
+async fn one_wrong_folder() {
+    let db = TempDb::new().await;
+    let install = Install::new();
+    let (uid, gid) = (install.uid(), install.gid());
+    let run = |target: &str, args: &[&str]| {
+        install.set_env(&format!("BIGBROTR_BACKUP_URL={target}\n"));
+        let out = install
+            .command(args)
+            .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db))
+            .env("BIGBROTR_POSTGRES_URL", db.postgres_url())
+            .output()
+            .unwrap();
+        ended(&out)
+    };
+    let doctor = |target: &str| -> (i32, Value) {
+        let (code, text) = run(target, &["doctor", "--json"]);
+        (
+            code,
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")),
+        )
+    };
+    let mine = format!("file://{}", install.dir.with_file_name("backups").display());
+    install.set_env(&format!("BIGBROTR_BACKUP_URL={mine}\n"));
+    install.config_env();
+    let (code, right) = doctor(&mine);
+    assert_eq!((code, right.get("wrong_folders")), (0, None), "{right}");
+
+    let (code, wrong) = doctor("file:///usr");
+    assert_eq!(code, 3, "{wrong}");
+    assert_eq!(wrong["format"], "bigbrotr.doctor/1");
+    assert_eq!(wrong["wrong_folders"], serde_json::json!(["/usr"]));
+    let first = &wrong["findings"][0];
+    assert_eq!(
+        (&first["key"], &first["severity"]),
+        (&"wrong_folders".into(), &"problem".into())
+    );
+    let owner = format!("the folder /usr is owned by uid 0, not by BIGBROTR_UID {uid}");
+    assert_eq!(first["detail"], owner.as_str());
+    let fix = first["fix"].as_array().unwrap();
+    assert!(
+        fix[0].as_str().unwrap().starts_with("is its disk mounted?"),
+        "{first}"
+    );
+    assert_eq!(fix[1], format!("sudo chown -R {uid}:{gid} /usr"));
+    assert_eq!(
+        wrong["summary"]["fail"].as_u64(),
+        right["summary"]["fail"].as_u64().map(|n| n + 1)
+    );
+    for key in ["engines", "schema", "invariants"] {
+        assert!(!wrong[key].is_null(), "{key}: {wrong}");
+        assert_eq!(wrong[key], right[key], "{key}");
+    }
+    assert!(!wrong["disk"].is_null(), "{wrong}");
+
+    let (code, text) = run("file:///usr", &["doctor"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(
+        text.contains(&owner) && text.contains("invariants"),
+        "{text}"
+    );
 }
 
 // Property: a data folder behind as many links as Linux follows is found, and one link more is refused. Source of truth:
@@ -790,7 +1269,7 @@ fn stale_after_each_input() {
         let rules: Vec<&str> = warnings
             .iter()
             .filter_map(|w| w["rule"].as_str())
-            .filter(|rule| *rule != "available-memory")
+            .filter(|rule| *rule != "machine-memory")
             .collect();
         let want = stale.map(|_| "generated-files");
         assert_eq!(rules, Vec::from_iter(want), "{case}: {text}");
@@ -882,6 +1361,22 @@ fn stale_after_each_input() {
             "an edited generated file",
             |i| i.write("deploy/clickhouse/config.d/logs.xml", "<clickhouse/>\n"),
             "deploy/clickhouse/config.d/logs.xml is not the generated file",
+        ),
+        (
+            "an edited file of a service",
+            |i| {
+                // The folder also holds the files of the earlier runs, which no service has.
+                let compose = i.read("deploy/compose.yaml");
+                let (_, file) = compose.split_once("source: ./deploy/roles/").unwrap();
+                let (file, _) = file.split_once('}').unwrap();
+                i.write(&format!("deploy/roles/{file}"), "");
+            },
+            "deploy/roles/",
+        ),
+        (
+            "an edited copy of a backup",
+            |i| i.write("deploy/config/env", ""),
+            "deploy/config/env is not the generated file",
         ),
         (
             "a users file that others read",
@@ -1031,7 +1526,10 @@ fn a_removed_part_leaves_nothing() {
     let install = Install::new();
     install.config_env();
     let generated = |tree: Tree| -> Tree {
-        let ours = |path: &Path| path.starts_with("deploy") || path == Path::new(".env");
+        // Nothing deletes a file of deploy/roles/ (docs/spec/config.md#reload, "The files stay").
+        let stays = |path: &Path| path.starts_with("deploy/roles");
+        let ours =
+            |path: &Path| path.starts_with("deploy") && !stays(path) || path == Path::new(".env");
         tree.into_iter().filter(|(path, _)| ours(path)).collect()
     };
     let bare = generated(install.tree());
@@ -1050,9 +1548,9 @@ fn a_removed_part_leaves_nothing() {
     install.secret("heartbeat_url", "https://ping.example/x");
     install.config_env();
     let full = generated(install.tree());
-    let memory = Path::new("deploy/clickhouse/config.d/memory.xml");
-    assert_eq!(full[memory].1, b"<clickhouse></clickhouse>\n");
-    assert!(String::from_utf8_lossy(&bare[memory].1).contains("<background_pool_size>4<"));
+    let machine = Path::new("deploy/clickhouse/config.d/machine.xml");
+    let small = |tree: &Tree| String::from_utf8_lossy(&tree[machine].1).contains("mark_cache_size");
+    assert_eq!((small(&bare), small(&full)), (true, false));
     install.compose();
 
     install.set_env("BIGBROTR_BACKUP_URL=s3://bucket/prefix?endpoint=https://s3.example\n");
@@ -1087,12 +1585,17 @@ fn a_removed_part_leaves_nothing() {
 }
 
 // Property: config env reads a value of `.env` as Docker Compose does, whatever its quotes, its comment and its line
-// end, and what it writes into YAML comes back as the same text: the folder that it mounts for a `file://` target is the
-// one that Compose gives to the roles in BIGBROTR_BACKUP_URL, and the data folder that it made is the one that Compose
-// mounts. Source of truth: `docker compose config`, whose reader of `.env` is its own.
+// end, and what it writes into YAML comes back as the same text: maintain has in BIGBROTR_BACKUP_URL what Compose reads
+// from the line, the folder that config env mounts for a `file://` target is the one of that text, and the data folder
+// that it made is the one that Compose mounts. A blank line gives no variable. Source of truth: `docker compose
+// config`, whose reader of `.env` is its own: a file of the operator gives maintain the line as Compose reads it.
 #[test]
 fn config_env_reads_the_values_of_compose() {
     let install = Install::new();
+    install.write(
+        "compose.override.yaml",
+        "services: {maintain: {environment: {READ_BY_COMPOSE: \"${BIGBROTR_BACKUP_URL:-}\"}}}\n",
+    );
     let base = install.dir.with_file_name("b");
     let base = base.to_str().unwrap();
     for (line, folder) in [
@@ -1128,9 +1631,10 @@ fn config_env_reads_the_values_of_compose() {
         install.set_env(&format!("BIGBROTR_DATA='./my data $1'\n{line}\n"));
         let doc = install.config_env();
         let stack = install.compose();
-        let url = &stack["services"]["maintain"]["environment"]["BIGBROTR_BACKUP_URL"];
+        let env = &stack["services"]["maintain"]["environment"];
         // Compose prints a `$` of a value as `$$`.
         let plain = |v: &Value| v.as_str().unwrap().replace("$$", "$");
+        let read = plain(&env["READ_BY_COMPOSE"]);
         let volumes = stack["services"]["clickhouse"]["volumes"]
             .as_array()
             .unwrap();
@@ -1139,18 +1643,12 @@ fn config_env_reads_the_values_of_compose() {
             volume.map(|v| plain(&v["source"]))
         };
         if folder.is_empty() {
-            assert_eq!(
-                (plain(url), source("/backups")),
-                (String::new(), None),
-                "{line}"
-            );
+            assert_eq!((&*read, source("/backups")), ("", None), "{line}");
+            assert!(env["BIGBROTR_BACKUP_URL"].is_null(), "{line}: {env}");
         } else {
             let path = format!("{base}/{folder}");
-            assert_eq!(
-                plain(url),
-                format!("file://{path}"),
-                "{line}: the test itself"
-            );
+            assert_eq!(read, format!("file://{path}"), "{line}: the test itself");
+            assert_eq!(plain(&env["BIGBROTR_BACKUP_URL"]), read, "{line}");
             assert_eq!(source("/backups"), Some(path.clone()), "{line}");
             assert!(names(&doc, "folders").contains(&path), "{line}: {doc}");
         }
@@ -1161,6 +1659,73 @@ fn config_env_reads_the_values_of_compose() {
             Some(data.display().to_string())
         );
     }
+}
+
+// Property (race): while another process writes `bigbrotr.toml` again and again, by a rename and in place with a pause in
+// the middle of a value, a run ends well with the files of one whole version, or refuses with exit 2 and changes no
+// file. Sources of truth: the two versions, written here; the files that each version gives alone.
+#[test]
+fn the_file_changes_during_a_run() {
+    let install = Install::new();
+    let whole = ["11GB", "12GB"].map(|memory| {
+        install.memory(memory);
+        install.config_env();
+        let copy = install.read("deploy/config/bigbrotr.toml");
+        (
+            copy,
+            install.read("deploy/compose.yaml"),
+            block_of(&install),
+        )
+    });
+    let texts = [0, 1].map(|n| whole[n].0.clone());
+    let path = install.path("bigbrotr.toml");
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                for text in &texts {
+                    fs::write(path.with_extension("new"), text).unwrap();
+                    fs::rename(path.with_extension("new"), &path).unwrap();
+                    let half = text.find("GB\"").unwrap();
+                    fs::write(&path, &text[..half]).unwrap();
+                    std::thread::yield_now();
+                    fs::write(&path, text).unwrap();
+                }
+            }
+        }
+    });
+    let mut codes = BTreeSet::new();
+    let mut now = whole[1].clone();
+    // Until both ends were seen, and 40 runs at least.
+    let mut runs = 0;
+    while runs < 40 || (codes.len() < 2 && runs < 400) {
+        let (code, text) = install.run(&["config", "env"]);
+        assert!([0, 2].contains(&code), "{code}: {text}");
+        codes.insert(code);
+        let files = (
+            install.read("deploy/config/bigbrotr.toml"),
+            install.read("deploy/compose.yaml"),
+            block_of(&install),
+        );
+        if code == 0 {
+            assert!(whole.contains(&files), "{files:?}");
+            now = files;
+        } else {
+            assert_eq!(files, now, "{text}");
+        }
+        runs += 1;
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(codes.contains(&0), "no run ended well");
+}
+
+/// The lines of the block of `.env` that hold the memory limits.
+fn block_of(install: &Install) -> Vec<String> {
+    let env = install.read(".env");
+    let limits = env.lines().filter(|l| l.starts_with("BIGBROTR_MEM_"));
+    limits.map(str::to_owned).collect()
 }
 
 // Property: two runs take turns, and the second reads its inputs after the first has ended: while the lock on deploy/ is
@@ -1195,6 +1760,10 @@ fn two_runs_take_turns() {
         install.read(".env")
     );
 
+    // Not the tree of the runs above, which has the files of the services of two values of `memory`.
+    fs::remove_dir_all(install.path("deploy")).unwrap();
+    install.set_env("");
+    install.config_env();
     let alone = install.tree();
     fs::remove_dir_all(install.path("deploy")).unwrap();
     install.set_env("");
@@ -1208,4 +1777,33 @@ fn two_runs_take_turns() {
         assert!(run.wait().unwrap().success());
     }
     assert_eq!(install.tree(), alone);
+}
+
+// Property: with `[search] enabled = false` the profile of `admin` leaves the text index out of its inserts, and with
+// the key on or absent it does not; the file of the profile is stale until the next run. Source of truth:
+// docs/spec/config.md#search, the name of the setting in ClickHouse.
+#[test]
+fn search_off_reaches_the_admin_profile() {
+    const USERS: &str = "deploy/clickhouse/users.d/users.xml";
+    const OFF: &str = "<profiles><admin><exclude_materialize_skip_indexes_on_insert>search_text\
+                       </exclude_materialize_skip_indexes_on_insert></admin></profiles>";
+    let install = Install::new();
+    install.config_env();
+    let on = install.read(USERS);
+    assert!(on.contains("<profiles><admin></admin></profiles>"), "{on}");
+    assert!(on.contains("<profile>admin</profile>"), "{on}");
+
+    let toml = install.read("bigbrotr.toml");
+    for (value, profile) in [
+        ("false", OFF),
+        ("true", "<profiles><admin></admin></profiles>"),
+    ] {
+        install.write(
+            "bigbrotr.toml",
+            &format!("{toml}\n[search]\nenabled = {value}\n"),
+        );
+        let doc = install.config_env();
+        assert!(names(&doc, "files").iter().any(|f| f == USERS), "{doc}");
+        assert!(install.read(USERS).contains(profile), "{value}");
+    }
 }

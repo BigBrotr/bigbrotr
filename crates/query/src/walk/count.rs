@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 
 use super::estimate::sum;
-use super::{Id, Reads, SET, Source, Start, fix, now};
-use crate::error::date;
+use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now};
+use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
@@ -113,12 +113,6 @@ fn day(day: u64) -> String {
     date(i32::try_from(day).unwrap_or(i32::MAX))
 }
 
-/// The first day of the month of `day`.
-fn first_of_month(day: u64) -> u64 {
-    let of_month: u64 = self::day(day)[8..].parse().unwrap_or(1);
-    day + 1 - of_month
-}
-
 impl Reads<'_> {
     /// The number of the distinct events of `f`, on `path` or on the cheapest one, and of each group of `by`.
     pub(crate) async fn count(
@@ -145,21 +139,39 @@ impl Reads<'_> {
         if !path.holds_all() || self.q.has_removed(&source.locators).await? {
             return self.of_bodies(f, Some(path), groups).await;
         }
-        let mut slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
+        // A search is counted month by month, and takes the granules of its matches twice: for their keys, then for the
+        // events of these keys as they are now.
+        let by_words = path.main == Table::Text;
+        let most = self.budget.max_rows_to_read;
+        let (mut slicer, times) = if by_words {
+            (Slicer::of_months(f.since, now(), most), 2)
+        } else {
+            (Slicer::of_count(f.since, now(), most), 1)
+        };
+        let cost = |rows: &[Option<u64>]| sum(rows).map(|rows| rows.saturating_mul(times));
+        // The most rows of an estimate whose cost is inside the budget and at most `cost`.
+        let estimate_of = |cost: u64| cost.min(most) / times;
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
-        let Some(all) = sum(&rows).filter(|rows| self.has_room(*rows)) else {
+        let Some(all) = cost(&rows).filter(|rows| self.has_room(*rows)) else {
             if let Some(counted) = self.of_statistics(f, by).await? {
                 return Ok(counted);
             }
-            let most = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
-            let since = self.since_of(&source, f, &slicer, whole, most).await?;
-            return Err(self.over(sum(&rows), fix(f)).with_fits(since));
+            let paced = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
+            let since = self
+                .since_of(&source, f, &slicer, whole, estimate_of(paced))
+                .await?;
+            return Err(self.over(cost(&rows), fix(f)).with_fits(since));
         };
         self.spent += all;
 
         // the estimate of the whole range is in the budget: those of its slices only say how many keys a statement holds
-        let mut left = Some((whole, rows));
+        let mut left = if by_words {
+            let month = slicer.month(f.until);
+            Some((month, self.rows_of(&source, f, &month).await?))
+        } else {
+            Some((whole, rows))
+        };
         let (mut read, mut pace) = (0u64, None);
         while let Some((mut slice, mut rows)) = left {
             // The pace of the last statement says whether the rest ends in time: a refusal now, not when the time has
@@ -170,24 +182,34 @@ impl Reads<'_> {
                 if let Some(counted) = self.of_statistics(f, by).await? {
                     return Ok(counted);
                 }
-                let most = in_time(n, took, self.budget.max_time) / 2;
-                let since = self.since_of(&source, f, &slicer, whole, most).await?;
+                let paced = in_time(n, took, self.budget.max_time) / 2;
+                let since = self
+                    .since_of(&source, f, &slicer, whole, estimate_of(paced))
+                    .await?;
                 let cause = TooBroad::OverBudget(self.rows(all));
                 return Err(self.too_broad(cause, fix(f)).with_fits(since));
             }
-            while !is_held(&rows) {
+            // A range with no match of a search is passed over whole.
+            while !is_held(&rows) || (by_words && sum(&rows) != Some(0)) {
                 let Some(half) = slicer.halved(&slice) else {
+                    if is_held(&rows) {
+                        break;
+                    }
                     // A set costs a granule of each part for each author, however short the slice: the bodies decide.
                     return self.of_bodies(f, None, Groups::new(by)).await;
                 };
                 slice = half;
                 rows = self.rows_of(&source, f, &slice).await?;
             }
-            let n = sum(&rows).unwrap_or(0);
+            let n = cost(&rows).unwrap_or(0);
             // with an estimate of 0 no granule can hold a row
             if n > 0 {
                 let start = Instant::now();
-                let sql = keys(&path, &source, &groups, &slice);
+                let sql = if by_words {
+                    self.found(&source, &groups, &slice)
+                } else {
+                    keys(&path, &source, &groups, &slice)
+                };
                 for (key, n) in self.fetch::<(u64, u64)>(&sql, f).await? {
                     groups.add(key, n);
                 }
@@ -200,7 +222,11 @@ impl Reads<'_> {
             slicer.take(&slice, 0);
             left = match slicer.below(&slice) {
                 Some(top) => {
-                    let next = slicer.next(Some(top));
+                    let next = if by_words && n > 0 {
+                        slicer.month(Some(top))
+                    } else {
+                        slicer.next(Some(top))
+                    };
                     let rows = self.rows_of(&source, f, &next).await?;
                     Some((next, rows))
                 }
@@ -208,7 +234,7 @@ impl Reads<'_> {
             };
         }
         self.missed(&looks, &source.locators).await?;
-        let is_whole = matches!(path.main, Table::Events | Table::Sightings);
+        let is_whole = matches!(path.main, Table::Events | Table::Sightings | Table::Text);
         Ok(Counted {
             count: groups.count(),
             items: groups.items(),
@@ -220,6 +246,24 @@ impl Reads<'_> {
             plan: self.plan,
             cut: None,
         })
+    }
+
+    /// The events of a search in `slice`, by group: the keys of the rows that match, by the text index, then the events of
+    /// these keys. So a row that a merge has not replaced yet is no event more, and an event that lost its content is none.
+    fn found(&self, source: &Source, groups: &Groups, slice: &Slice) -> String {
+        let phrases = self.question.iter().flat_map(|q| q.conditions(true));
+        let phrases: String = phrases.map(|c| format!(" AND {c}")).collect();
+        format!(
+            "SELECT {} AS g, count() FROM bigbrotr.events AS e FINAL \
+             WHERE (e.kind, e.pubkey, e.created_at, e.id) IN \
+             (SELECT kind, pubkey, created_at, id {}{phrases}) AND e.level = 'full'{} \
+             GROUP BY g ORDER BY g LIMIT {} {}",
+            groups.sql(),
+            source.rows(slice, &Start::at(slice.to)),
+            between(slice.from, slice.to),
+            groups.keys(),
+            self.q.settings(FINAL)
+        )
     }
 
     /// The same from the bodies, all of them.

@@ -33,6 +33,7 @@ mod statistics;
 mod upgrade;
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
@@ -80,8 +81,14 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
 
 /// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    bigbrotr_in(Path::new("."), args, env, stdin)
+}
+
+/// `bigbrotr` in the folder `dir`.
+fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
+        .current_dir(dir)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
         .env_remove("BIGBROTR_CONFIG")
@@ -210,7 +217,7 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show` and `status relay`, an unknown question of `stats`, also
+// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also
 // one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
 // exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
 // release" of docs/spec/api.md#res-stats.
@@ -231,7 +238,6 @@ async fn not_found_says_what() {
         (&["event", &id][..], "event"),
         (&["event", &coordinate], "coordinate"),
         (&["relay", "show", url], "relay"),
-        (&["status", "relay", url], "relay"),
         (&["stats", "nosuch"], "question"),
         (
             &["stats", "arrival-spread", "--since", "2026-11"],
@@ -321,7 +327,7 @@ async fn refusal_lines() {
         (
             "wss://p.example",
             format!(
-                "refused\tpaused (rate limit) until {} (HTTP 429 with Retry-After 600)",
+                "refused\twaiting (rate limit) until {} (HTTP 429 with Retry-After 600)",
                 record::time(now + 10 * MIN)
             ),
         ),
@@ -341,8 +347,8 @@ async fn refusal_lines() {
         ),
         (
             "wss://big.example",
-            "pace\tchecked every 60 min, not 30: host big.example has 40 active relays (host ceiling 60 new \
-             connections an hour)"
+            "pace\tchecked every 7.5 h, not every 30 min: host big.example has 40 active relays (the census opens at \
+             most 10 new connections an hour to a host)"
                 .to_owned(),
         ),
     ];

@@ -84,14 +84,11 @@ pub struct Mention {
     pub from: Option<EventId>,
 }
 
+/// A URL text with its first event; `events`, `urls` and `capped` count only in the first row (`Store::mentions`).
 #[derive(clickhouse::Row, Deserialize)]
 struct MentionRow {
     text: String,
     from: [u8; 32],
-}
-
-#[derive(clickhouse::Row, Deserialize)]
-struct CountRow {
     events: u64,
     urls: u64,
     capped: Vec<[u8; 32]>,
@@ -166,38 +163,34 @@ impl Store {
     /// events name first.
     pub async fn mentions(&self, source: Events, from: Day, to: Day) -> Result<Mentions, Error> {
         let (rows, urls) = (source.rows(), source.urls());
-        let rows = format!("ins BETWEEN {from} AND {to} AND {rows}");
-        // The rows of one id (a copy not merged yet, a raised level) count once, by the richest one.
-        let counts: CountRow = self
+        // The copies of an event that are not merged yet hold the same tags: one of them counts. Each event has one item
+        // beside its URLs, so the group of that item, the first row, counts the events, those with no URL too.
+        let most = READ_URLS + 1;
+        let mut rows = self
             .job_query(
                 &format!(
-                    "SELECT count() AS events, sum(least(n, {EVENT_URLS})) AS urls, \
-                       groupArrayIf({CAPPED})(id, n > {EVENT_URLS}) AS capped \
-                     FROM (SELECT id, max(length({urls})) AS n FROM events WHERE {rows} GROUP BY id)"
+                    "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, count() AS events, \
+                       sum(least(n, {EVENT_URLS})) AS urls, \
+                       groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped \
+                     FROM (SELECT id, created_at, length(named) AS n, \
+                             arrayJoin(arrayConcat([(true, '')], \
+                               arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
+                             )) AS item \
+                           FROM (SELECT id, created_at, {urls} AS named FROM events \
+                                 WHERE ins BETWEEN {from} AND {to} AND {rows} LIMIT 1 BY id)) \
+                     GROUP BY item ORDER BY item.1 DESC, events DESC, item.2 LIMIT {most}"
                 ),
                 KIND,
             )?
-            .fetch_one()
-            .await
-            .map_err(ch_error("count the URLs of the stored events"))?;
-        let rows = self
-            .job_query(
-                &format!(
-                    "SELECT toValidUTF8(url) AS text, argMin(id, (created_at, id)) AS from FROM ( \
-                       SELECT id, created_at, \
-                         arrayJoin(arrayMap(v -> substringUTF8(v, 1, {TEXT_CHARS}), arraySlice({urls}, 1, {EVENT_URLS}))) \
-                           AS url \
-                       FROM events WHERE {rows}) \
-                     GROUP BY url ORDER BY count() DESC, url LIMIT {READ_URLS}"
-                ),
-                KIND,
-            )?
-            .fetch()
+            .fetch::<MentionRow>()
             .map_err(ch_error(MENTIONS))?;
+        let counts = rows.next().await.map_err(ch_error(MENTIONS))?;
+        let (events, urls, capped) =
+            counts.map_or((0, 0, Vec::new()), |c| (c.events, c.urls, c.capped));
         Ok(Mentions {
-            events: counts.events,
-            urls: counts.urls,
-            capped: counts.capped.into_iter().map(EventId).collect(),
+            events,
+            urls,
+            capped: capped.into_iter().map(EventId).collect(),
             rows,
         })
     }

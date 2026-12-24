@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
@@ -63,6 +63,19 @@ pub struct Attempt {
     pub status: Status,
 }
 
+/// Whether `url` waits for its validation: a relay that the census has not tried or that has not passed yet.
+pub async fn waits(c: &impl GenericClient, url: &str) -> Result<bool, Error> {
+    let at = "read whether a relay waits for its validation";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM candidate WHERE url = $1 AND status = 'waiting')",
+            &[&url],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
 /// A mention of `cand.url`: a new URL gets the whole row of `cand`; a URL that has a row only moves its
 /// `last_mentioned_at` to the later of the two (docs/spec/census.md#sources), so a mention never changes the attempt
 /// schedule or the status. Returns whether the row is new. Two writers of one new URL at once give one row: the second
@@ -115,20 +128,65 @@ pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Res
     Ok(changed == 1)
 }
 
-/// The `waiting` rows whose next attempt is due at `now`, the oldest first, at most `limit`. A row with no
-/// `next_attempt_at` has no attempt planned and is never due.
+/// Counts one URL of `network` that its last attempt, for `reason`, at `at` found to be no relay, in the UTC day of `at`.
+pub async fn count_expired(
+    c: &impl GenericClient,
+    network: Network,
+    reason: &str,
+    at: SystemTime,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO candidate_day AS d (day, network, reason, urls) \
+         VALUES (($1::timestamptz AT TIME ZONE 'UTC')::date, $2, $3, 1) \
+         ON CONFLICT (day, network, reason) DO UPDATE SET urls = d.urls + 1",
+        &[&at, &network.as_str(), &reason],
+    )
+    .await
+    .map_err(pg_error("count a URL that is no relay"))?;
+    Ok(())
+}
+
+/// The URLs found to be no relay in the UTC day of `since` and after it, by reason: the most frequent first.
+pub async fn expired_since(
+    c: &impl GenericClient,
+    since: SystemTime,
+) -> Result<Vec<(String, u64)>, Error> {
+    let at = "count the URLs that are no relay";
+    let rows = c
+        .query(
+            "SELECT reason, sum(urls) FROM candidate_day \
+             WHERE day >= ($1::timestamptz AT TIME ZONE 'UTC')::date GROUP BY reason ORDER BY 2 DESC, 1",
+            &[&since],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            let urls: i64 = get(r, 1, at)?;
+            Ok((get(r, 0, at)?, urls.unsigned_abs()))
+        })
+        .collect()
+}
+
+/// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`, past those of
+/// the hosts `without` (`RelayUrl::host`). A row with no `next_attempt_at` has no attempt planned and is never due.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
+    networks: &[Network],
+    without: &[String],
     limit: i64,
 ) -> Result<Vec<Candidate>, Error> {
     let at = "read the due candidates";
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
     let rows = c
         .query(
             "SELECT url, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
                next_attempt_at, last_reason, status FROM candidate \
-             WHERE status = 'waiting' AND next_attempt_at <= $1 ORDER BY next_attempt_at, url LIMIT $2",
-            &[&now, &limit],
+             WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = ANY($2) \
+               AND substring(url FROM '^wss?://(\\[[^]]*\\]|[^:/]+)') <> ALL($3) \
+             ORDER BY next_attempt_at, url LIMIT $4",
+            &[&now, &networks, &without, &limit],
         )
         .await
         .map_err(pg_error(at))?;

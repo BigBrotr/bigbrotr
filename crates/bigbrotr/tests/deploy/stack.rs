@@ -83,6 +83,8 @@ pub(super) fn docker(args: &[&str]) -> String {
 pub(super) struct Release {
     pub(super) dir: PathBuf,
     pub(super) project: String,
+    /// What `init` printed, as a pipe gets it.
+    said: String,
     _removed: Removed,
 }
 
@@ -119,7 +121,8 @@ impl Release {
     pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
-        let dir = at.join("install");
+        // `init` names the project of Compose after the folder.
+        let dir = at.join(&project);
         fs::create_dir_all(&dir).unwrap();
         // One line, a host that no resolver knows: the census takes its canaries from this list, and a test reaches no
         // relay of the internet.
@@ -129,9 +132,10 @@ impl Release {
             "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://seed1.example.net  # 0.178 1\n",
         )
         .unwrap();
-        let release = Release {
+        let mut release = Release {
             dir,
             project,
+            said: String::new(),
             _removed: Removed(at.clone()),
         };
         if !released() {
@@ -170,7 +174,7 @@ impl Release {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        text(&out, "init");
+        release.said = text(&out, "init");
         release
     }
 
@@ -222,14 +226,13 @@ impl Release {
         )
     }
 
-    /// A command in the install folder, as a shell of the operator runs it, with the name of the project.
-    fn command(&self, program: &str, args: &[&str]) -> Command {
+    /// A command in the install folder, as a shell of the operator runs it.
+    pub(super) fn command(&self, program: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(&self.dir)
             .env_clear()
             .envs(["PATH", "HOME"].map(|name| (name, std::env::var(name).unwrap_or_default())))
-            .env("COMPOSE_PROJECT_NAME", &self.project)
             .stdin(Stdio::null());
         cmd
     }
@@ -294,7 +297,7 @@ impl Release {
         self.bigbrotr(&["config", "env"]);
     }
 
-    fn container(&self, service: &str) -> String {
+    pub(super) fn container(&self, service: &str) -> String {
         let out = self.compose(&["ps", "--all", "--quiet", service]);
         let id = text(&out, service).trim().to_owned();
         assert!(!id.is_empty(), "no container of {service}");
@@ -390,7 +393,7 @@ fn services_of(stages: &[&str]) -> BTreeSet<String> {
 
 /// Property: Compose reads the joined file as the block of the specification without the services of later stages, key
 /// by key (command, user, secrets, health check, limits, mounts, networks, hardening), and it holds the services of
-/// v0.1 and v0.3 and no other; only `127.0.0.1:8123` is published, `cli` and `prometheus` alone have a profile, and
+/// v0.1 to v0.5 and no other; only `127.0.0.1:8123` is published, `cli` and `prometheus` alone have a profile, and
 /// every image has a digest. Source of truth: the table and the block of docs/spec/deploy.md, read by Compose.
 #[test]
 fn release_compose_matches_spec() {
@@ -398,10 +401,10 @@ fn release_compose_matches_spec() {
     let mut spec = resolved(&spec_compose());
     let services = built["services"].as_object().unwrap();
     let names: BTreeSet<String> = services.keys().cloned().collect();
-    assert_eq!(names, services_of(&["v0.1", "v0.3"]));
+    assert_eq!(names, services_of(&["v0.1", "v0.3", "v0.5"]));
 
-    let later: BTreeSet<String> = services_of(&["v0.5", "v0.6"]);
-    assert_eq!(later.len(), 3, "{later:?}");
+    let later: BTreeSet<String> = services_of(&["v0.6"]);
+    assert_eq!(later.len(), 2, "{later:?}");
     spec["services"]
         .as_object_mut()
         .unwrap()
@@ -789,6 +792,34 @@ fn secrets_readable_under_compose() {
     });
 }
 
+/// Property: the commands of the `next:` block of `init --yes` work as a person pastes them, one after the other in a
+/// shell in the install folder: the first starts every service on empty engines, and the second then exits 0 and prints
+/// the first screen. Source of truth: the block that `init` printed, and the services that Docker says are running.
+#[test]
+fn next_block_works_as_pasted() {
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    let next = release
+        .said
+        .lines()
+        .filter_map(|l| l.strip_prefix("next\t"));
+    let next: Vec<&str> = next.collect();
+    assert_eq!(next, ["docker compose up -d", "./bigbrotr status"]);
+    let paste = |command: &str| {
+        text(
+            &release.command("sh", &["-c", command]).output().unwrap(),
+            command,
+        )
+    };
+    let shown: Vec<String> = next.into_iter().map(paste).collect();
+    assert!(shown[1].starts_with("verdict\t"), "{}", shown[1]);
+    let running = release.compose(&["ps", "--services", "--status", "running"]);
+    let running = text(&running, "ps");
+    assert_eq!(
+        running.lines().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["census", "clickhouse", "collect", "maintain", "postgres"])
+    );
+}
+
 /// Property: `./bigbrotr` gives the binary the terminal of the person: with `LANG=C` a terminal shows the ASCII forms of
 /// docs/spec/cli.md#output where a UTF-8 locale shows marks, with `NO_COLOR=1` no escape sequence where one is without
 /// it, and `COLUMNS` of the shell is that of the container. Hostile: with no `bigbrotr.toml` it ends with an error and
@@ -796,14 +827,13 @@ fn secrets_readable_under_compose() {
 #[test]
 fn cli_service_terminal_and_config() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
-    // `config check` on a terminal, with the marks of its lines.
+    // `config env` on a terminal, with the mark of its line.
     let shown = |variables: &[(&str, &str)]| {
-        let mut script =
-            release.command("script", &["-qec", "./bigbrotr config check", "/dev/null"]);
+        let mut script = release.command("script", &["-qec", "./bigbrotr config env", "/dev/null"]);
         script
             .env("TERM", "xterm-256color")
             .envs(variables.iter().copied());
-        text(&script.output().unwrap(), "config check on a terminal")
+        text(&script.output().unwrap(), "config env on a terminal")
     };
     let plain = shown(&[("LANG", "C"), ("NO_COLOR", "1")]);
     assert!(plain.is_ascii() && !plain.contains('\u{1b}'), "{plain}");
@@ -892,8 +922,8 @@ async fn move_data_folder() {
 }
 
 /// The bucket of the object store of a test, and the key of the S3 server of compose.yaml.
-const BUCKET: &str = "bb-release";
-const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
+pub(super) const BUCKET: &str = "bb-release";
+pub(super) const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
 
 /// A stack with the S3 server of compose.yaml (docs/spec/deploy.md#test-s3) as a service on its network, its bucket and
 /// `secrets/backup_credentials`; the backup target is a folder of that bucket. `flags`, `relays` and `more`: of

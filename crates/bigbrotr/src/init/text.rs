@@ -6,9 +6,12 @@ use super::{Host, InitDoc, SecretsDoc, cores_text};
 use crate::cli::Style;
 use crate::config::HistoryDownload;
 use crate::config::size;
+use crate::deploy::owner::Owner;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
-use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, runway, thousands};
+use crate::render::form::{
+    DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
+};
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -22,6 +25,7 @@ const TERMINAL: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: WIDTH,
 };
 
@@ -200,6 +204,15 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         _ => unknown(estimate),
     };
     let mut disk = vec![one(disk)];
+    if let Some(search) = &estimate.search
+        && let Some(once) = search.disk_bytes
+        && search.largest_text_bytes > Some(0)
+    {
+        disk.push(vec![
+            text_index(once, search.month_bytes, search.at_most),
+            "none with --search off".to_owned(),
+        ]);
+    }
     if let Some(size) = &doc.keep_proposed {
         disk.push(one(format!("proposed: keep = \"{size}\"")));
     }
@@ -233,8 +246,17 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     }
     row("traffic", &traffic);
     let need = estimate.memory_need_bytes;
+    let of_index = estimate.search.as_ref().and_then(|s| s.memory_bytes);
     let memory = if answers.memory_bytes == super::whole_need(need) {
-        format!("{}, the computed need", size::text(answers.memory_bytes))
+        let what = if of_index == Some(need) {
+            ", that of the text index"
+        } else {
+            ""
+        };
+        format!(
+            "{}, the computed need{what}",
+            size::text(answers.memory_bytes)
+        )
     } else {
         format!(
             "{}; the computed need is {} GB",
@@ -256,10 +278,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             "write secrets/backup_credentials before the first start".to_owned(),
         ));
     }
-    setup.push(one(format!(
-        "how: https://bigbrotr.com/docs/{}/setup",
-        host.release()
-    )));
+    setup.push(one(format!("how: {}", host.docs("setup"))));
     row("setup", &setup);
     for warning in &doc.warnings {
         s.text(&format!("{} ", Mark::Attention.show(style)), warning);
@@ -327,12 +346,20 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             one("the token and the cookie key of serve".to_owned()),
         ],
     );
-    let keep = "keep a copy of secrets/identity_key off this host: no backup holds it";
-    s.line(&if style.tty {
-        format!("  {keep}")
-    } else {
-        format!("note\t{keep}")
-    });
+    let mut note = |text: &str| {
+        s.line(&if style.tty {
+            format!("  {text}")
+        } else {
+            format!("note\t{text}")
+        });
+    };
+    note("keep a copy of secrets/identity_key off this host: no backup holds it");
+    if Owner::of(host.uid, host.gid).is_another() {
+        note(&format!(
+            "init ran as root: what it made belongs to uid {}, the user of the services",
+            host.uid
+        ));
+    }
     row(
         &mut s,
         "wrote",

@@ -15,6 +15,10 @@ const KEYS: [(&str, &[&str]); 4] = [
 /// The aggregates that count a repeated row again.
 const PLAIN: [&str; 6] = ["count", "countif", "sum", "sumif", "uniq", "uniqif"];
 
+/// The one module whose `count()` is of the rows that a read takes, held against a budget: no answer gives it as a number
+/// of events.
+const ESTIMATES: &str = "crates/query/src/walk/estimate.rs";
+
 /// Every source file under `<root>/crates/*/src`: `.rs` and `.sql`. Job SQL is under `crates/jobs/sql`, outside it.
 fn sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -130,8 +134,9 @@ fn has_word(text: &str, word: &str) -> bool {
 
 /// The finding of each read of a record table in `text` (lower case) that counts with a plain aggregate: its select
 /// list, from the nearest `select` before the `from` or `join`, holds `count(`, `sum(` or `uniq(`, and the read has
-/// no `final` and no `group by` of the whole key before the end of its statement (a `"` in Rust, a `;` in SQL).
-fn plain_counts(text: &str, end: char) -> Vec<(usize, String)> {
+/// no `final` and no `group by` of the whole key before the end of its statement (a `"` in Rust, a `;` in SQL). With
+/// `of_cost` a `count(` is none.
+fn plain_counts(text: &str, end: char, of_cost: bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (table, key) in KEYS {
         for head in ["from ", "join "] {
@@ -169,6 +174,7 @@ fn plain_counts(text: &str, end: char) -> Vec<(usize, String)> {
                 let list = &text[select..at];
                 if PLAIN
                     .iter()
+                    .filter(|f| !(of_cost && **f == "count"))
                     .any(|f| has_word(list, f) && list.contains(&format!("{f}(")))
                 {
                     out.push((at, format!("a plain count of {table}")));
@@ -190,10 +196,10 @@ fn findings(root: &Path) -> Vec<String> {
         } else {
             '"'
         };
-        for (at, what) in plain_counts(&code, end) {
+        let name = path.strip_prefix(root).unwrap();
+        for (at, what) in plain_counts(&code, end, name == Path::new(ESTIMATES)) {
             let line = code[..at].matches('\n').count() + 1;
-            let name = path.strip_prefix(root).unwrap().display();
-            out.push(format!("{name}:{line}: {what}"));
+            out.push(format!("{}:{line}: {what}", name.display()));
         }
     }
     out
@@ -206,7 +212,9 @@ fn workspace() -> PathBuf {
 // Property: no product code counts a record table with a plain count(), sum() or uniq(); the exact forms (FINAL,
 // GROUP BY the whole key, uniqExact), the test items and the job SQL pass, and a planted plain count in a file under
 // crates/store/src is found by its file and line, also after an early test item; a file or a folder that only a
-// `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. Source of truth: the rule and the exact forms of
+// `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. The
+// module of the estimates may count rows with count(), and with no other aggregate; a file beside it, one with its name
+// elsewhere and one of a published document may not. Source of truth: the rule and the exact forms of
 // docs/spec/data.md#exact-counts, and the files planted here, whose findings are known by construction.
 #[test]
 fn plain_counts_are_refused() {
@@ -258,6 +266,12 @@ fn plain_counts_are_refused() {
     file("crates/net/src/limit/load.rs", &count("O"));
     file("crates/net/src/lib.rs", "mod limit;\nmod tests;\n");
     file("crates/net/src/tests.rs", &count("P"));
+    let sum = "const R: &str = \"SELECT sum(1) FROM events\";\n";
+    file(ESTIMATES, &format!("{}{sum}", count("Q")));
+    file("crates/query/src/walk/ranked.rs", &count("S"));
+    file("crates/query/src/walk/estimate/more.rs", &count("T"));
+    file("crates/store/src/walk/estimate.rs", &count("U"));
+    file("crates/core/src/doc/count.rs", &count("V"));
     file("crates/jobs/sql/day.sql", "SELECT count() FROM events;\n");
     file(
         "crates/jobs/src/day.sql",
@@ -266,15 +280,20 @@ fn plain_counts_are_refused() {
     assert_eq!(
         findings(&root),
         [
+            "crates/core/src/doc/count.rs:1: a plain count of events",
             "crates/jobs/src/day.sql:1: a plain count of events",
             "crates/net/src/limit/load.rs:1: a plain count of events",
             "crates/net/src/limit.rs:11: a plain count of events",
             "crates/net/src/limit.rs:21: a plain count of events",
             "crates/net/src/limit.rs:32: a plain count of events",
             "crates/net/src/tests.rs:1: a plain count of events",
+            "crates/query/src/walk/estimate/more.rs:1: a plain count of events",
+            "crates/query/src/walk/estimate.rs:2: a plain count of events",
+            "crates/query/src/walk/ranked.rs:1: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:4: a plain count of sightings",
             "crates/store/src/planted.rs:1: a plain count of events",
+            "crates/store/src/walk/estimate.rs:1: a plain count of events",
         ]
     );
     std::fs::remove_dir_all(&root).unwrap();

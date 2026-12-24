@@ -135,14 +135,10 @@ fn by_arrival(fields: &str, limit: usize) -> Filter {
     ))
 }
 
-// Property: a walk from no cursor over a `by_arrival` larger than the budget gives every id once, in the order (epoch,
-// id), each item with the number of its epoch, and each request reads at most its budget. Source of truth: a direct
-// query over `events` with the epoch computed from `created_at`, and `system.query_log`, as admin.
-#[tokio::test]
-async fn sliced_from_start() {
-    let db = rising().await;
-    let q = query(&db).await;
-    let expected: Vec<Arrived> = db
+/// The 50,000 rows of `rising` in the order of the walk, too many pages for one test: `sliced_from_start` walks up to the
+/// end of the middle epoch, `sliced_from_middle` from there. Gives the 25,000 rows of each.
+async fn halves(db: &TempDb) -> (Vec<Arrived>, Vec<Arrived>) {
+    let mut first: Vec<Arrived> = db
         .clickhouse()
         .query(&format!(
             "SELECT toUInt64({E0} + intDiv(created_at - {T0}, 100) * {STEP}) AS epoch, lower(hex(id)) FROM events ORDER BY epoch, id"
@@ -150,8 +146,44 @@ async fn sliced_from_start() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(expected.len(), 50_000);
+    assert_eq!(first.len(), 50_000);
+    let second = first.split_off(25_000);
+    assert!(first[24_999].0 == MIDDLE && second[0].0 > MIDDLE);
+    (first, second)
+}
+
+// Property: a walk from no cursor over a `by_arrival` larger than the budget gives every id once, in the order (epoch,
+// id), each item with the number of its epoch, and each request reads at most its budget. An open number above the middle
+// epoch ends this walk there, at the cursor from which the next test goes on. Source of truth: a direct query over
+// `events` with the epoch computed from `created_at`, and `system.query_log`, as admin.
+#[tokio::test]
+async fn sliced_from_start() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let (expected, _) = halves(&db).await;
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({}, 'import:1')",
+            MIDDLE + 1
+        ))
+        .await
+        .unwrap();
     let got = walk(&db, &q, &by_arrival("", 500), None, 20_000).await;
+    assert_eq!(got.items, expected);
+    let end = moved(&db, &got.next, MIDDLE, &"ff".repeat(32)).await;
+    assert_eq!(got.next, end);
+}
+
+// Property and source of truth: those of `sliced_from_start`, from its last cursor to the end of the data.
+#[tokio::test]
+async fn sliced_from_middle() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let (_, expected) = halves(&db).await;
+    let f = by_arrival("", 500);
+    let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
+    let got = walk(&db, &q, &f, Some(middle), 20_000).await;
     assert_eq!(got.items, expected);
 }
 

@@ -13,8 +13,9 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_census::discover::Options;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::dial::Dns;
-use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::chain;
+use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 
@@ -67,6 +68,145 @@ impl Clock for Skip {
     }
 }
 
+/// The address of the relay that a canary asks.
+const CANARY: Ipv4Addr = Ipv4Addr::new(127, 1, 4, 3);
+
+fn canary_url(relay: &Handle) -> RelayUrl {
+    canonical(&format!("ws://canary.dial.test:{}", relay.addr(0).port())).unwrap()
+}
+
+fn canary_name() -> std::io::Result<Fixed> {
+    let ip = IpAddr::V4(CANARY);
+    Ok(Fixed(HashMap::from([(
+        "canary.dial.test".into(),
+        vec![ip],
+    )])))
+}
+
+/// A relay on `ip` that answers and holds no event.
+async fn replay(ip: Ipv4Addr) -> Handle {
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    Server::spawn_on(ip, config).await.unwrap()
+}
+
+/// The addresses of the engines of `db`, resolved as the role does.
+async fn engines(db: &TempDb) -> Vec<IpAddr> {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+    let hosts = engine_hosts(&ch, &db.postgres_url()).unwrap();
+    engine_addresses(&hosts, &Resolver::new().unwrap(), Duration::ZERO)
+        .await
+        .unwrap()
+}
+
+// Property: the census of an installation that only measures relays needs no other role: with the file that `init
+// --store nothing --relay URL` writes, on a database where no role ever ran, the first round is due in the slice of the
+// start, checks the one relay of the file and is stored at the end of the slice; no event, sighting or session is
+// written. Source of truth: docs/spec/census.md#rounds (a round ends at the next multiple of 5 minutes), #scope (a
+// listed relay is entered at the start and is due at once), docs/spec/config.md#questions (the answer `nothing`), and
+// the rows read here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_round_of_an_installation_that_stores_nothing() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let ip = Ipv4Addr::new(127, 1, 4, 1);
+    let relay = replay(ip).await;
+    let url = format!("ws://only.dial.test:{}", relay.addr(0).port());
+    let names = HashMap::from([("only.dial.test".to_owned(), vec![IpAddr::V4(ip)])]);
+    let answering = replay(CANARY).await;
+    let list = [canary_url(&answering)];
+
+    let checked = crate::init::tests::checked_file(&["--store", "nothing", "--relay", &url]);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let (config, _) = checked.valid.unwrap();
+    assert!(!config.collects());
+    let Relays::Listed(listed) = &config.relays else {
+        panic!("{:?}", config.relays);
+    };
+    for table in ["governor", "role_status", "relay"] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        let rows = db.postgres().query_one(&sql, &[]).await.unwrap();
+        assert_eq!(rows.get::<_, i64>(0), 0, "{table}");
+    }
+
+    let net = net(
+        config.identity.guard(engines(&db).await),
+        Fixed(names),
+        Arc::new(Skip::default()),
+        &NetMetrics::default(),
+        Coordination::connect(&db.postgres_url()).await.unwrap(),
+        config::census_gap(config.new_connections_per_second),
+    );
+    let store = db.store_as("census").await;
+    let of = Installation::read(&store).await.unwrap();
+    let held = cycle::start(&store, &Wall, of).await.unwrap();
+    held.seed(&list, env!("CARGO_PKG_VERSION"), now)
+        .await
+        .unwrap();
+    let metrics = CensusMetrics::default();
+    let ends = cycle::slice_end(now);
+    let stop = async {
+        while metrics.last_round_timestamp_seconds.get() < ends / 1_000 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let directories = config.census.directories.iter();
+    cycle::run(
+        &store,
+        held,
+        &net,
+        Some(listed),
+        places(&config),
+        Options {
+            directories: directories.filter_map(Directory::source).collect(),
+            subscribe: true, // no kind is stored
+        },
+        Canary::new(&config.census.canary, &list, Box::new(canary_name)),
+        &Jump(AtomicI64::new(now)),
+        &metrics,
+        bigbrotr_store::governor::Every::new(),
+        stop,
+    )
+    .await
+    .unwrap();
+
+    let ch = db.clickhouse();
+    let round: (i64, String, String, u32) = ch
+        .query(
+            "SELECT toUnixTimestamp64Milli(finished), toString(canary), toString(status), subjects FROM rounds \
+             WHERE round = 1",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(round, (ends, "ok".into(), "ok".into(), 1));
+    let checks: Vec<(String, String)> = ch
+        .query(
+            "SELECT DISTINCT toString(type), toString(status) FROM checks WHERE round = 1 AND type IN ('open', 'read') \
+             ORDER BY 1",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let ok = |kind: &str| (kind.to_owned(), "ok".to_owned());
+    assert_eq!(checks, [ok("open"), ok("read")]);
+    let written: Vec<u64> = ch
+        .query(
+            "SELECT count() FROM events UNION ALL SELECT count() FROM sightings UNION ALL SELECT count() FROM sessions",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(written, [0, 0, 0]);
+}
+
 // Property: the dialer of the role (`census::net`, with the engine addresses that the role resolves from the engine
 // URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and their `nip11`
 // check `fail` with `http`, as they have no document; it refuses the relay whose name resolves to the engine address
@@ -84,19 +224,7 @@ async fn checks_dial() {
     let mut relays = Vec::new();
     for i in 0..2u8 {
         let ip = Ipv4Addr::new(127, 1, 4, i + 1);
-        let net = Server::spawn_on(
-            ip,
-            Config {
-                corpus: Vec::new(),
-                relays: 1,
-                rate: Rate::off(),
-                hostile: Vec::new(),
-                classes: Vec::new(),
-                served_log: None,
-            },
-        )
-        .await
-        .unwrap();
+        let net = replay(ip).await;
         let name = format!("r{i}.dial.test");
         names.insert(name.clone(), vec![IpAddr::V4(ip)]);
         let id = u32::from(i) + 1;
@@ -108,34 +236,8 @@ async fn checks_dial() {
         ));
         nets.push(net);
     }
-    let answering = Server::spawn_on(
-        Ipv4Addr::new(127, 1, 4, 3),
-        Config {
-            corpus: Vec::new(),
-            relays: 1,
-            rate: Rate::off(),
-            hostile: Vec::new(),
-            classes: Vec::new(),
-            served_log: None,
-        },
-    )
-    .await
-    .unwrap();
-    let canary = Canary::new(
-        &[canonical(&format!(
-            "ws://canary.dial.test:{}",
-            answering.addr(0).port()
-        ))
-        .unwrap()],
-        &[],
-        Box::new(|| {
-            let ip = IpAddr::V4(Ipv4Addr::new(127, 1, 4, 3));
-            Ok(Fixed(HashMap::from([(
-                "canary.dial.test".into(),
-                vec![ip],
-            )])))
-        }),
-    );
+    let answering = replay(CANARY).await;
+    let canary = Canary::new(&[canary_url(&answering)], &[], Box::new(canary_name));
     let trap = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     trap.set_nonblocking(true).unwrap();
     names.insert(
@@ -158,12 +260,7 @@ async fn checks_dial() {
         .await
         .unwrap();
 
-    let ch = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
-    let hosts = engine_hosts(&ch, &db.postgres_url()).unwrap();
-    let engines = engine_addresses(&hosts, &Resolver::new().unwrap(), Duration::ZERO)
-        .await
-        .unwrap();
+    let engines = engines(&db).await;
     assert!(
         engines.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
         "{engines:?}"

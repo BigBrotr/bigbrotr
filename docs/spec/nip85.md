@@ -121,7 +121,7 @@ Release: v0.10.
 <a id="serve"></a>
 ## Served and pushed
 
-Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)).
+Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)). maintain signs, and the deliverer of the census sends: it reads the events of the publication from the table and never holds the service key.
 
 **Served** (the relay interface of v0.9, [api.md#archive-relay](api.md#archive-relay)), only when `"relay"` is in `[serve] surfaces`. A filter whose `authors` names S reads the own events of S, under the access rules and limits of the archive relay:
 
@@ -151,7 +151,7 @@ A kind 30382 of this installation holds these tags, in this order; values are de
 |---|---|---|---|
 | `d` | the subject pubkey, 64 lowercase hex | — | — |
 | `rank` | the scaled rank of the run, 0 to 100 ([statistics.md#rank](statistics.md#rank)): 0 at or below the uniform score 1/n, 100 at the largest score of the run, linear in the logarithm between | `rank.rank` of the run | an opinion: personalized PageRank from the seeds of the kind 0, over the kind 3 lists stored at the cut |
-| `followers` | the number of distinct authors whose kind 3 at the cut lists the subject: in-edges of the run's graph | `rank.followers` (`follow_span` at the cut) | only lists this installation stored; lists of bots and follow-all lists count; self-follows do not |
+| `followers` | the number of distinct authors whose kind 3 at the cut lists the subject: in-edges of the run's graph | `rank.followers` (`list_span` at the cut) | only lists this installation stored; lists of bots and follow-all lists count; self-follows do not |
 | `first_created_at` | the smallest `created_at` of the subject's stored events, kind 1059 left out | `rank.first_ca` (`author_counts`, `ins ≤ as_of`) | self-declared by the author and can be set back; only stored events |
 | `post_cnt` | stored kind 1 events of the subject that are no reply: no `e` tag, or only `e` tags with the marker `mention` | `rank.posts` | only stored events; events of a kind stored at `meta` count in neither `post_cnt` nor `reply_cnt` |
 | `reply_cnt` | stored kind 1 events of the subject with an `e` tag whose NIP-10 marker is not `mention` (marked and positional replies) | `rank.replies` | as `post_cnt` |

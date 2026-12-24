@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::disk_day::{Reading, growth};
-use bigbrotr_store::pg::rows::job::BackupFacts;
+use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::pg::{dump, sqlstate, until_blocked};
@@ -68,6 +68,10 @@ async fn backup_facts_read_the_runs() {
         "INSERT INTO job (name, args, state, started, ended) VALUES \
            ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 7200)), \
            ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 3600)); \
+         INSERT INTO job (name, args, state, started, ended, checkpoint) VALUES \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"oldest_ms\": 1}}'), \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"cycle\": 3, \"done\": 41, \"total\": 112, \"unproven\": 1, \"oldest_ms\": 1796774400000, \"late\": 1}}'), \
+           ('backup', '{\"by\": \"backup run\"}', 'failed', now(), now(), '{\"cycle\": null}'); \
          INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) VALUES \
            ('events', '202611', 'b', 'p', 1, now(), 'fail', true), \
            ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true), \
@@ -86,6 +90,14 @@ async fn backup_facts_read_the_runs() {
             done_at: done.map(|s| t(DAY_START + s)),
             target_at: Some(t(DAY_START)),
             bad_chains: 2,
+            cycle: Some(Cycle {
+                cycle: 3,
+                done: 41,
+                total: 112,
+                unproven: 1,
+                oldest_ms: 1_796_774_400_000,
+                late: 1,
+            }),
         };
         assert_eq!(at(now).await, want, "{now}");
     }

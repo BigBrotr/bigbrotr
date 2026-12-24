@@ -166,7 +166,7 @@ async fn report_holds_four_documents() {
     assert_eq!(
         doc["versions"],
         json!({
-            "bigbrotr": binary.trim().trim_start_matches("bigbrotr "),
+            "bigbrotr": binary.split_whitespace().nth(1),
             "clickhouse": version,
             "postgres": before[0]["engines"]["postgres"]["version"],
             "clickhouse_schema": schema("clickhouse"),
@@ -299,9 +299,9 @@ async fn report_has_no_secret() {
 
 // doctor::report_has_no_path. Property: in an install folder whose own path, data folder, backup folder, secret files,
 // host, instance and user hold a marker, no byte of it is in the report: with every folder in order, with the backup
-// folder of another uid, and then with a data folder of another uid; the finding and the problem of `doctor` say
-// `(path)`, and keep the uid and the command. Source of truth: docs/spec/cli.md#doctor, the marker written here, the
-// text of the report itself.
+// folder of another uid, and then with a data folder of another uid; the findings of `doctor` and of `config check` say
+// `(path)`, and keep the uid and the command, with no part of a folder whose name has a quote. Source of truth:
+// docs/spec/cli.md#doctor, the marker written here, the text of the report itself.
 #[tokio::test]
 async fn report_has_no_path() {
     const MARK: &str = "5d2b81e0c7";
@@ -364,20 +364,27 @@ async fn report_has_no_path() {
         (&data.join("clickhouse"), "(path)/clickhouse"),
     ] {
         std::fs::create_dir_all(folder).unwrap();
-        let doc = clean(2);
-        let title = doc["doctor"]["title"].as_str().unwrap();
-        assert!(
-            title.contains(&format!("the folder {says} is owned by uid")),
-            "{title}"
+        let doc = clean(3);
+        let named = format!("the folder {says} is owned by uid");
+        let findings = doc["doctor"]["findings"].as_array().unwrap();
+        let of_folder = findings
+            .iter()
+            .find(|f| f["detail"].as_str().unwrap().starts_with(&named));
+        let finding = of_folder.unwrap_or_else(|| panic!("{findings:?}"));
+        assert_eq!(
+            (&finding["key"], &finding["severity"]),
+            (&json!("wrong_folders"), &json!("problem"))
         );
-        let fix = doc["doctor"]["fix"].to_string();
+        let fix = finding["fix"].to_string();
         assert!(
             fix.contains(&format!("chown -R {other}:")) && fix.contains(says),
             "{fix}"
         );
         let findings = doc["config_check"]["errors"].to_string();
         assert!(
-            findings.contains(says) && findings.contains("bind-folder"),
+            findings.contains(&named)
+                && findings.contains("bind-folder")
+                && !findings.contains("s/backups"),
             "{findings}"
         );
     }

@@ -26,7 +26,7 @@ pub struct Cut {
 }
 
 /// The installation that the numbers come from: two installations give two numbers for one question.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// `[identity] name`; null when the operator set none.
     pub name: Option<String>,

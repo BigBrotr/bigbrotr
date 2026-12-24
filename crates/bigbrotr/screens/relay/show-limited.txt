@@ -1,0 +1,31 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay is up, but not always, and is read once a day. Nothing to do.
+relay       wss://relay.example.com
+            204 · clearnet · class nip77
+state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09
+                        09:12 UTC
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
+twin        same host also as ws://relay.example.com
+limited     12 rounds in 24 h: new connections fail while the sockets of this
+            installation get answers (HTTP 503 with Retry-After 120)
+pace        checked every 7.5 h, not every 30 min: host relay.example.com has 40
+            active relays (the census opens at most 10 new connections an hour
+            to a host)
+live        socket revisit (over the limit of live relays at one address)
+            sockets live 0, history 1
+            no live session
+            0 events/s now · 3.40 GB of history today
+            0.4 % of the new events of the last 24 h came from no other relay
+received    544,918 in the sessions of the last 24 h · 0 announced
+            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+checks      14:05 UTC · open 187 ms ok · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+alerts      none

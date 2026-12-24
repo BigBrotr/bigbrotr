@@ -532,20 +532,19 @@ async fn drop_leaves_nothing_of_its_name() {
     let name = db.name().to_owned();
     db.reader().await;
     db.reader_public().await;
-    for companion in [format!("{name}_verify"), format!("{name}_piece")] {
-        for sql in [
-            format!("CREATE DATABASE {companion}"),
-            format!("CREATE TABLE {companion}.x (a UInt8) ENGINE = MergeTree ORDER BY a"),
-            format!("GRANT SELECT ON {companion}.* TO census"),
-        ] {
-            db.clickhouse().query(&sql).execute().await.unwrap();
-        }
-        let sql = format!("CREATE DATABASE {companion}");
-        beside.postgres().batch_execute(&sql).await.unwrap();
+    let companion = format!("{name}_verify");
+    for sql in [
+        format!("CREATE DATABASE {companion}"),
+        format!("CREATE TABLE {companion}.x (a UInt8) ENGINE = MergeTree ORDER BY a"),
+        format!("GRANT SELECT ON {companion}.* TO census"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
     }
+    let sql = format!("CREATE DATABASE {companion}");
+    beside.postgres().batch_execute(&sql).await.unwrap();
     let before = named(&beside, beside.name()).await;
     let users = ["collect", "census", "reader", "reader_public"];
-    let mut made: Vec<String> = ["", "_verify", "_piece"]
+    let mut made: Vec<String> = ["", "_verify"]
         .iter()
         .flat_map(|s| {
             [
@@ -559,7 +558,6 @@ async fn drop_leaves_nothing_of_its_name() {
             format!("grant on {name} to reader"),
             format!("grant on {name} to reader_public"),
             format!("grant on {name}_verify to census"),
-            format!("grant on {name}_piece to census"),
         ])
         .collect();
     made.sort();

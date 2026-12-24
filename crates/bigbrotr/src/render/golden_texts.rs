@@ -1,44 +1,42 @@
-//! Property: each v0.3 read document renders to the text of its example in docs/spec/cli.md, with the lines of v0.4
-//! and v0.5 left out as the release columns of docs/spec/cli.md#relay and #event say. Source of truth: the examples
-//! of the specification, read from docs/spec/cli.md and docs/spec/api.md at test time (the documents of api.md as
-//! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). A text is compared line by
-//! line and space by space, as docs/spec/cli.md#first-screen asks.
+//! The reference screens of `relay`, `event`, `backup`, `restore`, `prune` and `rebuild`, and what their texts do that
+//! no single screen shows: the pages of one table, a wider terminal, the row of a pipe. The documents of
+//! docs/spec/api.md come from `crates/core/tests/golden/`, which the core tests hold equal to that page.
+#![allow(clippy::unwrap_used)]
 
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
-    StatusDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
+use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
 use super::event::event;
 use super::examples::{
-    backup_list, backups, candidates, checks, cli_status, event_relays, every_relay, golden,
-    output, relays, sessions, sockets, spec,
+    backup_list, backups, candidates, checks, event_relays, every_relay, golden, relays, sessions,
+    sockets, spec,
 };
 use super::form::Listing;
+use super::prune::prune as prune_text;
 use super::relay::relay;
-use super::status::{backup_part, relays_part, status, tests as screens};
+use super::screens::{PIPE, Reference, TTY};
+use super::status::{backup_part, relays_part, tests as of_status};
 use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
 use crate::rebuild::{
     Dropped, Month, RebuildDoc, RebuildFormat, Statistics, Table, first_line, month_line,
     plan_text, rebuilt_text,
 };
-
-const TTY: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
+use crate::relay::RelayShown;
 
 /// Each line with its spaces at the ends taken off and each run of spaces inside as one.
 fn content(text: &str) -> Vec<String> {
@@ -47,70 +45,458 @@ fn content(text: &str) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn status_of_cli_md() {
-    let doc: StatusDoc = serde_json::from_value(cli_status()).unwrap();
-    let want = output("cli.md", "status", "$ bigbrotr status");
-    let got = status(&doc, &TTY);
-    assert!(got == want, "\n--- got\n{got}--- want\n{want}");
-    // `-q`: the verdict line alone (docs/spec/cli.md#output).
-    let quiet = Style { quiet: true, ..TTY };
-    assert_eq!(status(&doc, &quiet), "verdict   ok\n");
+/// The reference screens of this file.
+pub(super) fn references() -> Vec<Reference> {
+    let mut all = relay_references();
+    all.extend(event_references());
+    all.extend(ops_references());
+    all
 }
 
-/// The lines of `relay show` whose fields come at v0.4 or v0.5 (docs/spec/cli.md#relay, the table of lines), with
-/// the lines that continue them; and the write check of the `checks` lines (v0.5).
-fn without_later_lines(text: &str) -> String {
-    let later = ["collection", "removals", "nip11", "ssl", "dns · http"];
-    let mut out = String::new();
-    let mut dropping = false;
-    for line in text.lines() {
-        if line.starts_with(' ') && dropping || line.trim() == "write —" {
-            continue;
-        }
-        dropping = later.iter().any(|l| line.starts_with(&format!("{l} ")));
-        if !dropping {
-            out.push_str(line);
-            out.push('\n');
-        }
+fn relay_references() -> Vec<Reference> {
+    let list = "bigbrotr relay list";
+    let show = "bigbrotr relay show wss://relay.example.com";
+    let primal = "bigbrotr relay show wss://relay.primal.net";
+    let far = far_url();
+    let words = "a reason of many words ".repeat(12);
+
+    let mut largest_list = relay_page(true);
+    (largest_list.matching, largest_list.counts.collected) = (u64::MAX, u64::MAX);
+    largest_list.items[0].url.clone_from(&far);
+    largest_list.items[0].open_p50_ms = Some(u64::MAX);
+    let mut largest = shown(golden("relay"));
+    largest.now = Some(of_status::largest_relay_now());
+    let largest_doc = &mut largest.relay;
+    largest_doc.url.clone_from(&far);
+    largest_doc.aliases = vec![far.clone(); 5];
+    largest_doc.twin = Some(far.clone());
+    (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
+    let open = largest_doc.latest.open.as_mut().unwrap();
+    (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));
+    let mut largest_sessions: SessionsDoc = golden("sessions");
+    // A window to the second, and the longest status.
+    largest_sessions.items[0].t_from += 1;
+    largest_sessions.items[0].t_to += 1;
+    (
+        largest_sessions.items[0].id,
+        largest_sessions.items[0].found,
+    ) = (9_999_999_999, 9_999_999_999);
+    let mut largest_checks: ChecksDoc = golden("checks");
+    largest_checks.items[1].reason_text = Some(words);
+
+    let show_far = format!("bigbrotr relay show {far}");
+    vec![
+        Reference::new("relay/list", list, &relay_page(true), relays),
+        Reference::new("relay/list-largest", list, &largest_list, relays),
+        Reference::new(
+            "relay/list-empty",
+            format!("{list} --health unknown"),
+            &empty_page(),
+            relays,
+        ),
+        Reference::new(
+            "relay/list-down",
+            format!("{list} --health down"),
+            &down_page(),
+            sockets,
+        ),
+        Reference::new(
+            "relay/list-refused",
+            format!("{list} --socket refused"),
+            &refused_page(),
+            sockets,
+        ),
+        Reference::new(
+            "relay/list-candidates",
+            format!("{list} --candidates --limit 2"),
+            &candidates_page(),
+            candidates,
+        ),
+        Reference::new("relay/show", show, &shown(golden("relay")), relay),
+        Reference::new(
+            "relay/show-detail",
+            format!("{show} -v"),
+            &shown(golden("relay")),
+            relay,
+        ),
+        Reference::new("relay/show-largest", show_far, &largest, relay),
+        Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new(
+            "relay/show-no-collect",
+            show,
+            &left_relay(RoleState::Stale, 3_600),
+            relay,
+        ),
+        Reference::new(
+            "relay/show-late",
+            show,
+            &left_relay(RoleState::Late, 47),
+            relay,
+        ),
+        Reference::new("relay/show-down", show, &down_relay(), relay),
+        Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
+        Reference::new(
+            "relay/show-blocked",
+            show,
+            &refused_relay("bot_protection"),
+            relay,
+        ),
+        Reference::new(
+            "relay/show-alias",
+            "bigbrotr relay show wss://relay.example.com/inbox",
+            &alias(),
+            relay,
+        ),
+        Reference::new("relay/show-limited", show, &limited_relay(), relay),
+        Reference::new(
+            "relay/show-dormant",
+            "bigbrotr relay show wss://gone.example.com",
+            &dormant_relay(),
+            relay,
+        ),
+        Reference::new(
+            "relay/sessions",
+            format!("{primal} --sessions --limit 2"),
+            &golden::<SessionsDoc>("sessions"),
+            sessions,
+        ),
+        Reference::new(
+            "relay/sessions-largest",
+            format!("{primal} --sessions --limit 2"),
+            &largest_sessions,
+            sessions,
+        ),
+        Reference::new(
+            "relay/checks",
+            format!("{primal} --checks --type open --since 30d --limit 2"),
+            &golden::<ChecksDoc>("checks"),
+            checks,
+        ),
+        Reference::new(
+            "relay/checks-largest",
+            format!("{primal} --checks --type open --since 30d --limit 2"),
+            &largest_checks,
+            checks,
+        ),
+    ]
+}
+
+/// A URL of 200 characters.
+fn far_url() -> String {
+    format!("wss://relay.example.org/{}", "a".repeat(176))
+}
+
+/// `relay list` with a filter that no relay meets.
+fn empty_page() -> RelaysDoc {
+    let mut page = relay_page(true);
+    (page.matching, page.next) = (0, None);
+    page.items.clear();
+    page
+}
+
+/// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
+fn refused_relay(words: &str) -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["alerts"] =
+        json!([{ "name": "CertExpiry", "since_ms": 1_796_400_000_000_i64, "value": "in 9 days" }]);
+    relay["latest"]["open"]["status"] = "fail".into();
+    relay["latest"]["open"]["reason"] = "timeout".into();
+    relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
+    relay["limited"] = json!({
+        "last": "24h", "count": 1, "answer": { "reason": "timeout", "http_status": null, "retry_after": null }
+    });
+    relay["refused"] = json!({
+        "last": "7d", "count": 3, "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
+        "since_ms": READ_AT - 160 * MINUTE, "words": words,
+        "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
+                    "via": "1.1 proxy" }
+    });
+    relay["live"]["socket"] = "refused".into();
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// `relay` with what collect does with it now.
+fn shown(relay: RelayDoc) -> RelayShown {
+    let now = relay.live.as_ref().map(|_| of_status::relay_now());
+    let collect = relay.live.as_ref().map(|_| of_status::collect_now());
+    RelayShown {
+        relay,
+        now,
+        collect,
     }
-    out
 }
 
-#[test]
-fn relay_show_of_api_md() {
-    let doc: RelayDoc = golden("relay");
-    let want = output(
-        "cli.md",
-        "relay",
-        "$ ./bigbrotr relay show wss://relay.example.com",
+/// The first hour of a relay: no check, no session and no row of collect.
+fn new_relay() -> RelayShown {
+    let mut doc: RelayDoc = golden("relay");
+    doc.health = Health::Unknown;
+    doc.class = None;
+    doc.aliases.clear();
+    doc.twin = None;
+    let live = doc.live.as_mut().unwrap();
+    "probe".clone_into(&mut live.socket);
+    (live.sockets.live, live.sockets.history) = (0, 0);
+    (live.session, live.since_ms) = (None, None);
+    let r = &mut doc.received;
+    (r.last_24h, r.total) = (0, 0);
+    (r.announced.last_24h, r.announced.total) = (0, 0);
+    (doc.latest.open, doc.latest.read) = (None, None);
+    let l = &mut doc.latency;
+    (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
+    let o = &mut doc.open_success;
+    (o.ok, o.limited, o.refused, o.unknown, o.attempted) = (0, 0, 0, 0, 0);
+    doc.collection = None;
+    RelayShown {
+        relay: doc,
+        now: None,
+        collect: Some(of_status::collect_now()),
+    }
+}
+
+/// A relay of a collect that is in `state` and gave its last tick `age_s` ago; `chain` holds a late one.
+fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
+    let mut doc = shown(golden("relay"));
+    let collect = doc.collect.as_mut().unwrap();
+    (collect.state, collect.heartbeat_age_s) = (state, age_s);
+    collect.held_by = (state == RoleState::Late).then(|| "chain".to_owned());
+    doc
+}
+
+/// A relay that gives no connection.
+fn down_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "down".into();
+    relay["down_since_ms"] = (READ_AT - 30 * MINUTE).into();
+    relay["seen_up_by"] = 3.into();
+    relay["latest"]["open"]["status"] = "fail".into();
+    relay["latest"]["open"]["reason"] = "timeout".into();
+    relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
+    relay["latest"]["read"] = Value::Null;
+    relay["live"] = json!({
+        "socket": "backoff", "sockets": { "live": 0, "history": 0 }, "session": null, "since_ms": null
+    });
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    (now.attempts, now.live_rate) = (4, None);
+    now.next_attempt_ms = Some(READ_AT + 3 * MINUTE);
+    now.last_error = Some("timeout: no TCP connect in 10 s".to_owned());
+    doc
+}
+
+/// Another address of a relay.
+fn alias() -> RelayShown {
+    let mut doc: RelayDoc = golden("relay");
+    doc.url = "wss://relay.example.com/inbox".to_owned();
+    (doc.state, doc.alias_of) = (
+        RelayState::Alias,
+        Some("wss://relay.example.com".to_owned()),
     );
-    assert_eq!(relay(&doc, &TTY), without_later_lines(&want));
+    (doc.class, doc.live, doc.pace) = (None, None, None);
+    doc.aliases.clear();
+    shown(doc)
 }
 
-#[test]
-fn checks_of_api_md() {
-    let doc: ChecksDoc = golden("checks");
-    let want = output(
-        "cli.md",
-        "relay",
-        "$ ./bigbrotr relay show wss://relay.primal.net --checks --type open --since 30d --limit 2",
-    );
-    assert_eq!(checks(&doc, &TTY), want);
+/// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
+fn limited_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["live"] = json!({
+        "socket": "revisit", "revisit_reason": "address_cap", "sockets": { "live": 0, "history": 1 },
+        "session": null, "since_ms": null
+    });
+    relay["limited"] = json!({
+        "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
+    });
+    relay["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": READ_AT - 90 * MINUTE });
+    relay["pace"] = json!({
+        "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
+        "host_active_relays": 40, "host_ceiling_per_h": 10
+    });
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    // It has no live subscription.
+    (now.live_rate, now.live_filter) = (Some(0.0), None);
+    doc
 }
 
-#[test]
-fn sessions_of_api_md() {
-    let doc: SessionsDoc = golden("sessions");
-    let want = output(
-        "cli.md",
-        "relay",
-        "$ ./bigbrotr relay show wss://relay.primal.net --sessions --limit 2",
-    );
-    assert_eq!(sessions(&doc, &TTY), want);
+/// A relay that refused every address for 30 days.
+fn dormant_relay() -> RelayShown {
+    let mut doc: RelayDoc = golden("relay");
+    doc.url = "wss://gone.example.com".to_owned();
+    (doc.health, doc.state) = (Health::Down, RelayState::Dormant);
+    doc.refused.words = Some(Words::Refuses);
+    doc.state_reason = "refused-30d".to_owned();
+    doc.refused.since_ms = Some(1_790_899_200_000);
+    doc.live = None;
+    shown(doc)
 }
 
-/// One row of the table of docs/spec/cli.md#relay as an item of `bigbrotr.relays/1`; `seen` is the value of
+fn event_references() -> Vec<Reference> {
+    let both = |(doc, page): &(EventDoc, EventRelaysDoc), style: &Style| event(doc, page, style);
+    let attic = "bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18";
+    let of_api = "bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
+    let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
+    let far = far_url();
+
+    let (mut largest, mut largest_page) = attic_event();
+    largest.event.kind = 30_023;
+    let tag = |n: usize| vec!["d".to_owned(), format!("{n}{}", "x".repeat(300))];
+    largest.event.tags = Some((0..40).map(tag).collect());
+    largest.event.content = Some("a reason of many words ".repeat(12));
+    largest.verified.sig = false;
+    // The counts of a presence and of the write relays add up.
+    let n = 1_000_000_000_000_u64;
+    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": null,
+        "unknown": 5 * n, "gone_by_cause": null,
+        "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
+    let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
+        "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
+    largest.write_relays = serde_json::from_value(write).unwrap();
+    largest.presence.as_mut().unwrap().counts = serde_json::from_value(counts).unwrap();
+    largest_page.items[0].relay.clone_from(&far);
+    let mut largest_proofs = every_relay(&far);
+    largest_proofs["items"][0]["relay"] = json!(far);
+    let read = |page: Value| -> EventRelaysDoc { serde_json::from_value(page).unwrap() };
+
+    vec![
+        Reference::new("event/event", attic, &attic_event(), both),
+        Reference::new(
+            "event/coordinate",
+            format!("bigbrotr event 30023:{author}:attic-log"),
+            &attic_log(),
+            both,
+        ),
+        Reference::new(
+            "event/every-presence",
+            of_api,
+            &(
+                golden::<EventDoc>("event"),
+                read(every_relay("wss://www.nos.lol")),
+            ),
+            both,
+        ),
+        Reference::new(
+            "event/largest",
+            format!("bigbrotr event 30023:{author}:0"),
+            &(largest, largest_page),
+            both,
+        ),
+        Reference::new(
+            "event/relays",
+            format!("{of_api} --relays"),
+            &read(every_relay("wss://www.nos.lol")),
+            event_relays,
+        ),
+        Reference::new(
+            "event/relays-absent",
+            format!("{of_api} --relays --presence absent --limit 2"),
+            &absent_relays(),
+            event_relays,
+        ),
+        Reference::new(
+            "event/relays-largest",
+            format!("{of_api} --relays"),
+            &read(largest_proofs),
+            event_relays,
+        ),
+    ]
+}
+
+/// The first event as the current of three versions of one coordinate.
+fn attic_log() -> (EventDoc, EventRelaysDoc) {
+    let (mut doc, page) = attic_event();
+    doc.event.kind = 30_023;
+    doc.event.tags = Some(vec![vec!["d".into(), "attic-log".into()]]);
+    doc.versions = NonZeroU64::new(3);
+    (doc, page)
+}
+
+/// The absent items of docs/spec/api.md#res-event-relays as a page.
+fn absent_relays() -> EventRelaysDoc {
+    let mut page: Value = golden("event_relays");
+    let items = page["items"].as_array_mut().unwrap();
+    items.retain(|i| i["presence"] == "absent");
+    assert_eq!(items.len(), 2);
+    // The cursor of the last of the two: `{"k": [null, <its URL>], "f": <the hash of the filter>}`
+    // (docs/spec/api.md#pagination).
+    page["next"] =
+        "eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9".into();
+    serde_json::from_value(page).unwrap()
+}
+
+fn ops_references() -> Vec<Reference> {
+    let list = "bigbrotr backup list";
+    let mut backups_doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
+    backups_doc.items[0].tag = Some("pre-0.5.0".to_owned());
+    let mut no_backup = backups_doc.clone();
+    no_backup.items.clear();
+    let prune = |name, typed: &str, question: &'static str, doc: PruneDoc| {
+        let doc = OpsReport::Prune(Box::new(doc));
+        Reference::dialog(
+            name,
+            typed,
+            prune_plan(&doc, &TTY) + question + &prune_result(&doc, &TTY),
+        )
+    };
+    let kinds = "Type the kinds to confirm: 4,1059\n";
+    let mut all = vec![
+        Reference::new("backup/list", list, &backups_doc, backups),
+        Reference::new("backup/list-empty", list, &no_backup, backups),
+        Reference::fixed(
+            "restore/dry-run",
+            "bigbrotr restore pre-0.5.0 --dry-run",
+            |style| plan::restore(&restore_plan(), style),
+        ),
+        prune(
+            "prune/kinds-lean",
+            "bigbrotr prune --kinds 4,1059 --to lean",
+            kinds,
+            pruned_kinds("lean"),
+        ),
+        prune(
+            "prune/kinds-meta",
+            "bigbrotr prune --kinds 4,1059 --to meta",
+            kinds,
+            pruned_kinds("meta"),
+        ),
+        prune(
+            "prune/import",
+            "bigbrotr prune --import 2",
+            "Type the import number to confirm: 2\n",
+            pruned_import(),
+        ),
+        Reference::new(
+            "prune/kinds-confirmed",
+            "bigbrotr prune --kinds 4,1059 --to lean --confirm=4,1059",
+            &pruned_kinds("lean"),
+            prune_text,
+        ),
+        Reference::new(
+            "prune/import-kept",
+            "bigbrotr prune --import 2 --confirm=2",
+            &pruned_import_kept(),
+            prune_text,
+        ),
+    ];
+    for (name, doc) in [
+        ("rebuild/statistics", rebuilt_statistics()),
+        ("rebuild/locator", rebuilt_locator()),
+    ] {
+        all.push(Reference::fixed(
+            name,
+            format!("bigbrotr rebuild {}", doc.table),
+            move |style| rebuild(&doc, style),
+        ));
+    }
+    for (name, table, plan) in drop_plans() {
+        let typed = format!("bigbrotr rebuild {table} --drop-removed --dry-run");
+        all.push(Reference::fixed(name, typed, move |style| {
+            plan_text(table, &plan, style) + "dry run: nothing was changed\n"
+        }));
+    }
+    all
+}
+
+/// One row of `relay list` as an item of `bigbrotr.relays/1`; `seen` is the value of
 /// `events_30d` and the share of `seen_on_no_other` (v0.4), `None` before v0.4.
 fn relay_item(
     url: &str,
@@ -126,7 +512,7 @@ fn relay_item(
     });
     json!({
         "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
-        "down_since_ms": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
+        "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
         "removals": null, "history": null, "reach": null, "missing": {},
@@ -134,9 +520,8 @@ fn relay_item(
     })
 }
 
-/// The page behind the `relay list` text of docs/spec/cli.md#relay: the six rows of the text, `matching` 1,482, and
-/// the `counts` and `next` of the `--json` line of the same section; `v04` false gives the v0.3 page, whose
-/// statistics columns are `null`.
+/// A page of six relays of 1,482, with the `counts` and the `next` of the `--json` line of docs/spec/cli.md#relay;
+/// `v04` false gives the v0.3 page, whose statistics columns are `null`.
 fn relay_page(v04: bool) -> RelaysDoc {
     let text = spec("cli.md");
     let line = text
@@ -145,6 +530,14 @@ fn relay_page(v04: bool) -> RelaysDoc {
         .unwrap();
     let excerpt: Value = serde_json::from_str(line).unwrap();
     let seen = |n: u64, share: Option<f64>| v04.then_some((n, share));
+    let mut failing = relay_item(
+        "wss://relay.nostr.bg",
+        "up",
+        Some("paged"),
+        Some(402),
+        seen(2_901_330, Some(0.008)),
+    );
+    failing["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": 1_796_807_100_000_i64 });
     let items = vec![
         relay_item(
             "wss://relay.damus.io",
@@ -167,13 +560,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
             Some(188),
             seen(14_880_417, Some(0.044)),
         ),
-        relay_item(
-            "wss://relay.nostr.bg",
-            "flaky",
-            Some("paged"),
-            Some(402),
-            seen(2_901_330, Some(0.008)),
-        ),
+        failing,
         relay_item(
             "wss://relay.noswhere.com",
             "up",
@@ -188,32 +575,6 @@ fn relay_page(v04: bool) -> RelaysDoc {
         "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
-}
-
-#[test]
-fn relay_list_of_cli_md() {
-    let want = output("cli.md", "relay", "$ ./bigbrotr relay list");
-    assert_eq!(relays(&relay_page(true), &TTY), want);
-    // The two columns of the statistics are not in this width, so v0.3 prints the same.
-    assert_eq!(relays(&relay_page(false), &TTY), want);
-
-    // `-q` prints only the URLs (docs/spec/cli.md#relay, `--health down,flaky -q`).
-    let mut page = relay_page(true);
-    page.items.retain(|r| {
-        matches!(
-            r.url.as_str(),
-            "wss://relay.nostr.bg" | "wss://relay.example.net"
-        )
-    });
-    let quiet = Style { quiet: true, ..TTY };
-    assert_eq!(
-        relays(&page, &quiet),
-        output(
-            "cli.md",
-            "relay",
-            "$ ./bigbrotr relay list --health down,flaky -q"
-        )
-    );
 }
 
 /// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
@@ -268,56 +629,7 @@ fn wider_terminal_adds_columns() {
     }
 }
 
-/// The texts of `relay` and `event` at the largest values of their documents: a URL of 200 characters, an event with 40
-/// tags, a content of 60 words, counts of 20 digits (10 in the table of sessions), each proof of an absence.
-pub(super) fn largest_reads(style: &Style) -> Vec<(&'static str, String)> {
-    let far = format!("wss://relay.example.org/{}", "a".repeat(176));
-    let words = "a reason of many words ".repeat(12);
-    let mut list = relay_page(true);
-    (list.matching, list.counts.collected) = (u64::MAX, u64::MAX);
-    list.items[0].url.clone_from(&far);
-    list.items[0].open_p50_ms = Some(u64::MAX);
-    let mut one: RelayDoc = golden("relay");
-    one.url.clone_from(&far);
-    one.aliases = vec![far.clone(); 5];
-    one.twin = Some(far.clone());
-    (one.received.last_24h, one.received.total) = (u64::MAX, u64::MAX);
-    one.latest.open.as_mut().unwrap().reason_text = Some(words.clone());
-    one.latest.open.as_mut().unwrap().reason = Some("timeout".to_owned());
-    let mut sessions_page: SessionsDoc = golden("sessions");
-    // A window to the second, and the longest status.
-    sessions_page.items[0].t_from += 1;
-    sessions_page.items[0].t_to += 1;
-    (sessions_page.items[0].id, sessions_page.items[0].found) = (9_999_999_999, 9_999_999_999);
-    let mut checks_page: ChecksDoc = golden("checks");
-    checks_page.items[1].reason_text = Some(words.clone());
-    let (mut doc, mut page) = attic_event();
-    doc.event.kind = 30_023;
-    let tag = |n: usize| vec!["d".to_owned(), format!("{n}{}", "x".repeat(300))];
-    doc.event.tags = Some((0..40).map(tag).collect());
-    doc.event.content = Some(words);
-    doc.verified.sig = false;
-    // The counts of a presence add up.
-    let n = 1_000_000_000_000_u64;
-    let counts = json!({ "relays": 6 * n + 5, "served": 4, "announced": 1, "absent": n, "gone": null,
-        "unknown": 5 * n, "gone_by_cause": null,
-        "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
-    doc.presence.as_mut().unwrap().counts = serde_json::from_value(counts).unwrap();
-    page.items[0].relay.clone_from(&far);
-    let mut proofs = every_relay(&far);
-    proofs["items"][0]["relay"] = json!(far);
-    let proofs: EventRelaysDoc = serde_json::from_value(proofs).unwrap();
-    vec![
-        ("relay list", relays(&list, style)),
-        ("relay show", relay(&one, style)),
-        ("relay show --sessions", sessions(&sessions_page, style)),
-        ("relay show --checks", checks(&checks_page, style)),
-        ("event", event(&doc, &page, style)),
-        ("event --relays", event_relays(&proofs, style)),
-    ]
-}
-
-/// The page of an example of docs/spec/collect.md#backoff: the relays of its rows with their `health`, their socket and
+/// A page of `relay list --socket`: the relays of its rows with their `health`, their socket and
 /// how long before `READ_AT` they went down.
 fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> RelaysDoc {
     let items: Vec<Value> = rows
@@ -347,19 +659,15 @@ fn socket(state: &str, attempts: u32, next: i64, refused: Option<i64>, error: &s
             "refused_since_ms": refused.map(|ms| READ_AT - ms) })
 }
 
-/// Property: `relay list --health down` and `--socket` print the socket columns, with since when a relay is down or
-/// refused and why under its row; a pipe has the same facts as fields of the row, with the instants. A relay that
-/// collect has no status of has `—`, and one that is connected again does not show its old error. Source of truth: the
-/// two examples of docs/spec/collect.md#backoff and the sentences under them.
-#[test]
-fn relay_sockets_of_collect_md() {
-    let down = socket_page(
+fn down_page() -> RelaysDoc {
+    let day = 24 * 60 * MINUTE;
+    socket_page(
         68,
         &[
             (
                 "wss://relay.example.net",
                 "down",
-                Some((6 * 24 + 23) * 60 * MINUTE),
+                Some(6 * day + 23 * 60 * MINUTE),
                 socket("backoff", 58, 240 * MINUTE, None, "tls"),
             ),
             (
@@ -375,14 +683,11 @@ fn relay_sockets_of_collect_md() {
                 socket("backoff", 10, 11 * MINUTE, None, "http"),
             ),
         ],
-    );
-    let want = output(
-        "collect.md",
-        "backoff",
-        "$ bigbrotr relay list --health down",
-    );
-    assert_eq!(sockets(&down, &TTY), want);
-    let refused = socket_page(
+    )
+}
+
+fn refused_page() -> RelaysDoc {
+    socket_page(
         5,
         &[
             (
@@ -404,16 +709,15 @@ fn relay_sockets_of_collect_md() {
                 ),
             ),
         ],
-    );
-    let want = output(
-        "collect.md",
-        "backoff",
-        "$ bigbrotr relay list --socket refused",
-    );
-    assert_eq!(sockets(&refused, &TTY), want);
+    )
+}
 
-    let pipe = Style { tty: false, ..TTY };
-    let row = sockets(&refused, &pipe);
+/// Property: a pipe has the facts of the socket columns as fields of the row, with the instants. A relay that collect has
+/// no status of has `—`, and one that is connected again does not show its old error. Source of truth: the sentences
+/// under the table of docs/spec/collect.md#backoff.
+#[test]
+fn relay_sockets_in_a_pipe_and_with_no_status() {
+    let row = sockets(&refused_page(), &PIPE);
     assert_eq!(
         row.lines().next().unwrap(),
         "wss://paid.example.org\tactive\tup\trefused\t1\t2026-12-09T10:50:17Z\t—\t2026-12-09T10:26:17Z\thttp"
@@ -443,42 +747,47 @@ fn relay_sockets_of_collect_md() {
     );
 }
 
-/// Property: `relay list --candidates` prints one row per URL with the reason of its last attempt under it, a relay
-/// text in it with no control character; an empty queue is a sentence, and nothing in a pipe and with `-q`. Source of
-/// truth: the example of docs/spec/cli.md#relay and docs/spec/cli.md#output.
-#[test]
-fn candidates_of_cli_md() {
-    let item = |url: &str, source: &str, attempts: u16, next: Option<i64>, reason: Option<&str>| {
-        json!({ "url": url, "network": "clearnet", "source": source, "discovered_ms": 1, "last_mentioned_ms": 1,
-                "status": if next.is_some() { "waiting" } else { "expired" }, "attempts": attempts,
-                "next_attempt_ms": next, "last_reason": reason })
-    };
-    let page = |matching: u64, items: &[Value], next: Option<&str>| -> Candidates {
-        serde_json::from_value(json!({
-            "format": "bigbrotr.candidates/1", "ok": true, "matching": matching, "items": items, "next": next
-        }))
-        .unwrap()
-    };
-    let command = "$ ./bigbrotr relay list --candidates --limit 2";
-    let want = output("cli.md", "relay", command);
-    let cursor = want.lines().last().unwrap().strip_prefix("next: --cursor ");
-    let doc = page(
-        1_184,
-        &[
-            // 2026-12-09 14:10 UTC.
-            item(
-                "wss://new.example.com",
-                "event",
-                0,
-                Some(1_796_825_400_000),
-                None,
-            ),
-            item("wss://old.example.org", "nip66", 8, None, Some("dns")),
-        ],
-        cursor,
+fn candidate(
+    url: &str,
+    source: &str,
+    attempts: u16,
+    next: Option<i64>,
+    reason: Option<&str>,
+) -> Value {
+    json!({ "url": url, "network": "clearnet", "source": source, "discovered_ms": 1, "last_mentioned_ms": 1,
+            "status": if next.is_some() { "waiting" } else { "expired" }, "attempts": attempts,
+            "next_attempt_ms": next, "last_reason": reason })
+}
+
+fn candidates_of(matching: u64, items: &[Value], next: Option<&str>) -> Candidates {
+    serde_json::from_value(json!({
+        "format": "bigbrotr.candidates/1", "ok": true, "matching": matching, "items": items, "next": next
+    }))
+    .unwrap()
+}
+
+/// One that waits for its first attempt, and one that expired after its last.
+fn candidates_page() -> Candidates {
+    // 2026-12-09 14:10 UTC.
+    let waits = candidate(
+        "wss://new.example.com",
+        "event",
+        0,
+        Some(1_796_825_400_000),
+        None,
     );
-    assert_eq!(candidates(&doc, &TTY), want);
-    let pipe = Style { tty: false, ..TTY };
+    let expired = candidate("wss://old.example.org", "nip66", 8, None, Some("dns"));
+    let next = "eyJrIjpbIm9sZC5leGFtcGxlLm9yZyJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9";
+    candidates_of(1_184, &[waits, expired], Some(next))
+}
+
+/// Property: in a pipe `relay list --candidates` prints one row per URL with the reason of its last attempt; a relay text
+/// has no control character; an empty queue is a sentence, and nothing in a pipe and with `-q`. Source of truth:
+/// docs/spec/cli.md#relay and docs/spec/cli.md#output.
+#[test]
+fn candidates_in_a_pipe_and_empty() {
+    let doc = candidates_page();
+    let pipe = PIPE;
     assert_eq!(
         candidates(&doc, &pipe),
         "wss://new.example.com\tclearnet\tevent\twaiting\t0\t2026-12-09 14:10\t—\n\
@@ -489,7 +798,7 @@ fn candidates_of_cli_md() {
         candidates(&doc, &quiet),
         "wss://new.example.com\nwss://old.example.org\n"
     );
-    let empty = page(0, &[], None);
+    let empty = candidates_of(0, &[], None);
     assert_eq!(candidates(&empty, &TTY), "no candidates\n");
     // The page after the last one of a queue that shrank: the queue is not empty.
     let mut past = empty.clone();
@@ -497,9 +806,9 @@ fn candidates_of_cli_md() {
     assert_eq!(candidates(&past, &TTY), "412 candidates\n");
     assert_eq!(candidates(&empty, &pipe), "");
     assert_eq!(candidates(&empty, &quiet), "");
-    let hostile = page(
+    let hostile = candidates_of(
         1,
-        &[item(
+        &[candidate(
             "wss://x.example/\u{1b}[2J",
             "a\nb",
             1,
@@ -520,7 +829,7 @@ fn candidates_of_cli_md() {
 #[test]
 fn a_pipe_is_never_cut() {
     let long = "x".repeat(300);
-    let pipe = Style { tty: false, ..TTY };
+    let pipe = PIPE;
     let with = |doc: Value, at: &str| -> Value {
         let mut doc = doc;
         *doc.pointer_mut(at).unwrap_or_else(|| panic!("{at}")) = long.clone().into();
@@ -538,12 +847,12 @@ fn a_pipe_is_never_cut() {
     let candidate: Candidates = read(with(candidate, "/items/0/last_reason"));
     let error = socket("backoff", 3, 1, None, &long);
     let page = socket_page(1, &[("wss://x.example", "down", None, error)]);
-    let part = serde_json::to_value(screens::out_of_live()).unwrap();
+    let part = serde_json::to_value(of_status::out_of_live()).unwrap();
     let (paused, backoff): (Value, Value) = (
         with(part.clone(), "/paused/0/reasons/0"),
         with(part, "/backoff/0/reason"),
     );
-    let mut backup = serde_json::to_value(screens::failed_backup()).unwrap();
+    let mut backup = serde_json::to_value(of_status::failed_backup()).unwrap();
     backup["failures"] = 1.into();
     backup["failed"] = json!([{ "table": "events", "partition": "202705", "backup": "2027-05-11T0140Z", "at_ms": 1,
                                 "detail": long }]);
@@ -604,41 +913,61 @@ fn relay_list_pipe_has_every_field() {
     }
 }
 
-/// Property: the state line of `relay show` has the mark of the relay and what the word means here: a relay that
-/// refuses this installation is no `down` one, and a dormant relay says since when. Source of truth: the examples of
-/// docs/spec/cli.md#relay (`wss://paid.example.org`, `wss://gone.example.com`) and the sentence under them.
+/// Property: the state line of `relay show` has the mark of the relay and the sentence of what it is here: a relay with
+/// a failed check answers, a `down` one says since when it does not and who else sees it up, one that refuses this
+/// installation is no `down` one, and a dormant one says its reason. Source of truth: the sentences of
+/// docs/spec/census.md#sentence and #seen-by.
 #[test]
 fn state_line_of_a_relay() {
-    let mut doc: RelayDoc = golden("relay");
-    let state = |doc: &RelayDoc| {
-        let text = relay(doc, &TTY);
-        let lines: Vec<&str> = text.lines().skip(1).collect();
-        let end = lines
-            .iter()
-            .position(|l| l.starts_with("discovered"))
-            .unwrap();
-        lines[..end].join("\n")
+    let mut shown = shown(golden("relay"));
+    let state = |shown: &RelayShown| {
+        let text = relay(shown, &TTY);
+        let from = text.find("state ").unwrap();
+        let end = text.find("\ndiscovered").unwrap();
+        text[from..end].to_owned()
     };
-    doc.health = Health::Down;
+    shown.relay.failing = Some(Failing {
+        failed: 2,
+        checks: 3,
+        since_ms: 1_796_807_100_000,
+    });
     assert_eq!(
-        state(&doc),
-        "state       ○ active    unreachable from this installation"
+        state(&shown),
+        "state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09\n                        \
+         09:05 UTC"
     );
-    doc.refused.words = Some(Words::Refuses);
+    shown.relay.failing = None;
+    shown.relay.health = Health::Down;
+    shown.relay.down_since_ms = Some(1_796_807_100_000);
+    for (monitors, says) in [
+        (0, "seen up by 0 other monitors in 24 h"),
+        (1, "seen up by 1 other monitor in 24 h"),
+        (3, "seen up by 3 other monitors in 24 h"),
+    ] {
+        shown.relay.seen_up_by = Some(monitors);
+        assert_eq!(
+            state(&shown),
+            format!(
+                "state       ○ active    it does not answer since 2026-12-09 09:05 UTC\n{:24}{says}",
+                ""
+            )
+        );
+    }
+    shown.relay.seen_up_by = None;
+    shown.relay.refused.words = Some(Words::Refuses);
+    shown.relay.refused.since_ms = Some(1_790_899_200_000);
+    shown.relay.refused.answer =
+        Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
     assert_eq!(
-        state(&doc),
-        "state       ◌ active    refuses this installation"
+        state(&shown),
+        "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \
+         (HTTP 403)"
     );
-    doc.state = RelayState::Dormant;
-    doc.state_reason = "refused-30d".to_owned();
-    doc.refused.since_ms = Some(1_790_899_200_000);
-    let gone = output(
-        "cli.md",
-        "relay",
-        "$ ./bigbrotr relay show wss://gone.example.com",
+    assert_eq!(
+        state(&dormant_relay()),
+        "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
+         \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
-    let gone: Vec<&str> = gone.lines().skip(1).take(2).collect();
-    assert_eq!(state(&doc), gone.join("\n"));
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
@@ -693,30 +1022,11 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
     )
 }
 
+/// Property: the address of a coordinate names the current version with the number of the stored ones; with no other
+/// version it names no older one, and a replaced version says so. Source of truth: docs/spec/cli.md#event.
 #[test]
-fn event_of_cli_md() {
-    let (doc, page) = attic_event();
-    let want = output(
-        "cli.md",
-        "event",
-        "$ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
-    );
-    // The `cited by` line reads `references`, a field of v0.4 (docs/spec/api.md#res-event).
-    let v03: String = want
-        .lines()
-        .filter(|l| !l.starts_with("cited by "))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(event(&doc, &page, &TTY), v03);
-}
-
-/// The address of the coordinate in docs/spec/cli.md#event: the current version with the number of the stored ones; with
-/// no other version it names no older one, and a replaced version says so.
-#[test]
-fn event_of_a_coordinate() {
-    let (mut doc, page) = attic_event();
-    doc.event.kind = 30_023;
-    doc.event.tags = Some(vec![vec!["d".into(), "attic-log".into()]]);
+fn versions_of_a_coordinate() {
+    let (mut doc, page) = attic_log();
     let mut address = |versions: u64, replaced: bool| {
         doc.versions = NonZeroU64::new(versions);
         doc.marks.replaced = replaced;
@@ -724,74 +1034,17 @@ fn event_of_a_coordinate() {
         let (_, rest) = text.split_once("address  ").unwrap();
         rest.split_once("verified ").unwrap().0.to_owned()
     };
-    let example = output(
-        "cli.md",
-        "event",
-        "$ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log",
-    );
-    let lines = address(3, false);
-    assert!(example.contains(&lines), "{lines}\n{example}");
     assert!(address(1, false).ends_with("         current version, the only one stored\n"));
     assert!(address(3, true).ends_with("         replaced by a newer version\n"));
 }
 
-/// The event of docs/spec/api.md#res-event with a page of its relays: its presence line holds the
-/// numbers of the `--json` excerpt of docs/spec/cli.md#event, and each sighting of the page is a row.
-#[test]
-fn event_of_api_md() {
-    let doc: EventDoc = golden("event");
-    let page = serde_json::from_value(every_relay("wss://www.nos.lol")).unwrap();
-    let text = event(&doc, &page, &Style { width: 120, ..TTY });
-    for line in [
-        "of 1,482 collected relays, at 2026-12-09 10:42:17 UTC",
-        "  ● served    24",
-        "  ◐ announced 2",
-        "  ○ absent    1,204 · at the last check",
-        "  ◌ unknown   252 · not asked 230 · refused 14 · not provable 8",
-        "on 3 of the author's 4 write relays",
-        "  their kind 10002 5c1e88a0…a0b2 of 2026-10-01, the list at created_at",
-    ] {
-        assert!(text.lines().any(|l| l == line), "{line}: {text}");
-    }
-    let lines = content(&text);
-    for row in [
-        "relay presence method first seen (UTC) after created_at",
-        "wss://relay.snort.social ○ absent live 2026-11-28 14:03:11.902 < 2 s",
-        "wss://nos.lol ● served imported (import 3) 2026-11-28 17:05:02.118 —",
-        "wss://nos.lol ● served req auth 2026-11-28 17:05:02.118 —",
-    ] {
-        assert!(lines.contains(&row.to_owned()), "{row}: {text}");
-    }
-}
-
-/// The absent items of docs/spec/api.md#res-event-relays as a page: the `--relays --presence absent` text of
-/// docs/spec/cli.md#event.
-#[test]
-fn absent_relays_of_api_md() {
-    let mut page: Value = golden("event_relays");
-    let items = page["items"].as_array_mut().unwrap();
-    items.retain(|i| i["presence"] == "absent");
-    assert_eq!(items.len(), 2);
-    // The cursor of the last of the two: `{"k": [null, <its URL>], "f": <the hash of the filter>}`
-    // (docs/spec/api.md#pagination).
-    page["next"] =
-        "eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9".into();
-    let page: EventRelaysDoc = serde_json::from_value(page).unwrap();
-    let want = output(
-        "cli.md",
-        "event",
-        "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --relays --presence absent --limit 2",
-    );
-    assert_eq!(event_relays(&page, &TTY), want);
-}
-
-/// `event --relays` has one row for each relay and under it, in a pipe as its last field, what proves its word: each sighting of a relay that has the event
-/// (its method, an import by its number, a login, the alias URL), the reason of an `unknown`, and a retention horizon
-/// with and without a sighting before it, as docs/spec/cli.md#event writes them.
+/// `event --relays` in a pipe has one row for each relay, with what proves its word as the last field: each sighting of a
+/// relay that has the event (its method, an import by its number, a login, the alias URL), the reason of an `unknown`,
+/// and a retention horizon with and without a sighting before it, as docs/spec/cli.md#event writes them.
 #[test]
 fn relays_of_every_word() {
     let page = serde_json::from_value(every_relay("wss://www.nos.lol")).unwrap();
-    let text = event_relays(&page, &Style { tty: false, ..TTY });
+    let text = event_relays(&page, &PIPE);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 7, "{text}");
     let screen = content(&event_relays(&page, &TTY)).join(" ");
@@ -824,18 +1077,13 @@ fn relays_of_every_word() {
     }
 }
 
-/// The document of `backup list` of docs/spec/cli.md#backup gives the text of its example, and in a pipe its row with
-/// the values as they are.
+/// Property: `backup list` in a pipe has its row with the values as they are, `-q` the ids, and an empty target nothing.
+/// Source of truth: the document of docs/spec/cli.md#backup, and docs/spec/cli.md#output.
 #[test]
-fn backup_list_of_cli_md() {
+fn backup_list_in_a_pipe() {
     let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
     assert_eq!(
-        backups(&doc, &TTY),
-        output("cli.md", "backup", "$ ./bigbrotr backup list")
-    );
-    let pipe = Style { tty: false, ..TTY };
-    assert_eq!(
-        backups(&doc, &pipe),
+        backups(&doc, &PIPE),
         "2027-05-16T0911Z\t—\t612004118\t31\t4\t42\t112\n"
     );
     let quiet = Style { quiet: true, ..TTY };
@@ -844,11 +1092,7 @@ fn backup_list_of_cli_md() {
         items: Vec::new(),
         ..doc
     };
-    assert_eq!(
-        backups(&empty, &TTY),
-        "backups at file:///mnt/usb/bigbrotr-backups\nnone is complete\n"
-    );
-    assert_eq!(backups(&empty, &pipe), "");
+    assert_eq!(backups(&empty, &PIPE), "");
 }
 
 /// Property: with `--all` the pages of a list are one table on a terminal: the header once, before the first page, a
@@ -883,11 +1127,13 @@ fn pages_of_one_table() {
     let (list, mut listing) = (relay_page(false), Listing::new(&every));
     listing.more = true;
     let first = super::relay::relays(&list, &TTY, &mut listing);
-    assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
+    // A relay whose state needs a sentence has a second line.
+    let of_relays = list.items.len() + list.items.iter().filter(|r| r.failing.is_some()).count();
+    assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
     // The footer has four lines.
-    assert_eq!(last.lines().count(), list.items.len() + 4, "{last}");
+    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"
@@ -928,97 +1174,106 @@ fn months_of(n: usize, last: f64) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// Property: a run of `rebuild` of a statistics table and of a locator prints its example of docs/spec/cli.md#rebuild:
-/// the first line, a line per month and the last lines, each in at most 80 columns. The example leaves months out at
-/// its `…` line. In a pipe the last line is one row, with the same first columns for both kinds of table.
-#[test]
-fn rebuild_of_cli_md() {
-    // 41 months from 2023-01 to 2027-05: the record has none of 2023-02 to 2024-01.
+/// A statistics table over 41 months from 2023-01 to 2027-05: the record has none of 2023-02 to 2024-01.
+fn rebuilt_statistics() -> RebuildDoc {
     let day = Statistics {
         epoch: 4,
         insert_day: "2027-05-11".to_owned(),
         rows: 19_812_334,
         not_counted: Vec::new(),
     };
-    let mut statistics = months_of(53, 9.8);
-    statistics.drain(1..13);
-    let mut locator = months_of(41, 1.2);
-    locator.insert(0, ("before 2020".to_owned(), 0.4));
-    locator.push(("from 2040".to_owned(), 0.1));
-    for (doc, pipe) in [
+    let mut months = months_of(53, 9.8);
+    months.drain(1..13);
+    rebuilt(Table::Statistics("relay_day"), Some(day), months, 389.0)
+}
+
+/// A locator with both overflow partitions.
+fn rebuilt_locator() -> RebuildDoc {
+    let mut months = months_of(41, 1.2);
+    months.insert(0, ("before 2020".to_owned(), 0.4));
+    months.push(("from 2040".to_owned(), 0.1));
+    rebuilt(Table::Locator(Locator::IdIndex), None, months, 131.0)
+}
+
+/// What a run of `rebuild` prints: its first line, how it stops, a line per month and the result.
+fn rebuild(doc: &RebuildDoc, style: &Style) -> String {
+    let day = doc.statistics.as_ref();
+    let day = day.map(|s| (s.epoch, s.insert_day.as_str(), Some(doc.months.len())));
+    let months = doc.months.iter().map(|m| {
+        let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
+        month_line(&m.month, u64::try_from(ms).unwrap(), style)
+    });
+    first_line(&doc.table, day)
+        + &plan::stop(&doc.stop, style)
+        + &months.collect::<String>()
+        + &rebuilt_text(doc, style)
+}
+
+/// Property: in a pipe the result of `rebuild` is one row, with the same first columns for both kinds of table. Source
+/// of truth: docs/spec/cli.md#rebuild.
+#[test]
+fn rebuild_result_in_a_pipe() {
+    for (doc, row) in [
         (
-            rebuilt(Table::Statistics("relay_day"), Some(day), statistics, 389.0),
+            rebuilt_statistics(),
             "relay_day\trebuilt\t41\t389\t4\t2027-05-11\t19812334\n",
         ),
-        (
-            rebuilt(Table::Locator(Locator::IdIndex), None, locator, 131.0),
-            "id_index\trebuilt\t43\t131\n",
-        ),
+        (rebuilt_locator(), "id_index\trebuilt\t43\t131\n"),
     ] {
-        let shown: Vec<String> = std::iter::once(first_line(
-            &doc.table,
-            doc.statistics
-                .as_ref()
-                .map(|s| (s.epoch, s.insert_day.as_str(), Some(doc.months.len()))),
-        ))
-        .chain([plan::stop(&doc.stop, &TTY)])
-        .chain(doc.months.iter().map(|m| {
-            let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
-            month_line(&m.month, u64::try_from(ms).unwrap(), &TTY)
-        }))
-        .chain([rebuilt_text(&doc, &TTY)])
-        .collect();
-        let shown = shown.concat();
-        for line in shown.lines() {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
-        let command = format!("$ ./bigbrotr rebuild {}", doc.table);
-        let want = output("cli.md", "rebuild", &command);
-        let (head, tail) = want.split_once("  …\n").unwrap();
-        let got: Vec<&str> = shown.lines().collect();
-        let (first, last) = (head.lines().count(), tail.lines().count());
-        assert_eq!(got[..first].join("\n") + "\n", head);
-        assert_eq!(got[got.len() - last..].join("\n") + "\n", tail);
-        assert_eq!(rebuilt_text(&doc, &Style { tty: false, ..TTY }), pipe);
+        assert_eq!(rebuilt_text(&doc, &PIPE), row);
     }
 }
 
-/// Property: the plan of `rebuild --drop-removed` prints each of its examples of docs/spec/cli.md#rebuild on a terminal,
-/// each line in at most 80 columns, and one row with every month in a pipe; months in a row are one run, over the end of a
-/// year and at both overflow partitions, and a gap is shown. A table that loses its months with another one, or that
-/// counts them again, says so. Only a table with months and none removed says that nothing is to drop. Source of truth:
-/// the examples, and the calendar by hand.
-#[test]
-fn drop_plan_of_cli_md() {
-    let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
-    let drop = |months: &[&str], rows| Dropped {
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&n| n.to_owned()).collect()
+}
+
+fn dropped(months: &[&str], rows: u64) -> Dropped {
+    Dropped {
         months: names(months),
         rows,
         tables: Vec::new(),
         not_counted: Vec::new(),
         made_from: Vec::new(),
-    };
-    let gone = ["2024-11", "2024-12"];
-    let two = drop(&gone, 184_201);
+        depends_on: None,
+    }
+}
+
+const GONE: [&str; 2] = ["2024-11", "2024-12"];
+
+/// The plans of `rebuild --drop-removed`: of a table that loses its months for good, of one that takes other tables with
+/// it, of one whose rows need a row of another month, and of one with no removed month.
+fn drop_plans() -> [(&'static str, &'static str, Dropped); 4] {
     let source = Dropped {
         tables: names(&["active_authors", "relay_list_stats", "author_cohort"]),
-        ..drop(&gone, 1_204_118)
+        ..dropped(&GONE, 1_204_118)
     };
     let no_month = Dropped {
-        not_counted: names(&gone),
-        ..drop(&[], 0)
+        not_counted: names(&GONE),
+        ..dropped(&[], 0)
     };
-    for (table, plan) in [
-        ("relay_day", &two),
-        ("author_day", &source),
-        ("author_kind", &no_month),
-    ] {
-        let command = format!("$ ./bigbrotr rebuild {table} --drop-removed --dry-run");
-        let shown = plan_text(table, plan, &TTY) + "dry run: nothing was changed\n";
-        assert_eq!(shown, output("cli.md", "rebuild", &command));
-        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
-    }
-    let pipe = Style { tty: false, ..TTY };
+    let others = Dropped {
+        depends_on: Some("the relay list of its author".to_owned()),
+        ..dropped(&GONE, 12_004)
+    };
+    [
+        ("rebuild/drop-removed-others", "relay_lag", others),
+        ("rebuild/drop-removed", "relay_day", dropped(&GONE, 184_201)),
+        ("rebuild/drop-removed-source", "author_day", source),
+        ("rebuild/drop-removed-none", "author_kind", no_month),
+    ]
+}
+
+/// Property: the plan of `rebuild --drop-removed` is one row with every month in a pipe; months in a row are one run,
+/// over the end of a year and at both overflow partitions, and a gap is shown. A table that loses its months with
+/// another one, or that counts them again, says so. Only a table with months and none removed says that nothing is to
+/// drop. Source of truth: docs/spec/cli.md#rebuild, and the calendar by hand.
+#[test]
+fn drop_plan_names_its_months() {
+    let drop = dropped;
+    let gone = GONE;
+    let two = drop(&gone, 184_201);
+    let pipe = PIPE;
     let for_good =
         "these numbers cannot be computed again: the record rows of these months are gone\n";
     assert_eq!(
@@ -1069,8 +1324,9 @@ fn drop_plan_of_cli_md() {
     );
 }
 
-/// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of
-/// truth: the header of each table, whose words start the columns.
+/// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
+/// a row, which starts after two spaces, is in no column. Source of truth: the header of each table, whose words start
+/// the columns.
 #[test]
 fn table_columns() {
     let cases = [
@@ -1087,7 +1343,8 @@ fn table_columns() {
             .filter(|(i, c)| *c != ' ' && header[..*i].ends_with("  "))
             .map(|(i, _)| header[..i].chars().count())
             .collect();
-        for row in lines[1..].iter().filter(|l| l.contains("  ")) {
+        let row = |l: &&&str| l.contains("  ") && !l.starts_with("  ");
+        for row in lines[1..].iter().filter(row) {
             let chars: Vec<char> = row.chars().collect();
             for at in &starts {
                 if *at < chars.len() {
@@ -1098,13 +1355,8 @@ fn table_columns() {
     }
 }
 
-/// Property: `prune --kinds 4,1059 --to lean` prints its example of docs/spec/cli.md#prune: the plan with one line and
-/// one `check` line per kind, the question, and one result line per kind, each in at most 80 columns. With `--to meta`
-/// the plan names the two tags that stay (docs/spec/data.md#levels), in the same width.
-#[test]
-fn prune_kinds_of_cli_md() {
-    use bigbrotr_store::ops::prune::{KindDoc, PruneDoc, PruneFormat};
-
+/// The document of `prune --kinds 4,1059 --to <level>`.
+fn pruned_kinds(to: &str) -> PruneDoc {
     // The months of 61 partitions from 2021-11 to 2027-05, and the 24 newest of them.
     let months: Vec<u32> = (2021..=2027)
         .flat_map(|y| (1..=12).map(move |m| y * 100 + m))
@@ -1113,7 +1365,7 @@ fn prune_kinds_of_cli_md() {
     assert_eq!(months.len(), 61);
     let of = |kind: u16, events: u64, bytes: u64, months: &[u32], id: u64| KindDoc {
         kind,
-        stores: "lean".to_owned(),
+        stores: to.to_owned(),
         from: vec!["full".to_owned()],
         months: months.to_vec(),
         events,
@@ -1121,16 +1373,17 @@ fn prune_kinds_of_cli_md() {
         bytes,
         id: Some(id),
     };
-    let lean = PruneDoc {
+    PruneDoc {
         format: PruneFormat::V1,
         ok: true,
         what: "level".to_owned(),
         before: None,
+        since: None,
         kinds: vec![
             of(4, 12_804_117, 9_800_000_000, &months, 7),
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
-        to: Some("lean".to_owned()),
+        to: Some(to.to_owned()),
         import: None,
         author: None,
         event: None,
@@ -1144,43 +1397,20 @@ fn prune_kinds_of_cli_md() {
         rebuilds: Vec::new(),
         free_bytes: Some(400_000_000_000),
         months,
-    };
-    let meta = OpsReport::Prune(Box::new(PruneDoc {
-        to: Some("meta".to_owned()),
-        ..lean.clone()
-    }));
-    let meta = prune_plan(&meta, &TTY);
-    let stays = "\n         content, signature and the tags but d and expiration go;\
-                 \n         id, author, kind and time stay\n";
-    assert!(meta.contains(stays), "{meta}");
-    let doc = OpsReport::Prune(Box::new(lean));
-    let shown = format!(
-        "{}Type the kinds to confirm: 4,1059\n{}",
-        prune_plan(&doc, &TTY),
-        prune_result(&doc, &TTY)
-    );
-    for line in shown.lines().chain(meta.lines()) {
-        assert!(line.chars().count() <= 80, "{line}");
     }
-    let command = "$ ./bigbrotr prune --kinds 4,1059 --to lean";
-    assert_eq!(shown, output("cli.md", "prune", command));
 }
 
-/// Property: `prune --import 2` prints its example of docs/spec/cli.md#prune: the run with its source and its day, what
-/// goes, when the space returns, the rebuild of the statistics, the question and the result, each line in at most 80
-/// columns. Source of truth: the example of the page.
-#[test]
-fn prune_import_of_cli_md() {
-    use bigbrotr_store::ops::prune::{ImportDoc, PruneDoc, PruneFormat};
-
+/// The document of `prune --import 2`, which counts all statistics again.
+fn pruned_import() -> PruneDoc {
     let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
     let statistics = (1..=27).map(|n| format!("statistics_{n}"));
     let tables = locators.into_iter().chain(statistics);
-    let doc = OpsReport::Prune(Box::new(PruneDoc {
+    PruneDoc {
         format: PruneFormat::V1,
         ok: true,
         what: "import".to_owned(),
         before: None,
+        since: None,
         kinds: Vec::new(),
         to: None,
         import: Some(ImportDoc {
@@ -1206,36 +1436,26 @@ fn prune_import_of_cli_md() {
         finished: Vec::new(),
         rebuilds: tables.map(|table| format!("rebuild:{table}")).collect(),
         free_bytes: Some(2_300_000_000_000),
-    }));
-    let shown = format!(
-        "{}Type the import number to confirm: 2\n{}",
-        prune_plan(&doc, &TTY),
-        prune_result(&doc, &TTY)
-    );
-    for line in shown.lines() {
-        assert!(line.chars().count() <= 80, "{line}");
     }
-    let command = "$ ./bigbrotr prune --import 2";
-    assert_eq!(shown, output("cli.md", "prune", command));
 }
 
-/// Property: the plan of each command that runs long ends with its `stop` line, with the sentence that its document has
-/// in `stop.detail`: `restore --dry-run` as its example of docs/spec/cli.md#backup, `backup verify --all`, `scrub`,
-/// `rebuild id_index` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
-/// the sentence in one row. Source of truth: docs/spec/cli.md#output, the sentences written here.
-#[test]
-fn stop_line_of_each_long_command() {
-    use bigbrotr_store::ops::Plan;
-    use bigbrotr_store::ops::backup::verify;
-    use bigbrotr_store::ops::doctor::{EngineState, Engines};
-    use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
-    use bigbrotr_store::ops::stop::Stop;
+/// The same import, of a time in which provenance was off, while another import waits.
+fn pruned_import_kept() -> PruneDoc {
+    let mut doc = pruned_import();
+    if let Some(import) = &mut doc.import {
+        import.events_kept = 41_204;
+        import.start_over = vec![3];
+    }
+    doc
+}
 
+/// The document of `restore pre-0.5.0 --dry-run`.
+fn restore_plan() -> PlanDoc {
     let engine = |version: &str| EngineState {
         reachable: true,
         version: version.to_owned(),
     };
-    let restore = PlanDoc {
+    PlanDoc {
         format: PlanFormat::V1,
         ok: true,
         stop: bigbrotr_store::ops::restore::stop(),
@@ -1250,28 +1470,40 @@ fn stop_line_of_each_long_command() {
             clickhouse: engine("26.8.59.11"),
             postgres: engine("18.1"),
         },
-    };
-    assert_eq!(
-        plan::restore(&restore, &TTY),
-        output(
-            "cli.md",
-            "backup",
-            "$ ./bigbrotr restore pre-0.5.0 --dry-run"
-        )
-    );
+    }
+}
+
+/// Property: the plan of each command that runs long ends with its `stop` line, with the sentence that its document has
+/// in `stop.detail`: `restore --dry-run`, `backup verify --all`, `scrub`,
+/// `rebuild id_index` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
+/// the sentence in one row. Source of truth: docs/spec/cli.md#output, the sentences written here.
+#[test]
+fn stop_line_of_each_long_command() {
+    use bigbrotr_store::ops::Plan;
+    use bigbrotr_store::ops::backup::verify::{self, Scope};
+    use bigbrotr_store::ops::stop::Stop;
+
     let writes_nothing = "it writes nothing";
     for (plan, state, word, sentence) in [
         (
-            Plan::Restore(Box::new(restore)),
+            Plan::Restore(Box::new(restore_plan())),
             "not_safe",
             "do not stop",
             "a restore starts again at zero: run it in tmux",
         ),
         (
-            Plan::Stop(verify::stop()),
+            Plan::Stop(verify::stop(Scope::All)),
             "safe",
             "safe",
             "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            Plan::Stop(verify::stop(Scope::Next)),
+            "safe",
+            "safe",
+            "it proves the partitions whose turn it is today, then those with no passed proof on a \
+             backup of the last 30 days, for up to 1 h; the \
+             proofs done stay, and the next run goes on with the others",
         ),
         (
             Plan::Stop(Stop::read_only()),
@@ -1295,7 +1527,7 @@ fn stop_line_of_each_long_command() {
         for line in text.lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
-        let pipe = plan::begin(&plan, &Style { tty: false, ..TTY });
+        let pipe = plan::begin(&plan, &PIPE);
         assert_eq!(
             pipe.lines().last().unwrap(),
             format!("stop\t{state}\t{sentence}")

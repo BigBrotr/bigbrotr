@@ -40,7 +40,7 @@ pub const TIMEOUT_HINT: &str = "add kind and a created_at range, or raise max_ex
 
 /// The way on from any other refusal of a statement: reader reads two databases under fixed limits.
 const STATEMENT_FIX: &str = "change the statement: reader reads the databases bigbrotr and bb, under the limits of \
-                             bb_reader (docs/spec/api.md#sql-limits)";
+                             bb_reader";
 
 /// The form of the rows of `Format::Rows` and `Format::Csv`: a line of names, a line of types, then one JSON array per
 /// row. The columns keep the order of the statement, and the types say where the FixedString bytes and the numbers are.

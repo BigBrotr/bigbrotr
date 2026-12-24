@@ -1,0 +1,13 @@
+$ bigbrotr status backup
+The check of the backup is late: a part of it did not pass one for 34 d. The
+newest good one is 7 h old.
+fix: bigbrotr status disk
+     bigbrotr backup verify
+target    s3
+last ok   7 h ago · 2027-05-12 01:54 UTC · 2027-05-12T0140Z
+proven    1 of 112 partitions not proven
+backup    ✓ ended 7 h ago
+verify    ✓ ended 30 h ago
+waits     events/202704 needs 26.0 GB above the history guard (100.0 GB free,
+          history stops at 86.0 GB)
+cycle     verified 41 of 112 partitions

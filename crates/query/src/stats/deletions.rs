@@ -15,6 +15,9 @@ use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
 
+/// The kinds of the requests.
+pub(super) const KINDS: [u16; 2] = [DELETION, VANISH];
+
 pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["deletion", "current"],
@@ -37,7 +40,6 @@ pub async fn deletions(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionsDoc, ReadError> {
-    const KINDS: [u16; 2] = [DELETION, VANISH];
     ask.range.check()?;
     let mut filter = Filter::default();
     filter.range(&ask.range);
@@ -162,8 +164,7 @@ async fn marked(r: Reads<'_>) -> Result<Option<Marked>, ReadError> {
         LEFT JOIN (SELECT target, author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
                    WHERE tk = 'a' GROUP BY target, author) AS a ON a.target = w.coordinate AND a.author = w.pubkey \
         LEFT JOIN (SELECT author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
-                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey \
-        SETTINGS join_use_nulls = 0";
+                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey";
     let found: Vec<(u64, u64, u64)> = r.rows("current events marked", sql, &[]).await?;
     Ok(found.first().map(|(by_id, by_coordinate, vanish)| Marked {
         deletion_requested_by_id: *by_id,

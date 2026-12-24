@@ -54,7 +54,7 @@ impl Records {
             Ok(ips) => (Ok(ips), false),
             Err(Dns::NoName) => (Ok(Vec::new()), true),
             Err(Dns::NoAnswer) => (Ok(Vec::new()), false),
-            Err(Dns::Failed) => (Err(Unanswered::Failed), false),
+            Err(Dns::Error | Dns::Failed) => (Err(Unanswered::Failed), false),
         };
         Records {
             no_name,

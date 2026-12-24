@@ -165,9 +165,9 @@ async fn again(rig: &Rig, day: i32, bound: (u64, u64)) {
 
 fn limits((least_keys, most_values): (u64, u64)) -> Limits {
     Limits {
-        k: ONE,
         least_keys,
         most_values,
+        ..ONE.into()
     }
 }
 

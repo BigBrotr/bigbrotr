@@ -2025,7 +2025,7 @@ async fn as_of_not_kept() {
         ),
         (
             "replication --count-by content_groups --as-of 2026-12-08",
-            "statistics.md#replication-month",
+            "/docs/methods#replication-month",
         ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;

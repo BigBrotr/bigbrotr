@@ -1,0 +1,11 @@
+$ bigbrotr key new identity --confirm=identity
+✓ new identity key
+  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+file      secrets/identity_key, mode 0600
+old file  secrets/identity_key.old-2027-05-18
+wrote     .env
+          relays that allow-listed the old key (paid or member relays) must be
+          told the new npub
+          keep a copy off this host: it is never in a backup
+          restart the roles that use it:
+          docker compose up -d --force-recreate collect census

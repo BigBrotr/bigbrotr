@@ -412,6 +412,11 @@ impl Filter {
                 format!("not a number from 0 to {MAX_LIMIT_WITH_RELAYS}, the most with relays"),
             ));
         }
+        if self.search.is_some() && self.sort == EventSort::ArrivedMs {
+            let reason =
+                "a search is in the order of created_at: leave out sort=arrived_ms".to_owned();
+            errors.push(ProblemField::new("search", reason));
+        }
         errors.extend(self.reversed(|_| true));
         if self.sort != EventSort::ArrivedMs {
             let is_given = |b: &Bound| self.instant(*b).is_some() || self.written.contains_key(b);

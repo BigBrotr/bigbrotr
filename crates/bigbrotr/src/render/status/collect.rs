@@ -1,16 +1,19 @@
-//! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the
-//! engine feels of it.
+//! `bigbrotr status collect` (docs/spec/flow.md#status): whether collect keeps up and what sets the speed of history;
+//! with `-v` each stage of the flow and the bottleneck, then what the engine feels of it.
 
-use bigbrotr_core::doc::MemoryUse;
+use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 
 use super::super::form::{
-    DASH, age, age_between, bytes, clock, count, float, or_dash, percent, percent_whole, ratio,
+    DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
     whole, word,
 };
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::{LABEL, held, last_tick, memory_high, memory_use, no_state, runs, start, state_mark};
+use super::{
+    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
+    runs, start, state_mark,
+};
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
@@ -29,8 +32,14 @@ type Row = (&'static str, [Vec<String>; 4]);
 
 pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    head(&mut s, doc);
     if !doc.collects {
+        s.answer::<&str>(NO_COLLECT, &[]);
+        return s.end();
+    }
+    answer(&mut s, doc);
+    head(&mut s, doc);
+    if !style.detail {
+        plain(&mut s, doc, style);
         return s.end();
     }
     if style.tty {
@@ -56,27 +65,164 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     s.end()
 }
 
-/// The state of collect, the time since its start and its last tick.
+/// Whether collect keeps up, and what sets the speed of history.
+fn answer(s: &mut Screen<'_>, doc: &CollectDoc) {
+    let Some(c) = &doc.collect else {
+        s.answer(
+            "Collect has not started yet: nothing is stored.",
+            &start("collect"),
+        );
+        return;
+    };
+    if !runs(c.state) {
+        s.answer(
+            "Collect does not run: no new event is stored.",
+            &start("collect"),
+        );
+        return;
+    }
+    if let Some((why, fix)) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(&why, fix.as_slice());
+        return;
+    }
+    let lag = doc.lag.live_p95_s;
+    let after = lag.map_or_else(String::new, |lag| {
+        let lag = duration(whole((lag * 1000.0).round()));
+        format!(": a new event is stored {lag} after it arrives")
+    });
+    let (speed, cause, fix) = limit(doc, c);
+    if lag.is_some_and(|lag| lag > LIVE_LAG_S) {
+        s.answer(&format!("Collect is behind{after}. {cause}"), &[fix]);
+    } else {
+        s.answer::<&str>(
+            &format!("Collect keeps up{after}. {speed} Nothing to do."),
+            &[],
+        );
+    }
+}
+
+/// What limits collect now, by the stage of the bottleneck rule: the sentence while live keeps up, the one while it
+/// does not, and then the command to go on with.
+fn limit(doc: &CollectDoc, c: &CollectStatus) -> (String, String, &'static str) {
+    const TABLE: &str = "bigbrotr status collect -v";
+    const CHECK: &str = "bigbrotr config check";
+    if let Some(b) = own_bandwidth(doc, c) {
+        let b = size::text(b);
+        return (
+            format!("History is as fast as your limit allows: bandwidth, {b}/s."),
+            format!("History takes all of your limit: bandwidth, {b}/s."),
+            TABLE,
+        );
+    }
+    let (speed, cause, fix) = match c.bottleneck.as_str() {
+        "sockets" => (
+            "History is as fast as the relays answer.",
+            "The relays answer slowly.",
+            TABLE,
+        ),
+        "hosts" => (
+            "History is as fast as the relays let it ask.",
+            "The relays limit how often they are asked.",
+            TABLE,
+        ),
+        "permits" => (
+            "History is as fast as the memory allows.",
+            "The memory for the events on their way is full.",
+            CHECK,
+        ),
+        "admission" => (
+            "History is as fast as the processor checks signatures.",
+            "The processor cannot check the signatures faster.",
+            CHECK,
+        ),
+        "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
+            "History is as fast as the database writes.",
+            "The database writes too slowly, mostly because of a slow disk or too little memory.",
+            CHECK,
+        ),
+        _ => (
+            "No history is left to fetch.",
+            "Nothing here is at its limit.",
+            TABLE,
+        ),
+    };
+    (speed.to_owned(), cause.to_owned(), fix)
+}
+
+/// The limit of `bandwidth`, bytes a second, while history takes all of it: the person set it.
+fn own_bandwidth(doc: &CollectDoc, c: &CollectStatus) -> Option<u64> {
+    let limit = doc.limits.bandwidth_bytes_per_s;
+    let stages = doc.stages.as_ref()?;
+    limit.filter(|_| {
+        matches!(c.bottleneck.as_str(), "sockets" | "bandwidth")
+            && at_bandwidth(stages.sockets.history_bytes_60s, limit)
+    })
+}
+
+/// The state of collect; that of one that gives no tick has the age of its numbers.
 fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let Some(c) = &doc.collect else {
-        no_state(s, doc.collects);
         return;
     };
     let tick = last_tick(c.heartbeat_age_s);
-    let facts = if down(doc) {
+    let facts = if down(doc) || c.state == RoleState::Late {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
-        let mut facts = vec![
+        vec![
             format!("up {}", age_between(c.since_ms, doc.as_of_ms)),
             tick,
-        ];
-        facts.extend(held(c));
-        facts
+        ]
     };
     s.state("collect", state_mark(c.state), &word(&c.state), &[facts]);
-    if down(doc) {
-        s.fix(LABEL, &start("collect"));
+}
+
+/// The numbers that need no word of the builder, and the command of the others.
+fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
+    if let Some(c) = &doc.collect {
+        s.row("relays", &[relay_facts(style, &c.relays)]);
+        s.row(
+            "events",
+            &[vec![
+                format!("{:.1} stored/s", c.ingest.events_per_s),
+                format!("{:.1} received/s", c.ingest.received_per_s),
+            ]],
+        );
     }
+    if let Some(stages) = &doc.stages {
+        let rate = |b: f64| format!("{:.1} MB/s", b.max(0.0) / 1e6);
+        s.row(
+            "traffic",
+            &[vec![
+                format!("live {}", rate(stages.sockets.live_bytes_per_s)),
+                format!("history {}", rate(stages.sockets.history_bytes_per_s)),
+            ]],
+        );
+    }
+    memory(s, doc, style);
+    s.row("more", &[vec!["bigbrotr status collect -v".to_owned()]]);
+}
+
+/// The memory of collect beside its limit, and the limits of the engines: no role reads the memory of an engine.
+fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
+    let of = |name: &str, m: &MemoryUse| {
+        let high = if memory_high(m) {
+            format!(" {}", style.attention())
+        } else {
+            String::new()
+        };
+        vec![format!("{name} {}{high}", memory_use(m))]
+    };
+    let limit =
+        |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
+    let m = &doc.memory;
+    s.row(
+        "memory",
+        &[
+            of("collect", &m.collect),
+            limit("clickhouse", m.clickhouse),
+            limit("postgres", m.postgres),
+        ],
+    );
 }
 
 fn down(doc: &CollectDoc) -> bool {
@@ -373,7 +519,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
 }
 
 /// An age under 10 s has the digits that a stage needs: `41 ms`, `1.2 s`; then as every age.
-pub(super) fn duration(ms: u64) -> String {
+pub(crate) fn duration(ms: u64) -> String {
     match ms {
         0..1_000 => format!("{ms} ms"),
         1_000..9_950 => format!("{:.1} s", float(ms) / 1000.0),
@@ -442,23 +588,7 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
             ],
         );
     }
-    let memory = |name: &str, m: &MemoryUse| {
-        let high = if memory_high(m) {
-            format!(" {}", style.attention())
-        } else {
-            String::new()
-        };
-        vec![format!("{name} {}{high}", memory_use(m))]
-    };
-    let m = &doc.memory;
-    s.row(
-        "memory",
-        &[
-            memory("collect", &m.collect),
-            memory("clickhouse", &m.clickhouse),
-            memory("postgres", &m.postgres),
-        ],
-    );
+    memory(s, doc, style);
 }
 
 /// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words.
@@ -466,15 +596,8 @@ fn bottleneck(doc: &CollectDoc) -> String {
     let Some(c) = &doc.collect else {
         return "not known, collect has no state".to_owned();
     };
-    let bandwidth = doc.limits.bandwidth_bytes_per_s;
-    let history = doc
-        .stages
-        .as_ref()
-        .is_some_and(|s| at_bandwidth(s.sockets.history_bytes_60s, bandwidth));
-    match (c.bottleneck.as_str(), bandwidth) {
-        ("sockets" | "bandwidth", Some(b)) if history => {
-            format!("history bandwidth ({}/s)", size::text(b))
-        }
-        (stage, _) => inert_line(stage),
-    }
+    own_bandwidth(doc, c).map_or_else(
+        || inert_line(&c.bottleneck),
+        |b| format!("history bandwidth ({}/s)", size::text(b)),
+    )
 }

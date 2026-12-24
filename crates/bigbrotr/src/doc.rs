@@ -2,14 +2,18 @@
 //! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
 
 use bigbrotr_core::doc::{self as core_doc, Document, schema_of};
+use bigbrotr_store::applied::Applied;
+use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::around::Around;
+use crate::config::edit::{Change, Probe, probes};
+use crate::config::exposed::ExposedDoc;
 use crate::config::{
-    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
-    Setting, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow,
+    Relays, Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
 
@@ -117,6 +121,16 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::open::OpenDoc>,
         },
         Document {
+            name: "token.new",
+            major: 1,
+            schema: schema_of::<crate::token::NewDoc>,
+        },
+        Document {
+            name: "tokens",
+            major: 1,
+            schema: schema_of::<crate::token::ListDoc>,
+        },
+        Document {
             name: "maintain.rebuild",
             major: 1,
             schema: schema_of::<crate::rebuild::RebuildDoc>,
@@ -156,11 +170,6 @@ pub(crate) fn documents() -> Vec<Document> {
             major: 1,
             schema: schema_of::<crate::status::backup::BackupDoc>,
         },
-        Document {
-            name: "status.relay",
-            major: 1,
-            schema: schema_of::<crate::status::RelayDoc>,
-        },
     ];
     core_doc::DOCUMENTS
         .iter()
@@ -174,7 +183,7 @@ pub(crate) fn documents() -> Vec<Document> {
 
 /// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
 /// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct MigrateDoc {
     #[serde(flatten)]
     pub(crate) store: bigbrotr_store::MigrateDoc,
@@ -213,6 +222,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) estimate: Option<EstimateDoc>,
     /// `null` with `keep = "off"`, or when the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `null` with `enabled = false` in `[census.publish]`, or when the file has an error.
+    pub(crate) publish: Option<PublishPlan>,
     /// `null` with no `[rank] seeds`, or when the file has an error.
     pub(crate) rank: Option<RankPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
@@ -221,6 +232,22 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
+    /// What the installation serves and sends with these values; `null` when the file has an error.
+    pub(crate) exposed: Option<ExposedDoc>,
+    /// Every role that runs has loaded what the install folder gives it now; `null` with no role to compare.
+    pub(crate) config_applied: Option<bool>,
+    /// The roles that run something else, which the command of `apply` starts again.
+    pub(crate) not_applied: Vec<String>,
+    /// The start of the collect that runs something else; `null` when it does not, or no collect is compared.
+    pub(crate) collect_since_ms: Option<i64>,
+    /// Each key whose value is another than in the file that the last `config env` read. Empty outside an install
+    /// folder.
+    pub(crate) changes: Vec<Change>,
+    /// The one way to apply the file; empty when every role runs it and the generated files are current.
+    pub(crate) apply: Vec<String>,
+    /// The checks from another network once `apply` has run, when the file makes the installation public and it has a
+    /// public name; else empty.
+    pub(crate) then: Vec<Probe>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
@@ -230,6 +257,15 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
     pub(crate) notes: Vec<String>,
+}
+
+/// The install folder around the file, for `config check`.
+pub(crate) struct Install {
+    pub(crate) files: FilesPlan,
+    pub(crate) applied: Applied,
+    pub(crate) changes: Vec<Change>,
+    /// `deploy::env::public_name`.
+    pub(crate) public_name: Option<String>,
 }
 
 /// What `keep` takes from the record (docs/spec/config.md#keep).
@@ -253,6 +289,51 @@ pub(crate) struct KeepPlan {
     pub(crate) free_at_size_bytes: Option<u64>,
     /// The free space at which history stops when the largest partition is a month of these events.
     pub(crate) history_guard_bytes: Option<u64>,
+}
+
+/// The NIP-66 publication of the census (docs/spec/nip66.md#enable).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct PublishPlan {
+    /// `[census.publish] key_file`; `null`: `identity_key` signs.
+    pub(crate) key_file: Option<String>,
+    /// The permission bits of the file of the key, as `0600`.
+    pub(crate) key_mode: Option<String>,
+    /// The npub that signs the events.
+    pub(crate) key: String,
+    pub(crate) relays: Vec<PublishRelay>,
+    /// The tags of the smallest 30166 of a relay that answered every check.
+    pub(crate) smallest_tags: usize,
+    /// The bytes of the `EVENT` message of it.
+    pub(crate) smallest_bytes: usize,
+    /// The seconds between two 30166 of one relay.
+    pub(crate) report_every_s: i64,
+    /// The active relays of the registry with health `up`, each with a 30166; `null`: the registry was not read.
+    pub(crate) relays_up: Option<u64>,
+    /// The 30166 of a day for them; `null` as `relays_up`.
+    pub(crate) reports_per_day: Option<u64>,
+    /// The checks that the 10166 lists.
+    pub(crate) checks: Vec<String>,
+    pub(crate) extended: bool,
+    /// `[identity] name`, the name of the kind 0; `null`: it has none.
+    pub(crate) name: Option<String>,
+    /// The most characters of a `g` tag; `null`: there is no `geo_database`, so no event has one.
+    pub(crate) geohash_precision: Option<u8>,
+    /// `vantage = "auto"`: the census finds the place of the egress address in `geo_database`.
+    pub(crate) vantage_auto: bool,
+    /// The geohash that the 10166 says; `null`: none, or with `vantage_auto` not known here.
+    pub(crate) vantage: Option<String>,
+}
+
+/// One relay of `[census.publish] relays`, with the limits of its stored NIP-11 document (docs/spec/nip66.md#size).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct PublishRelay {
+    pub(crate) url: String,
+    /// `null`: it states none, or none was read.
+    pub(crate) max_event_tags: Option<u64>,
+    /// `null`: it states none, or none was read.
+    pub(crate) max_message_length: Option<u64>,
+    /// `false`: a limit of it is below the smallest event, so it gets the other events alone.
+    pub(crate) gets_30166: bool,
 }
 
 /// The ranking from the seeds of the file, and its NIP-85 publication (docs/spec/config.md#rank).
@@ -456,6 +537,83 @@ pub(crate) struct EstimateDoc {
     pub(crate) live_month_bytes: Option<u64>,
     /// `null`: `since = "none"`, or the seed list does not have every relay.
     pub(crate) history_download: Option<HistoryDownload>,
+    /// The cost of the text index; `null` with search off.
+    pub(crate) search: Option<SearchPlan>,
+}
+
+/// Where the numbers of a [`SearchPlan`] come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchSource {
+    /// The seed list: the archive holds no text, or was not read.
+    Estimate,
+    Archive,
+}
+
+/// What the search takes: its column and its text index (docs/spec/config.md#search-cost).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub(crate) struct SearchPlan {
+    pub(crate) source: SearchSource,
+    /// Why the numbers are `null`.
+    pub(crate) unknown: Option<String>,
+    /// The disk for the text of the archive, or of the history that this file asks for.
+    pub(crate) disk_bytes: Option<u64>,
+    /// The disk for a month of new events; `null` for an archive.
+    pub(crate) month_bytes: Option<u64>,
+    /// The text of the largest part of `events`, uncompressed; the text of a month before there is data.
+    pub(crate) largest_text_bytes: Option<u64>,
+    /// The memory of the index for such a part.
+    pub(crate) index_memory_bytes: Option<u64>,
+    /// The `memory` that holds it.
+    pub(crate) memory_bytes: Option<u64>,
+    /// The part has more text than any that was measured: the two numbers of memory are the least.
+    pub(crate) at_least: bool,
+    /// The numbers are those of every kind, for the seed list does not know those of the listed ones.
+    pub(crate) at_most: bool,
+}
+
+impl SearchPlan {
+    /// `content`: the compressed bytes of the text; `month`: those of a month of new events; `largest`: the text of the
+    /// largest part.
+    pub(crate) fn of(
+        source: SearchSource,
+        content: u64,
+        month: Option<u64>,
+        largest: u64,
+    ) -> SearchPlan {
+        let row = IndexRow::of(largest);
+        SearchPlan {
+            source,
+            unknown: None,
+            disk_bytes: Some(index_bytes(content)),
+            month_bytes: month.map(index_bytes),
+            largest_text_bytes: Some(largest),
+            index_memory_bytes: Some(row.index),
+            memory_bytes: Some(row.memory),
+            at_least: largest > row.text,
+            at_most: false,
+        }
+    }
+
+    fn estimate(text: &Result<Text, String>) -> SearchPlan {
+        match text {
+            Ok(t) => SearchPlan {
+                at_most: t.at_most,
+                ..SearchPlan::of(SearchSource::Estimate, t.history, Some(t.month), t.largest)
+            },
+            Err(why) => SearchPlan {
+                source: SearchSource::Estimate,
+                unknown: Some(why.clone()),
+                disk_bytes: None,
+                month_bytes: None,
+                largest_text_bytes: None,
+                index_memory_bytes: None,
+                memory_bytes: None,
+                at_least: false,
+                at_most: false,
+            },
+        }
+    }
 }
 
 /// Bytes per stored event, by kind group (docs/spec/data.md#kind-group-ids); 0 for a group that is not stored.
@@ -487,7 +645,7 @@ impl EstimateDoc {
         EstimateDoc {
             collects: derived.collects,
             relays: derived.load.relays,
-            memory_need_bytes: derived.need,
+            memory_need_bytes: derived.memory_need(),
             events_per_day: derived.load.events_per_day,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),
@@ -516,6 +674,7 @@ impl EstimateDoc {
                 .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
+            search: derived.text.as_ref().map(SearchPlan::estimate),
         }
     }
 }
@@ -532,8 +691,8 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
-    /// `files`: `deploy::check`.
+    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
+    /// The caller adds `exposed`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -541,8 +700,14 @@ impl ConfigCheckDoc {
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
-        files: Option<FilesPlan>,
+        install: Option<Install>,
     ) -> ConfigCheckDoc {
+        let (files, roles, changes, public) = match install {
+            Some(i) => (Some(i.files), i.applied, i.changes, i.public_name),
+            None => (None, Applied::default(), Vec::new(), None),
+        };
+        let not_applied = roles.not_applied();
+        let stale = files.as_ref().is_some_and(|f| !f.generated_current);
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
@@ -623,7 +788,12 @@ impl ConfigCheckDoc {
             )
         });
         let estimate = checked.valid.as_ref().map(|(config, derived)| {
-            EstimateDoc::of(config, derived, files.as_ref().and_then(|f| f.free_bytes))
+            let free = files.as_ref().and_then(|f| f.free_bytes);
+            let mut estimate = EstimateDoc::of(config, derived, free);
+            if let Some(of_archive) = around.search {
+                estimate.search = Some(of_archive);
+            }
+            estimate
         });
         let (memory, collect, disk, traffic) = match plans {
             Some((m, c, d, t)) => (Some(m), Some(c), Some(d), Some(t)),
@@ -637,6 +807,7 @@ impl ConfigCheckDoc {
             values: checked.values,
             registry_relays: around.relays,
             keep: around.keep,
+            publish: around.publish,
             rank: around.rank,
             memory,
             collect,
@@ -646,6 +817,21 @@ impl ConfigCheckDoc {
             filters,
             kinds,
             relays_see,
+            exposed: None,
+            config_applied: roles.all(),
+            collect_since_ms: roles
+                .collect_since_ms
+                .filter(|_| roles.collect == Some(false)),
+            then: read.map_or_else(Vec::new, |(config, _)| {
+                probes(&changes, &config.serve, public.as_deref())
+            }),
+            changes,
+            apply: if stale || !not_applied.is_empty() {
+                apply_steps()
+            } else {
+                Vec::new()
+            },
+            not_applied: not_applied.into_iter().map(str::to_owned).collect(),
             setup,
             files,
             errors: checked.errors,

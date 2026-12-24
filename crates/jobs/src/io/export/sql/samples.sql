@@ -1,7 +1,8 @@
 -- The spot checks that a filter selects up to a cut: the columns of `bb.spot_check` (docs/spec/data.md#views).
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls
 SELECT
   s.relay AS k1, s.session AS k2, s.id AS k3,
   200 AS weight,

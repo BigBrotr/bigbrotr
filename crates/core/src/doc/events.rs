@@ -16,6 +16,11 @@ format_word!(EventsFormat, "bigbrotr.events/1");
 pub struct EventsDoc {
     pub format: EventsFormat,
     pub items: Option<Vec<EventItem>>,
+    /// A search matches at most this many events in the whole range of its filter: a row that a merge has not replaced yet
+    /// counts too. Absent without `search`, and where the count costs more than the page (docs/spec/api.md#search).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub matching_at_most: Option<u64>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,

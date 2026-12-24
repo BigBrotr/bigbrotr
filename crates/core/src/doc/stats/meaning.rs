@@ -203,7 +203,7 @@ meanings! {
             headline: Some((Headline::AuthorsNoteMonth, &[("kinds", "1")])),
         });
     DelayMeaning = "delay", Speed, Published,
-        "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation.",
+        "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
         Some(Built {
             question: Question::Delay,
             periods: &[Period::Month],
@@ -247,7 +247,7 @@ meanings! {
             headline: None,
         });
     ArrivalSpreadMeaning = "arrival_spread", Speed, Published,
-        "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one.",
+        "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
         None;
     SpotChecksMeaning = "spot_checks", Removal, NoEvents,
         "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",

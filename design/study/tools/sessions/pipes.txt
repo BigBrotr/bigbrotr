@@ -8,8 +8,8 @@ ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1940
 ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4800
 $ bigbrotr relay list --state blocked --limit 1
 wss://spam.example.net	blocked	null	null	null	null	null
-$ bigbrotr relay list --health flaky -q | head -1
-wss://offchain.pub
+$ bigbrotr relay list --health down -q | head -1
+wss://relay.nostr.bg
 $ bigbrotr relay list --limit 1 --json | jq -c '{format, n: (.items | length), next}'
 {"format":"bigbrotr.relays/1","n":1,"next":"eyJrIjpbNTIyMDQxMTgsIndzczovL3JlbGF5LmRhbXVzLmlvIl0sImYiOiJhMGZmNWY3ZDQ2ODYwN2YzIn0"}
 $ bigbrotr relay show relay.damus.io --json | jq .

@@ -114,6 +114,7 @@ services:
     # this VM, unless the environment sets another.
     user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
     secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
+    configs: [{source: migrate-config, target: /etc/bigbrotr/bigbrotr.toml}]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -162,6 +163,13 @@ secrets:
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
 configs:
+  # The file of migrate, which sets the reader limits of the engine from its memory (docs/spec/flow.md#reader-limits).
+  # Every test shares this engine, so not the memory of collect in config/tracer.toml: with this one the limits of a
+  # query are those of the schema file.
+  migrate-config:
+    content: |
+      [resources]
+      memory = "200GB"
   clickhouse-storage:
     content: |
       <clickhouse>
@@ -188,16 +196,17 @@ configs:
     content: |
       <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
   # The logs of this test server. The tests read query_log, part_log and text_log (every level, for leaked secrets), each
-  # the rows of its own minutes: they stay 3 hours by event_time. A read of a day of query_log cost the tests 21 GB of
+  # the rows of its own minutes: they stay 1 hour by event_time, and they are in memory: 3 hours
+  # held 11 GB of the engine of a busy host. A read of a day of query_log cost the tests 21 GB of
   # disk reads an hour (2026-12-23). The logs no test reads are off, and the server log has warnings only. Staging and
   # installations use the release settings (deploy/), never this file; the measurement stacks of gates/ set their own.
   clickhouse-logs:
     content: |
       <clickhouse>
         <logger><level>warning</level></logger>
-        <query_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></query_log>
-        <part_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></part_log>
-        <text_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></text_log>
+        <query_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></query_log>
+        <part_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></part_log>
+        <text_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>

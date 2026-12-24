@@ -179,9 +179,9 @@ async fn a_day(rig: &Rig) {
             (7, before, "", "dormant", "unknown", 0),
             (3, T0 - DAY_MS, "active", "alias", "unknown", 0),
             (1, T0 + 1, "active", "active", "up", 2),
-            (2, T0 + 2, "active", "active", "flaky", 2),
+            (2, T0 + 2, "active", "active", "down", 2),
             (5, VALIDATED, "", "active", "unknown", 0),
-            (1, T0 + DAY_MS + MIN, "active", "active", "flaky", 6),
+            (1, T0 + DAY_MS + MIN, "active", "active", "down", 6),
         ],
     )
     .await;
@@ -327,7 +327,7 @@ async fn relay_health_day_equals_direct() {
             // relay, day, rounds, answered, limited, failed, refused, unknown, open_ok, read_ok, write_ok, medians, state,
             // health, doc, doc_norm
             r"1 2026-12-09 4 2 1 0 1 0 3 2 1 40 30 active up a2 b1",
-            r"2 2026-12-09 3 0 1 1 0 1 0 0 0 \N \N active flaky c1 d1",
+            r"2 2026-12-09 3 0 1 1 0 1 0 0 0 \N \N active down c1 d1",
             r"3 2026-12-09 0 0 0 0 0 0 1 1 0 11 12 alias unknown \N \N",
             r"5 2026-12-09 1 1 0 0 0 0 2 2 0 13 14 active unknown \N \N",
             r"6 2026-12-09 2 1 0 1 0 0 0 0 0 \N \N active unknown \N \N",

@@ -11,8 +11,9 @@ use clap::Parser;
 
 use super::*;
 use crate::cli::{Cli, Command};
-use crate::config::GB;
 use crate::config::check_tests::{block, fixture, large_machine, spec};
+use crate::config::{GB, QuietHour};
+use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
@@ -32,6 +33,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
     Host {
         version: "0.3.0",
         today: Date::parse_day("2027-05-12").unwrap(),
+        quiet_hour: QuietHour::default(),
         cores: 16,
         memory: Memory {
             total: 64 * GB,
@@ -71,13 +73,11 @@ struct Shown {
     doc: Result<InitDoc, Failure>,
 }
 
-/// `text` of uid and gid 1000, those of the golden copies and of the sessions of the specification, with the ones of
-/// `host`.
+/// `text` of uid and gid 1000, those of the golden copies, with the ones of `host`.
 fn of_user(text: &str, host: &Host<'_>) -> String {
     let (uid, gid) = (host.uid, host.gid);
     text.replace("_UID=1000\n", &format!("_UID={uid}\n"))
         .replace("_GID=1000\n", &format!("_GID={gid}\n"))
-        .replace("uid 1000 · gid 1000", &format!("uid {uid} · gid {gid}"))
 }
 
 /// `init FLAGS` on `host` with `answers` typed at its questions, in the working folder.
@@ -97,7 +97,7 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
     let doc = run(&args, host, COMPOSE_YAML, backup.as_ref(), &mut terminal);
     assert!(answers.is_empty(), "not asked for {answers:?}: {text}");
     if let Ok(doc) = &doc {
-        text.push_str(&text::installed(doc, host, args.yes, &TERMINAL));
+        text.push_str(&text::installed(doc, host, args.yes, &TTY));
     }
     Shown { text, doc }
 }
@@ -119,14 +119,10 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[5],
     files::TABLES[6],
     files::TABLES[7],
+    files::TABLES[8],
+    files::ADVANCED[0],
+    files::ADVANCED[1],
 ];
-
-const TERMINAL: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
 
 /// `init FLAGS --yes`, which asks nothing.
 fn yes(flags: &[&str], host: &Host<'_>) -> Shown {
@@ -185,7 +181,7 @@ fn failure(shown: Shown) -> (u8, String) {
     let Err(failure) = shown.doc else {
         panic!("no failure: {}", shown.text);
     };
-    let text = crate::render::problem(&failure.problem, &TERMINAL);
+    let text = crate::render::problem(&failure.problem, &TTY);
     (crate::exit_code(failure.class), text)
 }
 
@@ -245,6 +241,13 @@ fn planned(flags: &[&str], host: &Host<'_>) -> String {
     files::plan(&answers, &draft, host, None).unwrap().toml
 }
 
+/// The checked file of `init FLAGS --yes`, for a test of a role.
+pub(crate) fn checked_file(flags: &[&str]) -> crate::config::Checked {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    crate::config::check_text(planned(flags, &host), host.today, &seeds)
+}
+
 /// The answers of question 1 with the golden copy of their file at the defaults of the others.
 const RELAYS: [(&[&str], &str); 3] = [
     (&[], "discovered.toml"),
@@ -252,10 +255,11 @@ const RELAYS: [(&[&str], &str); 3] = [
     (&["--relay", "wss://relay.example.org"], "own.toml"),
 ];
 
-/// Property: each of the 96 combinations of the flags (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2) writes
-/// the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of `--provenance
-/// off`, which exits 3, and the command of its header writes the same file again. Source of truth: the golden copies of
-/// `tests/init/`, read line by line against docs/spec/config.md#questions and #init-files when they change.
+/// Property: each of the 288 combinations of the flags (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance with
+/// search 6) writes the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of
+/// `--provenance off` and a list of the search whose kinds have no stored content, which exit 3, and the command of its
+/// header writes the same file again. Source of truth: the golden copies of `tests/init/`, read line by line against
+/// docs/spec/config.md#questions and #init-files when they change.
 #[test]
 fn golden_files() {
     let seeds = fixture(3_000_000);
@@ -274,13 +278,20 @@ fn golden_files() {
         for store in ["full", "lean", "meta", "nothing"] {
             for kinds in [&[][..], &["--kinds", "0,3,10002,30000-30099"]] {
                 for encrypted in [&[][..], &["--encrypted", "full"]] {
-                    for provenance in [&[][..], &["--provenance", "off"]] {
+                    for (provenance, search) in [
+                        (&[][..], &[][..]),
+                        (&["--provenance", "off"], &[]),
+                        (&[], &["--search", "off"]),
+                        (&["--provenance", "off"], &["--search", "off"]),
+                        (&[], &["--search", "all"]),
+                        (&[], &["--search", "0,30000-30009"]),
+                    ] {
                         let store: &[&str] = if store == "full" {
                             &[]
                         } else {
                             &["--store", store]
                         };
-                        let flags = [relays, store, kinds, encrypted, provenance].concat();
+                        let flags = [relays, store, kinds, encrypted, provenance, search].concat();
                         let name = if flags.is_empty() {
                             "none".into()
                         } else {
@@ -303,11 +314,12 @@ fn golden_files() {
                             true,
                             &[],
                         );
-                        assert_eq!(
-                            check.exit(),
-                            if provenance.is_empty() { 0 } else { 3 },
-                            "{name}: {check:?}"
-                        );
+                        let is_list = search.iter().any(|s| s.starts_with('0'));
+                        let collects = *store != ["--store", "nothing"] || !encrypted.is_empty();
+                        let is_bare = is_list && !store.is_empty() && collects;
+                        let warns = !provenance.is_empty() || is_bare;
+                        let exit = if warns { 3 } else { 0 };
+                        assert_eq!(check.exit(), exit, "{name}: {check:?}");
 
                         let same = text
                             .lines()
@@ -319,7 +331,7 @@ fn golden_files() {
             }
         }
     }
-    assert_eq!(made.matches("## ").count(), 96);
+    assert_eq!(made.matches("## ").count(), 288);
     let path = std::env::temp_dir().join("bigbrotr-init-combinations.txt");
     if !wrong.is_empty() {
         fs::write(&path, &made).unwrap();
@@ -485,21 +497,15 @@ fn enter_at_every_question() {
         text_of("bigbrotr")
     );
 
-    let hash = crate::config::hash(text_of("bigbrotr.toml").as_bytes());
+    let checked = crate::config::check_text(text_of("bigbrotr.toml"), host.today, host.seeds);
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
-        Ok((
-            hash.clone(),
-            (
-                11 * GB,
-                crate::config::Split::of(11 * GB, Default::default()),
-            ),
-        ))
+        Ok(Toml::of(&checked).unwrap())
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());
 }
 
 /// Property: the default file has the lines of the example of the specification, without its version, its date and the
-/// keys of later releases, and each key of this release has its line. Source of truth: the example of
+/// keys of later releases, each key of this release has its line, and the keys that are rarely set stand last. Source of truth: the example of
 /// docs/spec/config.md#example-default, and the table of the keys that the parser reads.
 #[test]
 fn every_key_has_its_line() {
@@ -510,6 +516,11 @@ fn every_key_has_its_line() {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
             .then(|| name.to_owned())
     };
+    // `[census]`, or `# [census]` in the last part of the file.
+    let table_of = |line: &str| {
+        let name = line.trim_start_matches("# ").strip_prefix('[')?;
+        name.strip_suffix(']').map(str::to_owned)
+    };
     let known: Vec<(&str, &str)> = TABLES_AND_KINDS
         .iter()
         .flat_map(|(table, names)| names.iter().map(move |name| (*table, *name)))
@@ -518,10 +529,12 @@ fn every_key_has_its_line() {
     let mut table = String::new();
     let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut head = Vec::new();
+    let mut advanced = false;
     for line in example.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        advanced |= line.starts_with("# advanced: ");
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             head.push(line.to_owned());
         } else if key(line).is_none_or(|key| known.contains(&(&table, &key))) {
             tables
@@ -530,16 +543,13 @@ fn every_key_has_its_line() {
                 .push(line.to_owned());
         }
     }
+    assert!(advanced);
     let file = golden("discovered.toml");
     let mut table = String::new();
     for line in file.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            assert!(
-                tables.get(&table).is_none_or(Vec::is_empty),
-                "{table}: {tables:?}"
-            );
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             assert_eq!(line, head.remove(0));
         } else {
             assert_eq!(line, tables.get_mut(&table).unwrap().remove(0));
@@ -878,13 +888,12 @@ fn backup_flag_writes_env() {
 }
 
 /// Property: `init --yes --json` holds the download of history that question 3 and the summary print, and with no history
-/// neither the document nor the text has one. Source of truth: the first session of docs/spec/cli.md#init, read from
-/// the spec text.
+/// neither the document nor the text has one. Source of truth: the reference screen of the questions.
 #[test]
 fn history_download_lines() {
-    let cli = spec("cli.md");
-    let session = cli.split("? 3/4 How far back").nth(1).unwrap();
-    let session = session.split("\n```").next().unwrap();
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let screen = std::fs::read_to_string(format!("{folder}/screens/init/init.txt")).unwrap();
+    let (_, session) = screen.split_once("? 3/4 How far back").unwrap();
     let seeds = fixture(3_000_000);
     empty("download");
     let shown = yes(&[], &host(&seeds));
@@ -920,29 +929,10 @@ fn history_download_lines() {
     );
 }
 
-/// Property: each session of the specification is what `init` prints, line by line, and no line of it but the command
-/// of the shell is longer than 80 columns. Source of truth: docs/spec/cli.md#init; the machines are its first lines.
-#[test]
-fn session_text() {
-    let cli = spec("cli.md");
-    let section = cli.split("<a id=\"init\"></a>").nth(1).unwrap();
-    let section = section.split("<a id=").next().unwrap();
-    let shell = "```\n~/bigbrotr $ docker run ";
-    let sessions: Vec<Vec<&str>> = section
-        .split(shell)
-        .skip(1)
-        .map(|s| {
-            s.split("\n```")
-                .next()
-                .unwrap()
-                .lines()
-                .skip(2)
-                .map(str::trim_end)
-                .collect()
-        })
-        .collect();
-    assert_eq!(sessions.len(), 3);
-
+/// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, a
+/// machine that is too small, no questions at all with a backup target, and a folder that is not empty. It moves to a
+/// folder of its own, as every test of `init`.
+pub(crate) fn references() -> Vec<Reference> {
     let seeds = fixture(3_000_000);
     let little = Host {
         cores: 2,
@@ -953,25 +943,38 @@ fn session_text() {
         ..small(&seeds)
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
+    let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
     let cases = [
-        (host(&seeds), &[""; 4][..]),
-        (small(&seeds), &again),
-        (little, &[]),
+        ("init/init", host(&seeds), &[][..], &[""; 4][..]),
+        ("init/changed", small(&seeds), &[], &again),
+        ("init/too-small", little, &[], &[]),
+        ("init/yes-backup", small(&seeds), &s3, &[]),
     ];
-    for (example, (host, answers)) in sessions.iter().zip(cases) {
+    let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
-        let shown = session(&[], &host, answers);
+        let shown = session(flags, &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
-            text.push_str(&crate::render::problem(&failure.problem, &TERMINAL));
-            text.push_str(&format!("$ echo $?\n{}\n", crate::exit_code(failure.class)));
+            text.push_str(&crate::render::problem(&failure.problem, &TTY));
         }
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        assert_eq!(lines.join("\n"), of_user(&example.join("\n"), &host));
-        for line in lines {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
-    }
+        // An answer that is taken leaves the space of its prompt at the end of the line.
+        let lines = text.lines().map(|l| format!("{}\n", l.trim_end()));
+        let of_host = format!("uid {} · gid {}", host.uid, host.gid);
+        let text = lines
+            .collect::<String>()
+            .replace(&of_host, "uid 1000 · gid 1000");
+        let typed = [&["bigbrotr", "init"][..], flags].concat().join(" ");
+        Reference::dialog(name, typed, text)
+    };
+    let mut screens: Vec<_> = cases.into_iter().map(screen).collect();
+    let found = ["bigbrotr.toml", ".env", "secrets/"].map(str::to_owned);
+    let refused = files::never_overwrites(&found).problem;
+    screens.push(Reference::fixed(
+        "init/not-empty",
+        "bigbrotr init",
+        move |style| crate::render::problem(&refused, style),
+    ));
+    screens
 }
 
 /// Property: a wrong answer says what is right and asks again, a flag answers its question for the first round, a relay
@@ -1070,8 +1073,9 @@ fn relays_flag_names_relay() {
     assert!(both.is_err());
 }
 
-/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, which only its owner can read, and in no
-/// other line, file, document or command. Source of truth: docs/spec/cli.md#init, and the public
+/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, in the files that `config env` takes from it
+/// (the copy for a backup, and the services that read the list), which only their owner can read, and in no other line,
+/// file, document or command. Source of truth: docs/spec/cli.md#init, docs/spec/deploy.md#compose, and the public
 /// form of such a URL in docs/spec/data.md#export; the path is written here.
 #[test]
 fn secret_path_is_only_in_the_list() {
@@ -1101,7 +1105,9 @@ fn secret_path_is_only_in_the_list() {
         assert_eq!(doc.same, None);
         for (name, (bytes, mode)) in files() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
-            let list = name == "bigbrotr.toml";
+            let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
+            let list = name.ends_with("bigbrotr.toml")
+                || ["collect", "census", "maintain"].into_iter().any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }
@@ -1235,10 +1241,73 @@ fn data_folder_in_env() {
     assert!(files().is_empty());
 }
 
+/// Property: with search on the need of question 4 is that of the text index where the relays need less; with `--search
+/// off` it is the need of the relays alone. On a machine or a disk that holds the answers but not their index `init` names
+/// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
+/// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
+/// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 5.3 M events a day are 50.1
+/// GB of text of every kind a month, above its first row, whose last row takes `memory = "10GB"`; the first 300 lines are
+/// 95.7 % of them, 47.9 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
+/// kinds: 673 GB of history and 120 GB for the search, 1.1 G events in 365 days.
+#[test]
+fn need_of_the_text_index() {
+    let (many, seeds) = (fixture(5_300_000), fixture(3_000_000));
+    let at = |seeds: &Seeds, flags: &[&str], available: u64, free: u64| {
+        empty("search-need");
+        let mut host = host(seeds);
+        host.memory.available = available;
+        host.disk.as_mut().unwrap().free = free;
+        let shown = yes(flags, &host);
+        let words = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (shown.doc.unwrap().answers.memory_bytes, words)
+    };
+    let of = |flags: &[&str], available: u64, free: u64| {
+        let all = [flags, &["--search", "all"]].concat();
+        let is_off = flags.contains(&"off");
+        at(&many, if is_off { flags } else { &all }, available, free)
+    };
+    let (large, wide) = (58 * GB, 3_600 * GB);
+    let list = ["--relays", "seeds:400"];
+
+    let (with, text) = of(&list, large, wide);
+    assert_eq!(with, 10 * GB);
+    let row = "memory 10GB, the computed need, that of the text index";
+    assert!(text.contains(row), "{text}");
+    let (without, text) = of(&[&list[..], &["--search", "off"]].concat(), large, wide);
+    assert!(without < 10 * GB, "{without}");
+    assert!(!text.contains("text index"), "{text}");
+
+    let (_, text) = of(&list, 9 * GB, wide);
+    let says =
+        "the text index can stop by itself; collection goes on. Narrower: --search off needs";
+    assert!(text.contains(says), "{text}");
+    assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
+    let (_, text) = of(&[], 9 * GB, wide);
+    let (_, narrower) = text
+        .split_once("Narrower: --relays seeds:300 needs")
+        .unwrap();
+    let (_, wider) = narrower.split_once(", or --relays seeds:").unwrap();
+    let (lines, rest) = wider.split_once(' ').unwrap();
+    assert!(lines.parse::<u32>().unwrap() > 300, "{text}");
+    assert!(rest.starts_with("--search off needs"), "{text}");
+    let (_, text) = of(&[&list[..], &["--memory", "100GB"]].concat(), large, wide);
+    assert!(text.contains("100 GB of memory does not fit"), "{text}");
+    assert!(!text.contains("Narrower"), "{text}");
+
+    let (_, text) = at(&seeds, &[], large, 800 * GB);
+    let says = "Narrower: --search off (about 673 GB), or --since 365d (about 621 GB).";
+    assert!(text.contains(says), "{text}");
+    let (_, text) = at(&seeds, &["--search", "off"], large, 500 * GB);
+    assert!(
+        text.contains("Narrower: --since 180d (about 260 GB)."),
+        "{text}"
+    );
+}
+
 /// Property: a disk that history fills in less than 3 months gets the commented `keep` line with the proposed size, and
 /// the summary names it; the line is a comment, so `keep` is not active, and with its `#` taken away the file passes. A
 /// larger disk gets the line of the default and nothing in the summary. Source of truth: the example of
-/// docs/spec/config.md#keep: 500 GB at 3 M events a day gives "390GB".
+/// docs/spec/config.md#keep: 500 GB at 3 M events a day with search on gives "360GB".
 #[test]
 fn keep_line() {
     let seeds = fixture(3_000_000);
@@ -1253,13 +1322,69 @@ fn keep_line() {
         (shown.text, toml.clone(), lines[0].to_owned())
     };
     let (summary, toml, line) = of(500 * GB);
-    assert!(line.starts_with("# keep = \"390GB\"  "), "{line}");
-    assert!(summary.contains("proposed: keep = \"390GB\""), "{summary}");
-    let used = toml.replace("# keep = \"390GB\"", "keep = \"390GB\"");
+    assert!(line.starts_with("# keep = \"360GB\"  "), "{line}");
+    assert!(summary.contains("proposed: keep = \"360GB\""), "{summary}");
+    let used = toml.replace("# keep = \"360GB\"", "keep = \"360GB\"");
     let checked = crate::config::check_text(used, host(&seeds).today, &seeds);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 
     let (summary, _, line) = of(3_600 * GB);
     assert!(line.starts_with("# keep = \"off\"  "), "{line}");
     assert!(!summary.contains("keep = "), "{summary}");
+}
+
+/// Property: `.env` names the Compose project after the install folder, as Compose names a folder: lower-case letters,
+/// digits, `-` and `_`, none of the last two at the start, and `bigbrotr` for a folder that has none of them; it has the
+/// SQL port, and `config env` takes both. The offset of the host from UTC, in the form of `date +%z`, stands in
+/// `quiet_hour`, which `config check` reads back; a zone name gives the default. Sources of truth: the rule of the
+/// Compose specification for a project name, docs/spec/deploy.md#two-installations, docs/spec/config.md#quiet-hour.
+#[test]
+fn env_names_the_project() {
+    let seeds = fixture(3_000_000);
+    for (n, (folder, project)) in [
+        ("bigbrotr", "bigbrotr"),
+        ("bigbrotr-new", "bigbrotr-new"),
+        ("My Relays.2", "myrelays2"),
+        ("_-_archive_7", "archive_7"),
+        ("Ärchiv", "rchiv"),
+        ("数据", "bigbrotr"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("project-{n}"));
+        let named = Host {
+            instance: folder.into(),
+            ..host(&seeds)
+        };
+        yes(&[], &named).doc.unwrap();
+        let env = own_env();
+        assert!(
+            env.contains(&format!("\nCOMPOSE_PROJECT_NAME={project} ")),
+            "{env}"
+        );
+        assert!(env.contains("\nBIGBROTR_SQL_PORT=8123 "), "{env}");
+    }
+    for (n, (zone, line)) in [
+        ("+0900", "\nquiet_hour = \"03:00+09:00\" "),
+        ("-0330", "\nquiet_hour = \"03:00-03:30\" "),
+        ("+0000", "\n# quiet_hour = \"03:00\" "),
+        ("Europe/Rome", "\n# quiet_hour = \"03:00\" "),
+        ("", "\n# quiet_hour = \"03:00\" "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("zone-{n}"));
+        let quiet_hour = QuietHour::at_offset(zone).unwrap_or_default();
+        let there = Host {
+            quiet_hour,
+            ..host(&seeds)
+        };
+        yes(&[], &there).doc.unwrap();
+        let toml = text_of("bigbrotr.toml");
+        assert!(toml.contains(line), "{zone}: {toml}");
+        let checked = crate::config::check_text(toml, there.today, &seeds);
+        assert_eq!(checked.valid.unwrap().0.quiet_hour, quiet_hour, "{zone}");
+    }
 }

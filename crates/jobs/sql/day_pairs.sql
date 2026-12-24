@@ -1,8 +1,9 @@
 -- The pairs of an event and a canonical relay with a sighting on the insert days {d1} to {d2}, one slice {a} to {b} of
 -- created_at (docs/spec/statistics.md#day-job) with the ids {i} to {j}, every id but in a part of one second
 -- (docs/spec/statistics.md#slice-cut). {every}: every pair up to {d2}, as a rebuild reads them; else only those of the
--- events with a sighting on the days. A pseudo relay of an import makes no pair. Each time is taken on the first insert
--- day that has such a row, so a row that comes later changes no pair of an earlier day.
+-- events with a sighting on the days. The author is that of the copy of the bodies, or of the ones known before. A
+-- pseudo relay of an import makes no pair. Each time is taken on the first insert day that has such a row, so a row
+-- that comes later changes no pair of an earlier day.
 INSERT INTO day_pairs_slice
 SELECT p.created_at, p.id, p.canon, p.kind, a.pubkey, p.mi, p.fs, p.fo, p.fl, p.ll, p.la, p.readded
 FROM (
@@ -28,13 +29,12 @@ FROM (
 ) AS p
 LEFT JOIN (
   SELECT created_at, id, any(pubkey) AS pubkey
-  FROM events
-  WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-    AND ins <= {d2:UInt16}
-    AND ({every:Bool} OR (created_at, id) IN (
-      SELECT created_at, id FROM sightings
-      WHERE ins BETWEEN {d1:UInt16} AND {d2:UInt16}
-        AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})))
+  FROM (
+    SELECT created_at, id, pubkey FROM day_bodies
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    UNION ALL
+    SELECT created_at, id, pubkey FROM day_known
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
   GROUP BY created_at, id
 ) AS a ON a.created_at = p.created_at AND a.id = p.id
 SETTINGS optimize_aggregation_in_order = 1

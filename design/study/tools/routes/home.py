@@ -98,7 +98,7 @@ def box_head(snapshot=False, only=None, off=None):
 
 def health_words(scope=""):
     h = S.HEALTH
-    return SEP.join(a(f"/relays?{scope}health={k}", W.lens("relay_health", k) + " " + n(h[k])) for k in ("flaky", "down"))
+    return SEP.join(a(f"/relays?{scope}health={k}", W.lens("relay_health", k) + " " + n(h[k])) for k in ("down",))
 
 
 def tile_relays(monitor=False):

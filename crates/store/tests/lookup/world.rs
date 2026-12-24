@@ -154,8 +154,8 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     for r in ordered {
         sql.push_str(&format!(
             "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, alias_of, \
-               discovered_at, discovered_source) OVERRIDING SYSTEM VALUE \
-             VALUES ({}, {}, 1, {}, '{}', '{}', '{}', {}, {}, {}, 'seed');",
+               discovered_at, discovered_source, secret_path) OVERRIDING SYSTEM VALUE \
+             VALUES ({}, {}, 1, {}, '{}', '{}', '{}', {}, {}, {}, 'seed', {});",
             r.id,
             pq(&r.url),
             r.host,
@@ -165,6 +165,7 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
             ts(NOW - 30 * DAY),
             opt(r.alias_of),
             ts(NOW - 40 * DAY - i64::from(r.id)),
+            url(&r.url).secret_path(),
         ));
     }
     pg(db, &sql).await;
@@ -172,11 +173,12 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
         .iter()
         .map(|r| {
             format!(
-                "({}, {}, '{}', {}, 1, 0, {}, 'seed')",
+                "({}, {}, '{}', {}, 1, {}, {}, 'seed')",
                 r.id,
                 quote(&r.url),
                 r.network(),
                 r.host,
+                u8::from(url(&r.url).secret_path()),
                 ch_ms(NOW - 40 * DAY - i64::from(r.id))
             )
         })
@@ -270,6 +272,19 @@ pub(crate) async fn log(
             from.map_or("NULL".to_owned(), pq),
             health.map_or("NULL".to_owned(), pq),
             pq(reason)
+        ),
+    )
+    .await;
+}
+
+/// The log row of a round of the `active` relay `relay` with this outcome, after which its health is `health`.
+pub(crate) async fn round_log(db: &TempDb, relay: u32, at: i64, health: &str, outcome: &str) {
+    pg(
+        db,
+        &format!(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
+             VALUES ({relay}, {}, 'active', 'active', '{health}', '{outcome}', 'round')",
+            ts(at)
         ),
     )
     .await;

@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use crate::chain::Clock;
 
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
+use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower};
@@ -69,6 +70,12 @@ pub struct TempDb {
     shared: bool,
 }
 
+/// The inserts of `ch` build no text index, as in an installation with search off (docs/spec/config.md#search): it costs
+/// more than the insert. A test of the search inserts with a client that asks for it, or as `clickhouse_as("collect")`.
+fn without_text_index(ch: clickhouse::Client) -> clickhouse::Client {
+    ch.with_setting(ON_INSERT, "search_text")
+}
+
 /// What a `TempDb` has beside its empty databases.
 #[derive(Clone, Copy, PartialEq)]
 enum Holds {
@@ -96,14 +103,21 @@ impl TempDb {
             .await
     }
 
-    /// Applies every migration, then moves the grants on this database from the shared users `collect` and `census` to
-    /// users of the pair (`TempDb::user`): each `GRANT` to a user with the grants on every test database makes the
-    /// engine work through all of them for each of its sessions (docs/spec/code.md#users-of-a-pair).
-    async fn migrate(mut self) -> TempDb {
+    /// Applies every migration, then gives the pair its users.
+    async fn migrate(self) -> TempDb {
         // Boxed, as the users below: this future is part of the future of every test.
         if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
             panic!("migrate {}: {e}", self.name);
         }
+        Box::pin(self.with_own_users()).await
+    }
+
+    /// Moves the grants on this database from the shared users `collect` and `census` to users of the pair
+    /// (`TempDb::user`): each `GRANT` to a user with the grants on every test database makes the engine work through all
+    /// of them for each of its sessions (docs/spec/code.md#users-of-a-pair). For an `unmigrated` pair whose tables the
+    /// test has made, by a restore: a maintain that runs on it changes a setting of its `collect`, and the setting of a
+    /// shared user holds for every test on the server.
+    pub async fn with_own_users(mut self) -> TempDb {
         let name = &self.name;
         let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
         let (_, _, revoked) = Box::pin(async {
@@ -220,9 +234,10 @@ impl TempDb {
             database: Some(name.clone()),
             ..ch_admin.clone()
         };
-        let store = Store::open(&ch_db, &pg_db)
+        let mut store = Store::open(&ch_db, &pg_db)
             .await
             .expect("connect to the test pair");
+        store.ch = without_text_index(store.ch);
         TempDb {
             name,
             store,
@@ -488,7 +503,8 @@ impl TempDb {
     /// connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), false);
-        match Writer::open(self.clickhouse_as("collect"), pg).await {
+        let ch = without_text_index(self.clickhouse_as("collect"));
+        match Writer::open(ch, pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
         }
@@ -988,7 +1004,7 @@ async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool,
 /// The pair of a database: the database itself, or the one that it is a companion of (`backup verify` and `backup run`
 /// make them).
 fn pair_of_database(name: &str) -> Option<&str> {
-    pair(name, &["", "_verify", "_piece"])
+    pair(name, &["", "_verify"])
 }
 
 /// The pair of a user that a pair has for itself.

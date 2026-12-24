@@ -1,0 +1,16 @@
+$ bigbrotr prune --kinds 4,1059 --to meta
+plan     kind 4 full → meta · 12,804,117 rows in 61 partitions
+         kind 1059 full → meta · 3,120,904 rows in 24 partitions
+         content, signature and the tags but d and expiration go;
+         id, author, kind and time stay
+frees    about 12 GB (estimate), as maintain compacts
+         61 partitions (2021-11 → 2021-12, 2022-07 → 2027-05),
+         one at a time at its daily heavy hour, above the history guard
+         statistics keep these rows until the next rebuild
+check    bigbrotr.toml stores kind 4 as meta ✓
+check    bigbrotr.toml stores kind 1059 as meta ✓
+Type the kinds to confirm: 4,1059
+✓ rewrote 12,804,117 rows of kind 4 to meta
+✓ rewrote 3,120,904 rows of kind 1059 to meta
+later    maintain compacts 61 partitions
+         progress: bigbrotr status

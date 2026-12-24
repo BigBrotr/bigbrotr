@@ -26,6 +26,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::census_reads::{Word, get};
 use crate::pg::rows::batch::{self, Batch};
+use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
@@ -34,6 +35,7 @@ use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick}
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
+use crate::reach::{self, Tries};
 use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
@@ -109,11 +111,23 @@ impl From<Option<Option<RelayStatus>>> for RelayLookup {
 }
 
 impl Coordination {
-    /// `postgres_url`: a libpq URL, as for `Store::connect`. No ClickHouse request: the connection is the only I/O.
+    /// `postgres_url`: a libpq URL, as for `Store::connect`, with its 3 tries in 6 s. No ClickHouse request: the
+    /// connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
-        let mut pg = Connection::new(crate::postgres_config(postgres_url)?, false);
-        pg.client().await?;
-        Ok(Coordination { pg: Slot::new(pg) })
+        Coordination::reach(postgres_url, Tries::patient()).await
+    }
+
+    /// `connect` with one try, as `Store::connect_once`.
+    pub async fn connect_once(postgres_url: &str) -> Result<Coordination, Error> {
+        Coordination::reach(postgres_url, Tries::one()).await
+    }
+
+    async fn reach(postgres_url: &str, tries: Tries) -> Result<Coordination, Error> {
+        let config = crate::postgres_config(postgres_url)?;
+        let opened = reach::postgres(&config, tries).await?;
+        Ok(Coordination {
+            pg: Slot::new(Connection::opened(config, opened)),
+        })
     }
 
     /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
@@ -289,9 +303,37 @@ impl Coordination {
 
     /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
     /// row `running` and changes nothing.
-    pub async fn start_role(&self, role: Role, at: SystemTime) -> Result<(), Error> {
+    pub async fn start_role(&self, role: Role, at: SystemTime, past: &[&str]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = role_status::start(&c, role, at).await;
+            let written = role_status::start(&c, role, at, past).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// Whether `url` is no relay of the registry yet and waits for the validation of the census.
+    pub async fn waits_for_validation(&self, url: &RelayUrl) -> Result<bool, Error> {
+        self.run(Again::Always, |c| async move {
+            let waits = candidate::waits(&c, url.as_str()).await;
+            (c, waits)
+        })
+        .await
+    }
+
+    /// The clean stop of collect, in its part of the `governor` row (`governor::stop_collect`).
+    pub async fn stop_collect(&self) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = governor::stop_collect(&c).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// The start of collect at `at_ms`, in a part that says `stopped` (`governor::start_collect`). The same call again
+    /// finds no such part and changes nothing.
+    pub async fn start_collect(&self, at_ms: i64) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = governor::start_collect(&c, at_ms).await;
             (c, written)
         })
         .await

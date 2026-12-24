@@ -22,6 +22,7 @@ const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: WIDTH,
 };
 const PIPE: Style = Style { tty: false, ..TTY };

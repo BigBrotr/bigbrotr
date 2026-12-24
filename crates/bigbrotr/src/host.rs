@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::records::Records;
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -15,6 +16,11 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::Instant;
 
 use crate::cli::Failure;
+use crate::config::Config;
+
+/// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
+const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
+const TOR_SERVICE: &str = "socks5h://tor:9050";
 
 /// The wait before an engine that does not answer, or whose host has no address, is asked again.
 pub(crate) const ENGINES_RETRY: Duration = Duration::from_secs(2);
@@ -42,21 +48,40 @@ impl Stopped {
 /// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
+    // What the last run answered, evaluated and loaded says nothing of this one.
+    const PAST: [&str; 3] = [
+        crate::maintain::health::ANSWERED,
+        crate::status::EVALUATED,
+        bigbrotr_store::applied::LOADED,
+    ];
+    noted(async |c: Coordination| c.start_role(role, since, &PAST).await);
+    since
+}
+
+/// The start of collect, before it reads its file: `starts` for its part of the `governor` row.
+pub(crate) fn collect_starts() {
+    let now_ms = crate::date::now_ms();
+    noted(async |c: Coordination| c.start_collect(now_ms).await);
+}
+
+/// The clean stop of collect, after its last epoch: its operator stopped it, so `RoleDown` does not judge it
+/// (docs/spec/flow.md#alerts).
+pub(crate) fn collect_stopped() {
+    noted(async |c: Coordination| c.stop_collect().await);
+}
+
+/// One write of a role about itself, on a connection of its own. One that fails stops nothing: the row grows old.
+fn noted(write: impl AsyncFnOnce(Coordination) -> Result<(), Error>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
     if let (Ok(Some(pg)), Ok(runtime)) = (crate::login::postgres(&crate::env), runtime) {
-        let written = runtime.block_on(async {
-            Coordination::connect(&pg)
-                .await?
-                .start_role(role, since)
-                .await
-        });
+        let written =
+            runtime.block_on(async { write(Coordination::connect_once(&pg).await?).await });
         if let Err(e) = written {
-            tracing::debug!(error = %cause(&e), "the status row does not say this start");
+            tracing::debug!(error = %cause(&e), "the status row does not say this start or stop");
         }
     }
-    since
 }
 
 /// SIGTERM and SIGINT of a role, from the start of its runtime on.
@@ -79,6 +104,22 @@ impl Signals {
             _ = self.interrupt.recv() => Stopped::Interrupt,
         }
     }
+}
+
+/// The proxy that Tor relays are dialled through: `None` when `networks` of `config` does not hold `"tor"`, which leaves
+/// the variable unread. `Err`: its value is no proxy; it can hold a password, so it is never shown.
+pub(crate) fn tor_proxy(config: &Config) -> Result<Option<Proxy>, Failure> {
+    if !config.tor() {
+        return Ok(None);
+    }
+    let value = std::env::var(TOR_PROXY).unwrap_or_else(|_| TOR_SERVICE.to_owned());
+    Proxy::parse(&value).map(Some).map_err(|bad| {
+        Failure::usage(
+            format!("{TOR_PROXY} is not a proxy"),
+            bad.to_string(),
+            vec![format!("unset {TOR_PROXY}")],
+        )
+    })
 }
 
 /// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).
@@ -196,9 +237,7 @@ pub(crate) fn no_address(host: &str, who: &str) -> Failure {
     Failure::unavailable(
         ProblemType::StoreUnavailable,
         format!("the engine host {host} has no address"),
-        format!(
-            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
-        ),
+        format!("{who} dials no relay before it knows every address of the engines"),
         vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
     )
 }

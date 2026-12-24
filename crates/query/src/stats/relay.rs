@@ -42,7 +42,9 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     let relay = canonical(r, &ask.url).await?;
     let (id, url) = &relay;
     let mut filter = Filter::default();
-    filter.object(url, &shell_word(url));
+    // the canonical relay of an open URL can have a secret path
+    let shown = q.shown(url);
+    filter.object(&shown, &shell_word(&shown));
     filter.range(&ask.range);
     let start = Start::Object(ask.as_of);
     let asked = (filter, &ask.range);
@@ -139,7 +141,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         }
     });
 
-    Ok(StatsRelayDoc {
+    Ok(q.give(StatsRelayDoc {
         format: StatsRelayFormat::V1,
         meaning: RelayMeaning::Sentence,
         params: NoParams {},
@@ -159,7 +161,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         kept: kept_months(kept),
         citation: frame.citation(denominator),
         plan: "stats.relay".to_owned(),
-    })
+    }))
 }
 
 /// The month of the oldest event that `relay_span` has of a relay.

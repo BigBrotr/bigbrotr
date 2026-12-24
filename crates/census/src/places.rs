@@ -43,6 +43,13 @@ pub enum Vantage {
     Off,
 }
 
+/// The edition of each address database, by name; `None` without the database.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Editions {
+    pub(crate) asn: Option<String>,
+    pub(crate) geo: Option<String>,
+}
+
 /// The address databases of a census run and its vantage.
 #[derive(Default)]
 pub struct Places {
@@ -212,6 +219,15 @@ impl Places {
         };
         let asn = self.of(CheckKind::Net, egress);
         (cell, asn.and_then(|found| asn_of(&found)))
+    }
+
+    /// The editions that the last round read.
+    pub(crate) fn editions(&self) -> Editions {
+        let name = |kind| self.edition(kind).map(|e| e.name.clone());
+        Editions {
+            asn: name(CheckKind::Net),
+            geo: name(CheckKind::Geo),
+        }
     }
 
     fn edition(&self, kind: CheckKind) -> Option<&Edition> {

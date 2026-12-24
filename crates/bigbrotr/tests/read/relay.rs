@@ -1,4 +1,4 @@
-//! How the `relay` commands and `status relay` name a relay, what a command that changes one asks, and every page of
+//! How the `relay` commands name a relay, what a command that changes one asks, and every page of
 //! its lists (docs/spec/cli.md#grammar, #relay, #output).
 
 use std::io::{BufRead, BufReader, Read};
@@ -21,7 +21,7 @@ fn registry() -> [R; 4] {
         R::active(17, "wss://nos.lol", 1, "up"),
         R::active(18, "wss://nos.lol:8080", 1, "up"),
         R::active(19, "wss://nos.lol/Inbox", 1, "up"),
-        R::active(20, "wss://relay.example.com", 2, "flaky"),
+        R::active(20, "wss://relay.example.com", 2, "up"),
     ]
 }
 
@@ -55,7 +55,7 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
 // its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
 // among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the
 // pseudo relay of an import exit 4 as a URL of no relay does; a text of no form exits 2, and `://` in a path makes no
-// scheme. `relay add` judges a URL, so it refuses the bare host. Source of truth: docs/spec/cli.md#grammar and
+// scheme. `relay add` takes the bare host too. Source of truth: docs/spec/cli.md#grammar and
 // #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
 #[tokio::test]
 async fn reference_forms() {
@@ -102,7 +102,7 @@ async fn reference_forms() {
         "nos.lol:8081",
         "ws://nos.lol",
     ] {
-        for command in [["relay", "show"], ["status", "relay"], ["relay", "unblock"]] {
+        for command in [["relay", "show"], ["relay", "unblock"]] {
             let out = bigbrotr(&[command[0], command[1], name, "--json"], &env, "");
             assert_eq!(out.status.code(), Some(4), "{command:?} {name}");
             assert_eq!(
@@ -135,19 +135,25 @@ async fn reference_forms() {
     );
     assert_eq!(doc["relay_id"], 19);
 
-    let out = bigbrotr(&["relay", "add", "nos.lol", "--json"], &env, "");
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let out = bigbrotr(
+        &["relay", "normalize", "nos.lol/Inbox/", "--json"],
+        &env,
+        "",
+    );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["items"][0]["result"], "rejected", "{doc}");
+    assert_eq!(doc["items"][0]["url"], "wss://nos.lol/Inbox", "{doc}");
 }
 
-// Property: the first line of the answer of `relay show`, of `status relay`, of `relay block`, of `relay unblock` and
-// of the question of `relay block` holds the canonical URL and `relay <number>`, for each way to name the relay.
-// `status relay` needs PostgreSQL alone, also to look a number up. Source of truth: docs/spec/cli.md#grammar ("the
-// first line of the answer prints the canonical URL and the number") and the rows written here.
+// Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
+// the number of the relay, for each way to name it, and `relay show` prints what collect does with the relay now: here
+// its row says `connected`, and no collect has given a tick.
+// Source of truth: docs/spec/cli.md#grammar ("the answer prints the canonical URL and the number") and the rows written
+// here.
 #[tokio::test]
 async fn header_names_url_and_number() {
-    let (db, env) = installed().await;
+    let (db, _) = installed().await;
+    let file = config(&db, "relay-header", &["wss://nos.lol:8080"], None);
+    let env = env(&db, &file).await;
     record::status(&db, 18, ("connected", record::now_ms()), None, None).await;
     let first = |out: String| out.lines().next().unwrap_or_default().to_owned();
     let run = |args: &[&str], env: &[(&str, String)]| {
@@ -158,21 +164,22 @@ async fn header_names_url_and_number() {
             "{args:?}: {}",
             text(&out.stderr)
         );
-        first(text(&out.stdout))
+        text(&out.stdout)
     };
-    let no_clickhouse: Vec<(&str, String)> = env
-        .iter()
-        .filter(|(name, _)| *name != "BIGBROTR_CLICKHOUSE_URL")
-        .cloned()
-        .collect();
     for name in ["NOS.lol:8080/", "18"] {
         let show = run(&["relay", "show", name], &env);
-        assert!(show.starts_with("wss://nos.lol:8080\trelay 18\t"), "{show}");
-        let status = run(&["status", "relay", name], &no_clickhouse);
         assert!(
-            status.starts_with("wss://nos.lol:8080\trelay 18\t"),
-            "{status}"
+            show.starts_with(
+                "answer\tThis relay was not checked yet. Collect has not started yet: it reads no relay.\n\
+                 fix\tdocker compose up -d collect\n"
+            ),
+            "{show}"
         );
+        assert!(
+            show.contains("\nrelay\twss://nos.lol:8080\t18\tclearnet"),
+            "{show}"
+        );
+        assert!(show.contains("\nlive\tsocket connected\t"), "{show}");
         let (code, question) = terminal::run(&["relay", "block", name], "", |script| {
             script.envs(env.iter().map(|(k, v)| (*k, v)));
         });
@@ -182,16 +189,61 @@ async fn header_names_url_and_number() {
             "Block wss://nos.lol:8080 (relay 18, active, unknown)?"
         );
     }
-    let block = run(&["relay", "block", "18", "--confirm=nos.lol"], &env);
+    let block = first(run(&["relay", "block", "18", "--confirm=nos.lol"], &env));
     assert_eq!(
         block,
         "ok wss://nos.lol:8080 · relay 18 · blocked (was active)"
     );
-    let unblock = run(&["relay", "unblock", "18"], &env);
+    let unblock = first(run(&["relay", "unblock", "18"], &env));
     assert!(
         unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
         "{unblock}"
     );
+}
+
+// Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a
+// discovery named and the census has not checked exits 4 with the command that checks it, not with the one that adds it.
+// Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
+#[tokio::test]
+async fn show_says_why_a_relay_is_not_read() {
+    let (db, env) = installed().await;
+    for (id, change, says) in [
+        (18, "state = 'blocked'", "blocked"),
+        (19, "state = 'alias', alias_of = 17", "another address"),
+        (20, "state = 'dormant'", "gave no answer for days"),
+    ] {
+        let sql = format!("UPDATE relay SET {change} WHERE id = {id}");
+        db.postgres().batch_execute(&sql).await.unwrap();
+        let out = bigbrotr(&["relay", "show", &id.to_string()], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let show = text(&out.stdout);
+        let answer = show.lines().next().unwrap();
+        assert!(
+            answer.starts_with("answer\t") && answer.contains(says) && !answer.contains("up -d"),
+            "{answer}"
+        );
+    }
+    let url = "wss://added.example.org/e";
+    let waits = "INSERT INTO candidate \
+                   (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                 VALUES ($1, 'clearnet', now(), 'event', now(), 'waiting')";
+    db.postgres().execute(waits, &[&url]).await.unwrap();
+    for (of, says, fix) in [
+        (url, "has not checked this URL yet", "check"),
+        ("wss://added.example.org/f", "no relay with this URL", "add"),
+    ] {
+        let out = bigbrotr(&["relay", "show", of], &env, "");
+        let said = text(&out.stderr);
+        assert_eq!(
+            (out.status.code(), text(&out.stdout).as_str()),
+            (Some(4), "")
+        );
+        assert!(said.contains(says), "{said}");
+        assert!(
+            said.contains(&format!("\n    bigbrotr relay {fix} {of}\n")),
+            "{said}"
+        );
+    }
 }
 
 // Property: `relay check` of a replay relay finds its class: the text holds the class, `--json` prints
@@ -437,7 +489,7 @@ async fn alias_refusals() {
         assert_eq!(text(&out.stdout), "", "{args:?}");
         (out.status.code().unwrap(), text(&out.stderr))
     };
-    let whole = format!("  bigbrotr relay alias {INBOX} --of {ROOT} --confirm={INBOX}");
+    let whole = format!("    bigbrotr relay alias {INBOX} --of {ROOT} --confirm={INBOX}");
     for given in [None, Some("relay.example.com"), Some("19")] {
         let (code, said) = refused(INBOX, &["--of", ROOT], given, &env);
         assert_eq!(code, 2, "{given:?}: {said}");
@@ -545,7 +597,7 @@ async fn alias_refusals() {
 // Property: `relay alias --of` makes the address an alias with the reason `operator`, `--none` a relay of its own again;
 // each says the version of the relay map that the next day pass writes, or, when the loaded map holds the decision
 // already, that version. On a terminal the question names both relays and the copies of the address, the address typed
-// goes on, and another word changes nothing. Source of truth: docs/spec/cli.md#relay (the example), the log rows and the
+// goes on, and another word changes nothing. Source of truth: docs/spec/cli.md#relay, the log rows and the
 // sessions written here (3 copies).
 #[tokio::test]
 async fn alias_and_undo() {
@@ -574,23 +626,29 @@ async fn alias_and_undo() {
     let (code, said) = typed(&["--of", ROOT], "wss://nos.lol/other\n");
     assert_eq!(code, Some(2), "{said}");
     assert_eq!(registry_rows(&db).await, before);
+    // A line of the text ends between two words.
+    let one = |said: String| said.split_whitespace().collect::<Vec<_>>().join(" ");
     let (code, said) = typed(&["--of", ROOT], &format!("{INBOX}\n"));
+    let said = one(said);
     assert_eq!(code, Some(0), "{said}");
     for line in [
         "Make wss://nos.lol/Inbox (relay 19, active) an alias of wss://nos.lol (relay 17)?",
         "Its 3 copies in all sessions stay in the record and count under wss://nos.lol from the next relay map.",
         "Type the address to confirm: ",
-        "alias of wss://nos.lol · relay map version 1 at the next day pass · undo: bigbrotr relay alias wss://nos.lol/Inbox \
-         --none",
+        "wss://nos.lol/Inbox is an alias of wss://nos.lol now",
+        "the counts say it from the next day pass · relay map version 1",
+        "undo bigbrotr relay alias wss://nos.lol/Inbox --none",
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
     let (code, said) = typed(&["--none"], &format!("{INBOX}\n"));
+    let said = one(said);
     assert_eq!(code, Some(0), "{said}");
     for line in [
         "Make wss://nos.lol/Inbox (relay 19, alias of wss://nos.lol) a relay of its own again?",
         // No day pass wrote the first decision.
-        "wss://nos.lol/Inbox · relay 19 · active · relay map version 0 holds it",
+        "wss://nos.lol/Inbox is a relay of its own again relay 19 · active",
+        "the counts say it already · relay map version 0",
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
@@ -619,7 +677,7 @@ async fn alias_and_undo() {
 }
 
 // Property: `relay normalize` names each rule that changed a URL in words with its number, in rule order: the two of
-// the example of the specification, and each other rule once. Source of truth: docs/spec/cli.md#relay (the example)
+// the example of the specification, and each other rule once. Source of truth: docs/spec/cli.md#relay
 // and the table of docs/spec/census.md#url-rules; the canonical forms worked by hand.
 #[test]
 fn normalize_in_words() {
@@ -873,73 +931,73 @@ async fn show_every_check() {
     let at = record::now_ms() - HOUR;
     let probe = format!("unhex('{}')", "0b".repeat(32));
     let cert = format!("unhex('{}')", "aa".repeat(32));
-    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, slot, conformance
+    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, conformance
     let rows = [
         (
             "open",
             17,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, []",
         ),
         (
             "read",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "write",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "stored",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "retained",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'd', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "nip11",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', ['cors']",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, ['cors']",
         ),
         (
             "http",
             17,
             0,
-            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, '', []",
+            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "dns",
             0,
             0,
-            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "ssl",
             0,
             443,
-            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, '', []"),
+            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, []"),
         ),
         (
             "net",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
         (
             "geo",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
     ]
     .map(|(kind, relay, port, facts)| {
@@ -950,7 +1008,7 @@ async fn show_every_check() {
     for sql in [
         format!(
             "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, http_status, server, a, \
-               cert, verify, ip, ip_edition, probe_event, probe_slot, conformance) VALUES {}",
+               cert, verify, ip, ip_edition, probe_event, conformance) VALUES {}",
             rows.join(", ")
         ),
         format!(

@@ -804,7 +804,7 @@ async fn statistics_from_the_record() {
     assert_eq!(
         lines[..2],
         [
-            format!("relay_day · epoch 0 → 1 · up to insert day {day} · 3 months"),
+            format!("relay_day · version 0 → 1 · up to insert day {day} · 3 months"),
             "stop\tsafe\tthe old table answers until the last step; the same command starts the table again".to_owned()
         ]
     );
@@ -814,18 +814,33 @@ async fn statistics_from_the_record() {
     assert!(lines[5].starts_with("relay_day\trebuilt\t3\t"), "{text}");
     assert!(lines[5].ends_with(&format!("\t1\t{day}\t8")), "{text}");
 
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors", "--json"]).await;
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild current");
-    let out = with_go_ahead(&db, &collect, &["rebuild", "current", "-q"]).await;
+    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild author_day");
+    let out = with_go_ahead(&db, &collect, &["rebuild", "author_day", "-q"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = String::from_utf8(out.stdout).unwrap();
     // The refused run began too.
     assert!(text.contains(" · in one step\n"), "{text}");
-    assert!(text.ends_with(&format!("\t{day}\t0\n")), "{text}");
+    let count = rows(&db, "SELECT toString(count()) FROM active_authors").await;
+    let end = format!("\t{day}\t{}\n", count.first().unwrap());
+    assert!(text.ends_with(&end), "{text}");
 
+    // The events of a month hold the causes of their removals, so a monthly table is made from three tables more.
+    const MADE_FROM: [&[&str]; 3] = [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "deletion", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ];
+    for of in MADE_FROM {
+        let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert_eq!(json(&out)["fix"][0], format!("bigbrotr rebuild {}", of[1]));
+        let out = with_go_ahead(&db, &collect, of).await;
+        assert_eq!(out.status.code(), Some(0), "{of:?}: {}", stderr(&out));
+    }
     let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
@@ -1059,7 +1074,8 @@ async fn drop_removed_asks() {
 /// them with.
 fn plan_of(rows: u64) -> Value {
     serde_json::json!({
-        "months": ["2024-11", "2024-12"], "rows": rows, "tables": [], "not_counted": [], "made_from": []
+        "months": ["2024-11", "2024-12"], "rows": rows, "tables": [], "not_counted": [], "made_from": [],
+        "depends_on": null
     })
 }
 
@@ -1082,6 +1098,66 @@ fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String
             }
         }
     })
+}
+
+// Property: a row of `relay_lag` in a month that stays needs the relay list of its author, which can be in a removed month.
+// So after `prune --before 2024-11`, which took the list of October, both forms of the rebuild say that rows of other
+// months can go, the plan of `--drop-removed` though no row of October is in the table, and the rebuild then takes the
+// row of December away; with no month removed neither says so. Source of truth: docs/spec/statistics.md#relay-lag (the
+// ASOF join with the list in force) and docs/spec/cli.md#rebuild.
+#[tokio::test]
+async fn rows_that_need_a_removed_month() {
+    const OCTOBER: u64 = NOVEMBER - 31 * 86_400;
+    const OTHERS: &str = "rows of other months can go or change too: a row needs the relay list of its author, which \
+                          can be in a removed month\n";
+    const LAG: &str =
+        "SELECT concat(toString(month), ' ', toString(n)) FROM relay_lag FINAL WHERE n != 0";
+    let (db, collect) = observed().await;
+    record::ch(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             VALUES (10002, unhex('{}'), {OCTOBER}, unhex('{}'), [['r', '{A}']], 0, 'full', {INS})",
+            record::hex_of(0xaa, 0),
+            record::hex_of(0xee, 99)
+        ),
+    )
+    .await;
+    let of_author = async || rows(&db, LAG).await.contains("202412 1");
+    for of in [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ] {
+        ran(&db, &collect, of).await;
+    }
+    let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
+    assert!(!shown.contains("other months"), "{shown}");
+    assert!(of_author().await, "{:?}", rows(&db, LAG).await);
+
+    drop(collect);
+    let month = Month::parse("2024-11").unwrap();
+    prune::before(db.store(), month, History::LiveOnly, Some("2024-11"), false)
+        .await
+        .unwrap();
+    let collect = db.store().collect_lock().await.unwrap();
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    let args = &["rebuild", "relay_lag", "--drop-removed", "--dry-run"];
+    let shown = ran(&db, &collect, args).await;
+    let nothing = "no removed month in relay_lag: nothing to drop\n";
+    assert_eq!(
+        shown,
+        format!("{nothing}{OTHERS}dry run: nothing was changed\n")
+    );
+    assert!(of_author().await);
+    for of in [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ] {
+        ran(&db, &collect, of).await;
+    }
+    let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
+    assert!(shown.starts_with(OTHERS), "{shown}");
+    assert!(!of_author().await, "{:?}", rows(&db, LAG).await);
 }
 
 // Property: without `--drop-removed` a rebuild keeps the rows of the two removed months. With it and the name of the
@@ -1623,6 +1699,7 @@ async fn maintained(db: &TempDb, now: SystemTime) {
         store: db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
     while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -1679,10 +1756,7 @@ async fn relay_map_undo() {
     let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
     let (apart, alias) = (folder("apart"), folder("alias"));
     // An insert day can be exported when its statistics have ended.
-    let ended = format!(
-        "INSERT INTO derived_state VALUES ('relay_span', {INS}, 1, 1, NULL, [], 'ok', now64(3))"
-    );
-    record::ch(&source, &ended).await;
+    maintained(&source, now).await;
     exits_0(&source, &["export", "--out", &apart]).await;
     let confirm = format!("--confirm={B}");
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
@@ -1744,7 +1818,10 @@ async fn relay_map_undo() {
         let before = rows(db, sums).await;
         let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
         let said = exits_0(db, &decide).await;
-        let version = format!("relay map version {} at the next day pass", map.len());
+        let version = format!(
+            "\tthe counts say it from the next day pass\trelay map version {}\n",
+            map.len()
+        );
         assert!(said.contains(&version), "{said}");
         exits_0(db, &["rebuild", "relay_day"]).await;
         maintained(db, now).await;

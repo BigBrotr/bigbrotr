@@ -189,12 +189,13 @@ pub async fn another_store(db: &TempDb) -> Store {
     .unwrap()
 }
 
-/// Writes 3 rows of `generateRandom` with a fixed seed into `table`.
+/// Writes 3 rows of `generateRandom` with a fixed seed into `table`. `gone` of `list_span` is the mark of a deleted row,
+/// which the engine takes as 0 or 1 alone.
 pub async fn random_rows(db: &TempDb, table: &str) {
     let structure: String = db
         .clickhouse()
         .query(
-            "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', type)), ', ') FROM system.columns \
+            "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'gone', 'Bool', type))), ', ') FROM system.columns \
              WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
         )
         .bind(table)

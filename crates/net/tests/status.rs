@@ -106,7 +106,7 @@ mod status {
         assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
-    /// A name that does not resolve: `backoff`; `attempts` is the lookups that the resolver saw, the run of failures
+    /// A name that does not exist: `backoff`; `attempts` is the lookups that the resolver saw, the run of failures
     /// is 3 after 3, and the next attempt is the third wait of the ladder (8 s ± 20%) after the third lookup.
     async fn no_name() {
         let mut run = spawn(None, None);
@@ -119,8 +119,8 @@ mod status {
         let s = run.actor.status();
         assert_eq!(s.socket, Socket::Backoff);
         assert_eq!((s.attempts, s.failed_run), (3, 3));
-        assert_eq!(s.outcome, Some(Outcome::Failed(CheckReason::Dns)));
-        assert_eq!(s.last_error, Some(CheckReason::Dns));
+        assert_eq!(s.outcome, Some(Outcome::Failed(CheckReason::NoName)));
+        assert_eq!(s.last_error, Some(CheckReason::NoName));
         let third = run.clock.unix_ms_at(at[2]);
         let next = s.next_attempt_ms.unwrap() - third;
         assert!((6_400..=9_600).contains(&next), "{next} ms");

@@ -1,22 +1,67 @@
--- The bb.* views of BigBrotr over the files of this folder, for DuckDB. The paths are relative: start DuckDB in the
--- folder that holds this file.
---   duckdb -init views.sql
---   SELECT kind, count(*) AS events FROM bb.event GROUP BY kind ORDER BY events DESC;
--- SCHEMA.md says what each column is, MANIFEST.json what the folder holds. A view of SCHEMA.md that is not in this file
--- needs what no file of the folder has: the state of the instance, its removals or its URL rules.
-CREATE SCHEMA IF NOT EXISTS bb;
+CREATE OR REPLACE VIEW folder.event_row AS
+SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, CASE WHEN e.level <> 'meta' THEN e.sig END AS sig,
+       e.level, e.content_bytes, e.insert_day, e.deletion_requested, e.expired, e.vanish_requested,
+       folder.path(e.filename, 'events') AS path
+FROM read_parquet(folder.files('events/**/*.parquet'), hive_partitioning = false, filename = true) AS e;
+
+-- The value of the first tag of a name. A parameter here has the name of no column: DuckDB would take one for the other.
+CREATE OR REPLACE MACRO folder.tag(list, named) AS list_filter(list, lambda t: t[1] = named)[1][2];
+-- The coordinate of a replaceable event, as an a tag names it.
+CREATE OR REPLACE MACRO folder.coordinate(k, author, list) AS
+  CASE WHEN k IN (0, 3) OR k BETWEEN 10000 AND 19999 THEN concat(k, ':', author, ':')
+       WHEN k BETWEEN 30000 AND 39999 THEN concat(k, ':', author, ':', folder.tag(list, 'd')) END;
+
+-- The events of several folders. An id that is in more than one has the row of the newest and its first insert day. The
+-- marks of a folder end at its cut, so the requests of the later folders add theirs, and the newest cut is the time that
+-- an expiration is measured against.
+CREATE OR REPLACE VIEW folder.event AS
+WITH twice AS (SELECT e.id, min(e.insert_day) AS insert_day, arg_max(e.path, (m.as_of, m.created_ms, m.path)) AS path
+               FROM folder.event_row AS e JOIN folder.manifest AS m ON m.path = e.path
+               GROUP BY e.id HAVING count(*) > 1),
+     request AS (SELECT q.kind, q.pubkey, q.created_at AS asked, unnest(q.tags) AS tag
+                 FROM folder.event_row AS q WHERE q.kind IN (5, 62)),
+     deleted AS (SELECT DISTINCT q.pubkey, lower(q.tag[2]) AS target FROM request AS q
+                 WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-fA-F]{64}')),
+     deleted_up_to AS (SELECT q.pubkey, q.tag[2] AS target, max(q.asked) AS asked FROM request AS q
+                       WHERE q.kind = 5 AND q.tag[1] = 'a' GROUP BY ALL),
+     vanished AS (SELECT q.pubkey, max(q.asked) AS asked FROM request AS q
+                  WHERE q.kind = 62 AND q.tag[1] = 'relay' AND q.tag[2] = 'ALL_RELAYS' GROUP BY ALL)
+SELECT e.* EXCLUDE (path) REPLACE (
+         coalesce(w.insert_day, e.insert_day) AS insert_day,
+         e.deletion_requested OR e.kind <> 5 AND d.target IS NOT NULL OR coalesce(e.created_at <= u.asked, false)
+           AS deletion_requested,
+         e.expired OR coalesce(regexp_full_match(folder.tag(e.tags, 'expiration'), '0*[1-9][0-9]{0,18}')
+                               AND TRY_CAST(folder.tag(e.tags, 'expiration') AS UBIGINT)
+                                   < 86400 * ((SELECT c.as_of FROM folder.cut AS c) - DATE '1970-01-01' + 1), false) AS expired,
+         e.vanish_requested OR coalesce(e.created_at <= v.asked, false) AS vanish_requested)
+FROM folder.event_row AS e
+LEFT JOIN twice AS w ON w.id = e.id
+LEFT JOIN deleted AS d ON d.pubkey = e.pubkey AND d.target = e.id
+LEFT JOIN deleted_up_to AS u ON u.pubkey = e.pubkey AND u.target = folder.coordinate(e.kind, e.pubkey, e.tags)
+LEFT JOIN vanished AS v ON v.pubkey = e.pubkey
+WHERE w.id IS NULL OR w.path = e.path;
 
 -- One row per event id. content is NULL unless level = 'full'. Here and in bb.sighting each column names its table:
 -- DuckDB 2.0.1 refuses a macro with a parameter id over a view that names a column id alone.
 CREATE OR REPLACE VIEW bb.event AS
-SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, CASE WHEN e.level <> 'meta' THEN e.sig END AS sig,
-       e.level, e.content_bytes, e.insert_day, e.deletion_requested, e.expired, e.vanish_requested
-FROM read_parquet('events/**/*.parquet', hive_partitioning = false) AS e;
+SELECT e.* EXCLUDE (path) FROM folder.event_row AS e WHERE folder.one()
+UNION ALL
+SELECT e.* FROM folder.event AS e WHERE NOT folder.one();
+
+CREATE OR REPLACE VIEW folder.sighting_row AS
+SELECT s.* FROM read_parquet(folder.files('sightings/**/*.parquet'), hive_partitioning = false) AS s;
+
+-- The relay map can change between two cuts: the newest folder says the canonical relay of a URL.
+CREATE OR REPLACE VIEW folder.sighting AS
+SELECT s.* FROM folder.sighting_row AS s WHERE folder.one()
+UNION ALL
+SELECT s.* REPLACE (coalesce(r.relay, s.relay) AS relay)
+FROM folder.sighting_row AS s LEFT JOIN folder.canonical AS r ON r.url = s.url WHERE NOT folder.one();
 
 -- One row per event, canonical relay, method, access and import run.
 CREATE OR REPLACE VIEW bb.sighting AS
 SELECT s.id, s.created_at, any_value(s.kind) AS kind, s.relay, s.method, s.access, s.import_id,
        min(s.first_seen) AS first_seen, min(s.insert_day) AS insert_day
-FROM read_parquet('sightings/**/*.parquet', hive_partitioning = false) AS s
+FROM folder.sighting AS s
 GROUP BY s.id, s.created_at, s.relay, s.method, s.access, s.import_id;
 

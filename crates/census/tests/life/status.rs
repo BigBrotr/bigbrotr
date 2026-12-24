@@ -2,7 +2,7 @@
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
-use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Try};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -88,7 +88,7 @@ async fn networks() {
     for (id, state, health) in [
         (1, "active", "up"),
         (2, "active", "up"),
-        (3, "active", "flaky"),
+        (3, "active", "up"),
         (4, "active", "down"),
         (5, "active", "unknown"),
         (6, "dormant", "unknown"),
@@ -101,7 +101,7 @@ async fn networks() {
     for (id, state, health) in [
         (11, "active", "up"),
         (12, "active", "up"),
-        (13, "active", "flaky"),
+        (13, "active", "up"),
         (14, "active", "down"),
         (15, "dormant", "unknown"),
         (16, "dormant", "unknown"),
@@ -156,24 +156,23 @@ async fn networks() {
             )
         };
         let sql = format!(
-            "SELECT {}, {}, {}, {}, count(*) FILTER (WHERE state = 'active' AND {refuses}), \
+            "SELECT {}, {}, {}, count(*) FILTER (WHERE state = 'active' AND {refuses}), \
                count(*) FILTER (WHERE state = 'dormant') FROM relay r WHERE network = '{network}'",
             active("up"),
-            active("flaky"),
             active("down"),
             active("unknown")
         );
         let n = numbers(&db, &sql).await;
         want.push(json!({
-            "network": network, "up": n[0], "flaky": n[1], "down": n[2], "unknown": n[3], "refusing": n[4],
-            "dormant": n[5], "open_p50_ms": p50,
+            "network": network, "up": n[0], "down": n[1], "unknown": n[2], "refusing": n[3], "dormant": n[4],
+            "open_p50_ms": p50,
         }));
     }
     assert_eq!(doc["networks"], Value::Array(want));
     assert_eq!(
         doc["networks"][0],
         json!({
-            "network": "clearnet", "up": 1, "flaky": 1, "down": 1, "unknown": 1, "refusing": 1, "dormant": 1,
+            "network": "clearnet", "up": 2, "down": 1, "unknown": 1, "refusing": 1, "dormant": 1,
             "open_p50_ms": 200,
         })
     );
@@ -183,7 +182,6 @@ async fn networks() {
     };
     for (state, health, key) in [
         ("active", "up", "up"),
-        ("active", "flaky", "flaky"),
         ("active", "down", "down"),
         ("active", "unknown", "unknown"),
         ("dormant", "unknown", "dormant"),
@@ -204,9 +202,10 @@ async fn networks() {
 // alias test or a re-test, also when a later row undid one, never those of the operator; `went_down` the changes of
 // health to `down` and `came_back` those from `down` to `up`: a relay that does both twice counts twice, one that was
 // down since before comes back with no new `down`, a row that changes the round outcome of a relay already `down` is
-// neither, nor is a relay that comes back from `flaky`. A row at the edge counts, one before it does not. A database
-// with no relay has zeros. Source of truth: docs/spec/census.md#reading, the SQL of this test (`lag` over the whole
-// log), and the counts worked out here by hand.
+// neither, nor is one that answers again after a failed round. A row at the edge counts, one before it does not. A database
+// with no relay has zeros. `no_relay_30d` sums the URLs that became `expired` on the 30 UTC days up to the one of the
+// read, over the networks, by reason, the most frequent first. Source of truth: docs/spec/census.md#reading, the SQL of
+// this test (`lag` over the whole log), and the counts worked out here by hand.
 #[tokio::test]
 async fn last_24h() {
     let db = TempDb::new().await;
@@ -215,6 +214,7 @@ async fn last_24h() {
         document(&db, off).await["last_24h"],
         json!({"discovered": 0, "validated": 0, "aliases_found": 0, "went_down": 0, "came_back": 0})
     );
+    assert_eq!(document(&db, off).await["no_relay_30d"], json!([]));
 
     let ago = |hours: i64| T0 - hours * HOUR;
     let mut sql = String::new();
@@ -256,7 +256,7 @@ async fn last_24h() {
         (2, ago(30), "active", "unknown", "", "validated"),
         (2, EDGE - 1, "active", "down", "failed", "round"),
         (2, ago(20), "active", "up", "answered", "round"),
-        (2, ago(4), "active", "flaky", "failed", "round"),
+        (2, ago(4), "active", "up", "failed", "round"),
         (2, ago(3), "active", "up", "answered", "round"),
         // Down since before: only the outcome changes, then the state.
         (3, ago(30), "active", "down", "failed", "round"),
@@ -279,7 +279,28 @@ async fn last_24h() {
             at(at_ms)
         );
     }
+    for (days_ago, network, reason, urls) in [
+        (0, "clearnet", "timeout", 2),
+        (29, "tor", "timeout", 3),
+        (3, "clearnet", "no-name", 7),
+        (3, "clearnet", "http 404", 5),
+        (30, "clearnet", "no-name", 100),
+    ] {
+        sql += &format!(
+            "INSERT INTO candidate_day VALUES (({} AT TIME ZONE 'UTC')::date - {days_ago}, '{network}', '{reason}', \
+               {urls});",
+            at(T0)
+        );
+    }
     pg(&db, &sql).await;
+    assert_eq!(
+        document(&db, off).await["no_relay_30d"],
+        json!([
+            {"reason": "no-name", "urls": 7},
+            {"reason": "http 404", "urls": 5},
+            {"reason": "timeout", "urls": 5},
+        ])
+    );
 
     let n = numbers(
         &db,
@@ -351,6 +372,10 @@ async fn probe_and_publish() {
     let pg = db.postgres();
     let put = async |key: u8, addr: &str, n: u8, signed: i64, tries: &[Option<Try>]| {
         let e = OwnEvent {
+            publication: match key == service {
+                true => Publication::Nip85,
+                false => Publication::Nip66,
+            },
             pubkey: [key; 32],
             addr: addr.to_owned(),
             id: [n; 32],
@@ -397,9 +422,9 @@ async fn probe_and_publish() {
     )
     .await;
     let before = (T0 - 3 * HOUR) / 1_000;
-    let expired = own_events::expire(pg, &[identity; 32], 30_166, before).await;
+    let expired = own_events::expire(pg, 30_166, before).await;
     assert_eq!(expired.unwrap(), 1);
-    // A NIP-85 publication, and the profile of the probe key.
+    // A NIP-85 publication, which no count holds, and the profile of the probe key, which is of NIP-66.
     put(service, "0:", 6, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
     put(service, "30382:k", 7, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
     put(probe_key, "0:", 8, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
@@ -434,16 +459,16 @@ async fn probe_and_publish() {
     let n = numbers(
         &db,
         &format!(
-            "SELECT (SELECT count(*) FROM own_events WHERE pubkey = {key}), \
+            "SELECT (SELECT count(*) FROM own_events WHERE pubkey IN ({keys})), \
                count(*) FILTER (WHERE sent_at IS NOT NULL), \
                count(*) FILTER (WHERE sent_at IS NULL AND send_until > {}) \
-             FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE pubkey = {key}",
+             FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE pubkey IN ({keys})",
             at(T0),
-            key = "decode(repeat('01', 32), 'hex')"
+            keys = "decode(repeat('01', 32), 'hex'), decode(repeat('03', 32), 'hex')"
         ),
     )
     .await;
-    assert_eq!(n, [3, 2, 2]);
+    assert_eq!(n, [4, 3, 3]);
     let doc = document(&db, on(false, true)).await;
     assert_eq!(
         (&doc["probe"], &doc["publish"]),

@@ -210,7 +210,8 @@ pub(crate) struct Whole {
 impl Whole {
     /// The days of `f`; `None` when it asks for more than whole days of kinds, or for a part of `LAST_DAY`.
     pub(crate) fn of(f: &crate::Filter) -> Option<Whole> {
-        let is_of_kinds = f.authors.is_empty() && f.tags.is_empty() && f.relay.is_none();
+        let is_of_kinds =
+            f.authors.is_empty() && f.tags.is_empty() && f.relay.is_none() && f.search.is_none();
         let since = f.since.unwrap_or(0);
         let end = f.until.map(|until| until.saturating_add(1));
         let is_whole =

@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use serde::Serialize;
 
 use super::form::{
-    Columns, DASH, DOT, Listing, bytes, count, instant_s, or_dash, percent, percent_whole, span,
+    Columns, DASH, DOT, Listing, bytes, count, or_dash, percent, percent_whole, second, span,
     thousands, word,
 };
 use super::inert::{inert, inert_line};
@@ -122,8 +122,8 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     )];
     if let Some(r) = &complete.rebuilding {
         to.push(format!(
-            "rebuilding since {}; numbers as of {}",
-            instant_s(r.since_ms),
+            "rebuilding since {} UTC; numbers as of {}",
+            second(r.since_ms),
             inert_line(&r.good_as_of)
         ));
     }

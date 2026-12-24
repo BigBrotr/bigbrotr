@@ -1,0 +1,16 @@
+$ bigbrotr upgrade 1.5.0
+release   1.4.0 → 1.5.0 · the next release ✓
+fetch     compose.yaml, SHA256SUMS · checksum ✓
+          from github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0
+images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11) · postgres 18.1
+          each pinned by digest
+backup    pre-1.5.0 → s3 · 2027-05-18T0911Z · 700 MB written · 31 s ✓
+compose   kept compose.yaml.1.4.0 · wrote compose.yaml (1.5.0)
+next:
+  bigbrotr config env         (now runs 1.5.0: deploy/, the .env block, missing
+                              secrets, the key check)
+  bigbrotr migrate --dry-run  (optional: what the migrations do)
+  docker compose up -d
+  bigbrotr doctor
+roll back: compose.yaml.1.4.0 and the backup pre-1.5.0
+  https://bigbrotr.com/docs/1.5/restore#rollback

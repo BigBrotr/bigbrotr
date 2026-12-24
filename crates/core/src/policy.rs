@@ -7,8 +7,11 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::kinds::LINES;
-pub use crate::kinds::{ENCRYPTED, RESTRICTED};
+pub use crate::kinds::{ENCRYPTED, READABLE, RESTRICTED};
 use crate::{Digest, Kind, Level, Sha256};
 
 /// The ephemeral kinds of NIP-01.
@@ -368,6 +371,52 @@ impl LiveLists {
             known: KindList::new(&known),
             public: KindList::new(&public),
         })
+    }
+}
+
+// The kinds that the text index of the search holds (docs/spec/config.md#search-kinds).
+/// A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindRuns(Vec<[u16; 2]>);
+
+impl KindRuns {
+    /// The kinds with the mark `text`.
+    pub fn readable() -> Self {
+        READABLE.into_iter().collect()
+    }
+
+    pub fn all() -> Self {
+        Self(vec![[0, u16::MAX]])
+    }
+
+    pub fn contains(&self, kind: Kind) -> bool {
+        self.0.iter().any(|[a, b]| (*a..=*b).contains(&kind.0))
+    }
+
+    pub fn runs(&self) -> &[[u16; 2]] {
+        &self.0
+    }
+}
+
+impl FromIterator<Kind> for KindRuns {
+    fn from_iter<T: IntoIterator<Item = Kind>>(kinds: T) -> Self {
+        let kinds: BTreeSet<u16> = kinds.into_iter().map(|k| k.0).collect();
+        let runs = runs(kinds.into_iter()).into_iter();
+        Self(runs.map(|r| [*r.start(), *r.end()]).collect())
+    }
+}
+
+/// `0-1, 9`.
+impl fmt::Display for KindRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, [a, b]) in self.0.iter().enumerate() {
+            let sep = if i == 0 { "" } else { ", " };
+            match a == b {
+                true => write!(f, "{sep}{a}")?,
+                false => write!(f, "{sep}{a}-{b}")?,
+            }
+        }
+        Ok(())
     }
 }
 

@@ -15,12 +15,6 @@ use super::read::AsFile;
 /// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
 // The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
-#[command(after_help = "Examples:
-  bigbrotr init                                the whole network, all history
-  bigbrotr init --relays seeds:20 --since 7d   a trial: 20 relays, one week
-  bigbrotr init --relay wss://my.relay --encrypted full
-                                               a full copy of your own relay
-  bigbrotr init --kinds 0,3,10002,10050        profiles, follow and relay lists")]
 pub(crate) struct InitArgs {
     /// Which relays: discovered, or the best N of the seed list as seeds:N
     #[arg(long, value_name = "WHICH", conflicts_with = "relay")]
@@ -46,6 +40,9 @@ pub(crate) struct InitArgs {
     /// off: no record of which relay sent which event
     #[arg(long, value_enum, value_name = "off")]
     pub(crate) provenance: Option<Off>,
+    /// The kinds of the text search: text, all, a list as 1,30023, or off for no search
+    #[arg(long, value_name = "KINDS")]
+    pub(crate) search: Option<String>,
     /// The data folder; default: ./data
     #[arg(long, value_name = "DIR")]
     pub(crate) data: Option<String>,
@@ -93,8 +90,7 @@ pub(crate) enum Off {
 #[command(
     mut_arg("limit", |a| a.requires("relays")),
     mut_arg("cursor", |a| a.requires("relays")),
-    mut_arg("all", |a| a.requires("relays")),
-    after_help = "Examples:\n  bigbrotr event note1… --relays --presence absent,unknown --json --all | jq -c '.items[]'"
+    mut_arg("all", |a| a.requires("relays"))
 )]
 pub(crate) struct EventArgs {
     /// hex, note1…, nevent1…, naddr1… or kind:pubkey:d
@@ -138,7 +134,6 @@ pub(crate) enum PresenceWord {
 
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
 #[derive(clap::Args, Debug)]
-#[command(after_help = "Examples:\n  bigbrotr relay list --json --all | jq -c '.items[]'")]
 pub(crate) struct RelayListArgs {
     /// collected: the relays that collect reads; known: every relay of the registry
     #[arg(long, value_enum)]
@@ -187,8 +182,7 @@ pub(crate) struct RelayListArgs {
     group(ArgGroup::new("listed").args(["sessions", "checks"])),
     mut_arg("limit", |a| a.requires("listed")),
     mut_arg("cursor", |a| a.requires("listed")),
-    mut_arg("all", |a| a.requires("listed")),
-    after_help = "Examples:\n  bigbrotr relay show nos.lol --checks --json --all | jq -c '.items[]'"
+    mut_arg("all", |a| a.requires("listed"))
 )]
 pub(crate) struct RelayShowArgs {
     /// A URL, a host (read as wss://) or a relay number
@@ -288,8 +282,8 @@ pub(crate) struct RelayDiscoverArgs {
     /// Print what the pass finds and write nothing
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Read again the events that arrived from here on: a day, a month, a duration (24h, 30d) or a time, from the start
-    /// of its day; default: what the last pass left
+    /// Read again the events that arrived from here on: a day, a month, 24h, 30d or a time; default: what the last pass
+    /// left
     #[arg(long, value_name = "D", value_parser = clock_since)]
     pub(crate) since: Option<Time>,
 }
@@ -311,7 +305,6 @@ pub(crate) enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }
@@ -349,6 +342,8 @@ pub(crate) enum Sort {
     Url,
     OpenP50Ms,
     LastCheckMs,
+    // No build prints this order yet.
+    #[value(hide = true)]
     UnexplainedShare,
 }
 
@@ -378,8 +373,34 @@ pub(crate) enum KeyCmd {
         /// The key
         #[arg(value_enum)]
         key: ImportKey,
-        /// The key file
+        /// The key file; - reads stdin
         file: PathBuf,
+    },
+}
+
+/// `token new <name>` · `token list` · `token remove <name>` (docs/spec/cli.md#short-commands).
+#[derive(Subcommand, Debug)]
+pub(crate) enum TokenCmd {
+    /// Make a token and print its secret, once
+    New {
+        /// The name: 1 to 32 characters of a-z, 0-9, - and _
+        name: String,
+        /// It opens the status, the configuration and the paths of paid relays too
+        #[arg(long)]
+        ops: bool,
+        /// The rows that its requests may read in a minute, as 200M or 2G
+        #[arg(long, value_name = "N", default_value = bigbrotr_serve::tokens::UNLIMITED)]
+        rows_per_minute: String,
+    },
+    /// The name, the quota and the scope of each token, never a secret
+    List,
+    /// End a token and every session made with it
+    Remove {
+        /// The name of the token
+        name: String,
+        /// The name again, in a script: --confirm=reader
+        #[arg(long, value_name = "NAME")]
+        confirm: Option<String>,
     },
 }
 
@@ -485,34 +506,5 @@ mod tests {
         assert_eq!(month, window("--since 2026-11-01 --until 2026-11-30"));
         assert_eq!(month, window("--since 2026-11 --until 2026-11"));
         assert_eq!(parsed("--window 2026-11").unwrap_err().exit_code(), 2);
-    }
-
-    // Property: the help of each command that prints a list ends with an example of `--all`, and the example parses as
-    // that command. Source of truth: docs/spec/cli.md#command-tree ("one to three examples under `Examples`").
-    #[test]
-    fn list_examples_parse() {
-        use clap::{CommandFactory, Parser};
-        for path in [
-            &["relay", "list"][..],
-            &["relay", "show"],
-            &["event"],
-            &["backup", "list"],
-        ] {
-            let mut root = crate::cli::Cli::command();
-            let command = path
-                .iter()
-                .fold(&mut root, |c, name| c.find_subcommand_mut(name).unwrap());
-            let help = command.render_long_help().to_string();
-            let (_, examples) = help.split_once("\nExamples:\n").unwrap();
-            for example in examples.lines() {
-                let line = example.trim().split(" | ").next().unwrap();
-                assert!(line.contains("--all"), "{line}");
-                assert!(
-                    line.starts_with(&format!("bigbrotr {}", path.join(" "))),
-                    "{line}"
-                );
-                crate::cli::Cli::try_parse_from(line.split(' ')).unwrap();
-            }
-        }
     }
 }

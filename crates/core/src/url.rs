@@ -10,6 +10,17 @@ use idna::uts46::AsciiDenyList;
 /// R1: the longest URL, in characters, before and after the rules.
 pub const MAX_CHARS: usize = 2048;
 
+/// What stands for a secret path (R11) of a relay URL that is shown or leaves the machine. No canonical URL ends so.
+pub const HIDDEN_PATH: &str = "/…";
+
+/// `url` with `HIDDEN_PATH` in place of its path.
+pub fn hide_path(url: &str) -> String {
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let path = url.get(host..).and_then(|rest| rest.find('/'));
+    let shown = path.and_then(|at| url.get(..host + at)).unwrap_or(url);
+    format!("{shown}{HIDDEN_PATH}")
+}
+
 /// A relay URL in canonical form. `canonical` is its only constructor, so every value passed the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelayUrl {
@@ -36,6 +47,14 @@ impl RelayUrl {
     /// R11: the URL is never published in a NIP-66 `d` tag nor printed in public mode.
     pub fn secret_path(&self) -> bool {
         self.secret_path
+    }
+
+    /// The URL as a text that others read: `/…` stands for a secret path (docs/spec/api.md#access).
+    pub fn shown(&self) -> String {
+        match self.secret_path {
+            true => hide_path(&self.url),
+            false => self.url.clone(),
+        }
     }
 
     /// The scheme is `wss`.
@@ -297,6 +316,27 @@ enum Host {
     Name(String),
     V4(Ipv4Addr),
     V6(Ipv6Addr),
+}
+
+/// The URL that a person names, in a command, in the file or as an answer: a host with a dot and no scheme is read as
+/// `wss://`, so a word that is no host stays an error. A text with a scheme goes through the URL rules as it is, so
+/// `https://host` is refused by its rule. A URL that an event or a relay gives goes through `canonical`.
+pub fn typed(input: &str) -> Result<RelayUrl, UrlError> {
+    // The spaces that rule R1 removes.
+    let text = input.trim_matches(|c: char| c <= ' ');
+    // RFC 3986 section 3.1. `://` further on is a part of a path or a query.
+    let has_scheme = text.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    });
+    let host = text.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    if has_scheme || !host.contains('.') {
+        canonical(text)
+    } else {
+        canonical(&format!("wss://{text}"))
+    }
 }
 
 /// Applies URL rules R1 to R11 and returns the canonical form, or the first rule that rejects the URL.

@@ -18,6 +18,8 @@ use crate::catch_all::{NO_RESULT_MS, is_due};
 pub struct View<'r> {
     pub registry: Registry<'r>,
     pub rows: &'r HashMap<EndpointKey, Endpoint>,
+    /// A test of the host said separate, so its paths can be relays of their own.
+    pub separate: bool,
 }
 
 /// A test that is due.
@@ -66,6 +68,19 @@ impl<'r> View<'r> {
         View {
             registry: Registry::new(relays),
             rows,
+            separate: false,
+        }
+    }
+
+    /// The `doc_norm` that makes a path of `key` an alias alone at `now_ms`: that of its random path, on a host of which
+    /// no test said separate (docs/spec/census.md#one-document).
+    pub fn one_document(&self, key: &EndpointKey, now_ms: i64) -> Option<[u8; 32]> {
+        let row = self.rows.get(key)?;
+        match &row.step1 {
+            Step1::CatchAll(random) if !self.separate && !is_due(Some(row), now_ms) => {
+                random.doc_norm
+            }
+            _ => None,
         }
     }
 
@@ -189,7 +204,9 @@ fn endpoint_due(view: &View<'_>, memory: &Memory, key: &EndpointKey, now_ms: i64
     let last = row.and_then(|r| r.catch_all_at).map(unix_ms);
     is_due(row, now_ms)
         || forward(memory, key.host, last, now_ms)
-        || (!memory.own.contains(key) && view.path_aliases(key).any(|r| came(r, now_ms)))
+        || (!memory.own.contains(key)
+            && view.one_document(key, now_ms).is_none()
+            && view.path_aliases(key).any(|r| came(r, now_ms)))
 }
 
 /// Whether the time of the next test of `r` came.
@@ -249,7 +266,8 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
             State::Alias | State::Blocked => false,
         },
         (State::Alias, _) => {
-            reference.is_some() && ((memory.own.contains(key) && ready) || mentioned())
+            let own = memory.own.contains(key) || view.one_document(key, now_ms).is_some();
+            reference.is_some() && ((own && ready) || mentioned())
         }
         (State::Dormant | State::Blocked, _) => false,
     }

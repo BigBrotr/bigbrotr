@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::check_tests::seed_list;
 use super::keys::{self, KEYS};
+use super::kinds::Search;
 use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
 use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
@@ -27,7 +28,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 37] = [
+pub(super) const SET: [(&str, &str); 41] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -53,6 +54,8 @@ pub(super) const SET: [(&str, &str); 37] = [
     ("resources.bandwidth", "\"0\""),
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
+    ("resources.cores", "3"),
+    ("resources.quiet_hour", "\"04:30-03:30\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -77,6 +80,8 @@ pub(super) const SET: [(&str, &str); 37] = [
     ("serve.allowed_origins", "[\"https://App.example.org:443\"]"),
     ("serve.trusted_proxies", "[\"10.0.0.5\", \"2001:db8::/32\"]"),
     ("serve.surfaces", "[\"api\"]"),
+    ("search.enabled", "false"),
+    ("search.kinds", "[1, \"30000-30009\"]"),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -137,6 +142,12 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         transfer_per_month,
         connections,
         new_connections_per_second,
+        search: Search {
+            enabled: search,
+            kinds: search_kinds,
+        },
+        cores,
+        quiet_hour,
     } = config;
     // The line of a rule is where it stands, not what it says.
     let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
@@ -183,6 +194,10 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
             "new_connections_per_second",
             format!("{new_connections_per_second:?}"),
         ),
+        ("search", format!("{search:?}")),
+        ("search_kinds", format!("{search_kinds:?}")),
+        ("cores", format!("{cores:?}")),
+        ("quiet_hour", format!("{quiet_hour:?}")),
     ])
 }
 
@@ -488,7 +503,9 @@ fn role_derives_what_the_file_gives() {
             let own = role_file(&config, service);
             for text in [text, &own] {
                 let derived = start(service, "derives-role", text).unwrap().derived;
-                let derived = derived.unwrap();
+                let mut derived = derived.unwrap();
+                // Only `init` and `config check` read the cost of the search: the file of collect has no `[search]`.
+                derived.text = all.text.clone();
                 if service == Service::Collect {
                     assert_eq!(format!("{derived:?}"), format!("{all:?}"), "{text}");
                 }
@@ -628,12 +645,13 @@ fn role_hash_inputs() {
             ..Given::default()
         }
     }
-    for name in ["notify_url", "heartbeat_url", "backup_credentials"] {
+    for name in ["notify_url", "heartbeat_url"] {
         assert_eq!(moved(&none, &secrets(&[name])), ["maintain"], "{name}");
     }
 
     // What changes none: a blank line, another spelling of one target, the order of the names, a secret that every
-    // installation has or that a later release reads, and the login.
+    // installation has or that a key of the file gives, the credentials that an `s3://` target always has, and the
+    // login.
     let nothing: [&str; 0] = [];
     assert_eq!(moved(&none, &instance(" ")), nothing);
     assert_eq!(moved(&none, &backup("")), nothing);
@@ -652,7 +670,10 @@ fn role_hash_inputs() {
         nothing
     );
     assert_eq!(
-        moved(&none, &secrets(&["ch_admin", "identity_key"])),
+        moved(
+            &none,
+            &secrets(&["ch_admin", "identity_key", "backup_credentials"])
+        ),
         nothing
     );
     let login =

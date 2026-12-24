@@ -5,13 +5,13 @@
 use std::fmt::Write as _;
 
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, typed};
 use bigbrotr_core::{Kind, Level, shell_word};
 
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::estimate::Disk;
-use crate::config::kinds::{Left, level_name, rank};
+use crate::config::kinds::{Left, SearchKinds, level_name, rank};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
@@ -36,6 +36,8 @@ pub(super) struct Answers {
     /// `--encrypted`, when it is another level than `store` and `kinds` give.
     pub(super) encrypted: Option<Level>,
     pub(super) provenance: bool,
+    /// `[search] kinds`; `None`: no search.
+    pub(super) search: Option<SearchKinds>,
     pub(super) since: Since,
     /// `None`: the computed need.
     pub(super) memory: Option<u64>,
@@ -56,6 +58,7 @@ impl Default for Answers {
             kinds: Vec::new(),
             encrypted: None,
             provenance: true,
+            search: Some(SearchKinds::Text),
             since: Since::All,
             memory: None,
         }
@@ -68,7 +71,7 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
         return Ok(Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
-        let url = canonical(text).ok().filter(|url| !url.secret_path());
+        let url = typed(text).ok().filter(|url| !url.secret_path());
         let url = url.as_ref().map_or("wss://x", RelayUrl::as_str);
         return Err(format!(
             "--relays takes discovered or seeds:N; for a URL write --relay {url}"
@@ -98,12 +101,7 @@ pub(super) fn since(text: &str) -> Result<Since, String> {
     if let Some(day) = Date::parse_day(text).or_else(|| Date::parse_month(text)) {
         return Ok(Since::Day(day));
     }
-    match duration(text) {
-        Ok(since) => Ok(since),
-        Err(Some(long)) => duration(&long).map_err(|_| long),
-        Err(None) => Err(String::new()),
-    }
-    .map_err(|_| {
+    duration(text).ok_or_else(|| {
         "write all, a duration such as 180d, a month such as 2025-01, a date such as 2025-01-01, or none"
             .to_owned()
     })
@@ -126,6 +124,23 @@ pub(super) fn kinds(text: &str) -> Result<Vec<Left>, String> {
     kinds.sort_by_key(|k| k.span());
     kinds.dedup();
     Ok(kinds)
+}
+
+/// `text`, `all`, `off` or a list of kinds.
+pub(super) fn search(text: &str) -> Result<Option<SearchKinds>, String> {
+    Ok(match text {
+        "off" => None,
+        "text" => Some(SearchKinds::Text),
+        "all" => Some(SearchKinds::All),
+        list if list.starts_with(|c: char| c.is_ascii_digit()) => {
+            Some(SearchKinds::List(kinds(list)?))
+        }
+        _ => {
+            return Err(
+                "write text, all, off, or a list of kinds such as 1,30000-30009".to_owned(),
+            );
+        }
+    })
 }
 
 /// The kinds as `--kinds` takes them.
@@ -172,6 +187,9 @@ impl Answers {
         if let Some(text) = &args.kinds {
             answers.kinds = kinds(text).map_err(usage("--kinds is not a list of kinds"))?;
         }
+        if let Some(text) = &args.search {
+            answers.search = search(text).map_err(usage("--search is not an answer"))?;
+        }
         if let Some(text) = &args.since {
             answers.since = since(text).map_err(usage("--since is not an answer"))?;
         }
@@ -192,6 +210,16 @@ impl Answers {
             _ if !self.kinds.is_empty() => Level::Skip,
             Level::Meta | Level::Skip => self.store,
             _ => Level::Lean,
+        }
+    }
+
+    /// `search` as `--search` takes it.
+    pub(super) fn search_name(&self) -> String {
+        match &self.search {
+            None => "off".to_owned(),
+            Some(SearchKinds::Text) => "text".to_owned(),
+            Some(SearchKinds::All) => "all".to_owned(),
+            Some(SearchKinds::List(list)) => kind_list(list),
         }
     }
 
@@ -281,6 +309,13 @@ impl Answers {
         for (left, level) in self.rules() {
             let _ = writeln!(text, "{} = \"{}\"", left.key(), level_name(level));
         }
+        match &self.search {
+            None => text.push_str("[search]\nenabled = false\n"),
+            Some(SearchKinds::Text) => {}
+            Some(kinds) => {
+                let _ = writeln!(text, "[search]\nkinds = {kinds}");
+            }
+        }
         let _ = writeln!(text, "[resources]\nmemory = \"{}\"", size::text(memory));
         text
     }
@@ -318,7 +353,7 @@ impl Answers {
             Which::Seeds(n) => flag("--relays", &format!("seeds:{n}")),
             Which::Own(own) => {
                 for url in own {
-                    flag("--relay", &shown(url));
+                    flag("--relay", &url.shown());
                 }
             }
         }
@@ -333,6 +368,9 @@ impl Answers {
         }
         if !self.provenance {
             flag("--provenance", "off");
+        }
+        if self.search != Some(SearchKinds::Text) {
+            flag("--search", &self.search_name());
         }
         if self.since != Since::All {
             flag("--since", &since_flag(self.since));
@@ -351,7 +389,7 @@ impl Answers {
         own.iter()
             .filter(|url| url.secret_path())
             .fold(text.to_owned(), |text, url| {
-                text.replace(url.as_str(), &shown(url))
+                text.replace(url.as_str(), &url.shown())
             })
     }
 
@@ -364,7 +402,7 @@ impl Answers {
 impl Draft {
     /// The default of question 4: the computed need in whole GB, at least the smallest supported memory.
     pub(super) fn need(&self) -> u64 {
-        super::whole_need(self.derived.need)
+        super::whole_need(self.derived.memory_need())
     }
 
     /// The numbers of the disk; `Err` says why there are none.
@@ -377,15 +415,4 @@ impl Draft {
             Err(why) => Err(why),
         }
     }
-}
-
-/// A relay URL in a text for people: the path of a secret one is `/…` (docs/spec/data.md, `export --public`).
-pub(crate) fn shown(url: &RelayUrl) -> String {
-    if !url.secret_path() {
-        return url.as_str().to_owned();
-    }
-    let host = url.as_str().find(url.host()).unwrap_or(0);
-    let path = url.as_str()[host..].find('/');
-    let end = path.map_or(url.as_str().len(), |at| host + at);
-    format!("{}/…", &url.as_str()[..end])
 }

@@ -184,6 +184,7 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        detail: false,
         width: 80,
     };
 

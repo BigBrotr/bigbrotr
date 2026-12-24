@@ -31,7 +31,8 @@ pub struct StatsRelayDoc {
     pub kinds: Option<Vec<KindMonth>>,
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
     pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
-    /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
+    /// The arrival delay of copies on this relay, measured from this host and by its clock, also while that clock was
+    /// wrong (`relay_lag`); null before v0.5.
     pub arrival_delay: Option<Vec<ArrivalDelay>>,
     /// The copies that the relay stopped serving, by removal cause (`relay_removal_month`); null before v0.5.
     pub removals: Option<Vec<Removals>>,

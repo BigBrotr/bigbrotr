@@ -16,6 +16,17 @@
         }
       ]
     },
+    "config": {
+      "description": "Absent when the working folder is not the install folder of the file of `-c` (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfigState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "data": {
       "description": "`null` while a migration is pending: the record tables may not exist yet.",
       "anyOf": [
@@ -73,10 +84,32 @@
       ]
     },
     "invariants_checked_to": {
-      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were\nread on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day\non the record (v0.3).",
+      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on\nthe record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the\nrecord (v0.3).",
       "type": [
         "string",
         "null"
+      ]
+    },
+    "invariants_not_checked": {
+      "description": "The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent\nwhen there is none, and with `--full` (v0.5).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotChecked"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "invariants_part": {
+      "description": "The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks\nall. Absent when it checked all of them (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InvariantsPart"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "ok": {
@@ -131,6 +164,16 @@
     },
     "summary": {
       "$ref": "#/$defs/Summary"
+    },
+    "wrong_folders": {
+      "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -171,14 +214,56 @@
         "verify"
       ]
     },
+    "ConfigState": {
+      "description": "The file of `-c` and whether the roles run it (docs/spec/config.md#reload).",
+      "type": "object",
+      "properties": {
+        "config_applied": {
+          "description": "Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding\n`config` names the roles that have not.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "generated_current": {
+          "description": "No input of `config env` changed after its last run; null with an error in the file or in the folder.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hash": {
+          "description": "The first 8 hex digits of the SHA-256 of its bytes.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "valid": {
+          "description": "`config check` finds no error in it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "hash",
+        "valid",
+        "config_applied",
+        "generated_current"
+      ]
+    },
     "Data": {
-      "description": "Exact counts of the record (docs/spec/data.md#exact-counts).",
+      "description": "The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the\nrows of the parts.",
       "type": "object",
       "properties": {
         "events": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "exact": {
+          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there\nmore than once, and the keys after them are `null` (v0.3).",
+          "type": "boolean"
         },
         "first_seen_max": {
           "type": [
@@ -194,7 +279,10 @@
           ]
         },
         "relays_with_sightings": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -215,6 +303,7 @@
         }
       },
       "required": [
+        "exact",
         "events",
         "sightings",
         "relays_with_sightings",
@@ -384,6 +473,50 @@
         "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
+      ]
+    },
+    "InvariantsPart": {
+      "description": "The part of the open insert days that this run checked.",
+      "type": "object",
+      "properties": {
+        "epochs": {
+          "description": "The acknowledged epochs of the open insert days.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "epochs_checked": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_checked": {
+          "description": "The events of these epochs whose body and sightings were looked up.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "epochs",
+        "epochs_checked",
+        "events_checked"
+      ]
+    },
+    "NotChecked": {
+      "description": "Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ]
     },
     "Parts": {
@@ -626,12 +759,28 @@
             "null"
           ],
           "format": "int64"
+        },
+        "last_proven_ms": {
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on\na later one. `null` while a partition has no passed proof.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "unproven": {
+          "description": "The partitions of the newest backup with no passed proof.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
         "cycle_done",
         "cycle_total",
-        "last_failure_ms"
+        "last_failure_ms",
+        "last_proven_ms",
+        "unproven"
       ]
     }
   }

@@ -150,9 +150,10 @@ async fn slices_sum() {
     run(&rig, NAME, MONTH, ONE).await.unwrap();
     let one = rig.read(ROWS).await;
     assert_eq!(one, rig.read(&direct()).await);
-    run(&rig, NAME, MONTH, 3).await.unwrap();
+    // A slice of a month has 8 times fewer events than K.
+    run(&rig, NAME, MONTH, 8 * 3).await.unwrap();
     assert_eq!(rig.read(ROWS).await, one);
-    let sent = sent(&rig, NAME, 3).await;
+    let sent = sent(&rig, "month_events", 3).await;
     let slices: Vec<Slice> = sent[1..].iter().map(|s| slice(&s.query)).collect();
     let ends: Vec<(u64, u64)> = slices.iter().map(|s| (s.a, s.b)).collect();
     assert_eq!(

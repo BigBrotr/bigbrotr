@@ -53,6 +53,7 @@ problem_types! {
     StatisticsUnavailable = "statistics-unavailable", 503;
     Busy = "busy", 503;
     StoreUnavailable = "store-unavailable", 503;
+    StoreRefused = "store-refused", 503;
     Usage = "usage", 400;
     Config = "config", 400;
     Unbuilt = "unbuilt", 501;
@@ -80,6 +81,7 @@ problem_types! {
     Interrupted = "interrupted", 499;
     NoBackupTarget = "no-backup-target", 400;
     BackupRefused = "backup-refused", 400;
+    RestoreRefused = "restore-refused", 400;
     ExportRefused = "export-refused", 400;
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;
@@ -171,6 +173,48 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub methods: Option<String>,
+    /// `store-unavailable`: the engine that does not answer, `clickhouse` or `postgres`; absent when the engine
+    /// refused the login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub engine: Option<String>,
+    /// `store-unavailable`: where the engine was looked for, as its URL gives it, with no user and no password; absent
+    /// when it was lost after the first connection, and in an answer of the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub address: Option<String>,
+    /// `token-scope`: the scope that the resource needs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub needs: Option<String>,
+    /// `rate-limited`: the quota that is used.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Quota")]
+    pub quota: Option<Quota>,
+    /// `search-building`: the share of the text index that is built, 0 to 100.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u8")]
+    pub progress: Option<u8>,
+    /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32")]
+    pub retry_after_s: Option<u32>,
     /// Commands to go on, the most likely first.
     pub fix: Vec<String>,
     /// The `x-request-id` of the HTTP request; absent on the CLI.
@@ -197,6 +241,12 @@ impl ProblemDoc {
             available: None,
             recipe: None,
             methods: None,
+            engine: None,
+            address: None,
+            needs: None,
+            quota: None,
+            progress: None,
+            retry_after_s: None,
             fix,
             request_id: None,
         }
@@ -208,6 +258,22 @@ impl ProblemDoc {
             what: Some(what),
             ..ProblemDoc::new(ProblemType::NotFound, title, detail, fix)
         }
+    }
+
+    /// `cursor-filter-mismatch` of a list of the CLI: a `--cursor` that no page of this list printed.
+    pub fn cursor_of_another_list() -> ProblemDoc {
+        ProblemDoc::new(
+            ProblemType::CursorFilterMismatch,
+            "the cursor is not one of this list".into(),
+            "a cursor holds the filter of its list: give the filters of the page that printed it"
+                .into(),
+            vec!["run the command again without --cursor".into()],
+        )
+    }
+
+    /// Whether the problem has the type `kind`.
+    pub fn is(&self, kind: ProblemType) -> bool {
+        self.kind.strip_prefix("/docs/problems#") == Some(kind.name())
     }
 
     /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
@@ -271,6 +337,18 @@ pub enum Instead {
     Recipe(u8),
     /// No recipe: the section of the table, `statistics.md#<anchor>`.
     Methods(&'static str),
+}
+
+/// The quota that a refused request used (docs/spec/api.md#errors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Quota {
+    /// Of the token.
+    Token,
+    /// Of the address of an anonymous reader.
+    Address,
+    /// Of all anonymous readers together.
+    Global,
 }
 
 /// What a request looked for and did not find.

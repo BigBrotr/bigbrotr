@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 use std::path::Path;
 
+use bigbrotr_core::doc::Source;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_net::dial::Guard;
 use toml::de::DeValue;
@@ -17,8 +18,11 @@ const CONTACT_MAX: usize = 200;
 /// The identifiers of the SPDX licence list, one a line below the line of its version.
 const LICENCES: &str = include_str!("licences.txt");
 
+/// The variable of the public part of the identity key, in the marked block of `.env`.
+pub(crate) const IDENTITY_NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
+
 /// An empty text is a key that is not set, as in the file of `init`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Identity {
     pub(crate) name: Option<String>,
     /// A URI that the `User-Agent` can carry.
@@ -60,6 +64,15 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, Vec<Finding>> {
         Some(config) if file.errors.is_empty() => Ok(config.identity),
         _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Identity::default()),
         _ => Err(file.errors),
+    }
+}
+
+/// The installation as an answer names it (docs/spec/api.md#cut, "The cut names its source"): `[identity] name`, and the
+/// npub that `config env` wrote into `.env`. The name of the install folder, `BIGBROTR_INSTANCE`, stays on the machine.
+pub(crate) fn source(identity: &Identity, env: impl Fn(&str) -> Option<String>) -> Source {
+    Source {
+        name: identity.name.clone(),
+        npub: env(IDENTITY_NPUB).filter(|npub| !npub.trim().is_empty()),
     }
 }
 
@@ -190,5 +203,38 @@ impl File {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the source of an answer is `[identity] name` and the npub of `.env`; the name of the install folder is
+    // in neither. Source of truth: docs/spec/api.md#cut, "The cut names its source".
+    #[test]
+    fn source_of_the_installation() {
+        let env = |npub: Option<&'static str>| {
+            move |name: &str| match name {
+                "BIGBROTR_IDENTITY_NPUB" => npub.map(str::to_owned),
+                "BIGBROTR_INSTANCE" => Some("folder".to_owned()),
+                _ => None,
+            }
+        };
+        let named = Identity {
+            name: Some("observatory".to_owned()),
+            ..Identity::default()
+        };
+        let of = |name: Option<&str>, npub: Option<&str>| Source {
+            name: name.map(str::to_owned),
+            npub: npub.map(str::to_owned),
+        };
+        assert_eq!(
+            source(&named, env(Some("npub1x"))),
+            of(Some("observatory"), Some("npub1x"))
+        );
+        let none = Identity::default();
+        assert_eq!(source(&none, env(Some(""))), of(None, None));
+        assert_eq!(source(&none, env(None)), of(None, None));
     }
 }
