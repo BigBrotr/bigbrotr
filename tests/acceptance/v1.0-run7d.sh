@@ -121,7 +121,7 @@ ORACLE=tests/acceptance/oracle/oracle.py
 DAY=86400
 RUN_S=$((7 * DAY))
 # The paths that go into the image or its deployment: "the final build" of docs/EXIT.md#early-proofs for row 2.
-IMAGE_PATHS="crates design/study/system migrations Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy config compose.yaml"
+IMAGE_PATHS="crates design/study/system design/brand/png/social-card.png migrations Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy config compose.yaml"
 fail() { acc_fail "$@"; }
 
 # stack_dir: the install folder of the project $P; `docker compose` in it must reach the same project.
