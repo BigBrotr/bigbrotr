@@ -61,5 +61,5 @@ The read-only user of ClickHouse answers any question in SQL:
 work, and `./bigbrotr export` writes Parquet or JSONL. An AI agent can ask too:
 [Ask with an AI agent](mcp.md).
 
-For a program, each command prints one JSON document with `--json` ([JSON documents](reference/schemas.md)). The
-HTTP API gives the same documents at `http://127.0.0.1:7070/v1`, to a program that has [a token](operate.md#pages).
+For a program, each command prints one JSON document with `--json` ([JSON documents](reference/schemas.md)). What
+the pages show, the HTTP API gives as JSON at `http://127.0.0.1:7070/v1`, to a program that has [a token](operate.md#pages).
