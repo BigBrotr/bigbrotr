@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 use super::EXEC;
 use super::stack::{Release, docker, text};
 use super::until;
+
+const RELAY: &str = "wss://relay.example.com";
 
 /// The programs that run in the service `reader`.
 fn programs(release: &Release) -> Vec<String> {
@@ -60,15 +63,14 @@ fn status(release: &Release) -> Value {
 /// Property: each command that only reads ends as in a container of its own, and Docker makes no container for it; it
 /// has no file of the installation but its two passwords and the copy of `bigbrotr.toml`.
 fn reads_at_once(release: &Release) {
-    let relay = "wss://relay.example.com";
     let id = "0".repeat(64);
     for (args, codes) in [
         (&["status"][..], &[0][..]),
         (&["--json", "status", "disk"], &[0]),
         (&["status", "census"], &[0, 1]),
         (&["relay", "list"], &[0]),
-        (&["relay", "show", relay], &[0]),
-        (&["relay", "normalize", relay], &[0]),
+        (&["relay", "show", RELAY], &[0]),
+        (&["relay", "normalize", RELAY], &[0]),
         // 1 up to the first rebuild of the index of the day.
         (&["event", &id], &[1, 4]),
         (&["query", "{\"kinds\":[1]}"], &[0, 1]),
@@ -323,6 +325,11 @@ fn a_killed_read_ends(release: &Release) {
         assert_eq!(code, want, "{signal}");
         until("the read ends", || programs(release).len() == 1);
     }
+    // A pipe that takes one line of a long answer.
+    let first = "./bigbrotr sql 'SELECT number FROM numbers(100000000)' | head -n 1";
+    let mut sh = release.command("sh", &["-c", first]);
+    assert_eq!(sh.output().unwrap().stdout, b"0\n");
+    until("the read ends", || programs(release).len() == 1);
     let running = "SELECT count() FROM system.processes WHERE user = 'reader'";
     until("ClickHouse ends its statement", || {
         release.admin(running) == "0\n"
@@ -450,6 +457,49 @@ fn a_project_of_another_folder(release: &Release) {
     assert_eq!(release.container("reader"), before);
 }
 
+/// `./bigbrotr ARGS` on a terminal, with `answer` typed when its question is there: its exit code.
+fn answered(release: &Release, args: &str, question: &str, answer: &[u8]) -> Option<i32> {
+    let line = format!("./bigbrotr {args}");
+    let mut script = release.command("script", &["-qec", &line, "/dev/null"]);
+    script.env("TERM", "xterm").stdin(Stdio::piped());
+    let mut child = script.stdout(Stdio::piped()).spawn().unwrap();
+    let (mut typed, mut shown) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut said = Vec::new();
+    while !String::from_utf8_lossy(&said).contains(question) {
+        let mut byte = [0];
+        assert_eq!(
+            shown.read(&mut byte).unwrap(),
+            1,
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
+        said.push(byte[0]);
+    }
+    typed.write_all(answer).unwrap();
+    std::io::copy(&mut shown, &mut std::io::sink()).unwrap();
+    child.wait().unwrap().code()
+}
+
+/// Property: a command that writes asks its question on the terminal of the person and reads the answer there: Ctrl-C
+/// ends it with 130 and changes nothing, the name of the relay does it. No container stays.
+fn a_question_on_a_terminal(release: &Release) {
+    let block = "relay block wss://relay.example.com";
+    let state = || -> Value {
+        let shown = release.bigbrotr(&["relay", "show", RELAY, "--json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["state"].clone()
+    };
+    let before = state();
+    assert_eq!(answered(release, block, "confirm: ", b"\x03"), Some(130));
+    assert_eq!(state(), before);
+    assert_eq!(
+        answered(release, block, "confirm: ", b"relay.example.com\r"),
+        Some(0)
+    );
+    assert_eq!(state(), "blocked");
+    let name = format!("name={}-cli-run", release.project);
+    assert_eq!(docker(&["ps", "--all", "--quiet", "--filter", &name]), "");
+}
+
 /// All the cases on one stack: its start is most of the time.
 pub(super) fn cases(release: &Release) -> Cases {
     let mut cases = Cases::default();
@@ -467,6 +517,9 @@ pub(super) fn cases(release: &Release) -> Cases {
     });
     cases.run("a_project_of_another_folder", || {
         a_project_of_another_folder(release)
+    });
+    cases.run("a_question_on_a_terminal", || {
+        a_question_on_a_terminal(release)
     });
     cases.run("an_edit_ends_the_reader", || {
         an_edit_ends_the_reader(release)

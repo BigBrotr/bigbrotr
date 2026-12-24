@@ -211,14 +211,21 @@ fn names(doc: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The path of the file of `service` in `deploy/roles/`: the name holds the first 16 hex digits of the SHA-256 over its
-/// `text` and what else it is given (docs/spec/config.md#reload, "The hash of a role").
-fn role_path(service: &str, text: &str, given: &[(&str, &str)]) -> String {
+/// The hash of a role: the SHA-256 over the `text` of its file and what else it is given (docs/spec/config.md#reload,
+/// "The hash of a role").
+fn role_hash(text: &str, given: &[(&str, &str)]) -> String {
     let given = given
         .iter()
         .map(|(name, value)| format!("\0{name}\0{value}"));
-    let hash = sha256(&(text.to_owned() + &given.collect::<String>()));
-    format!("deploy/roles/{service}.{}.toml", &hash[..16])
+    sha256(&(text.to_owned() + &given.collect::<String>()))
+}
+
+/// The path of the file of `service` in `deploy/roles/`: the name holds the first 16 hex digits of the hash.
+fn role_path(service: &str, text: &str, given: &[(&str, &str)]) -> String {
+    format!(
+        "deploy/roles/{service}.{}.toml",
+        &role_hash(text, given)[..16]
+    )
 }
 
 // Property: `memory = "11GB"`, a `file://` target and both alert files give these files, with the limits of the shares
@@ -248,10 +255,10 @@ fn config_env_golden() {
     assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
     assert_eq!(doc["project"], "bigbrotr");
     let wrote = names(&doc, "files");
-    let last = wrote.iter().rev().take(2).collect::<Vec<_>>();
+    let last = wrote.iter().rev().take(4).collect::<Vec<_>>();
     assert_eq!(
         last,
-        [".env", "deploy/compose.yaml"],
+        [".env", "bigbrotr", "deploy/made", "deploy/compose.yaml"],
         "the block comes last"
     );
 
@@ -282,13 +289,17 @@ fn config_env_golden() {
         ("secret", "notify_url"),
         ("secret", "heartbeat_url"),
     ];
-    let [migrate, collect, census, maintain] = [
+    let roles = [
         ("migrate", machine.clone(), &[target][..]),
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{memory}"), &of_maintain),
-    ]
-    .map(|(service, text, given)| {
+    ];
+    let hashes = roles.each_ref();
+    let hashes =
+        hashes.map(|(service, text, given)| format!("{service}:{}", role_hash(text, given)));
+    let hashes = hashes.join(" ");
+    let [migrate, collect, census, maintain] = roles.map(|(service, text, given)| {
         let path = role_path(service, &text, given);
         assert_eq!(install.read(&path), text, "{service}");
         path
@@ -342,6 +353,11 @@ services:
       - {{<<: *file, source: ./{maintain}}}
       - {{<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  reader:
+    environment:
+      BIGBROTR_BACKUP_URL: "file://{backups}"
+      BIGBROTR_INSTANCE: "attic"
+      BIGBROTR_ROLES: "{hashes}"
   cli:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
@@ -662,7 +678,8 @@ fn config_env_touches_only_its_block() {
             assert_eq!(after.get(path), Some(was), "{}", path.display());
         }
         for path in after.keys().filter(|p| !before.contains_key(*p)) {
-            let made = path.starts_with("deploy") || path.starts_with("data");
+            let folder = path.starts_with("deploy") || path.starts_with("data");
+            let made = folder || path == Path::new("bigbrotr");
             assert!(made, "{} is new", path.display());
         }
         let (mode, bytes) = &after[Path::new("env-of-mine")];
@@ -1473,7 +1490,10 @@ fn writes_identity_npub() {
     let (code, text) = install.run(&["key", "import", "identity", "registered", "--json"]);
     assert_eq!(code, 0, "{text}");
     let doc: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(names(&doc, "generated"), [".env"]);
+    assert_eq!(
+        names(&doc, "generated"),
+        ["deploy/made", "bigbrotr", ".env"]
+    );
     assert_eq!(block(), named());
     assert_ne!(block(), first);
     assert!(!stale());
@@ -1541,6 +1561,8 @@ impl Install {
 #[test]
 fn a_removed_part_leaves_nothing() {
     let install = Install::new();
+    // `deploy/made` names it, so it is there from the first run on.
+    install.write("compose.yaml", &release_compose());
     install.config_env();
     let generated = |tree: Tree| -> Tree {
         // Nothing deletes a file of deploy/roles/ (docs/spec/config.md#reload, "The files stay").

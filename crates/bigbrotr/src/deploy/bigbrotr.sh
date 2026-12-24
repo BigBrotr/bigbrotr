@@ -11,7 +11,7 @@ export BIGBROTR_NAME="$name"
 # The service reader: whether it runs, what config env made it of, and the folder of its installation.
 reader=$project-reader-1
 state=$(docker inspect --type container --format \
-  '{{.State.Running}} {{index .Config.Labels "bigbrotr.made"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' \
+  '{{.State.Status}} {{index .Config.Labels "bigbrotr.made"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' \
   "$reader" 2>/dev/null)
 folder=${state#*|}
 if [ -n "$folder" ] && [ -d "$folder" ] && ! [ "$folder" -ef . ]; then
@@ -30,7 +30,7 @@ fi
 ended() {
   trap '' HUP INT TERM
   if [ -n "$own" ]; then
-    docker stop --signal INT --timeout 30 "$own" >/dev/null 2>&1 || kill "$started"
+    docker stop -s INT -t 120 "$own" >/dev/null 2>&1 || kill "$started"
     wait "$started"
     docker rm --force "$own" >/dev/null 2>&1
   else
@@ -57,7 +57,7 @@ for word; do
 done
 case $words in ''|@reads@) reads=${reads:-yes} ;; esac
 
-if [ "$reads" = yes ] && [ "${state%%|*}" = 'true @made@' ] && @there@ &&
+if [ "$reads" = yes ] && [ "${state%%|*}" = 'running @made@' ] && @there@ &&
   sha256sum -c deploy/made >/dev/null 2>&1 &&
   way=$(mktemp -d) && mkfifo "$way/in"; then
   # The program ends when its stdin does, and that is open as long as this shell is there: also a kill -9 ends both.
@@ -77,10 +77,12 @@ if [ "$reads" = yes ] && [ "${state%%|*}" = 'true @made@' ] && @there@ &&
   exit
 fi
 
-# A command in a container of its own, with the terminal and the input of this one.
+# A command in a container of its own, with the terminal and the input of this one: a shell gives a command behind &
+# an empty stdin, so that of the person has a second number.
+exec 5<&0
 in_own() {
   own=$project-cli-run-$$-$(date +%s)
-  docker compose --progress quiet run --rm --name "$own" -e BIGBROTR_NAME cli "$@" <&0 &
+  docker compose --progress quiet run --rm --name "$own" -e BIGBROTR_NAME cli "$@" <&5 5<&- &
   started=$!
   wait "$started"
 }

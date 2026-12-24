@@ -325,6 +325,7 @@ secrets:
   ch_reader: {file: ./secrets/ch_reader}
   ch_reader_public: {file: ./secrets/ch_reader_public}     # v0.6
   pg_bigbrotr: {file: ./secrets/pg_bigbrotr}
+  pg_reader: {file: ./secrets/pg_reader}
   serve_tokens: {file: ./secrets/serve_tokens}             # v0.6
   serve_cookie_key: {file: ./secrets/serve_cookie_key}     # v0.6
 ```
@@ -360,7 +361,7 @@ services:
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
   reader:                            # what status needs of the install folder, which it does not see
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
-                  BIGBROTR_ROLES: "migrate:0c94e1b7a25d3f68 collect:5be091c2d7a4e630 census:a81f3c5e09b7d264 maintain:63d7b0a9f1c2e845"}
+                  BIGBROTR_ROLES: "migrate:0c94e1b7… collect:5be091c2… census:a81f3c5e… maintain:63d7b0a9…"}   # each hash in full
   serve:                             # v0.6
     volumes: [{<<: *file, source: ./deploy/roles/serve.7a1d0e4b93c65f12.toml}]
   cli:
@@ -523,7 +524,7 @@ A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with
 
 A command that the wrapper cannot place has a container of its own; a wrong choice for the service `reader` writes nothing, because that service cannot.
 
-**What the wrapper started ends with it.** Ctrl-C, a `kill` and a terminal that closes end the command with exit 130, 143 and 129. For a container of its own the wrapper sends SIGINT, waits for the end of the command, at most 30 s, and removes that container by its full name, `<project>-cli-run-<pid>-<time>`, and nothing else. A read in the service `reader` gets no terminal: with one, the program in the container does not see that its caller is gone, and runs on (measured). It gets a stdin that is open as long as the wrapper is there, and ends when that closes, so also after `kill -9` of the wrapper and of all that it started; ClickHouse ends its statement with it. One read lasts 3,600 s at most, the longest that a statement of `reader` can ask for. The wrapper gives the terminal by variables: which streams are one, its width and its locale. So a pipe gets the pipe form and a terminal the marks, the colours and the width of [cli.md#output](cli.md#output), as with a terminal of its own.
+**What the wrapper started ends with it.** Ctrl-C, a `kill` and a terminal that closes end the command with exit 130, 143 and 129. For a container of its own the wrapper sends SIGINT, waits for the end of the command, at most 120 s (ClickHouse needs up to 97 s to cancel a backup, measured), and removes that container by its full name, `<project>-cli-run-<pid>-<time>`, and nothing else. A read in the service `reader` gets no terminal: with one, the program in the container does not see that its caller is gone, and runs on (measured). It gets a stdin that is open as long as the wrapper is there, and ends when that closes, so also after `kill -9` of the wrapper and of all that it started; ClickHouse ends its statement with it. One read lasts 3,600 s at most, the longest that a statement of `reader` can ask for. The wrapper gives the terminal by variables: which streams are one, its width and its locale. So a pipe gets the pipe form and a terminal the marks, the colours and the width of [cli.md#output](cli.md#output), as with a terminal of its own.
 
 A path argument is a path inside the install folder, the backup target, or a folder that the operator mounts into the service `cli`: it sees nothing else ([cli.md#rules](cli.md#rules)). A printed command has the name that the person typed ([cli.md#grammar](cli.md#grammar)). Tests: `deploy::wrapper_from_any_folder` (a call by path from `/`, a call through a link, and a pipe: each prints the answer of the binary and nothing before it), `caller::each_command_has_its_place`, `cli::reads_at_once` (no container for a read; none left after a kill or a closed terminal; a container with a near name stays), `cli::printed_commands_run_as_printed`.
 
