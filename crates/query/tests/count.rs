@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
-use bigbrotr_query::KindsSoFar;
+use bigbrotr_query::{KindsSoFar, ReadError};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, fixture};
@@ -410,6 +410,9 @@ async fn the_largest_kinds() {
             .await
             .unwrap();
     }
+    let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
+    let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));
+    assert!(waits, "{counted:?}");
     assert_eq!(q.largest_kinds(2, ANSWER).await.unwrap(), few);
 
     run(&db, &insert(100, 100_000, "if(number % 10 < 7, 1, 7)")).await;
