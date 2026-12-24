@@ -180,10 +180,13 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived';
+SETTINGS storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 -- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
 -- dictionary canon, samples, the prune log, the import runs, and the checkpoint of the derived tables
@@ -202,10 +205,13 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
   pk8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(Delta, ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  id8        FixedString(8) CODEC(ZSTD(3))
+  id8        FixedString(8) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
 -- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.
@@ -811,7 +817,7 @@ CREATE TABLE IF NOT EXISTS author_relay (
   ins   UInt16         COMMENT 'Insert day.',
   restricted UInt8     COMMENT '1: the pairs of the restricted kinds, which a reader without a token does not get.',
   n     UInt64         COMMENT 'New (event, relay) pairs of this author, no event of one_time_kinds.'
-) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins, restricted)
+) ENGINE = ReplacingMergeTree PARTITION BY restricted ORDER BY (pk8, relay, ins, restricted)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1632,13 +1638,15 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;
 -- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A table
 -- with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_time, bigbrotr.by_author,
-    bigbrotr.by_arrival, bigbrotr.samples, bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions,
-    bigbrotr.list_span, bigbrotr.day_bodies, bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new,
-    bigbrotr.day_tags, bigbrotr.month_bodies, bigbrotr.month_events, bigbrotr.absence_pairs,
-    bigbrotr.author_month_work, bigbrotr.selective_absence_author
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
+    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
+    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
+    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
-CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.author_relay USING restricted = 0 TO reader_public;
+-- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
+-- many this person has (docs/spec/api.md#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+  USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON
     bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_keys, bigbrotr.prune_kept

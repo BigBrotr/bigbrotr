@@ -938,10 +938,13 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN (4, 78, 1059, 30078)   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived';
+SETTINGS storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
   kind       UInt16         CODEC(ZSTD(3)),
@@ -956,10 +959,13 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
   pk8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(Delta, ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  id8        FixedString(8) CODEC(ZSTD(3))
+  id8        FixedString(8) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN (4, 78, 1059, 30078)
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
 | Locator | Bytes (measured, test corpus) | Rebuild from `events` (measured, test corpus) | Read (measured, test corpus) | Without it |
@@ -974,6 +980,8 @@ Rules:
 - **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`, and one of `tags` also the first insert day of each richer row of the epoch, which can bring the first tags of its id; `maintain` rebuilds that day from `events` with `ins = d`. A whole rebuild of the table reads every day, so it closes the open marks of that table in the transaction that writes the state `rebuilding`; a skip while it runs marks its day again, and that mark stays open after it (test `rebuild::whole_rebuild_closes_its_marks`). While a mark is open, or the `state` of the table in `derived` is not `ok` ([statistics.md#rebuild](statistics.md#rebuild)), an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
 - **Levels.** `tags` holds the single-letter tags that the row keeps: of a `meta` event only the `d` of an addressable kind. The other three cover every level.
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
+- <a id="restricted-partition"></a>**The restricted kinds are a partition of `tags` and `by_author`**, and of `author_relay` ([statistics.md#author-relay](statistics.md#author-relay)). The keys of the three start with a person and hold the kind late or not at all, so in one partition the rows of a read by a receiver or an author would tell a reader without a token how many hidden events that person has ([api.md#restricted-cost](api.md#restricted-cost)). The engine computes `restricted` from `kind`, so no writer names it, and its row policy closes the partition 1. A read with a token takes up to one granule more, and an insert with both sorts of kinds makes two parts; the limit of 300 parts and the thresholds of the governor are of a partition, as before. A change of the set is a new table and a rebuild.
+- **The index of `tags` and `by_author` has every column of the key.** By default the engine leaves the later ones out of the index in memory when the first ones differ in 90% of the granules; then a slice of time of a person with many events reads all of them. Measured on 26.8.73, 2% of the time of a receiver of 1,000,000 events: 24,576 rows with the setting, 1,007,616 without; the index of `by_author` for 11 M rows grows from 87 to 282 KB.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide what a page shows. A count takes the key of a locator for the event, and 8 bytes for an author ([api.md#counts](api.md#counts)).
 
 **`by_arrival`** (v0.4) is the locator of the walk `sort=arrived_ms` ([api.md#arrival](api.md#arrival)): one row per body row of every writer, keyed by `(epoch, id8)`, with the number of the epoch that holds the row ([flow.md#epoch-number](flow.md#epoch-number)). It is never skipped. The chain of collect writes it in the step of `events`, before them and synced, and an epoch is not acknowledged without it ([flow.md#epoch](flow.md#epoch), step 2). A block of an import writes it in the same way: its `by_arrival` rows first, then its bodies ([#import](#import)). So no body is stored before its row, the bodies of an import are on the walk as those of collect, and a client that keeps its cursor gets every row once, also across a skip of the other locators and across a power loss. Cost: 15.6 B per event (measured on 2.6 M events of the test corpus with under one row an epoch; a longer epoch costs less) and one more synced part per epoch or block. It has no marked days: a gap in it needs the whole rebuild. A rebuild (after a restore, after the engine set a part aside, after a migration, or by hand) cannot know the epoch of an old row, so it keys each row with the last epoch of its insert day `ins` (from `batch`, of any writer; a day with no epoch gets the last number of all): a client then gets the rows of the day of its cursor again. The rows of a broken part whose day is behind a client's cursor do not reach that client: to get them it walks again from that day. A writer writes the rows before the bodies, so the rebuild waits, after it emptied the table, until each number that was open then is acknowledged or its writer has stopped ([#writer-stopped](#writer-stopped)); only then it reads the bodies. While the table is incomplete every page by arrival is `503 index-incomplete` ([api.md#read-paths](api.md#read-paths)) (tests `rebuild::by_arrival_rebuild_epochs`, `rebuild::by_arrival_waits_for_an_epoch_in_flight`). Test `arrival_walk_survives_locator_skip` (v0.4): force a skip of the other locators and a crash, and check that a client that polled across them got every id once ([code.md#tests](code.md#tests)).
@@ -1594,9 +1602,12 @@ Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2)
 | `sightings`, `transitions`, `prune_kept` | `mon(created_at)` | at most 242 |
 | `checks` | `toYYYYMM(at)` | one per month of census |
 | `samples` | `toYYYYMM(asked_at)` | one per month of collect |
+| `by_arrival` | a week of epoch numbers | those of its window ([#arrival-window](#arrival-window)) |
+| `tags`, `by_author`, `author_relay` | `restricted` ([#restricted-partition](#restricted-partition)) | 2 |
+| the statistics tables of months | the month of the row | [statistics.md](statistics.md) |
 | all others | none | — |
 
-The partition holds no kind list: a list of kinds in a partition expression would freeze for ever, and a scan of some kinds already reads only their granules, because `kind` is first in the `events` key. One partition per month also means one `events` part per hot month per epoch, not two.
+The partition of a record table holds no kind list: a list of kinds in a partition expression would freeze for ever, and a scan of some kinds already reads only their granules, because `kind` is first in the `events` key. One partition per month also means one `events` part per hot month per epoch, not two.
 
 The two overflow partitions take absurd dates: `0` holds everything before 2020-01-01, `1` everything from 2040-01-01, up to `created_at = 2^64 − 1`. A valid event with an absurd date is accepted ([collect.md#verification](collect.md#verification)). Partition `0` holds 1,026,522 events (0.61%) and 1.31% of serialized bytes of the test corpus, mostly kinds 2003 and 34236 with original content dates; it ranks 35th of 79 by bytes (measured on the test corpus, #522). More buckets buy nothing, so the two overflow partitions stay; the soak on staging reports the share of partition `0`, and nothing waits for it. Future-dated events do not win as replaceable versions ([#current-state](#current-state)).
 

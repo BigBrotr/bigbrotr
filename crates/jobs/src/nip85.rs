@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::sign::{BadKey, Nip85Secret, Signer, Template, derive_service_key};
 use bigbrotr_core::time::Date;
@@ -505,8 +506,8 @@ fn profile(run: &Of, to: &Publishing) -> (Vec<Vec<String>>, String) {
          to the seeds), {} edges. rank: 0 at or below 1/n, 100 at the largest score of the run, floor(100 × ln(n × score) \
          / ln(n × largest score)) between. Floor: the {} keys above 1/n have an assertion; absent means below this floor \
          from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors \
-         whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events \
-         (self-declared); post_cnt = stored kind 1 with no e tag but those marked mention; reply_cnt = the other stored \
+         whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events, \
+         kinds {} and those of one-time keys left out (self-declared); post_cnt = stored kind 1 with no e tag but those marked mention; reply_cnt = the other stored \
          kind 1; reactions_cnt = stored kind 7 of others received (last p tag); reports_cnt_recd and reports_cnt_sent = \
          stored kind 1984 of others naming the key, and those by it. An event stored without its tags is in no _cnt. \
          Counts are of this record only, at the cut. Not a measure of trust or reputation.",
@@ -517,6 +518,7 @@ fn profile(run: &Of, to: &Publishing) -> (Vec<Vec<String>>, String) {
         run.dangling,
         run.edges,
         run.floor,
+        RESTRICTED.map(|kind| kind.0.to_string()).join(", "),
     );
     let mut tags = vec![
         tag(["algorithm", &run.algorithm.to_string()]),
