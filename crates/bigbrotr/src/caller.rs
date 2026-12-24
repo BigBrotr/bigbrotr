@@ -298,7 +298,7 @@ mod tests {
         all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
-            .chain(OTHERS.iter().map(|(c, _)| *c))
+            .chain(OTHERS.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();
         assert_eq!(all, placed);

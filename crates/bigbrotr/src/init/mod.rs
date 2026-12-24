@@ -272,6 +272,7 @@ fn run(
     let mut files = files::plan(&answers, &draft, host, url)?;
     if kept.is_some() {
         files.toml = files::placeholder(draft.derived.memory);
+        files.restores = true;
     }
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);

@@ -86,6 +86,8 @@ pub(super) struct Files {
     pub(super) toml: String,
     pub(super) env: String,
     pub(super) readme: String,
+    /// The folder waits for a restore: `secrets/` can be there, with the files of the old host.
+    pub(super) restores: bool,
 }
 
 /// The files of `answers` on `host`, with the backup target `backup` as the user wrote it.
@@ -99,6 +101,7 @@ pub(super) fn plan(
         toml: toml(answers, draft, host),
         env: dot_env(host, backup)?,
         readme: readme(host),
+        restores: false,
     })
 }
 
@@ -725,10 +728,12 @@ fn install(
     compose: &[u8],
     toml: &env::Toml,
 ) -> Result<Installed, Failure> {
-    // First, and new, so of two runs at once one stops here.
-    made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
     // Only a folder for a restore has files of its own there.
+    if !files.restores {
+        made.folder(Path::new("secrets"), 0o700)?;
+    }
     let secrets = make_secrets(made)?;
+    made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
     // The list of relays can hold a secret path, for which its owner is the only reader.
     let mode = match &toml.config.relays {
         Relays::Listed(urls) if urls.iter().any(|u| u.secret_path()) => SECRET,

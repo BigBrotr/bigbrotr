@@ -94,11 +94,17 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
         text.push_str(&format!("{prompt}{}\n", answer.unwrap_or("^D")));
         answer.map(str::to_owned)
     };
-    let backup = args.backup.as_deref().map(target).transpose().unwrap();
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let backup = url.map(target).transpose().unwrap();
     let doc = run(&args, host, COMPOSE_YAML, backup.as_ref(), &mut terminal);
     assert!(answers.is_empty(), "not asked for {answers:?}: {text}");
     if let Ok(doc) = &doc {
-        text.push_str(&text::installed(doc, host, args.yes, &TTY));
+        text.push_str(&text::installed(
+            doc,
+            host,
+            args.yes || args.restore.is_some(),
+            &TTY,
+        ));
     }
     Shown { text, doc }
 }
@@ -498,12 +504,21 @@ fn enter_at_every_question() {
     assert_eq!(text_of("bigbrotr.toml"), golden("discovered.toml"));
     assert_eq!(own_env(), of_user(&golden("env"), &host));
     assert_eq!(text_of("README"), golden("README"));
-    let wrapper = spec("deploy.md");
+    // No mark of its template is left, and a shell reads it.
+    let wrapper = text_of("bigbrotr");
     assert!(
-        wrapper.contains(text_of("bigbrotr").trim_end()),
-        "{}",
-        text_of("bigbrotr")
+        wrapper.contains("project=${COMPOSE_PROJECT_NAME:-bigbrotr}\n"),
+        "{wrapper}"
     );
+    assert!(
+        !wrapper.contains("@p") && !wrapper.contains("@m"),
+        "{wrapper}"
+    );
+    let read = std::process::Command::new("sh")
+        .args(["-n", "bigbrotr"])
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{read:?}");
 
     let checked = crate::config::check_text(text_of("bigbrotr.toml"), host.today, host.seeds);
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
@@ -937,6 +952,16 @@ fn history_download_lines() {
     );
 }
 
+/// The identity key of the old host in `secrets/` of the working folder, as the operator puts it there.
+fn keep_key() -> Vec<u8> {
+    let key = crate::key::new_file().unwrap();
+    fs::create_dir("secrets").unwrap();
+    let path = Path::new("secrets/identity_key");
+    fs::write(path, &key).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    key
+}
+
 /// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, a
 /// machine that is too small, no questions at all with a backup target, and a folder that is not empty. It moves to a
 /// folder of its own, as every test of `init`.
@@ -952,14 +977,19 @@ pub(crate) fn references() -> Vec<Reference> {
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
     let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
+    let restore = ["--restore", "s3://bucket/bigbrotr"];
     let cases = [
         ("init/init", host(&seeds), &[][..], &[""; 4][..]),
         ("init/changed", small(&seeds), &[], &again),
         ("init/too-small", little, &[], &[]),
         ("init/yes-backup", small(&seeds), &s3, &[]),
+        ("init/restore", small(&seeds), &restore, &[]),
     ];
     let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
+        if flags == restore {
+            keep_key();
+        }
         let shown = session(flags, &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
@@ -1528,4 +1558,61 @@ fn one_relay_for_each_answer() {
         shown.doc.unwrap().answers.relays,
         "wss://a.example.com wss://b.example.com"
     );
+}
+
+/// Property: `init --restore` makes an install folder whose `bigbrotr.toml` is a placeholder with the memory of this
+/// machine: a valid file of a relay that does not exist, so no start puts a row into the engines before the restore.
+/// It asks nothing, keeps the files that came from the old host, writes the target into `.env`, and gives the commands
+/// of the restore. A `secrets/` with an engine password is an installation, which it refuses. Source of truth:
+/// docs/spec/cli.md#init-restore.
+#[test]
+fn a_folder_for_a_restore() {
+    let seeds = fixture(3_000_000);
+    let url = "s3://bucket/backups";
+    let host = host(&seeds);
+    empty("restore");
+    let key = keep_key();
+    assert_eq!(files::kept(), Some(vec!["identity_key".to_owned()]));
+    let shown = session(&["--restore", url], &host, &[]);
+    let doc = shown.doc.unwrap();
+    assert_eq!(fs::read("secrets/identity_key").unwrap(), key);
+    assert_eq!(doc.kept, Some(vec!["identity_key".to_owned()]));
+    assert!(!doc.files.contains(&"secrets/identity_key".to_owned()));
+    assert!(doc.files.contains(&"secrets/pg_reader".to_owned()));
+    assert_eq!((doc.same, doc.backup.as_deref()), (None, Some("s3")));
+    assert!(text_of(".env").contains(&format!("BIGBROTR_BACKUP_URL={url}\n")));
+    let commands: Vec<&str> = doc.next.iter().map(String::as_str).collect();
+    let last = [
+        "./bigbrotr backup list",
+        "./bigbrotr restore <id>",
+        "docker compose up -d",
+        "./bigbrotr doctor --full",
+    ];
+    assert!(commands.ends_with(&last), "{commands:?}");
+    let file = text_of("bigbrotr.toml");
+    assert!(file.starts_with(&format!("{}\n", files::PLACEHOLDER)));
+    let checked = crate::config::check(Path::new("bigbrotr.toml"), host.today, None);
+    let (config, derived) = checked.valid.unwrap();
+    assert_eq!(derived.memory, 58 * GB);
+    let crate::config::Relays::Listed(relays) = config.relays else {
+        panic!("not a list");
+    };
+    let relays: Vec<&str> = relays.iter().map(RelayUrl::as_str).collect();
+    assert_eq!(relays, ["wss://relay.example.com"]);
+
+    let shown = session_in("restore-7", &["--restore", url, "--memory", "7GB"], &host);
+    assert_eq!(shown.doc.unwrap().answers.memory_bytes, 7 * GB);
+    assert!(shown.text.contains("a new identity"), "{}", shown.text);
+    // The folder that it made is an installation now.
+    assert_eq!(files::kept(), None);
+    for flag in ["--backup=file:///b", "--relays=seeds:20", "--since=7d"] {
+        let words = ["bigbrotr", "init", "--restore", url, flag];
+        assert!(Cli::try_parse_from(words).is_err(), "{flag}");
+    }
+}
+
+/// `session` with no answers, in a new folder `name`.
+fn session_in(name: &str, flags: &[&str], host: &Host<'_>) -> Shown {
+    empty(name);
+    session(flags, host, &[])
 }

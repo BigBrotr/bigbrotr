@@ -133,7 +133,7 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
     s.row(
         "keys",
         &[if has(super::files::IDENTITY) {
-            vec!["the installation keeps its identity: secrets/identity_key was here".to_owned()]
+            vec!["that of the old host: secrets/identity_key was here".to_owned()]
         } else {
             vec![
                 "a new identity".to_owned(),
@@ -145,7 +145,7 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
     s.row(
         "bigbrotr.toml",
         &[one(
-            "a placeholder: the restore puts the file of the backup in its place",
+            "a placeholder until the restore puts that of the backup here",
         )],
     );
     s.row(
