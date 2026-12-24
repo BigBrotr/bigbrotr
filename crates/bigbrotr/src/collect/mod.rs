@@ -39,6 +39,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl, hide_path};
@@ -65,6 +66,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::alerts::Starts;
 use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
@@ -73,6 +75,7 @@ use crate::host::{
 };
 use crate::login::User;
 use crate::metrics::Handles;
+use crate::status::stages::MaintainSeen;
 
 pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
@@ -471,7 +474,7 @@ impl Inputs<'_> {
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
             of_rows,
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -637,7 +640,7 @@ async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
-    rows: Option<rows::Rows>,
+    rows: Option<rows::Writing>,
     mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
@@ -665,7 +668,7 @@ async fn stop_end(
         }
     };
     // The row of each relay shows how its actor ended.
-    if let Some(rows) = &rows {
+    if let Some(rows) = rows {
         rows.last(std::time::SystemTime::now(), last).await;
     }
     // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of its
@@ -819,6 +822,7 @@ pub(super) fn shared<R>(
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,
         evidence: true,
+        asks: Asks::default(),
         auth: None,
     }
 }
@@ -827,10 +831,10 @@ pub(super) fn shared<R>(
 /// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
 /// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
 /// (docs/spec/flow.md#neg).
-/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
-/// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
-/// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
-/// monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
+/// own. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row at each
+/// tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary`
+/// give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
@@ -876,8 +880,9 @@ fn governed_flow(
         acks: chain.acks,
         running: chain.running,
         chain_times,
-        rows,
-        refused,
+        rows: rows.begin(refused, summary.tally.clone()),
+        starts: Starts::default(),
+        maintain: MaintainSeen::default(),
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
