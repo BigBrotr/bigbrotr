@@ -142,9 +142,9 @@ async fn rank_from_same_text() {
     let shown = printed(&args, &env);
     assert_eq!(shown, printed(&args, &env));
     let json = [&args[..], &["--json"]].concat();
-    let doc = printed(&json, &env);
-    assert_eq!(doc, printed(&json, &env));
-    let doc: Value = serde_json::from_str(&doc).unwrap();
+    let text_of_doc = printed(&json, &env);
+    assert_eq!(text_of_doc, printed(&json, &env));
+    let doc: Value = serde_json::from_str(&text_of_doc).unwrap();
     let items = doc["items"].as_array().unwrap();
     assert_eq!((&doc["run"]["run"], items.len()), (&json!(41), 4));
     let total: f64 = items.iter().map(|i| i["score"].as_f64().unwrap()).sum();
@@ -155,19 +155,21 @@ async fn rank_from_same_text() {
         (own["score"].as_f64().unwrap() - 0.15).abs() < 0.001,
         "{own}"
     );
-    let rows: Vec<String> = items
-        .iter()
-        .map(|i| {
-            format!(
-                "{}\t{}\t{}\t{}",
-                i["position"],
-                i["rank"],
-                i["pubkey"].as_str().unwrap(),
-                i["score"]
-            )
-        })
-        .collect();
-    assert_eq!(shown.lines().collect::<Vec<_>>(), rows);
+    // as printed: a reader of JSON can lose the last digit of a number
+    let rows = shown.lines().map(|line| {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [position, rank, pubkey, score] = cells[..] else {
+            panic!("{line}")
+        };
+        format!(
+            "{{\"pubkey\":\"{pubkey}\",\"position\":{position},\"rank\":{rank},\"score\":{score}}}"
+        )
+    });
+    let rows = rows.collect::<Vec<_>>().join(",");
+    assert!(
+        text_of_doc.contains(&format!("\"items\":[{rows}]")),
+        "{text_of_doc}"
+    );
     let out = bigbrotr(&args, &env, "");
     let said = text(&out.stderr);
     for part in [

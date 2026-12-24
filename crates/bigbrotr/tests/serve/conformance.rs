@@ -633,8 +633,8 @@ async fn cli_equals_http() {
     let one = ["author", &author].map(str::to_owned);
     let doc = same("author", &one, &format!("/v1/authors/{author}"));
     assert_eq!(
-        (&doc["counts"]["followers"], &doc["counts"]["notes"]),
-        (&2.into(), &3.into())
+        (&doc["counts"]["followers"], &doc["rank"]["position"]),
+        (&2.into(), &2.into())
     );
     assert_eq!(
         (
