@@ -1,6 +1,14 @@
 <clickhouse>
-  <!-- What the inserts of admin (an import, a restore, a rebuild) leave out: the text index with [search] off. -->
-  <profiles><admin>{search_off}</admin></profiles>
+  <profiles>
+    <!-- Every user starts from it, those that migrate makes too: one row of query_log for each query, at its end or its
+         error, with the first 2,000 bytes of its text. -->
+    <default>
+      <log_queries_min_type>QUERY_FINISH</log_queries_min_type>
+      <log_queries_cut_to_length>2000</log_queries_cut_to_length>
+    </default>
+    <!-- What the inserts of admin (an import, a restore, a rebuild) leave out: the text index with [search] off. -->
+    <admin>{search_off}</admin>
+  </profiles>
   <users>
     <default remove="1"/>
     <!-- migrate and maintain, from the other containers: the password of secrets/ch_admin. -->

@@ -199,14 +199,22 @@ pub fn check_bounded(
 /// 1.69 GiB in 8.8 min, each with 26 to 27 GiB on disk.
 pub const JOIN_BYTES: u64 = 1_000_000_000;
 
+/// The most buckets that one join of row 0 goes to disk in, the default of ClickHouse. Each one holds 4 MiB of file
+/// buffers, whatever its rows and the threads of the query (measured on 26.8.74: 60 MiB for 16 buckets, 3.98 GiB for
+/// 1,024). So a join that needs too many of them ends at the memory bound of its query first, on a server below 8 GiB;
+/// both are an error and give no count.
+pub const JOIN_BUCKETS: u64 = 1_024;
+
 /// The memory bounds of a query of row 0, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bound {
     /// `max_memory_usage` of the query: past it the query fails, not a query of the product beside it.
     pub query: u64,
-    /// `max_bytes_in_join` of each join of the query, a grace hash join. With more than 1,024 buckets
-    /// (`grace_hash_join_max_buckets`) the query fails: no count comes from a join past its bound.
+    /// `max_bytes_in_join` of each join of the query, a grace hash join.
     pub join: u64,
+    /// `grace_hash_join_max_buckets` of each join. With more buckets the query fails: no count comes from a join past
+    /// its bound.
+    pub buckets: u64,
 }
 
 impl Bound {
@@ -222,14 +230,16 @@ impl Bound {
         Bound {
             query,
             join: (query / 3).clamp(1, JOIN_BYTES),
+            buckets: JOIN_BUCKETS,
         }
     }
 
     /// The `SETTINGS` of a query of row 0.
     fn settings(self) -> String {
         format!(
-            "SETTINGS join_algorithm = 'grace_hash', max_bytes_in_join = {}, max_memory_usage = {}",
-            self.join, self.query
+            "SETTINGS join_algorithm = 'grace_hash', max_bytes_in_join = {}, grace_hash_join_max_buckets = {}, \
+             max_memory_usage = {}",
+            self.join, self.buckets, self.query
         )
     }
 }

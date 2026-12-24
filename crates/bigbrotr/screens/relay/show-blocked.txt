@@ -15,7 +15,7 @@ limited     1 round in 24 h: new connections fail while the sockets of this
             installation get answers (timeout)
 live        socket refused · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
-            412 events/s now · 3.40 GB of history today
+            412 events/s now
             asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
@@ -28,4 +28,6 @@ checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 31 connections · 412 requests · 17 MB of history
+            3 refusals (429 × 2, notice_slow × 1)
 alerts      CertExpiry since 2026-12-04 16:00 UTC: in 9 days

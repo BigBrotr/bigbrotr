@@ -86,7 +86,7 @@ def strips_block(urls):
                            "day are on the page of each relay. On 11-21 the census did not run."),
                    aside="one time axis", span=12,
                    source=W.src(["bb.relay_health_day"], json=json_of(urls[0]),
-                                sql="SELECT relay_url, day, rounds, answered, limited, failed, refused, unknown\nFROM bb.relay_health_day\n"
+                                sql="SELECT relay_url, day, rounds, answered, limited, failed, refused, unknown\nFROM bb.relay_health_day(relay = '')\n"
                                     "WHERE relay_url IN (" + ", ".join(f"'{u}'" for u in urls) + ")\n  AND day >= today() - 30 AND day < today()\n"
                                     "ORDER BY relay_url, day;"))
 

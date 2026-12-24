@@ -25,6 +25,10 @@ pub const RESTRICTED: [Kind; count(Mark::Restricted)] = set(Mark::Restricted);
 /// search holds by default.
 pub const READABLE: [Kind; count(Mark::Text)] = set(Mark::Text);
 
+/// The kinds whose events are each signed by a fresh key, by their NIP: such an event makes no author
+/// (docs/spec/statistics.md#author-kind).
+pub const ONE_TIME_KEY: [Kind; count(Mark::OneTimeKey)] = set(Mark::OneTimeKey);
+
 /// Kinds without the mark `encrypted` or `restricted` that a relay can refuse to an anonymous reader as it refuses the
 /// marked ones: the direct and file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured:
 /// `Kind::is_private`).
@@ -47,6 +51,7 @@ pub enum Mark {
     Encrypted,
     Restricted,
     Text,
+    OneTimeKey,
 }
 
 /// The group of a kind, for a readable picture of the traffic.
@@ -73,6 +78,7 @@ impl Mark {
             Mark::Encrypted => "encrypted",
             Mark::Restricted => "restricted",
             Mark::Text => "text",
+            Mark::OneTimeKey => "one_time_key",
         }
     }
 }
@@ -142,6 +148,10 @@ impl Kind {
 
     pub fn is_restricted(self) -> bool {
         RESTRICTED.contains(&self)
+    }
+
+    pub fn has_one_time_key(self) -> bool {
+        ONE_TIME_KEY.contains(&self)
     }
 
     /// A relay can close a `REQ` that lists the kind with `auth-required:` and serve the same `REQ` without it: a kind
@@ -253,6 +263,10 @@ impl Line {
             b"restricted" => &[Mark::Restricted],
             b"encrypted restricted" => &[Mark::Encrypted, Mark::Restricted],
             b"text" => &[Mark::Text],
+            b"encrypted one_time_key" => &[Mark::Encrypted, Mark::OneTimeKey],
+            b"encrypted restricted one_time_key" => {
+                &[Mark::Encrypted, Mark::Restricted, Mark::OneTimeKey]
+            }
             _ => return None,
         };
         match (first, last, Family::read(family)) {
@@ -281,6 +295,7 @@ impl Line {
                 (Mark::Encrypted, Mark::Encrypted)
                     | (Mark::Restricted, Mark::Restricted)
                     | (Mark::Text, Mark::Text)
+                    | (Mark::OneTimeKey, Mark::OneTimeKey)
             ) {
                 return true;
             }

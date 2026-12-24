@@ -1439,12 +1439,13 @@ async fn import_id_bounds() {
     }
 }
 
-// Property: a level raise marks facet_day beside facet_month: both are words of `level_raise.tbl` and names of migrated
+// Property: a level raise marks facet_day and cited_day beside facet_month: all are words of `level_raise.tbl` and names of migrated
 // tables, and their rows of one kind read back with the kind and the state. Source of truth: the table of
 // docs/spec/statistics.md#level-raise and the catalog of the engine.
 #[tokio::test]
 async fn level_raise_facet_day() {
     marks_read_back([
+        (level_raise::Table::CitedDay, "cited_day", 9735),
         (level_raise::Table::FacetDay, "facet_day", 1),
         (level_raise::Table::FacetDay, "facet_day", 65_535),
         (level_raise::Table::FacetMonth, "facet_month", 1),
