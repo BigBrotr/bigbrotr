@@ -1620,10 +1620,7 @@ fn writes_identity_npub() {
     let (code, text) = install.run(&["key", "import", "identity", "registered", "--json"]);
     assert_eq!(code, 0, "{text}");
     let doc: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        names(&doc, "generated"),
-        ["deploy/made", "bigbrotr", ".env"]
-    );
+    assert_eq!(names(&doc, "generated"), ["deploy/made", ".env"]);
     assert_eq!(block(), named());
     assert_ne!(block(), first);
     assert!(!stale());
