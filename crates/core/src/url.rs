@@ -49,6 +49,14 @@ impl RelayUrl {
         self.secret_path
     }
 
+    /// The URL as a text that others read: `/…` stands for a secret path (docs/spec/api.md#access).
+    pub fn shown(&self) -> String {
+        match self.secret_path {
+            true => hide_path(&self.url),
+            false => self.url.clone(),
+        }
+    }
+
     /// The scheme is `wss`.
     pub fn tls(&self) -> bool {
         self.tls
@@ -308,6 +316,27 @@ enum Host {
     Name(String),
     V4(Ipv4Addr),
     V6(Ipv6Addr),
+}
+
+/// The URL that a person names, in a command, in the file or as an answer: a host with a dot and no scheme is read as
+/// `wss://`, so a word that is no host stays an error. A text with a scheme goes through the URL rules as it is, so
+/// `https://host` is refused by its rule. A URL that an event or a relay gives goes through `canonical`.
+pub fn typed(input: &str) -> Result<RelayUrl, UrlError> {
+    // The spaces that rule R1 removes.
+    let text = input.trim_matches(|c: char| c <= ' ');
+    // RFC 3986 section 3.1. `://` further on is a part of a path or a query.
+    let has_scheme = text.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    });
+    let host = text.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    if has_scheme || !host.contains('.') {
+        canonical(text)
+    } else {
+        canonical(&format!("wss://{text}"))
+    }
 }
 
 /// Applies URL rules R1 to R11 and returns the canonical form, or the first rule that rejects the URL.

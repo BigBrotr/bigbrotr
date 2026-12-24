@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::View;
+use crate::alerts::BACKUP_LATE_MS;
 use crate::date::unix_ms;
 
 /// The word of the target of an installation that has none, as in its setup gap.
@@ -42,6 +43,11 @@ pub(crate) struct BackupDoc {
     pub(crate) fix: Vec<String>,
 }
 format_word!(BackupFormat, "bigbrotr.status.backup/1");
+
+/// Whether the last good backup, which ended at `last_ok_ms`, is older than the alert `BackupLate` allows.
+pub(crate) fn late(last_ok_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(last_ok_ms) > BACKUP_LATE_MS
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
@@ -136,7 +142,11 @@ impl View {
             // Both commands take the one job lock, so another one only waits for the one that runs.
             Some(_) if running.is_some() => Vec::new(),
             Some(_) => {
-                let again = failed(run) || b.last_ok.is_none() || b.failures > 0;
+                let late = b
+                    .last_ok
+                    .as_ref()
+                    .is_none_or(|(at, _)| late(unix_ms(*at), self.doc.as_of_ms));
+                let again = failed(run) || late || b.failures > 0;
                 let prove = failed(verify) || b.failures > 0;
                 [
                     again.then(|| command("bigbrotr backup run")),

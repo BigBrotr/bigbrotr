@@ -1,14 +1,18 @@
-//! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u); no userinfo, query or
-//! fragment is accepted; no special address is accepted; `hide_path` leaves no byte of the path.
+//! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u), also for an address typed without
+//! its scheme; no userinfo, query or fragment is accepted; no special address is accepted; `hide_path` leaves no byte
+//! of the path.
 #![no_main]
 
-use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path};
+use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path, typed};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(input) = std::str::from_utf8(data) else {
         return;
     };
+    if let Ok(u) = typed(input) {
+        assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
+    }
     let Ok(u) = canonical(input) else {
         return;
     };

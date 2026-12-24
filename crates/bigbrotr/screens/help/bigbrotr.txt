@@ -1,0 +1,55 @@
+$ bigbrotr --help
+Discover, monitor and archive the Nostr network, with provenance,
+on your own machine.
+
+Usage: bigbrotr [OPTIONS] <COMMAND>
+
+Start:
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
+Configure:
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
+Relays:
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
+Read (read-only ClickHouse user):
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
+Data in and out:
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
+Care:
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
+Reference:
+  schema        json | metrics | docs | config | alerts
+Roles (Compose runs them, one per service):
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
+
+Global options:
+  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
+      --json           Print one JSON document on stdout
+  -q, --quiet          Print only the result; on stderr only errors
+  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+      --color <WHEN>   auto, always or never; NO_COLOR is respected
+  -h, --help           Print help
+  -V, --version        Print version
+
+Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
+            3 a check found a problem · 4 not found · 130 interrupted
+Docs: https://bigbrotr.com/docs/0.5/

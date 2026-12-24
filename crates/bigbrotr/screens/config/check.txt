@@ -1,0 +1,39 @@
+$ bigbrotr config check
+0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+file        hash a9b3a445 · 2 keys set, every other one a default
+            bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 2.46 of its 2.48 GB
+            every active relay has a live socket;
+            history pool 400 (room for 2,250 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB
+            ./data has 3.6 TB free
+            at 3.0 M events a day the guard grows to about 31 GB:
+            history stops at about 52 GB free (estimate)
+traffic     live about 2.2 TB a month (estimate)
+            history at most 5MB/s
+            at most 37 to 74 TB once, about 20 to 33 days,
+            set by the largest hosts (estimate)
+estimate    about 481 B per event · history about 673 GB once
+            then about 44 GB a month · history guard in about 5 years
+            (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+setup       backup none · notify off · heartbeat off
+            how: https://bigbrotr.com/docs/0.5/setup
+files       .env generated block matches
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        discovered → 1,812 active relays          bigbrotr.toml:9
+[resources]
+  memory        11GB                                      bigbrotr.toml:49

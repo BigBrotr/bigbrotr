@@ -15,11 +15,10 @@ fn stack() -> Release {
     Release::new(&["--relay", "wss://relay.example.com"], &[])
 }
 
-/// ClickHouse and collect run on the network of the `.env` of now. The network is there before collect is ready, so
-/// this waits for no engine.
+/// ClickHouse and collect run on the network of the `.env` of now. `migrate` comes first: it makes the users of the
+/// engines, and collect ends when an engine refuses its login (docs/spec/cli.md#errors).
 fn up(release: &Release) {
-    let out = release.compose(&["up", "-d", "--no-deps", "clickhouse", "collect"]);
-    text(&out, "up");
+    text(&release.compose(&["up", "-d", "collect"]), "up");
 }
 
 /// The addresses of `collect` on its network, as `/proc/net/if_inet6` has them: 32 hex digits, the scope 00 for a

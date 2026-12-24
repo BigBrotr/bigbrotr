@@ -1,0 +1,15 @@
+$ bigbrotr status history
+History waits: its part of the memory is full until collect uses less than 1.86
+GB.
+fix: bigbrotr config check
+history   1,211 of 1,812 relays done
+          since all · open months 2026-11 → 2027-05
+speed     50 %
+  parts       87 (half speed above 300, none above 600) ✓
+  merges      31 % of their threads busy (half speed above 90 %) ✓
+  writes      0.32 s of each 2 s, 16 % (half speed above 50 %) ✓
+  slowed      not read (half speed above 0)
+  to fetch    12,408 known ids (no new NIP-77 list above 5,000,000) ✓
+  disk        3.19 TB free (history stops below 17 GB) ✓
+  old months  41 MB not yet written (history waits at 512 MB) ✓
+  memory      2.31 GB (history waits at 2.17 GB) !

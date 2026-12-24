@@ -8,7 +8,7 @@ use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
 /// The check of `part_snapshot` against the active parts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Parts {
     /// The time of maintain's last daily snapshot.
     pub snapshot_ms: i64,

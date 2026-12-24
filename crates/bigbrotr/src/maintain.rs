@@ -2,7 +2,7 @@
 //! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
 //! starts its jobs (`jobs`).
 
-mod health;
+pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
 mod tick;
@@ -57,7 +57,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let seeds = config::seeds::Seeds::load();
     let config::Start {
-        config, derived, ..
+        config,
+        derived,
+        loaded,
+        ..
     } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
         Ok((start, _)) => start,
         Err(code) => return code,
@@ -71,7 +74,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
-        let instance = instance(&config, crate::env("BIGBROTR_INSTANCE"));
+        let instance = instance(&config, crate::env(config::INSTANCE));
         let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
             Ok(c) => c,
             Err(why) => {
@@ -82,15 +85,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        let lag = handles.lag;
-        match runtime.block_on(run(
-            global,
-            &config,
-            derived,
-            (&ch, &pg),
-            (courier, lag),
-            since,
-        )) {
+        let given = (courier, handles.lag);
+        match runtime.block_on(run(&config, derived, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -114,14 +110,14 @@ impl From<Error> for Ended {
     }
 }
 
-/// The run that started at `since`, on the engines at the URLs `ch` and `pg`, to its clean stop.
+/// The run that started at `since` with the hash `loaded` (`config::Start`), on the engines at the URLs `ch` and `pg`,
+/// to its clean stop.
 async fn run(
-    global: &Global,
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
     (courier, lag): (Courier, Lag),
-    since: SystemTime,
+    (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
     let listed = match &config.relays {
@@ -138,7 +134,6 @@ async fn run(
     let mut facts = Facts::default();
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
     let checked = Checked {
-        path: global.config.clone(),
         disk_free_min: config.disk_free_min.of_store(),
         clickhouse_share: derived.split.clickhouse,
     };
@@ -155,6 +150,7 @@ async fn run(
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         since,
+        config: loaded,
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -163,7 +159,11 @@ async fn run(
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
+        answer_wait: tick::ANSWER_WAIT,
         answered_ms: None,
+        waits: false,
+        silent_ms: None,
+        evaluated_ms: None,
         lag,
         jobs: Jobs::new(
             &jobs::TABLE,
@@ -171,7 +171,7 @@ async fn run(
             pg.to_owned(),
             checked,
             facts,
-            config.keep.clone(),
+            (config.keep.clone(), config.quiet_hour),
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

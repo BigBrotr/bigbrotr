@@ -3,6 +3,7 @@
 use bigbrotr_core::doc::{VerdictState, schema_of};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -11,7 +12,7 @@ use super::*;
 use crate::alerts::tests::{asked, calm};
 use crate::alerts::{Backup, Beside, Inputs, Previous, RelayDown, evaluate, inputs};
 use crate::status::read;
-use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
+use crate::status::tests::{NOW, derived, governor, hostile_relay, part, stopped};
 
 /// One request that the receiver got: method, path, `User-Agent`, body.
 #[derive(Debug)]
@@ -603,6 +604,8 @@ fn a_long_value_fits_a_chat() {
 #[tokio::test]
 async fn notify_has_no_relay_bytes() {
     let db = TempDb::new().await;
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let hostile = hostile_relay(&db).await;
     let marked = canonical_relay(
         &db,

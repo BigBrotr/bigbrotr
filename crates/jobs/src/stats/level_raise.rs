@@ -42,6 +42,16 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
     }
 }
 
+/// The tables that maintain rebuilds after a raise of `kinds` from the level `from` to `to`.
+pub fn rebuilt(
+    kinds: impl Iterator<Item = Kind> + Clone,
+    from: Level,
+    to: Level,
+) -> Vec<&'static str> {
+    let read = |table: &Table| kinds.clone().any(|kind| changes(*table, kind, from, to));
+    TABLES.into_iter().filter(read).map(Table::as_str).collect()
+}
+
 /// Marks each table for a rebuild for each kind that `config_log` raises and the table reads, once per raise. The rows of
 /// `level_raise` say which raises have their mark, so a run that stops loses none. One statement per table: a raise of
 /// `default` marks 55,000 kinds.

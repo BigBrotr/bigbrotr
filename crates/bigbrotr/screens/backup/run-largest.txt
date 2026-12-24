@@ -1,0 +1,23 @@
+$ bigbrotr backup run
+✓ backup 2027-05-16T0911Z
+  (tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt) is
+  complete: 10.00 TB written in 11 d 14 h
+target      s3://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+            /ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+            pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+            ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+a_table_with_a_name_of_forty_characters_
+            198 of 9,999,999,999,999 partitions copied
+            whole 200112, 200212, 200312 … 96 more
+            what is new in 200112, 200212, 200312 … 96 more
+postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows · 10.00 TB
+config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
+            bigbrotr.toml, .env … 1 more (no secrets)
+manifest    9,999,999,999,999 pieces
+            9,999,999,999,999 of them from earlier backups
+removed     before the copy: 9,999,999,999,999 old backups
+            9,999,999,999,999 backups that did not end
+            9,999,999,999,999 pieces that no backup names
+            after it: 9,999,999,999,999 old backups
+            9,999,999,999,999 backups that did not end
+            9,999,999,999,999 pieces that no backup names

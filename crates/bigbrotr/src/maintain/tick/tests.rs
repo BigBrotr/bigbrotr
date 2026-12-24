@@ -6,6 +6,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
@@ -20,15 +21,16 @@ use crate::collect::Collecting;
 use crate::render;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
+#[path = "../../../tests/maintain/held.rs"]
+mod held;
 #[path = "../../../tests/common/schema.rs"]
 mod schema;
 
 const HOUR: i64 = 3_600_000;
 
-/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+/// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
         disk_free_min: DiskFreeMin::Bytes(1),
         clickhouse_share: derived().split.clickhouse,
     }
@@ -42,21 +44,25 @@ async fn admin(db: &TempDb) -> Store {
     Store::connect(&ch, &db.postgres_url()).await.unwrap()
 }
 
-/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
+/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job, beside a
+/// census that its operator stopped, so no rule speaks of it.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
     url: &str,
     courier: Courier,
 ) -> Maintain<'a> {
+    let coordination = Coordination::connect(url).await.unwrap();
+    crate::status::tests::stopped(db, Role::Census).await;
     Maintain {
         store: db.store(),
-        coordination: Coordination::connect(url).await.unwrap(),
+        coordination,
         derived: derived(),
         listed: None,
         target: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
+        config: String::new(),
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -66,7 +72,11 @@ pub(in crate::maintain) async fn maintain<'a>(
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
+        answer_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        waits: false,
+        silent_ms: None,
+        evaluated_ms: None,
         lag: Lag::default(),
         jobs: Jobs::new(
             &[],
@@ -74,7 +84,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             db.postgres_url(),
             checked(),
             Facts::default(),
-            bigbrotr_jobs::io::keep::Keep::default(),
+            Default::default(),
         ),
     }
 }
@@ -235,6 +245,49 @@ async fn alert_metrics() {
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
+// maintain::tick_names_the_lock_it_waits_for. Property: while a session holds the schema lock alone and no `migrate` is
+// announced, the tick ends after its wait, writes its heartbeat and evaluates no rule, and `status` is not `ok`: it
+// names the wait and the log of PostgreSQL. Once the session lets go, the next tick takes the lock and evaluates, and
+// `status` is `ok`. Source of truth: docs/spec/flow.md#who-watches; the lock ("bbschema") that this test holds.
+#[tokio::test]
+async fn tick_names_the_lock_it_waits_for() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let held = |f: &str| format!("SELECT pg_advisory_{f}(x'6262736368656d61'::bigint)");
+    db.postgres().batch_execute(&held("lock")).await.unwrap();
+    for (now, wait, value) in [
+        (
+            NOW,
+            Duration::from_millis(100),
+            Some("maintain waits for the schema lock, which PostgreSQL has not given"),
+        ),
+        (NOW + 10_000, m.lock_wait, None),
+    ] {
+        row::upsert(db.postgres(), &collect(now, now))
+            .await
+            .unwrap();
+        m.lock_wait = wait;
+        m.tick(at(now)).await;
+        assert_eq!(
+            (m.lock.is_none(), m.waits),
+            (value.is_some(), value.is_some())
+        );
+        let rows = crate::status::read(&mut reader, at(now)).await.unwrap();
+        let verdict = crate::status::build(&rows, &derived(), now)
+            .unwrap()
+            .doc
+            .verdict;
+        assert_eq!(verdict.value.as_deref(), value);
+        assert_eq!(
+            verdict.state == VerdictState::Ok,
+            value.is_none(),
+            "{verdict:?}"
+        );
+        db.postgres().batch_execute(&held("unlock")).await.unwrap();
+    }
+}
+
 // Property: where the file runs no collect, each tick of maintain writes the `governor` row that `status` and the rules of
 // the disk read, with the free space that the engine reports and no part of collect; `RoleDown` does not fire, also 30 s
 // after the start, and the heartbeat goes. A session that holds the collect lock keeps its own row. Where the file runs
@@ -317,7 +370,8 @@ async fn tick_writes_its_row() {
             .unwrap();
         m.tick(at(now)).await;
         assert!(m.lock.is_some(), "no schema lock at {now}");
-        let roles = reader.snapshot(0).await.unwrap().roles;
+        let mut roles = reader.snapshot(0).await.unwrap().roles;
+        roles.retain(|r| r.role == Role::Maintain);
         assert_eq!(roles.len(), 1);
         assert_eq!(
             (roles[0].role, roles[0].state, roles[0].at, roles[0].since),
@@ -355,7 +409,8 @@ async fn tick_writes_its_row() {
 
     m.stop(at(NOW + 60_000)).await;
     let roles = reader.snapshot(0).await.unwrap().roles;
-    assert_eq!(roles[0].state, State::Stopped);
+    let own = roles.iter().find(|r| r.role == Role::Maintain).unwrap();
+    assert_eq!(own.state, State::Stopped);
     unlock(m).await;
 }
 
@@ -884,6 +939,10 @@ async fn posts_leave_a_read_only_postgres() {
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &read_only, courier(Some(hook), Some(beats))).await;
     m.target = Some("file");
+    // The row of a tick from before the disk was full: without one maintain itself is `RoleDown`, and no heartbeat goes.
+    let last = crate::status::tests::ticked(Role::Maintain, NOW);
+    let writes = Coordination::connect(&url).await.unwrap();
+    writes.upsert_role_status(&last).await.unwrap();
     for ms in [NOW, NOW + 10_000] {
         row::upsert(db.postgres(), &counting(ms, 0, 0.02))
             .await
@@ -895,7 +954,7 @@ async fn posts_leave_a_read_only_postgres() {
     assert!(got.try_recv().is_err(), "a post at each tick");
     assert_eq!(stored(&db).await, []);
 
-    m.coordination = Coordination::connect(&url).await.unwrap();
+    m.coordination = writes;
     let ms = NOW + 20_000;
     row::upsert(db.postgres(), &counting(ms, 0, 0.02))
         .await
@@ -1071,6 +1130,56 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     unlock(m).await;
 }
 
+// alerts::a_prune_is_no_alert. Property: while a prune has collect wait, whose last tick is 6 min old, no rule of a role
+// fires, nothing is posted and the heartbeat goes, because the process of collect lives; once that process is gone, in
+// the same prune, `RoleDown` is posted at the next tick and no heartbeat goes. Source of truth: docs/spec/flow.md
+// #late-role and #alerts, the locks held here on their own sessions, the requests the receivers read.
+#[tokio::test]
+async fn a_prune_is_no_alert() {
+    let db = TempDb::new().await;
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let (beats, mut beat) = receiver(Answering::Status(200)).await;
+    let targets = courier(Some(hook), Some(beats));
+    let mut m = maintain(&db, &db.postgres_url(), targets).await;
+    row::upsert(db.postgres(), &collect(NOW, NOW))
+        .await
+        .unwrap();
+    m.tick(at(NOW)).await;
+    beat.recv().await.unwrap();
+
+    db.postgres()
+        .execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
+        .await
+        .unwrap();
+    let life = Waiting::open(db.store(), "collect").await.unwrap();
+    let during = NOW + 6 * 60_000;
+    m.tick(at(during)).await;
+    beat.recv().await.unwrap();
+    assert_eq!(firing(&db).await, Vec::<String>::new());
+    assert!(idle(&m.courier) && got.try_recv().is_err());
+
+    drop(life);
+    while db
+        .store()
+        .roles_alive()
+        .await
+        .unwrap()
+        .1
+        .contains_key("collect")
+    {
+        tokio::task::yield_now().await;
+    }
+    m.tick(at(during + 6 * 60_000)).await;
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Firing));
+    assert_eq!(d.value, "collect status row 720 s old");
+    assert_eq!(
+        m.courier.heartbeat_row().unwrap().notified_at,
+        Some(at(during))
+    );
+    unlock(m).await;
+}
+
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop
 // write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job`, the epoch number of a stopped import
 // and the repair checkpoint stay as they were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
@@ -1154,7 +1263,8 @@ async fn migrate_under(replaced: bool) {
         assert!(idle(&m.courier), "a post at {now}");
         assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
         let mut reader = Coordination::connect(&url).await.unwrap();
-        let own = reader.snapshot(0).await.unwrap().roles.remove(0);
+        let roles = reader.snapshot(0).await.unwrap().roles;
+        let own = roles.iter().find(|r| r.role == Role::Maintain).unwrap();
         assert_eq!((own.at, own.state), (at(now), State::Idle));
     }
     if replaced {
@@ -1762,10 +1872,7 @@ async fn tick_frees_a_dead_collect() {
         answer => answer,
     };
     let ended = ended.unwrap_err();
-    assert_eq!(
-        crate::store_problem(&ended).kind,
-        "/docs/problems#collect-fenced"
-    );
+    assert_eq!(ended.problem().kind, "/docs/problems#collect-fenced");
 
     db.postgres()
         .batch_execute(&format!("DELETE FROM governor; {open}"))
@@ -1810,7 +1917,13 @@ async fn keep_announcement() {
             .await
             .unwrap();
         m.status(at(NOW), State::Idle).await;
-        let view = crate::status::view(&db.postgres_url(), &derived(), NOW).await;
+        let view = crate::status::view(
+            &db.postgres_url(),
+            &derived(),
+            crate::status::tests::no_file(),
+            NOW,
+        )
+        .await;
         let doc = view.ok().unwrap().doc;
         let json = serde_json::to_value(&doc).unwrap();
         let mut errors = Vec::new();
@@ -1873,7 +1986,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), NOW)
+    let v = crate::status::view(&url, &derived(), crate::status::tests::no_file(), NOW)
         .await
         .ok()
         .unwrap();
@@ -1881,7 +1994,7 @@ async fn setup_gaps_do_not_set_verdict() {
     assert_eq!(v.doc.alerts, Some(Vec::new()));
     assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
     let line = |text: String| {
-        let line = text.lines().find(|l| l.starts_with("setup"));
+        let line = text.lines().find(|l| l.trim_start().starts_with("setup"));
         line.map(str::to_owned)
     };
     let doctor = async |setup| {
@@ -1897,7 +2010,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));
     for style in [&PIPE, &TTY] {
-        let shown = line(render::doctor(&with_gaps, style)).unwrap();
+        let shown = line(render::doctor::doctor(&with_gaps, style)).unwrap();
         let status = line(render::status::status(&v.doc, style)).unwrap();
         assert_eq!(
             shown.split_whitespace().collect::<Vec<_>>(),
@@ -1906,6 +2019,6 @@ async fn setup_gaps_do_not_set_verdict() {
         for gap in ["backup none", "notify off", "heartbeat off"] {
             assert!(shown.contains(gap), "{shown}");
         }
-        assert_eq!(line(render::doctor(&whole, style)), None);
+        assert_eq!(line(render::doctor::doctor(&whole, style)), None);
     }
 }

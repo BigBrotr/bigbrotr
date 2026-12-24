@@ -315,6 +315,7 @@ mod schema {
             ("keep", "months, years or bytes"),
             ("max_event_size", "bytes"),
             ("memory", "bytes"),
+            ("cores", "cores"),
             ("connections", "sockets"),
             ("disk_free_min", "bytes or percent"),
             ("bandwidth", "bytes per second"),
@@ -461,7 +462,7 @@ mod schema {
         let (code, stdout, stderr) = run(&["schema", "openapi"]);
         assert_eq!((code, stdout.as_str()), (Some(2), ""));
         assert!(
-            stderr.contains("schema openapi is not in this build"),
+            stderr.contains("schema openapi does not run yet"),
             "{stderr}"
         );
     }

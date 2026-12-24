@@ -504,7 +504,10 @@ mod role_status {
                 ("running", first.since_ms)
             );
             until("the counts of the registry", async || {
-                row(&db).await.unwrap().fields == counted(&db).await
+                let mut fields = row(&db).await.unwrap().fields;
+                // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
+                let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
+                loaded.is_some_and(|hash| hash.is_string()) && fields == counted(&db).await
             })
             .await;
 
@@ -630,7 +633,7 @@ mod status {
         assert_eq!(
             labels,
             [
-                "census", "registry", "active", "dormant", "blocked", "vantage", "checks", "canary"
+                "answer", "census", "registry", "active", "dormant", "blocked", "vantage", "checks"
             ],
             "{text}"
         );

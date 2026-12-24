@@ -102,6 +102,16 @@ impl Step {
         matches!(self.fill, Fill::Samples(_))
     }
 
+    /// What a row of one month needs of events that can lie in another month of the record: once a prune has removed that
+    /// month, a rebuild counts the row otherwise, or not at all (docs/spec/statistics.md#relay-lag, #delay-first).
+    pub(in crate::stats) fn depends_on(&self) -> Option<&'static str> {
+        match self.table {
+            "relay_lag" => Some("the relay list of its author"),
+            "delay_first" => Some("the other events of its burst"),
+            _ => None,
+        }
+    }
+
     /// Whether the rows of the table count the sightings of an event, so it loses a month with them; another table of
     /// `created_at` months loses it with the events.
     pub(in crate::stats) fn of_sightings(&self) -> bool {
