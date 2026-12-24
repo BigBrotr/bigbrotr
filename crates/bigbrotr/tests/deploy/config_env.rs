@@ -1785,19 +1785,17 @@ fn two_runs_take_turns() {
 #[test]
 fn search_off_reaches_the_admin_profile() {
     const USERS: &str = "deploy/clickhouse/users.d/users.xml";
-    const OFF: &str = "<profiles><admin><exclude_materialize_skip_indexes_on_insert>search_text\
-                       </exclude_materialize_skip_indexes_on_insert></admin></profiles>";
+    const ON: &str = "<admin></admin>";
+    const OFF: &str = "<admin><exclude_materialize_skip_indexes_on_insert>search_text\
+                       </exclude_materialize_skip_indexes_on_insert></admin>";
     let install = Install::new();
     install.config_env();
     let on = install.read(USERS);
-    assert!(on.contains("<profiles><admin></admin></profiles>"), "{on}");
+    assert!(on.contains(ON), "{on}");
     assert!(on.contains("<profile>admin</profile>"), "{on}");
 
     let toml = install.read("bigbrotr.toml");
-    for (value, profile) in [
-        ("false", OFF),
-        ("true", "<profiles><admin></admin></profiles>"),
-    ] {
+    for (value, profile) in [("false", OFF), ("true", ON)] {
         install.write(
             "bigbrotr.toml",
             &format!("{toml}\n[search]\nenabled = {value}\n"),

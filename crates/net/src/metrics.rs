@@ -97,7 +97,7 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
     );
     r.register(
         "refused",
-        "Answers of the refused class, by answer: 401, 402, 403, 429, 451, 503, rate-limited, notice",
+        "Answers of the refused class, by answer: 401, 402, 403, 429, 451, 503, rate-limited, notice_rate, notice_limit, notice_slow",
         metrics.refused.clone(),
     );
     r.register(
