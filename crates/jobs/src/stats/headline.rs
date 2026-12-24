@@ -31,7 +31,7 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
     (
         "author_dist",
         false,
-        &["authors_total", "authors_one_event", "gift_wrap_keys"],
+        &["authors_total", "authors_one_event", "one_time_keys"],
     ),
     ("kind_day", true, &["events_day", "events_month"]),
     (
@@ -39,7 +39,11 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
         true,
         &["authors_day", "authors_week", "authors_month"],
     ),
-    ("author_cohort", true, &["authors_new_month"]),
+    (
+        "author_cohort",
+        true,
+        &["authors_new_month", "authors_two_days_month"],
+    ),
     ("author_volume_month", true, &["authors_note_month"]),
     (
         "holder_month",

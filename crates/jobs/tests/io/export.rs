@@ -31,7 +31,7 @@ use crate::fixture::{
 };
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
-use crate::views::{self, DEC, LAST, author, id, read, record_of};
+use crate::views::{self, DEC, LAST, author, every, id, read, record_of};
 
 /// The exit code and the text of a refusal: the reason, then the way on. Its problem has the type and the status that
 /// docs/spec/api.md#errors gives to the exit code, and `what` only for the relay that is not there.
@@ -405,7 +405,7 @@ async fn after_is_a_delta() {
         );
     }
     let read = "SELECT count(*) FROM bb.event UNION ALL \
-                SELECT DISTINCT CAST(epoch(as_of) AS BIGINT) // 86400 FROM bb.relay_day";
+                SELECT DISTINCT CAST(epoch(as_of) AS BIGINT) // 86400 FROM bb.relay_day('')";
     assert_eq!(
         over(&dir.join("base"), &three, read),
         sorted(vec![events.len().to_string(), (TODAY + 2).to_string()])
@@ -1081,10 +1081,10 @@ async fn filters() {
             ("bb.relay_check_latest", false),
             // the counts of the whole installation
             ("bb.kind_day", false),
-            ("bb.relay_day", false),
+            ("bb.relay_day('')", false),
             ("bb.relay_first", false),
             ("bb.restricted_served", false),
-            ("bb.relay_kind_month", false),
+            ("bb.relay_kind_month('')", false),
             ("bb.delay_first", false),
             ("bb.relay_lag", false),
             ("bb.relay_removal_month", false),
@@ -2243,6 +2243,7 @@ async fn statistics(rig: &Rig) -> Vec<Vec<String>> {
         } else {
             format!(", {share}")
         };
+        let view = every(view, "=");
         views.push(read(rig, &format!("SELECT {columns}{share} FROM bb.{view}")).await);
     }
     views
@@ -2262,10 +2263,11 @@ fn statistics_of(dir: &Path, folders: &[&str]) -> Vec<Vec<String>> {
                     r"coalesce(regexp_replace(CAST({share} AS VARCHAR), '\.0$', ''), '\N')"
                 ));
             }
+            let (cells, view) = (cells.join(", "), every(view, ":="));
             over(
                 dir,
                 folders,
-                &format!("SELECT concat_ws(' ', {}) FROM bb.{view}", cells.join(", ")),
+                &format!("SELECT concat_ws(' ', {cells}) FROM bb.{view}"),
             )
         })
         .collect()
@@ -3165,8 +3167,8 @@ async fn public_leaves_out() {
     );
     assert_eq!(duckdb(&all, &on_a), ["1"]);
     for (view, key, count) in [
-        ("bb.relay_day", "relay, day", "events"),
-        ("bb.relay_kind_month", "relay, month, kind", "events"),
+        ("bb.relay_day('')", "relay, day", "events"),
+        ("bb.relay_kind_month('')", "relay, month, kind", "events"),
         ("bb.relay_lag", "relay, month, from_ms, to_ms", "events"),
         ("bb.relay_first", "relay, month, declared", "arrived_live"),
         ("bb.restricted_served", "relay, month, kind", "events"),

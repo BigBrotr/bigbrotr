@@ -1050,7 +1050,7 @@ impl Rebuild<'_> {
         let name = filled.step.table;
         let in_parts = filled.step.part().is_some();
         if in_parts {
-            step::sum(self.job, self.session, filled.step).await?;
+            step::sum(self.job, self.session, filled.step, self.limits).await?;
         }
         self.session.prove().await?;
         place::exchange(self.job.store, filled.next).await?;

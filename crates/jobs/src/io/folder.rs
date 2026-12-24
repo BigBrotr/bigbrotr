@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -842,7 +843,7 @@ pub const STATS: [Table; 9] = [
     },
     Table {
         name: "stats/relay_first",
-        what: "Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. Not the fastest relay: the times hold the network distance from the installation.",
+        what: "Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation.",
         monthly: false,
         parquet: &[
             COUNTED_RELAY,
@@ -1054,6 +1055,10 @@ fn views(form: Form) -> String {
         computed,
     ]
     .concat()
+    .replace(
+        "{one_time}",
+        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
+    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.

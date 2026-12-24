@@ -22,6 +22,7 @@ use bigbrotr_store::lookup::{
 use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
 
 use crate::fixture::{self, instant};
 use crate::world::{
@@ -35,6 +36,72 @@ async fn reader(db: &TempDb) -> Store {
 
 fn ids(set: &[u32]) -> Vec<RelayId> {
     set.iter().copied().map(RelayId).collect()
+}
+
+// lookup::relay_asked. Property: `asked` holds each day counter of the status row of the relay when the row counts the
+// UTC day of the read: `conns_day`, `requests_day`, `served_today` and each answer of `refusals_day`, an answer that
+// this build does not know too; the bytes only when collect wrote the row on that day. It is null for a row that counts
+// yesterday, for a relay with no row or no count, and for an alias whose row counts today. Read as `reader`. Race: the
+// first millisecond of a day and the last one of it. Source of truth: docs/spec/api.md#res-relay (`asked`), the rows
+// that this test writes by SQL.
+#[tokio::test]
+async fn relay_asked() {
+    let db = fixture::database().await;
+    let relays: Vec<R> = (1..=6)
+        .map(|i| {
+            let r = R::active(i, &format!("wss://asked-{i}.example"), i, "up");
+            if i == 5 { r.alias_of(1) } else { r }
+        })
+        .collect();
+    registry(&db, &relays).await;
+    // `NOW` is 2026-12-10 00:00 UTC. Relay 4 has no row; collect wrote the row of relay 3 on the day before its count.
+    let refusals = r#"'{"429": 2, "a word of later": 1}'"#;
+    for (relay, at, day, refusals) in [
+        (1, "2026-12-10 00:00:00+00", "'2026-12-10'", refusals),
+        (2, "2026-12-09 23:59:59+00", "'2026-12-09'", "NULL"),
+        (3, "2026-12-09 23:59:59+00", "'2026-12-10'", "NULL"),
+        (5, "2026-12-10 00:00:00+00", "'2026-12-10'", "NULL"),
+        (6, "2026-12-10 00:00:00+00", "NULL", "NULL"),
+    ] {
+        world::pg(
+            &db,
+            &format!(
+                "INSERT INTO relay_status (relay, at, socket, attempts, day, conns_day, requests_day, served_today, \
+                   refusals_day) \
+                 VALUES ({relay}, '{at}', 'connected', 0, {day}, 31, 412, 17400000, {refusals})"
+            ),
+        )
+        .await;
+    }
+    let store = reader(&db).await;
+    let asked = async |relay: u32, now_ms: i64| {
+        let url = url(&format!("wss://asked-{relay}.example"));
+        let doc = lookup::relay(&store, &url, &discovered(), now_ms).await;
+        serde_json::to_value(doc.unwrap()).unwrap()["asked"].clone()
+    };
+    let of_today = |bytes: u64, refusals: serde_json::Value| json!({ "day": "2026-12-10", "connections": 31, "requests": 412, "history_bytes": bytes, "refusals": refusals });
+    let refused = json!({ "429": 2, "a word of later": 1 });
+    for now_ms in [NOW, NOW + DAY - 1] {
+        assert_eq!(
+            asked(1, now_ms).await,
+            of_today(17_400_000, refused.clone())
+        );
+    }
+    assert_eq!(asked(3, NOW).await, of_today(0, json!({})));
+    for (relay, now_ms) in [
+        (1, NOW + DAY),
+        (1, NOW - 1),
+        (2, NOW),
+        (4, NOW),
+        (5, NOW),
+        (6, NOW),
+    ] {
+        assert_eq!(
+            asked(relay, now_ms).await,
+            json!(null),
+            "relay {relay} at {now_ms}"
+        );
+    }
 }
 
 /// `i64::MAX`, the last millisecond of a literal that ClickHouse reads as a time after 1970.

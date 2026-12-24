@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
-use crate::ops::PER_PARTITION;
+use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
@@ -75,8 +75,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
         n: u64,
         levels: Vec<String>,
     }
-    let found: Vec<Found> = store
-        .clickhouse()
+    let found: Vec<Found> = bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT toUInt32(_partition_id) AS p, count() AS n, groupUniqArray(toString(level)) AS levels \
              FROM events FINAL WHERE {} GROUP BY p ORDER BY p {PER_PARTITION}",
@@ -112,8 +111,7 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
 
 /// The partitions that hold rows that `filter` finds, oldest first.
 async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {filter} ORDER BY p"
         ))
@@ -124,8 +122,7 @@ async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
 
 /// Whether `events` holds a row that `filter` finds; it stops at the first.
 async fn any(store: &Store, filter: &str) -> Result<bool, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() > 0 FROM (SELECT 1 FROM events WHERE {filter} LIMIT 1)"
         ))

@@ -70,7 +70,17 @@ impl Limits {
     pub(super) fn on(self, sql: &str) -> String {
         format!("{sql} SETTINGS {self}")
     }
+
+    /// `ch` with the memory limit and the CPU share, and no bound: for the statements of another module.
+    pub(super) fn client(self, ch: &clickhouse::Client) -> clickhouse::Client {
+        ch.clone()
+            .with_setting("max_memory_usage", self.memory.to_string())
+            .with_setting("workload", WORKLOAD)
+    }
 }
+
+/// The CPU share of the reads of the operator (docs/spec/flow.md#jobs-limits).
+const WORKLOAD: &str = "reads_operator";
 
 /// The settings alone, for a statement that has a `SETTINGS` of its own. A read of `doctor` is in the CPU share of the
 /// reads of the operator.
@@ -78,7 +88,7 @@ impl fmt::Display for Limits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "max_memory_usage = {}, workload = 'reads_operator'",
+            "max_memory_usage = {}, workload = '{WORKLOAD}'",
             self.memory
         )?;
         // Two threads: the cores that the writer uses are not free, whatever their number is.

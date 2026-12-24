@@ -29,7 +29,7 @@ FROM (
   SELECT 'authors_one_event' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'events' AND value_max = 1), of_all_time
   FROM bb.author_dist HAVING count() > 0
   UNION ALL
-  SELECT 'gift_wrap_keys' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'gift_wrap_keys'), of_all_time
+  SELECT 'one_time_keys' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'one_time_keys'), of_all_time
   FROM bb.author_dist HAVING count() > 0
   UNION ALL
   SELECT 'events_day' AS name, day, sum(events), toStartOfMonth(day)
@@ -49,6 +49,9 @@ FROM (
   UNION ALL
   SELECT 'authors_new_month' AS name, month, authors, month
   FROM bb.author_cohort WHERE class = 'flow' AND key = 'new' AND has(months, month)
+  UNION ALL
+  SELECT 'authors_two_days_month' AS name, month, sumIf(authors, key != '1'), month
+  FROM bb.author_cohort WHERE class = 'days' AND has(months, month) GROUP BY month
   UNION ALL
   SELECT 'authors_note_month' AS name, month, authors, month
   FROM bb.author_volume_month WHERE scope = 'kind' AND kind = 1 AND events_min IS NULL AND has(months, month)

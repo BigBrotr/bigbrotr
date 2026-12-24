@@ -18,7 +18,7 @@ const FIRST_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
                 src = 0 AND method IN ('live', 'live_auth') AS live
-         FROM sightings WHERE relay != 4 AND kind != 1059),
+         FROM sightings WHERE relay != 4 AND kind NOT IN one_time_kinds),
 begun AS (SELECT id, min(ins) AS day FROM seen GROUP BY id),
 came AS (SELECT any(at) AS at, id, relay, any(ins) AS day, min(ms) AS ms FROM seen
          WHERE live AND (id, ins) IN (SELECT id, day FROM begun) GROUP BY id, relay),
@@ -43,7 +43,7 @@ FROM came GROUP BY r, month, declared, day ORDER BY ALL";
 // address counts for its canonical relay, and an arrival after AUTH is live too. The author declares the relay by the
 // list that held at `created_at`: not by a later list or a `read` entry, and with no list then, a list at `meta` or the
 // last second of 64 bits it is not known. No row for an event that was seen on a day before or by a request only, and
-// for a gift wrap. Over the relays the first arrivals are the events with a live arrival. The rows of a day stay as they
+// for a gift wrap and a group message, each signed by a one-time key. Over the relays the first arrivals are the events with a live arrival. The rows of a day stay as they
 // are when the next one comes, and a second run in slices and a rebuild write the same rows. Source of truth: the rows
 // by hand, and the direct query.
 #[tokio::test]
@@ -68,6 +68,7 @@ async fn relay_first_live_only() {
     rows.event(3, 1, T + 4, D, &[(1, "live", X)]);
     rows.event(1, 1, T + 5, D, &[(3, "live_auth", X)]);
     rows.event(1, 1_059, T + 6, D, &[(1, "live", X)]);
+    rows.event(1, 445, T + 6, D, &[(1, "live", X)]);
     rows.event(1, 1, T + 100, D, &[(5, "live", X + 9), (2, "live", X)]);
     rows.event(1, 1, T - 11 * DAY, D, &[(1, "live", X)]);
     rows.event(1, 1, u64::MAX, D, &[(1, "live", X)]);

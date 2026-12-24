@@ -238,7 +238,13 @@ async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
         D - 6,
     );
     let mutes = Ev::new(10_000, &hex32(0xa3, 1), T, &hex32(0xb1, 2), D).tag(&["p", &hex32(1, 1)]);
-    rig.write(&[live, mutes]).await;
+    // It is cited on two days, by a reaction and by a reply that is dated in the month before.
+    let cites = |kind: u16, at: u64, n: u64, ins: i32| {
+        let ev = Ev::new(kind, &hex32(1, 1), at, &hex32(0xb1, n), ins);
+        ev.tag(&["e", &hex32(0xb1, 1)])
+    };
+    let cites = [cites(7, T, 3, D), cites(1, T - 40 * DAY, 4, D + 1)];
+    rig.write(&[&[live, mutes][..], &cites].concat()).await;
     // And an audit found a note of October gone.
     rig.ch(&format!(
         "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
@@ -281,7 +287,8 @@ async fn equals_day_job() {
     empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
-    assert_eq!(read, [0, 202_609, 202_610, 202_611, 202_612, 1]);
+    // The group messages of `three_days` are of August.
+    assert_eq!(read, [0, 202_608, 202_609, 202_610, 202_611, 202_612, 1]);
     let after = every_row(&rig).await;
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
@@ -633,6 +640,7 @@ async fn leaving_is_what_goes() {
         "current",
         "deletion",
         "author_relay",
+        "cited_day",
         "author_counts",
     ];
     let mut of_months = Vec::new();

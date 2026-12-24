@@ -158,6 +158,10 @@ impl Step {
         match self.table {
             "author_relay" => Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins)"),
             "author_counts" => Some("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, ins)"),
+            "cited_day" => Some(
+                "(ins UInt16, target FixedString(32), pk8 FixedString(8), refs UInt8) \
+                 ENGINE = MergeTree ORDER BY (ins, target, pk8)",
+            ),
             "delay_first" => Some(
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
                  ENGINE = MergeTree ORDER BY (ins, relay, minute)",
@@ -467,6 +471,15 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Facets(&["facet_day"]),
     },
     Step {
+        table: "cited_day",
+        pass: &[NEW, FACETS],
+        relays: false,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Slices("cited_day"),
+    },
+    Step {
         table: "author_counts",
         pass: &[NEW, FACETS],
         relays: false,
@@ -583,7 +596,7 @@ async fn in_place(
         (Fill::Slices(_) | Fill::Range { .. }, Some(form)) => {
             place::part(job.store, step.table, form).await?;
             fill(job, session, step, rows).await?;
-            sum(job, session, step).await?;
+            sum(job, session, step, limits).await?;
             place::drop_part(job.store, step.table).await?;
         }
         _ => fill(job, session, step, rows).await?,
@@ -727,23 +740,25 @@ pub(in crate::stats) async fn fill(
     }
 }
 
-/// Writes `<table>_next` of `step` from its `<table>_part` (docs/spec/statistics.md#parts). `delay_first` goes one insert
-/// day at a time: the class of a late arrival is that of its day.
+/// Writes `<table>_next` of `step` from its `<table>_part` (docs/spec/statistics.md#parts). Two tables go one insert day
+/// at a time: the class of a late arrival of `delay_first` and the place of an event of `cited_day` are those of its day.
 pub(in crate::stats) async fn sum(
     job: Job<'_>,
     session: &Session,
     step: &Step,
+    limits: Limits,
 ) -> Result<(), Error> {
     let file = format!("{}_sum", step.table);
     let sql = sql::load(&file)?;
-    if step.table != "delay_first" {
-        return run::statement(job, session, sql, &[], &file).await;
-    }
-    let days = "SELECT DISTINCT ins FROM delay_first_part ORDER BY ins";
-    let days: Vec<u16> = run::rows(job, days, &[], "delay_first.days").await?;
-    let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
+    let param = match step.table {
+        "delay_first" => ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
+        "cited_day" => ("places", limits.most_cited.into()),
+        _ => return run::statement(job, session, sql, &[], &file).await,
+    };
+    let days = format!("SELECT DISTINCT ins FROM {}_part ORDER BY ins", step.table);
+    let days: Vec<u16> = run::rows(job, &days, &[], &format!("{}.days", step.table)).await?;
     for day in days {
-        let params = [("d", day.into()), ("restricted", restricted.clone().into())];
+        let params = [("d", day.into()), param.clone()];
         run::statement(job, session, sql, &params, &file).await?;
     }
     Ok(())
@@ -868,7 +883,7 @@ mod tests {
                 "current" => &[PAIRS, EVENTS, NEW],
                 "replication" | "relay_first" => &[PAIRS, EVENTS],
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
-                "author_counts" => &[NEW, FACETS],
+                "author_counts" | "cited_day" => &[NEW, FACETS],
                 "delay_first" => &[PAIRS, EVENTS, NEW],
                 _ => &read,
             };

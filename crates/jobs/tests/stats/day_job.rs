@@ -293,15 +293,20 @@ async fn days_oldest_first() {
 
 /// What the pass wrote: every row of the working tables, those of `day_tags` added up by their key.
 pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 4] {
-    let rows = async |table: &str| {
-        let columns = "* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey)";
+    let rows = async |table: &str, more: &str| {
+        let columns = format!("* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey{more})");
         rig.read(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))
             .await
     };
     [
-        rows("day_pairs").await,
-        rows("day_events").await,
-        rows("day_new").await,
+        rows("day_pairs", "").await,
+        rows("day_events", "").await,
+        // a facet can hold the bytes of a key or of an id
+        rows(
+            "day_new",
+            ", arrayMap(f -> (f.1, hex(f.2)), facets) AS facets",
+        )
+        .await,
         rig.read(
             "SELECT facet, value, hex(pk8), day, kind, fi, sum(n) FROM day_tags \
              GROUP BY facet, value, pk8, day, kind, fi ORDER BY ALL",
