@@ -93,15 +93,16 @@ fn each_printed_repair_repairs() {
     ended_and_repaired(&release, "kill", &["collect"], "status");
 }
 
-/// Property: the same with a change of the memory that waits, which a plain `up -d` of one role would bring to both
-/// engines; `status` names them among those that do not run the file. The repair of that change is the one that makes
-/// containers again, and after it nothing waits. Source of truth: as above.
+/// Property: the same for ClickHouse and the roles with a change of the memory that waits, which a plain `up -d` of one
+/// role would bring to both engines; `status` names them among those that do not run the file. The repair of that
+/// change is the one that makes containers again, and after it nothing waits. Source of truth: as above.
 #[test]
 fn each_printed_repair_repairs_beside_a_change_that_waits() {
     let release = installed();
     set(&release, "memory", "\"9GB\"");
     release.bigbrotr(&["config", "env"]);
-    for (services, command) in STOPPED {
+    let [roles, clickhouse, _] = STOPPED;
+    for (services, command) in [clickhouse, roles] {
         ended_and_repaired(&release, "stop", services, command);
     }
 

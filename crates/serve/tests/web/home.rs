@@ -1,5 +1,7 @@
 //! The home and the universal box (docs/spec/web.md#home), over a socket.
 
+use std::time::SystemTime;
+
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
@@ -37,9 +39,7 @@ async fn home_numbers_are_fields() {
     let db = world_with(&[both(), day]).await;
     let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'down' ELSE health END";
     db.postgres().batch_execute(health).await.unwrap();
-    // a word of the census holds while the census runs and has checked the relay
-    let runs = "UPDATE role_status SET at = now() WHERE role = 'census'";
-    db.postgres().batch_execute(runs).await.unwrap();
+    db.census_measures(SystemTime::now()).await;
     let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip) \
          SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok', \
                 toIPv6(concat('::ffff:203.0.113.', toString(number))) FROM numbers(1, 3)";
