@@ -124,7 +124,7 @@ Read (read-only ClickHouse user):
   author       An author's summary (hex, npub, nprofile)
   kinds        The kind registry: name, NIP, family, class and level here
   coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | authors | delay | deletions
+  stats        events | replication | authors | cited | delay | deletions
                overlap | relay | arrival-spread | spot-checks
                deletion-compliance | no-holder-left | selective-absence
                relay-reach | zaps
@@ -257,12 +257,13 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 
 - `--kinds <list>` (numbers and closed ranges, for example `--kinds 0,3,10002,10050`) writes `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2. When the list holds a replaceable or addressable kind, it also writes `"5" = "lean"` and `"62" = "lean"` with a comment, so the file carries no warning. The file always holds numbers.
 - `--encrypted <level>` (`full` keeps the content of the `encrypted` kind group, [config.md#encrypted](config.md#encrypted)) wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`.
+- `--content-max <size>` (`16KiB`) writes `content_max`: a larger content of a kind that people do not read is not stored ([config.md#content-max](config.md#content-max)).
 - `--provenance off`; `--search off`, `text`, `all` or a list of kinds as for `--kinds` (v0.9, [config.md#search-kinds](config.md#search-kinds)); `--data <dir>` (the data folder, default `./data`, [deploy.md#data-folder](deploy.md#data-folder)); `--yes` (no questions: every unanswered question takes its default); `--force` (write the files on a machine below the smallest supported memory, for another host).
 - `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)); with `--json` it prints `bigbrotr.init.secrets/1`: the files it wrote, and what a new password or key needs.
 - `--backup <url>` writes the backup target into `.env` as `BIGBROTR_BACKUP_URL` (`file:///mnt/usb/bigbrotr-backups` or `s3://bucket/prefix`, [deploy.md#backup](deploy.md#backup)), so an install command can close the first setup gap; the summary then prints `backup` with the target kind, and for an `s3://` target the line `write secrets/backup_credentials before the first start`.
 - `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`.
 
-`init` never asks about provenance, search, levels per kind, Tor, bandwidth, monthly transfer, the disk guard, connections, NIP-66, AUTH, the backup target, the alert targets or serve access: each is a key with a default, shown in the file, or a secret file the summary names.
+`init` never asks about provenance, search, levels per kind, the size of a content (an answer that does not fit the disk names `--content-max` with what it saves), Tor, bandwidth, monthly transfer, the disk guard, connections, NIP-66, AUTH, the backup target, the alert targets or serve access: each is a key with a default, shown in the file, or a secret file the summary names.
 
 **Machine facts are shown, never used to decide.** `init` prints the cores, the total and available memory (`MemAvailable`, or the container limit), and the device, type and free space of the data folder's file system. It uses them only to check: the memory need against the available memory, and the disk the answers need against the free space. When an answer does not fit, `init` says so after the answer, names a narrower answer that fits with its numbers, and changes nothing itself; at the end it asks whether to change the answers. It never chooses relays, levels, the history window or memory from the machine. When the available memory is below the smallest supported memory (`"6GB"`), no answer fits: `init` says that BigBrotr does not run on this machine, writes nothing and exits 2, also with `--yes`; `--force` writes the files for another host ([config.md#detection](config.md#detection)).
 
@@ -325,6 +326,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -496,7 +498,7 @@ dns · http  203.0.113.45 · no AAAA · http 101 · nginx/1.26.2
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
-| live | `live` (`socket`, `sockets`, `session`, `since_ms`); `now` (`live_rate`, `served_today_bytes`, `attempts`, `next_attempt_ms`, `last_error`, `seen_on_no_other`) | v0.3 |
+| live | `live` (`socket`, `sockets`, `session`, `since_ms`); `now` (`live_rate`, `attempts`, `next_attempt_ms`, `last_error`, `seen_on_no_other`) | v0.3 |
 | host, spot checks, serves, invalid, silence, reading, cold, wanted, written | the rest of `now`, with `-v` | v0.3 |
 | received | `received` (`last_24h`, `total`, `rejected`, `announced`) | v0.3 |
 | history | `collection.history` | v0.3 |
@@ -505,6 +507,7 @@ dns · http  203.0.113.45 · no AAAA · http 101 · nginx/1.26.2
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
 | latency | `latency` | v0.3 |
 | rounds | `open_success` | v0.3 |
+| asked | `asked`, only when it is not `null`: what this installation asked of the relay on this UTC day; with refusals, their answers by count: `3 refusals (429 × 2, notice_slow × 1)` | v0.3 |
 | refused, limited, pace | `refused`, `limited`, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SeenOnNoOtherHigh`, `ListedRelayDown`); census facts v0.5 |
@@ -690,7 +693,8 @@ Release: v0.4
 |---|---|---|---|
 | `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
-| `stats authors` | keys that signed an event, per day, week and month, gift-wrap keys apart | `/v1/stats/authors` | v0.4 |
+| `stats authors` | keys that signed an event, per day, week and month, one-time keys apart | `/v1/stats/authors` | v0.4 |
+| `stats cited` | the events that the most different authors replied to, quoted, reacted to, reposted or zapped on one insert day: `--day` (the same as `--as-of`; the last closed day if none is given); `--reference reply\|quote\|reaction\|repost\|zap` counts one kind of reference | `/v1/stats/cited` | v0.8 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |
@@ -1136,20 +1140,9 @@ $ echo $?
 
 The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt).
 
-The plan of `--marked` is not built. Its text:
-
-```
-$ ./bigbrotr prune --marked --to lean
-plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
-         content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
-gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time; the current month after it has ended)
-         from the backups 35 days after that; one with a tag keeps it, and the last proven one while a proof is late: bigbrotr backup list
-after    an event that becomes marked later stays whole until this command runs again
-Type marked to confirm: marked
-✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
-```
-
 The other forms. Screens: [prune/provenance.txt](../../crates/bigbrotr/screens/prune/provenance.txt), [prune/author.txt](../../crates/bigbrotr/screens/prune/author.txt), [prune/kinds-lean.txt](../../crates/bigbrotr/screens/prune/kinds-lean.txt), [prune/kinds-meta.txt](../../crates/bigbrotr/screens/prune/kinds-meta.txt), [prune/import.txt](../../crates/bigbrotr/screens/prune/import.txt).
+
+`--marked --to` lowers for good the events that are deleted, expired or vanished at the end of the last closed day ([data.md#marked-level](data.md#marked-level)). Its plan says which day that is, how many events go by each reason, what stays, when the old rows leave the disk and the backups and how much the compaction writes for it, and that an event which becomes marked later stays whole until the next run. Before the first closed day, and when nothing is left to lower, it says so and writes nothing. Screens: [prune/marked-lean.txt](../../crates/bigbrotr/screens/prune/marked-lean.txt), [prune/marked-meta.txt](../../crates/bigbrotr/screens/prune/marked-meta.txt), [prune/marked-none.txt](../../crates/bigbrotr/screens/prune/marked-none.txt).
 
 `--import` removes a run that ended and one that stopped, never one that runs: while a process writes import N, the command, a dry run too, exits 1 with the problem `collect-not-stopped` and changes nothing. It does the same while a process writes another import of a folder, which can count on events that go with import N. When such an import M did not end, the plan adds the line `import M did not end: it reads its source again when it goes on` ([data.md#prune-import](data.md#prune-import)). An event stays when any other source has a sighting of it, and also when collect can have received it with no sighting to say so: provenance was `off` on its insert day or on a later day, or a `--provenance` prune of its month came after it ([data.md#prune-import-events](data.md#prune-import-events)). The plan then adds the lines `<n> events stay: collect can have received them with no trace,` and `as provenance was off or pruned since they came`. While provenance is `off`, every event stays, and only the sightings go. After it the same file is a new import with a new number.
 
@@ -1281,7 +1274,7 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `health [<role>]` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)). With no role it judges the installation by the rule of the heartbeat: ready while the verdict is `ok` or `warn`, not while it is `fail` or `unknown`; it reads PostgreSQL only, as `status` does. So one line of cron or CI is `bigbrotr health \|\| <tell me>` | 0 ready; 1 not ready or not reachable |
 | `meta` | what this installation is and has, the text of `bigbrotr.meta/1`: name, version, access mode, the periods of the configuration, the span of the record; `--json` is the body of `GET /v1/meta` ([api.md#res-meta](api.md#res-meta)) | 0; 1 the engines are not reachable |
 | `reconcile` | whether something was repaired, then one line per step ([reconcile/reconcile.txt](../../crates/bigbrotr/screens/reconcile/reconcile.txt)): cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host, session, import and rank run sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
-| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then the count of the events checked and of the wrong ids and signatures, and the first 100 bad ids ([scrub/bad.txt](../../crates/bigbrotr/screens/scrub/bad.txt)); in a pipe the first line is `ok` or `error:` and the three counts. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
+| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (with `--sample N`, of N stored rows, in runs of neighbours at up to 1,000 places that lie evenly over the record from a random start: it reads these places alone, so its cost does not grow with the record; a sample of more than half of the rows is a check of every row; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then the count of the events checked and of the wrong ids and signatures, and the first 100 bad ids ([scrub/bad.txt](../../crates/bigbrotr/screens/scrub/bad.txt)); in a pipe the first line is `ok` or `error:` and the three counts. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
 | `schema json [<document>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | the JSON Schema of a document, named by the document (`schema json stats.authors`, `schema json backups`), and with no argument every document name, one per line; no second spelling; the name, type, unit, labels and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); every key of `bigbrotr.toml` with its type, unit, default, first release and the roles that restart for it; every alert rule with its severity, condition, what it says, its fix and its anchor (with `--json` the two lists are `bigbrotr.config_keys/1` and `bigbrotr.alert_rules/1`); the OpenAPI document, the bytes that `/openapi.json` serves. The pages of the documentation site for keys, alerts and metrics are these outputs, so they cannot differ from the binary | 0; 2 for an unknown document name |
 
 Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`, `notify test`, `health` with no role, `schema config`, `schema alerts`), v0.6 (`open`, the `token` commands, `meta`, `schema openapi`)

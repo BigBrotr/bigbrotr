@@ -16,7 +16,7 @@ pace        checked every 7.5 h, not every 30 min: host relay.example.com has 40
 live        socket revisit (over the limit of live relays at one address)
             sockets live 0, history 1
             no live session
-            0 events/s now · 3.40 GB of history today
+            0 events/s now
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
             1,733,207 in all sessions · 9,104,331 announced · 0 rejected
@@ -28,4 +28,5 @@ checks      14:05 UTC · open 187 ms ok · v4
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
 alerts      none

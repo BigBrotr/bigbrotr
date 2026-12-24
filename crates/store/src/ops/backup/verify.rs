@@ -842,7 +842,7 @@ impl Scratch {
         };
         if proof.detail.is_none() && e.table == "events" {
             let checked = scrub::check_in(
-                &self.ch,
+                &bulk::limited(&self.ch),
                 &self.ids,
                 Some(sample),
                 None::<Bar<std::io::Sink>>,
@@ -873,7 +873,7 @@ impl Scratch {
         let parts: Vec<(String, u8, String)> = self
             .ids
             .tag(
-                self.ch.query(&format!(
+                bulk::limited(&self.ch).query(&format!(
                     "CHECK TABLE `{table}` SETTINGS check_query_single_value_result = 0"
                 )),
                 "verify",

@@ -12,6 +12,7 @@ use crate::{Error, pg_error};
 text_enum! {
     Table {
         AuthorCounts = "author_counts",
+        CitedDay = "cited_day",
         Deletion = "deletion",
         FacetDay = "facet_day",
         FacetMonth = "facet_month",

@@ -171,7 +171,7 @@ pub(crate) fn digest(json: &[u8]) -> [u8; 8] {
 }
 
 /// 64 lower-case hex characters.
-fn hex32(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn hex32(text: &str) -> Option<[u8; 32]> {
     lower_hex(text, 64).and_then(|b| b.try_into().ok())
 }
 

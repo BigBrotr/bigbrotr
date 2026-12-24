@@ -15,7 +15,7 @@ mod publish {
     use std::time::Duration;
 
     use bigbrotr_core::Event;
-    use bigbrotr_core::refusal::Refusal;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::{RelayUrl, canonical};
@@ -381,7 +381,7 @@ mod publish {
         drop(conn);
         assert_eq!(
             sent.await.unwrap(),
-            only(Answer::Refused(Refusal::Notice, None))
+            only(Answer::Refused(Refusal::Notice(RateWord::Rate), None))
         );
         assert!(table.paused(&other).is_some());
     }
@@ -471,7 +471,10 @@ mod publish {
             let places: Vec<usize> = answers.iter().map(|(i, _)| *i).collect();
             let (want, last) = match how {
                 "OK" => ([1, 0], accepted()),
-                "NOTICE" => ([0, 1], Answer::Refused(Refusal::Notice, None)),
+                "NOTICE" => (
+                    [0, 1],
+                    Answer::Refused(Refusal::Notice(RateWord::Rate), None),
+                ),
                 _ => ([0, 1], failed(CheckReason::Protocol)),
             };
             assert_eq!(places, want, "{how}");

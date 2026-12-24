@@ -439,6 +439,7 @@ mod schema {
         let units = BTreeMap::from([
             ("since", "days, months or years"),
             ("keep", "months, years or bytes"),
+            ("content_max", "bytes"),
             ("max_event_size", "bytes"),
             ("memory", "bytes"),
             ("cores", "cores"),
@@ -448,6 +449,7 @@ mod schema {
             ("transfer_per_month", "bytes per month"),
             ("new_connections_per_second", "connections per second"),
             ("geohash_precision", "characters"),
+            ("arrivals", "days"),
         ]);
         let defaults = defaults_of_the_spec();
         for row in rows {

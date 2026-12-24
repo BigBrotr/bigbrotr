@@ -27,6 +27,8 @@ use bigbrotr_store::writer::{
 };
 use bigbrotr_store::{Error, Store};
 
+mod marked;
+
 use super::doctor::{DAY_MS, within};
 use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
 
@@ -348,6 +350,7 @@ async fn refuses_while_since_asks() {
         import: None,
         provenance: false,
         kinds: None,
+        marked: false,
         to: None,
         author: None,
         id: None,
@@ -1886,7 +1889,7 @@ const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
 
 /// The writer of `run` through `store`, as `bigbrotr import` starts it: the id is taken from the sequence `import_id`,
 /// and the job row names the source `jsonl:<run>`.
-async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
+pub(crate) async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
     import_of(db, store, run, "jsonl").await
 }
 
@@ -1918,7 +1921,7 @@ async fn stopped(db: &TempDb, run: NonZeroU16, writer: ImportWriter, importing: 
 }
 
 /// A block of an import: the full body of each event and its sighting on `relay`.
-fn import_block(events: &[Event], relay: RelayId) -> Block {
+pub(crate) fn import_block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
         block.push_body(&copy(e, relay, W_MS));
@@ -3873,6 +3876,52 @@ async fn kinds_list() {
     doctor_clean(&db).await;
 }
 
+/// 400,000 events of kind 4 in the four `MONTHS`, each with one sighting, by SQL.
+async fn many_of_one_kind(db: &TempDb) {
+    for m in MONTHS {
+        let from = month(m).start_s();
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 4, SHA256('a'), {from} + number, SHA256(toString({from} + number)), toFixedString('', 64), [], '', 0, \
+                 'full', 20000 FROM numbers(100000)"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {from} + number, SHA256(toString({from} + number)), 1, 'live', 0, now64(3), 20000, 4 FROM numbers(100000)"
+            ),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+}
+
+// Property: step 1 of a prune by kind holds no key in memory, so a prune whose plan fits in the memory of one statement
+// of a job (docs/spec/flow.md#jobs-limits) goes to its end: the 400,000 events of the kind and their sightings are gone,
+// the row is `done`, and the start of maintain has nothing to finish. A step 1 that needs more than the plan leaves a
+// row `running` that every later prune and each start of maintain try to finish first, with the same error (code 241).
+// Source of truth: the rows that this test wrote, and `prune_log`.
+#[tokio::test]
+async fn kind_with_more_keys_than_a_statement_holds() {
+    let db = TempDb::new().await;
+    many_of_one_kind(&db).await;
+    // Of the statements of the run, the plan needs the most: 80 MB at these rows, with two threads.
+    let store = db
+        .store_limited("max_threads = 2, max_untracked_memory = 0, max_memory_usage = 110000000")
+        .await;
+    let doc = confirmed(&store, kinds("4", None, None, Level::Skip)).await;
+    assert_eq!(doc.events, Some(400_000));
+    for table in ["events", "sightings", "prune_keys"] {
+        let rows = format!("SELECT count() FROM {table}");
+        let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+    let states: Vec<String> = log(&db).await.into_iter().map(|row| row.3).collect();
+    assert_eq!(states, ["done"]);
+    let left = prune::finish_running(&store).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 // Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events, sightings and transitions (kind
 // 1059 has three in each month, kind 4 none), and leaves every row of kind 1 as it was: one `prune_log` row per kind,
 // each `done`, no key left in `prune_keys`, `prune_pause` free and `doctor` clean. Each kind has a pause of its own:
@@ -4038,6 +4087,124 @@ async fn kinds_stop_names_what_is_left() {
     assert_eq!(levels(&db, 4).await, one("lean"));
     assert_eq!(levels(&db, 1059).await, one("lean"));
     doctor_clean(&db).await;
+}
+
+// Property: a kind lowered with `--kinds K --to` never takes the mark of a lowered row away. Rows of one event that
+// wait for a merge, as an earlier level of the kind, a later copy and a lowering leave them (`meta`, `full` and lowered
+// `lean`;
+// `full` and lowered `meta`; `full` and lowered `full`): after `--to meta`, and after `--to lean`, and a full copy
+// after it, the event is still lowered, at the lower of the two levels; an event with no lowered row is not, and its
+// later copy wins. Source of truth: docs/spec/data.md#marked-level ("A prune by kind keeps it"), the rows planted here
+// with SQL.
+#[tokio::test]
+async fn level_keeps_lowered() {
+    let events = form_events(&[4]);
+    let cases: [(&[(&str, u8)], &str); 4] = [
+        (&[("meta", 0), ("lean", 1)], "lean"),
+        (&[("meta", 1)], "meta"),
+        (&[("full", 1)], "full"),
+        (&[("meta", 0)], "full"),
+    ];
+    for to in [Poorer::Meta, Poorer::Lean] {
+        let db = TempDb::new().await;
+        record(&db, &events).await;
+        merges(&db, "STOP").await;
+        let plant = async |e: &Event, level: &str, lowered: u8| {
+            let sql = format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                 SELECT kind, pubkey, created_at, id, sig, tags, if('{level}' = 'full', content, ''), content_len, \
+                 '{level}', ins, {lowered} FROM events WHERE id = unhex(?) AND level = 'full' AND lowered = 0 LIMIT 1"
+            );
+            let query = db.clickhouse().query(&sql).bind(hex::encode(e.id.0));
+            query.execute().await.unwrap();
+        };
+        for (e, (rows, _)) in events.iter().zip(cases) {
+            for (level, lowered) in rows {
+                plant(e, level, *lowered).await;
+            }
+        }
+        // A copy that a later writer leaves, once the prune has deleted the full rows: written before, kept aside.
+        let later = "CREATE TABLE later ENGINE = Memory AS SELECT kind, pubkey, created_at, id, sig, tags, content, content_len, \
+                     level, ins + 1 AS ins FROM events WHERE level = 'full' AND lowered = 0";
+        db.clickhouse().query(later).execute().await.unwrap();
+        merges(&db, "START").await;
+        let list = kinds("4", Some(to), None, to_level(to));
+        confirmed(db.store(), list).await;
+        let copies = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                      SELECT * FROM later";
+        db.clickhouse().query(copies).execute().await.unwrap();
+        for (e, (rows, level)) in events.iter().zip(cases) {
+            let found: (String, u8, bool) = db
+                .clickhouse()
+                .query("SELECT toString(level), lowered, content = '' FROM events FINAL WHERE id = unhex(?)")
+                .bind(hex::encode(e.id.0))
+                .fetch_one()
+                .await
+                .unwrap();
+            let is_lowered = rows.iter().any(|(_, lowered)| *lowered == 1);
+            let want = match (is_lowered, level, to) {
+                (false, _, _) => ("full", 0, false),
+                (true, "meta", _) | (true, _, Poorer::Meta) => ("meta", 1, true),
+                (true, _, Poorer::Lean) => ("lean", 1, true),
+            };
+            let found = (found.0.as_str(), found.1, found.2);
+            assert_eq!(found, want, "{rows:?} --to {to:?}");
+        }
+    }
+}
+
+fn to_level(to: Poorer) -> Level {
+    match to {
+        Poorer::Lean => Level::Lean,
+        Poorer::Meta => Level::Meta,
+    }
+}
+
+// Property: step 1 of `--kinds`, `--author` and `--id` writes the whole key of `events` of each event that the form
+// finds, once, and no other key. Source of truth: the keys of the events of the fixture;
+// docs/spec/data.md#marked-level.
+#[tokio::test]
+async fn keys_have_full_key() {
+    let (db, events) = form_setup().await;
+    type Key = (u16, String, u64, String);
+    let key = |e: &Event| -> Key {
+        let (pubkey, id) = (hex::encode(e.pubkey.0), hex::encode(e.id.0));
+        (e.kind.0, pubkey, e.created_at, id)
+    };
+    let author = events[0].pubkey;
+    let one = events.last().unwrap();
+    for (n, action, found) in [
+        (1u64, Action::Id(one.id), of(&events, |e| e.id == one.id)),
+        (
+            2,
+            Action::Author(author),
+            of(&events, |e| e.pubkey == author),
+        ),
+        (
+            3,
+            kinds("4", None, None, Level::Skip),
+            of(&events, |e| {
+                e.kind.0 == 4 && e.pubkey != author && e.id != one.id
+            }),
+        ),
+    ] {
+        prune::apply_with(db.store(), action, Hooks::killed(1))
+            .await
+            .unwrap();
+        let mut keys: Vec<Key> = db
+            .clickhouse()
+            .query("SELECT kind, lower(hex(pubkey)), created_at, lower(hex(id)) FROM prune_keys WHERE run = ?")
+            .bind(n)
+            .fetch_all()
+            .await
+            .unwrap();
+        let mut want: Vec<Key> = found.into_iter().map(key).collect();
+        keys.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(keys, want, "run {n}");
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), [n]);
+    }
+    assert_eq!(keys_left(&db).await, 0);
 }
 
 /// The rows of `events` after a merge, each column of a row in one text.

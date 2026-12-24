@@ -14,7 +14,7 @@ twin        same host also as
             wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
 live        socket connected · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
-            412 events/s now · 3.40 GB of history today
+            412 events/s now
             asks the known kinds
             2,147,483,647 attempts failed · next attempt 2027-05-13 08:54:03 UTC
             last error: a cause of many words a cause of many words a cause of
@@ -38,4 +38,9 @@ checks      14:05 UTC
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 18,446,744,073,709,551,615 connections
+            18,446,744,073,709,551,615 requests · 18446744.07 TB of history
+            5,000,000,000,000 refusals (403 × 1,000,000,000,000, 429 ×
+            1,000,000,000,000, 503 × 1,000,000,000,000, notice_rate ×
+            1,000,000,000,000, rate-limited × 1,000,000,000,000)
 alerts      none
