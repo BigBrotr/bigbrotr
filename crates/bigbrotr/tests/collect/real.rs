@@ -12,7 +12,7 @@ use bigbrotr_replay::{Class, Nip77};
 use bigbrotr_store::testkit::TempDb;
 
 use super::admit::{canon_loader, presence, with_kinds};
-use super::common::role::{Collect, count, live_open, wait_until};
+use super::common::role::{Collect, count, env, live_open, wait_until};
 use super::common::strfry::Strfry;
 use super::flow::probed;
 use super::history::history_env;
@@ -67,6 +67,48 @@ async fn collected(db: &TempDb, c: &Collect, oldest: u64, newest: u64) {
         count(db, &sql).await == 2
     })
     .await;
+}
+
+/// Two days of the month before this one: their first second, and its date. They are the same in each run of a month and
+/// lie in one month on every day, so history asks them in one session of the same requests: over a border of two months
+/// the second session starts at a later step of the plan, up to 30 s after the first ends.
+async fn days_of_last_month(db: &TempDb) -> (u64, String) {
+    db.clickhouse()
+        .query(
+            "SELECT toUInt64(toUnixTimestamp(toDateTime(day, 'UTC'))), toString(day) \
+             FROM (SELECT toStartOfMonth(now('UTC')) - 20 AS day)",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The record of a collect that has asked both relays all above `top`: the cursor of each stands there, and an `ok`
+/// session holds the rest up to now, so history goes on below `top` and no revisit is due.
+async fn read_down_to(db: &TempDb, relays: &[u32], top: u64) {
+    for (&relay, method) in relays.iter().zip(["neg", "req"]) {
+        let id: i64 = db
+            .postgres()
+            .query_one(
+                "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'history', $2) RETURNING nextval('session_id')",
+                &[&i32::try_from(relay).unwrap(), &i64::try_from(top).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        db.clickhouse()
+            .query(
+                "INSERT INTO sessions (id, relay, method, t_from, t_to, started, ended, status) \
+                 SELECT ? * 1000, ?, ?, ?, toUnixTimestamp(now()), now(), now(), 'ok'",
+            )
+            .bind(id)
+            .bind(relay)
+            .bind(method)
+            .bind(top)
+            .execute()
+            .await
+            .unwrap();
+    }
 }
 
 /// A clean stop, and the invariants of `doctor` after it.
@@ -142,8 +184,9 @@ fn ok(relay: u32, method: &str, set: usize, skipped: u64) -> (u32, String, Strin
 async fn strfry_history() {
     let db = TempDb::new().await;
     let (strfry, urls, relays) = by_both_methods(&db, &[("STRFRY_MAX_SYNC_EVENTS", "300")]).await;
-    let now = now_s();
-    let (oldest, at) = (now - 48 * HOUR, now - 24 * HOUR);
+    let (oldest, since) = days_of_last_month(&db).await;
+    let (at, top) = (oldest + 24 * HOUR, oldest + 48 * HOUR);
+    read_down_to(&db, &relays, top).await;
     // One each 4 minutes, so that a cut of the window halves its events.
     let mut events: Vec<Event> = (0..700)
         .map(|i| (SYNTHETIC_KINDS[i % 4], u64::try_from(i).unwrap()))
@@ -161,28 +204,21 @@ async fn strfry_history() {
         event(30_023, at, &[["d", "b"]], "another address"),
         event(5, at + 60, &[["e", &hex(&deleted)]], ""),
     ];
-    let moment = event(EPHEMERAL, now, &[], "of a moment");
     strfry.publish(&[&events[..], &gone].concat());
-    strfry.publish(&[&kept[..], std::slice::from_ref(&moment)].concat());
+    strfry.publish(&kept);
     events.extend(kept);
     let want = ids(&events);
-    assert_eq!(
-        strfry.keeps(&format!(r#"{{"until":{}}}"#, now - HOUR)),
-        want
-    );
-    assert_eq!(
-        strfry.keeps(&format!(r#"{{"since":{now}}}"#)),
-        ids([&moment])
-    );
+    assert_eq!(strfry.keeps("{}"), want);
 
-    let env = history_env(&db, &urls);
+    let env = env(&db, &urls);
     let kinds: String = (SYNTHETIC_KINDS.iter())
         .chain(&[5, 10_002, 30_023])
         .map(|k| format!("\"{k}\" = \"full\"\n"))
         .collect();
     let kinds = format!("encrypted = \"skip\"\n{kinds}");
-    let c = with_kinds(env.clone(), "kept", "default = \"skip\"\n", &kinds);
-    collected(&db, &c, oldest, now - HOUR).await;
+    let file = format!("since = \"{since}\"\ndefault = \"skip\"\n");
+    let c = with_kinds(env.clone(), "kept", &file, &kinds);
+    collected(&db, &c, oldest, top - 1).await;
     stopped(&db, c).await;
     let ended = [
         ok(relays[0], "neg", want.len(), 0),
@@ -219,27 +255,30 @@ async fn strfry_ephemeral_in_the_window() {
         ("STRFRY_EPHEMERAL_LIFETIME", "3600"),
     ];
     let (strfry, urls, relays) = by_both_methods(&db, habits).await;
+    // These events lie at the clock. In the first 17 minutes of a month (UTC) they lie in two, and the test takes one
+    // step of the plan more, up to 30 s.
     let now = now_s();
     let of_a_moment = |from: u64| (from..from + 200).map(|at| event(EPHEMERAL, at, &[], ""));
-    let ephemeral: Vec<Event> = (of_a_moment(now - 1_500))
+    let ephemeral: Vec<Event> = (of_a_moment(now - 900))
         .chain(of_a_moment(now - 200))
         .collect();
     // With them one answer of strfry, 500 events: a second page would bring the last second of the first one again.
-    let events = synthetic_at(100, now - 2 * HOUR);
+    let oldest = now - 1_000;
+    let events = synthetic_at(100, oldest);
     strfry.publish(&ephemeral);
     strfry.publish(&events);
     let listed = || strfry.keeps(&format!(r#"{{"kinds":[{EPHEMERAL}]}}"#));
     assert_eq!(listed(), ids(&ephemeral));
 
     let c = Collect::spawn(&history_env(&db, &urls), &[], Stdio::null());
-    collected(&db, &c, now - 2 * HOUR, now - 1_300).await;
+    collected(&db, &c, oldest, now - 700).await;
     stopped(&db, c).await;
     assert_eq!(listed(), ids(&ephemeral));
     let ended = [
         ok(relays[0], "neg", events.len() + 200, 200),
         ok(relays[1], "req", 0, 400),
     ];
-    assert_eq!(sessions(&db, now - 2 * HOUR).await, ended);
+    assert_eq!(sessions(&db, oldest).await, ended);
     for relay in relays {
         assert_eq!(sighted(&db, relay).await, ids(&events));
     }
@@ -256,7 +295,9 @@ async fn strfry_replaced_versions() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
     let (strfry, urls, relays) = by_both_methods(&db, &[]).await;
-    let at = now_s() - 2 * HOUR;
+    let (oldest, since) = days_of_last_month(&db).await;
+    let at = oldest + 24 * HOUR;
+    read_down_to(&db, &relays, oldest + 48 * HOUR).await;
     let deleted = event(1, at, &[], "deleted by its author");
     let old = [
         event(10_002, at, &[["r", "wss://a.example"]], ""),
@@ -280,7 +321,8 @@ async fn strfry_replaced_versions() {
     strfry.publish(&new);
     assert_eq!(strfry.keeps("{}"), ids(&new));
 
-    let c = Collect::spawn(&history_env(&db, &urls), &[], Stdio::null());
+    let since = format!("since = \"{since}\"\n");
+    let c = with_kinds(env(&db, &urls), "days", &since, "");
     collected(&db, &c, at, at + 60).await;
     stopped(&db, c).await;
     let ended = [
