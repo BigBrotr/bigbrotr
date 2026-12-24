@@ -331,7 +331,7 @@ pub(super) async fn pairs(
         let left = end.pairs.saturating_sub(found.len()).saturating_add(1);
         found.extend(match relay {
             Some(relay) if outside.contains(&month) => {
-                match direct(part, relay, month, after.1, left).await {
+                match direct(part.whole(), relay, month, after.1, left).await {
                     Err(ReadError::QueryTooBroad { .. }) => {
                         not_counted.push(month);
                         continue;

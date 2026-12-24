@@ -5,7 +5,7 @@
 # name: the same run logs a failed dial and no blocked-address, so the check does tell the two builds apart.
 # collect runs on the Compose network and reaches the engines by name, so no engine address is loopback: the guard
 # refuses an engine address before the test-dial rule, and on the host network a test-dial build also logged
-# blocked-address (#1411).
+# blocked-address.
 set -euo pipefail
 image=$1 build=${2:-release} db=${DB:-bigbrotr}
 cd "$(dirname "$0")/../../../.."

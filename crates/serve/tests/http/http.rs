@@ -6,11 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::decode;
 use bigbrotr_core::url::canonical;
-use bigbrotr_query::{Budget, ReadError};
+use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
     self, Asked, Caller, Document, Limits, Pages, Problem, Relay, Routes, Trust, link, params,
 };
@@ -66,7 +65,12 @@ async fn events(db: &TempDb) {
 async fn list(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
     let page = caller
         .query()
-        .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
+        .events(
+            &asked.filter,
+            Newest::OfAnyDate,
+            asked.cursor.as_ref(),
+            ANSWER,
+        )
         .await?;
     Ok(Document(json!({
         "ids": page.items.iter().flatten().map(|e| &e.event.id).collect::<Vec<_>>(),
@@ -80,13 +84,9 @@ async fn event(
     caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
-    let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
-    Ok(Document(
-        caller
-            .query()
-            .event(&Input::Hex(id), None, Budget::OPERATOR)
-            .await?,
-    ))
+    let input = decode(&id).unwrap();
+    let doc = caller.query().event(&input, None, Budget::OPERATOR).await?;
+    Ok(Document(doc))
 }
 
 /// The filter as the extractor read it, with no read of an engine.
@@ -334,6 +334,7 @@ async fn problem_types() {
         get(addr, "/v1/probe/ops").await,
         send(addr, "GET", "/v1/probe/ops", &[&read], "").await,
         get(addr, &format!("/v1/probe/events/{MISSING}")).await,
+        get(addr, &format!("/v1/probe/events/30078:{MISSING}:")).await,
         send(addr, "POST", "/v1/probe/events", &[], &body).await,
         get(addr, "/v1/probe/broad?kinds=1").await,
         refusing(Limits {
@@ -416,7 +417,7 @@ async fn problem_types() {
         assert_eq!(doc.get("quota").is_some(), name == "rate-limited", "{doc}");
         assert_eq!(
             answer.header("www-authenticate").is_some(),
-            name == "token-required"
+            ["token-required", "restricted-kind"].contains(&name)
         );
         assert_eq!(doc.get("what").is_some(), name == "not-found", "{doc}");
         assert!(!answer.text().contains("secret-of-the-record"));
@@ -682,21 +683,28 @@ async fn post_equals_get() {
         items.map(|item| item["event"]["id"].clone()).collect()
     };
     let id = |i: u8| json!(format!("{i:064x}"));
+    // the token of `answer`
+    let token = format!("authorization: Bearer {OPS}");
     let post = async |target: &str, body: &str| {
-        in_time(async || send(addr, "POST", target, &[], body).await).await
+        in_time(async || send(addr, "POST", target, &[&token], body).await).await
     };
 
-    let first = answer(addr, "/v1/events?%23t=a,b&limit=2").await.ok();
+    // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
+    let get = async |more: &str| {
+        let list = "/v1/events?%23t=a,b&until=4102444800";
+        answer(addr, &format!("{list}{more}")).await.ok()
+    };
+    let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
-    let body = r##"{"#t":["a,b"],"limit":2}"##;
+    let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
     assert_eq!(post("/v1/events/query", body).await.ok(), first);
 
     let next = first["next"].as_str().unwrap();
-    let rest = answer(addr, &format!("/v1/events?%23t=a,b&cursor={next}")).await;
-    let rest = rest.ok();
+    let rest = get(&format!("&cursor={next}")).await;
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
-    assert_eq!(post(&target, r##"{"#t":["a,b"]}"##).await.ok(), rest);
+    let body = r##"{"#t":["a,b"],"until":4102444800}"##;
+    assert_eq!(post(&target, body).await.ok(), rest);
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());

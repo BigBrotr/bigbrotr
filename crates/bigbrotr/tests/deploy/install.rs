@@ -1082,7 +1082,9 @@ fn upgrade() {
 }
 
 /// Property: with the backups and the kept identity key of a host that is gone, the commands of
-/// docs/spec/deploy.md#restore make the installation again: the same events, key and `bigbrotr.toml`.
+/// docs/spec/deploy.md#restore make the installation again: the same events, key and `bigbrotr.toml`. It makes no backup
+/// before a person says that the old host is gone: the first daily backup comes with the first ticks of maintain, is
+/// refused, and `status` says that the backup is off and how to go on; `backup run --take-over` ends that.
 #[test]
 fn restore_on_another_host() {
     super::moves::restore_on_another_host();

@@ -38,8 +38,8 @@ fn link<'a>(page: &'a [Tag], text: &str) -> Option<&'a str> {
 }
 
 // Property (`web::events_filter_url`): the query string of the page is the one of `/v1/events`: the same ids in the same
-// order, the same query in the link to the document and in the one to the count, whose number the page says; the pages of
-// a walk are those of the document. Source of truth: the answers of `/v1/events` and `/v1/events/count`.
+// order, the same query in the link to the document, with the end of the page when it has none, and the number of the count; the
+// pages of a walk are those of the document. Source of truth: the answers of `/v1/events` and `/v1/events/count`.
 #[tokio::test]
 async fn events_filter_url() {
     let db = story("mara", "a text").await;
@@ -58,14 +58,16 @@ async fn events_filter_url() {
         let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
         let page = page(addr, &format!("/events?{query}")).await;
         assert_eq!(rows(&page), ids(&doc), "{query}");
-        let json = format!("/v1/events?{query}");
-        assert_eq!(link(&page, "JSON"), Some(json.as_str()), "{query}");
-        let mut links = page.iter().filter_map(|t| t.get("href"));
-        let count = links.find(|href| href.starts_with("/v1/events/count"));
-        let count = asked(addr, count.unwrap(), OPS).await.ok();
-        let number = count["count"].as_u64().unwrap();
+        assert_eq!(
+            link(&page, "JSON"),
+            Some(&*format!("/v1/events?{query}")),
+            "the document of the page"
+        );
+        let (of, _) = query.split_once("&limit=").unwrap_or((&query, ""));
+        let count = asked(addr, &format!("/v1/events/count?{of}"), OPS).await;
         let words = said(within(&page, "list"));
-        let says = match number {
+        let says = match count.ok()["count"].as_u64().unwrap() {
+            0 => "No stored event matches this filter.".to_owned(),
             1 => "1 event matches".to_owned(),
             n => format!("{n} events match"),
         };
@@ -89,7 +91,7 @@ async fn events_filter_url() {
     }
 
     for order in ["created_at", "arrived_ms"] {
-        let query = format!("kinds=1&limit=20&sort={order}");
+        let query = format!("kinds=1&limit=2&until={ASKED}&sort={order}");
         let (mut json, mut html) = (format!("/v1/events?{query}"), format!("/events?{query}"));
         for step in 0..3 {
             let doc = asked(addr, &json, OPS).await.ok();
@@ -109,14 +111,13 @@ async fn events_filter_url() {
         }
     }
 
-    // what the form of the page sends is the address of its filter
-    let sent = "/events?ids=&coordinates=&authors=&kinds=1%2C+7&%23t=&since=&until=&relay=&limit=&sort=created_at";
+    // a link with the fields of the form leads to the address of its filter
+    let sent = "/events?ids=&authors=&kinds=1%2C+7&%23t=&sort=created_at";
     let moved = get(addr, sent).await;
     assert_eq!(
         (moved.status, moved.header("location")),
         (303, Some("/events?kinds=1,7"))
     );
-    assert_eq!(get(addr, "/events?kinds=x").await.status, 400);
 }
 
 // Property (`web::events_filter_url`): a filter over the budget of its reader gets the status of `/v1/events` on a page

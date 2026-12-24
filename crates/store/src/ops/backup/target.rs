@@ -3,20 +3,23 @@
 //! writes the PostgreSQL copies, the config files and the manifest, lists and deletes. Paths are relative to the target
 //! and use `/`.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::header::RANGE;
 use hyper::{Method, Request, StatusCode};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use rusty_s3::actions::{ListObjectsV2, ListObjectsV2Response};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+use tokio::io::AsyncReadExt as _;
 
 use crate::Error;
 
@@ -35,13 +38,24 @@ const SIGNED_FOR: Duration = Duration::from_secs(3_600);
 
 /// One request to the target, its body included, ends within this time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// A file that is read as it comes has no bytes for this long (start value): the connection is gone, and the read goes
+/// on over a new one.
+const STALL: Duration = Duration::from_secs(15);
+/// The wait after the first request that failed (start value), twice as long after each one up to `PAUSE_MAX`: 12 tries
+/// ask for half a minute and 120 for ten, as ClickHouse does.
+const PAUSE: Duration = Duration::from_millis(100);
+const PAUSE_MAX: Duration = Duration::from_secs(5);
+
+/// How many files are read at once: a bucket answers each request late and many together, and a disk that turns reads
+/// one file at a time best.
+const BUCKET_READS: usize = 8;
 
 /// How often a `BACKUP`, and a `RESTORE` of `restore`, asks an S3 target that does not answer (start value), in place of
 /// the 1,000 times of ClickHouse: ten minutes at a refused connection, not 83. A run that ends starts again from zero, and
 /// the first copy of a large record takes days, so a short break of the network does not end it.
 pub const BACKUP_TRIES: u32 = 120;
 /// The same of a `RESTORE` of `backup verify` (start value): half a minute (measured on 26.8.73.10). A verify that ends
-/// loses no proof, and the next one goes on.
+/// loses no proof, and the next one goes on. A `restore` starts again at zero, so it asks as often as a `BACKUP`.
 pub(super) const VERIFY_TRIES: u32 = 12;
 
 /// The setting of a `BACKUP` or a `RESTORE` that asks its target `tries` times.
@@ -174,11 +188,22 @@ impl fmt::Display for Address {
     }
 }
 
+#[derive(Clone)]
 pub enum Target {
     File { root: PathBuf, url: String },
     S3(Box<S3>),
 }
 
+/// What a read of one whole file gave.
+pub(super) enum Found<W> {
+    /// Every byte went into it.
+    Read(W),
+    Gone,
+    /// The disk does not give its bytes.
+    Unreadable(String),
+}
+
+#[derive(Clone)]
 pub struct S3 {
     bucket: Bucket,
     credentials: Credentials,
@@ -189,6 +214,8 @@ pub struct S3 {
     /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
     /// collection of a test step that needs another content (`Target::in_collection`).
     collection: String,
+    /// How often one request is sent before a target that does not answer is an error.
+    tries: u32,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
 
@@ -247,6 +274,7 @@ impl Target {
             },
             shown,
             collection: COLLECTION.to_owned(),
+            tries: 1,
             client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
         })))
     }
@@ -282,6 +310,23 @@ impl Target {
                 Target::S3(s3)
             }
             file => file,
+        }
+    }
+
+    /// This target, whose bucket is asked `tries` times when it does not answer, as a `RESTORE` with `s3_tries` asks it.
+    pub(super) fn patient(&self, tries: u32) -> Target {
+        let mut target = self.clone();
+        if let Target::S3(s3) = &mut target {
+            s3.tries = tries;
+        }
+        target
+    }
+
+    /// How many files a check of the target reads at once.
+    pub(super) fn reads(&self) -> usize {
+        match self {
+            Target::File { .. } => 1,
+            Target::S3(_) => BUCKET_READS,
         }
     }
 
@@ -408,6 +453,42 @@ impl Target {
         }
     }
 
+    /// Writes the file at `rel` into `to` as it comes, in blocks: a file of the record is larger than the memory. A file
+    /// whose disk gives an error in place of its bytes is damaged; every other error is of the target. A read that is
+    /// dropped ends with the block in hand: a process does not end before its last read of a disk does.
+    pub(super) async fn read_into<W: Write>(
+        &self,
+        rel: &str,
+        mut to: W,
+    ) -> Result<Found<W>, Error> {
+        match self {
+            Target::File { root, .. } => {
+                let read = async {
+                    let mut file = tokio::fs::File::open(root.join(rel)).await?;
+                    let mut block = vec![0; 1 << 20];
+                    loop {
+                        match file.read(&mut block).await? {
+                            0 => return std::io::Result::Ok(()),
+                            n => to.write_all(&block[..n])?,
+                        }
+                    }
+                };
+                match read.await {
+                    Ok(()) => Ok(Found::Read(to)),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(Found::Gone),
+                    // EIO: a bad block of the disk. A disk that is gone gives it too: the caller asks for the manifest.
+                    Err(e) if e.raw_os_error() == Some(5) => Ok(Found::Unreadable(e.to_string())),
+                    Err(e) => Err(failed(format!("read {rel}: {e}"))),
+                }
+            }
+            Target::S3(s3) => Ok(if s3.read_into(rel, &mut to).await? {
+                Found::Read(to)
+            } else {
+                Found::Gone
+            }),
+        }
+    }
+
     /// The names of the files and folders directly in the folder `rel`, sorted; empty when it does not exist.
     pub async fn children(&self, rel: &str) -> Result<Vec<String>, Error> {
         let mut names = match self {
@@ -445,6 +526,36 @@ impl Target {
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    /// Every file under the folder `rel`, by its path from the target, with its size: one listing, and no data is read.
+    /// An object store lists by the prefix, 1,000 names a request. Empty when the folder does not exist.
+    pub async fn files(&self, rel: &str) -> Result<BTreeMap<String, u64>, Error> {
+        match self {
+            Target::File { root, .. } => {
+                let (root, at) = (root.clone(), rel.to_owned());
+                tokio::task::spawn_blocking(move || {
+                    let mut out = BTreeMap::new();
+                    walk(&root.join(&at), &at, &mut out).map(|()| out)
+                })
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|walked| walked)
+                .map_err(|e| failed(format!("list {rel}: {e}")))
+            }
+            Target::S3(s3) => {
+                let listed = s3.list(&format!("{}{rel}/", s3.prefix), false).await?;
+                let files = listed.contents.into_iter();
+                Ok(files
+                    .filter_map(|o| {
+                        Some((
+                            o.key.strip_prefix(&s3.prefix)?.to_owned(),
+                            o.size.unwrap_or(0),
+                        ))
+                    })
+                    .collect())
+            }
+        }
     }
 
     /// Deletes the file `rel`. A file that is not there is no error.
@@ -605,7 +716,8 @@ impl S3 {
         }
     }
 
-    /// One signed request. The URL holds the signature, so no error text carries it.
+    /// One signed request, sent again (`tries`) while the target does not answer or says that it is busy. The URL holds
+    /// the signature, so no error text carries it.
     async fn send(
         &self,
         method: Method,
@@ -613,35 +725,107 @@ impl S3 {
         body: Bytes,
         at: &str,
     ) -> Result<(StatusCode, Bytes), Error> {
-        let request = Request::builder()
-            .method(method)
-            .uri(url.as_str())
-            .body(Full::new(body))
-            .map_err(|e| failed(format!("{}: {at}: {e}", self.shown)))?;
-        let exchange = async {
-            let response = self
-                .client
-                .request(request)
-                .await
-                .map_err(|e| e.to_string())?;
-            let status = response.status();
-            let body = response
-                .into_body()
-                .collect()
-                .await
-                .map_err(|e| e.to_string())?
-                .to_bytes();
-            Ok::<_, String>((status, body))
-        };
-        match tokio::time::timeout(REQUEST_TIMEOUT, exchange).await {
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(e)) => Err(failed(format!("{}: {at}: {e}", self.shown))),
-            Err(_) => Err(failed(format!(
-                "{}: {at}: no answer in {} s",
-                self.shown,
-                REQUEST_TIMEOUT.as_secs()
-            ))),
+        let mut tried = 0;
+        loop {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(url.as_str())
+                .body(Full::new(body.clone()))
+                .map_err(|e| failed(format!("{}: {at}: {e}", self.shown)))?;
+            let exchange = async {
+                let response = self
+                    .client
+                    .request(request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let status = response.status();
+                let body = response
+                    .into_body()
+                    .collect()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .to_bytes();
+                Ok::<_, String>((status, body))
+            };
+            tried += 1;
+            match tokio::time::timeout(REQUEST_TIMEOUT, exchange).await {
+                Ok(Ok((status, _))) if busy(status) && tried < self.tries => {}
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(_)) if tried < self.tries => {}
+                Ok(Err(e)) => return Err(failed(format!("{}: {at}: {e}", self.shown))),
+                Err(_) => {
+                    return Err(failed(format!(
+                        "{}: {at}: no answer in {} s",
+                        self.shown,
+                        REQUEST_TIMEOUT.as_secs()
+                    )));
+                }
+            }
+            tokio::time::sleep(pause(tried)).await;
         }
+    }
+
+    /// Writes the object `rel` into `to` as it comes; `false` when there is none. After a connection that broke, the next
+    /// request asks for the bytes that are missing, and the count of the tries starts again with each byte that came.
+    async fn read_into(&self, rel: &str, to: &mut impl Write) -> Result<bool, Error> {
+        let at = format!("read {rel}");
+        let (mut from, mut tried) = (0, 0);
+        loop {
+            let before = from;
+            let why = match self.read_from(rel, &mut from, to).await {
+                Ok(StatusCode::OK | StatusCode::PARTIAL_CONTENT) => return Ok(true),
+                // The connection broke after the last byte.
+                Ok(StatusCode::RANGE_NOT_SATISFIABLE) if from > 0 => return Ok(true),
+                Ok(StatusCode::NOT_FOUND) => return Ok(false),
+                Ok(status) if !busy(status) => return Err(self.status(&at, status)),
+                Ok(status) => format!("the target answered HTTP {status}"),
+                Err(why) => why,
+            };
+            tried = if from > before { 1 } else { tried + 1 };
+            if tried >= self.tries {
+                return Err(failed(format!("{}: {at}: {why}", self.shown)));
+            }
+            tokio::time::sleep(pause(tried)).await;
+        }
+    }
+
+    /// One request for the object `rel` from its byte `from` on, which moves with each byte that went into `to`.
+    async fn read_from(
+        &self,
+        rel: &str,
+        from: &mut u64,
+        to: &mut impl Write,
+    ) -> Result<StatusCode, String> {
+        let late = |_| format!("no byte in {} s", STALL.as_secs());
+        let url = self
+            .bucket
+            .get_object(Some(&self.credentials), &self.key(rel))
+            .sign(SIGNED_FOR);
+        let mut request = Request::get(url.as_str());
+        if *from > 0 {
+            request = request.header(RANGE, format!("bytes={from}-"));
+        }
+        let request = request
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| e.to_string())?;
+        let answer = tokio::time::timeout(STALL, self.client.request(request));
+        let mut answer = answer.await.map_err(late)?.map_err(|e| e.to_string())?;
+        let status = answer.status();
+        match (status, *from) {
+            (StatusCode::OK, 0) | (StatusCode::PARTIAL_CONTENT, _) => {}
+            (StatusCode::OK, _) => return Err("the target gives no part of a file".to_owned()),
+            _ => return Ok(status),
+        }
+        while let Some(frame) = tokio::time::timeout(STALL, answer.body_mut().frame())
+            .await
+            .map_err(late)?
+        {
+            if let Ok(bytes) = frame.map_err(|e| e.to_string())?.into_data() {
+                to.write_all(&bytes).map_err(|e| e.to_string())?;
+                *from += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            }
+        }
+        Ok(status)
     }
 
     fn status(&self, at: &str, status: StatusCode) -> Error {
@@ -650,6 +834,37 @@ impl S3 {
             self.shown
         ))
     }
+}
+
+/// The target answers, and asks for another try.
+fn busy(status: StatusCode) -> bool {
+    status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+/// The wait after `tried` requests that failed.
+fn pause(tried: u32) -> Duration {
+    (PAUSE * 2_u32.saturating_pow(tried.saturating_sub(1).min(16))).min(PAUSE_MAX)
+}
+
+/// Adds each file under `folder` to `out`, by its path from `rel` on. A link is a file of its own size: a listing never
+/// leaves the target. What another program takes away meanwhile is not there.
+fn walk(folder: &Path, rel: &str, out: &mut BTreeMap<String, u64>) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = format!("{rel}/{}", entry.file_name().to_string_lossy());
+        match entry.metadata() {
+            Ok(is) if is.is_dir() => walk(&entry.path(), &path, out)?,
+            Ok(is) => drop(out.insert(path, is.len())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// A folder or file name that goes into a path and a ClickHouse string unquoted.
@@ -814,6 +1029,120 @@ mod tests {
         assert_eq!(
             s3.alter(keys),
             format!(r"{set} DELETE `\xFF\x60`, `\x6B\x5B\x31\x5D`, `\x61\x2E\x62`, `\x61`")
+        );
+    }
+
+    // Property (docs/spec/deploy.md#backup-verify, "The files first"): a file of a bucket is read whole, each byte once
+    // and in its place, over a refused connection, an answer 503 and a connection that breaks in its middle; the read asks
+    // only for the bytes that are missing. A target that is asked once ends at the first of them, and one that is asked
+    // twice at the second try with no byte between. A file that is not there is no error. Source of truth: the bytes that
+    // the server of the test sends, and the `Range` header of each request as it comes (RFC 9110).
+    #[tokio::test]
+    async fn a_broken_read_goes_on() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let file: Vec<u8> = (0..100_000_u32).flat_map(u32::to_le_bytes).collect();
+        let served = |file: Vec<u8>| async move {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = server.local_addr().unwrap();
+            let answers = tokio::spawn(async move {
+                let mut asked = Vec::new();
+                for turn in 0..6 {
+                    let (mut socket, _) = server.accept().await.unwrap();
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(socket.read_u8().await.unwrap());
+                    }
+                    let head = String::from_utf8(head).unwrap().to_lowercase();
+                    let from = head.lines().find_map(|l| l.strip_prefix("range: bytes="));
+                    let from: usize = from.map_or(0, |r| r.trim_end_matches('-').parse().unwrap());
+                    asked.push(from);
+                    let (status, body, cut) = match turn {
+                        0 | 3 => ("503 Slow Down", &b"later"[..], 5),
+                        1 => ("200 OK", &file[..], 150_000),
+                        2 => ("206 Partial Content", &file[from..], 100_001),
+                        4 => ("206 Partial Content", &file[from..], file.len() - from),
+                        _ => ("404 Not Found", &b""[..], 0),
+                    };
+                    let length = body.len();
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+                    );
+                    socket.write_all(head.as_bytes()).await.unwrap();
+                    socket.write_all(&body[..cut]).await.unwrap();
+                }
+                asked
+            });
+            let url = format!("s3://bucket/p?endpoint=http://{at}");
+            (Target::parse(&url, creds).unwrap(), answers)
+        };
+
+        let (target, answers) = served(file.clone()).await;
+        let read = target.patient(3).read_into("x", Vec::new()).await.unwrap();
+        assert!(matches!(read, Found::Read(bytes) if bytes == file));
+        let gone = target.read_into("y", Vec::new()).await.unwrap();
+        assert!(matches!(gone, Found::Gone));
+        assert_eq!(answers.await.unwrap(), [0, 0, 150_000, 250_001, 250_001, 0]);
+
+        let (target, answers) = served(file.clone()).await;
+        let once = target.read_into("x", Vec::new()).await;
+        let once = once.err().unwrap().to_string();
+        assert!(
+            once.contains("read x: the target answered HTTP 503"),
+            "{once}"
+        );
+        let broken = target.read_into("x", Vec::new()).await;
+        assert!(broken.err().unwrap().to_string().contains("read x: "));
+        answers.abort();
+        assert!(answers.await.unwrap_err().is_cancelled());
+        let away = target.patient(2).read_into("x", Vec::new()).await;
+        let away = away.err().unwrap().to_string();
+        assert!(away.contains("s3://bucket/p: read x: "), "{away}");
+    }
+
+    // Property (docs/spec/cli.md#exit-codes, exit 130): Ctrl-C drops the read of a file where it stands, and the process
+    // then ends: it does not wait for the end of the file. Source of truth: `/dev/zero`, which has none; with a read that
+    // goes on, the drop of the runtime never returns.
+    #[test]
+    fn a_dropped_read_ends() {
+        let dev = Target::File {
+            root: PathBuf::from("/dev"),
+            url: String::new(),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let stop = tokio::task::yield_now();
+        let read = dev.read_into("zero", std::io::sink());
+        let read = runtime.block_on(crate::interrupt::until(stop, read));
+        assert!(read.is_none());
+        drop(runtime);
+    }
+
+    // Property: a file that the disk refuses to give is damaged, and one that this user may not open is an error of the
+    // target. Source of truth: `/proc/self/mem`, whose first byte is mapped in no process, so the kernel answers EIO, and
+    // the mode of a file written here.
+    #[tokio::test]
+    async fn an_unreadable_file_is_damaged() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let of = |root: &Path| Target::File {
+            root: root.to_owned(),
+            url: String::new(),
+        };
+        let mem = of(Path::new("/proc/self"));
+        let mem = mem.read_into("mem", Vec::new()).await.unwrap();
+        assert!(matches!(mem, Found::Unreadable(_)));
+        let folder = std::env::temp_dir();
+        let name = format!("bigbrotr-closed-{}", std::process::id());
+        let mut closed = std::fs::OpenOptions::new();
+        let made = closed.write(true).create_new(true).mode(0o0);
+        made.open(folder.join(&name)).unwrap();
+        // Nothing between the file and its removal can fail the test.
+        let closed = of(&folder).read_into(&name, Vec::new()).await;
+        std::fs::remove_file(folder.join(&name)).unwrap();
+        assert!(
+            closed
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("ermission denied")
         );
     }
 }

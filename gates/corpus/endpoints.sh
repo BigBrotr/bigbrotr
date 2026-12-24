@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lists the relay URLs of every endpoint (scheme, host, port) of the test corpus that has two or more URLs
-# (docs/spec/README.md#vocabulary; docs/spec/census.md#relay-identity). The alias study reads it (gates/alias/run).
+# (docs/spec/README.md#vocabulary; docs/spec/census.md#relay-identity).
 # Run it from the repository root on the development host; it only reads the corpus.
 # One line per URL: endpoint<TAB>URL<TAB>discovered_at<TAB>network<TAB>haven. haven is 1 when the newest NIP-11
 # `software` of any URL of the endpoint names haven, whose paths /inbox, /chat and /private are separate relays.

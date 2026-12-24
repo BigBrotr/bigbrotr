@@ -59,7 +59,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
   args       jsonb,
-  state      text NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
+  state      text NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'refused')),  -- refused: it did not start, and wrote nothing
   started    timestamptz,
   ended      timestamptz,
   checkpoint jsonb
@@ -256,7 +256,7 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   cycle     integer NOT NULL,            -- the verify cycle of this proof
   proven_at timestamptz NOT NULL,
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
-  detail    text,                        -- the failed step: restore, count, id, signature
+  detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
   ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
                                          -- piece that passed fails
@@ -325,6 +325,13 @@ CREATE TABLE chain_token (               -- v0.2: one row, written once by migra
 );
 
 INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+CREATE TABLE installation (              -- one row, written by migrate: the id of this record, by which a backup target names the installation that writes to it (deploy.md#target-owner)
+  one      boolean PRIMARY KEY DEFAULT true CHECK (one),
+  id       uuid NOT NULL DEFAULT gen_random_uuid()  -- no secret: it opens nothing; a restore writes a new one
+);
+
+INSERT INTO installation (one) VALUES (true) ON CONFLICT DO NOTHING;
 
 CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect whose bodies are written and that is not acknowledged (flow.md#epoch); collect only: an import (v0.4) writes none
   epoch    bigint PRIMARY KEY,           -- the number of the epoch; a retry writes the row again; a writer numbers its next epoch above every batch and journal row

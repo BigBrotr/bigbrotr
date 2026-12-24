@@ -152,6 +152,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | export | a folder of files with a manifest, cut by insert day | `bigbrotr.export/1` (`MANIFEST.json`) | — | `export` | X C | "dump", "backup" (it is not one) |
 | import run | one import, with its number | `bigbrotr.import/1`, `import_id` | "import 3" | `import <path>`, `prune --import N` | A C S X | "source" as its number |
 | backup | An incremental save of the record, the statistics tables and the coordination tables to `BIGBROTR_BACKUP_URL`, with a manifest. | `bigbrotr.backup/1`, `bigbrotr.backups/1` | "last ok 3 h ago" | `backup run`, `list`, `verify` | C A | "snapshot" (the demo has one) |
+| proven · proven in part · damaged · not proven yet | What is known of a backup: every part of it passed its last proof · some did · a part failed its proof or lacks a file at the target · none has a proof. "The backup works" is said of a proven one alone ([deploy.md#proofs](deploy.md#proofs)). | `items[].trust`: `proven`, `in_part`, `damaged`, `not_proven`; `bigbrotr.backup.proof/1` | "proven in part: 12 of 112" | `backup list`, `status backup` | C | "ok", "verified" of a whole backup |
+| damaged month | A month of a table that a restore could not bring back as the backup holds it: an older piece stands in its place, or it is empty until collect has asked for it again ([deploy.md#damaged-backup](deploy.md#damaged-backup)). | `damaged[]` of `bigbrotr.restore/1` | "restored, with 1 damaged month" | `restore` | C | "lost partition", "corrupt" |
 | backup target | where backups go: `BIGBROTR_BACKUP_URL` | `backup.target` | "s3" | `status backup` | C A | "destination", "remote" |
 | backup verify | The one check of a backup: each day maintain restores some partitions of the newest backup, one at a time, into a scratch database, compares each with the manifest and drops it ([deploy.md#backup](deploy.md#backup)). | `backup.verify {cycle_done, cycle_total, last_failure_ms, last_proven_ms, unproven}` | "last proven 12 d ago", "verified 41 of 112 partitions" | `backup verify [<id>] [--all]` | A C | "test restore", "check" (the census has checks) |
 | prune · keep | The explicit command that deletes rows; the configuration file never deletes. `keep` is the optional key that removes the oldest whole months past a duration or above a size and leaves a `removed` marker; off by default. | `prune_log`, `[collect] keep` | — | `prune`, `keep` | C F | "delete", "retention" (a relay has that) |
@@ -355,7 +357,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | plan | the read path that the core chose; a client does not branch on it | `plan` | — | `-v` | A C | "strategy" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_kept_per_insert_day`, `over_budget` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation" | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next closed day" | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -450,8 +452,8 @@ client accepts a value that it does not know.
 | address family | `family` of an `open` check | `v4`, `v6` | no |
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
-| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention` | yes |
-| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_kept_per_insert_day`, `over_budget` | yes |
+| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet` | yes |
+| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |

@@ -425,7 +425,7 @@ async fn a_failed_month_stays_due() {
 async fn whole_tables_at_month_end() {
     let rig = crate::author_cohort::rig().await;
     let clock = async |day: i32| {
-        for table in ["author_day", "author_kind", "author_relay"] {
+        for table in whole::TABLES.iter().flat_map(|table| table.reads) {
             rig.checkpoint(table, day, "ok").await;
         }
     };
@@ -446,7 +446,7 @@ async fn whole_tables_at_month_end() {
         ))
         .await;
         rig.ch(&format!(
-            "INSERT INTO author_relay VALUES (toFixedString(char({n}), 8), 1, {D}, 1)"
+            "INSERT INTO author_relay VALUES (toFixedString(char({n}), 8), 1, {D}, 0, 1)"
         ))
         .await;
     };

@@ -10,10 +10,13 @@ pub mod denominator;
 mod doors;
 mod error;
 pub mod filter;
+mod hidden;
 mod installation;
 mod kinds;
+pub mod live;
 pub mod meta;
 pub mod missing;
+mod party;
 pub mod plan;
 mod presence;
 mod provenance;
@@ -21,6 +24,7 @@ mod rank;
 pub mod resolve;
 pub mod search;
 mod slice;
+mod so_far;
 pub mod stats;
 pub mod status;
 mod walk;
@@ -35,7 +39,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Look;
@@ -46,21 +50,25 @@ use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
+    SessionFilter, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
-pub use error::{Estimate, NoSearch, ReadError, TooBroad};
-pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
+pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
+pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
+pub use party::Party;
 pub use plan::{Path, Plan};
+pub use presence::{FoundEvent, SeenEvent};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use so_far::KindsSoFar;
 
 use filter::invalid;
+use party::{Part, Share};
 use search::Question;
 
 // docs/spec/api.md#budget.
@@ -89,6 +97,23 @@ impl Budget {
 /// The bytes that one statement of `reader_public` may take, by the same profile. The core sends no such limit.
 pub const ANONYMOUS_MEMORY: u64 = 1_000_000_000;
 
+/// One event that a relay serves, whole, as its author signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedEvent {
+    pub created_at: u64,
+    pub id: EventId,
+    /// The JSON object of NIP-01; of an own event the bytes that were signed and pushed.
+    pub json: String,
+}
+
+/// A page of the events that a relay serves.
+#[derive(Debug)]
+pub struct Served {
+    pub events: Vec<ServedEvent>,
+    /// `None`: the filter has no more.
+    pub next: Option<Cursor>,
+}
+
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Arc<Store>,
@@ -107,6 +132,11 @@ pub struct Query {
     limits_in_profile: bool,
     /// Whether the callers see no secret path of a relay (docs/spec/api.md#access).
     hides_paths: bool,
+    /// The events that the installation signs are among those that a relay serves.
+    serves_own: bool,
+    /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
+    /// kinds (docs/spec/security.md#public-mode).
+    whole: Option<Arc<Query>>,
 }
 
 impl Query {
@@ -131,6 +161,8 @@ impl Query {
             coordination: Arc::new(Mutex::new(coordination)),
             limits_in_profile: false,
             hides_paths: false,
+            serves_own: false,
+            whole: None,
         })
     }
 
@@ -156,16 +188,36 @@ impl Query {
             coordination: Arc::clone(&self.coordination),
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
+            serves_own: self.serves_own,
+            whole: self.whole.clone(),
         }
     }
 
     /// This core, whose ClickHouse user is `reader_public`, for callers without a token: it hides the paths, and it
-    /// sends no limit with a statement, because the profile holds them and refuses each setting.
+    /// sends no limit with a statement, because the profile holds them and refuses each setting. `operator` is the core
+    /// of `reader`, which has the rows that the engine hides from this one.
     #[must_use]
-    pub fn anonymous(self) -> Query {
+    pub fn anonymous(self, operator: &Query) -> Query {
         Query {
             limits_in_profile: true,
             hides_paths: true,
+            whole: Some(Arc::new(operator.hiding_paths())),
+            ..self
+        }
+    }
+
+    /// The core that reads every row, with the budget of the request in the settings of each statement. For what the
+    /// caller may have of the rows that the engine hides from its own user: the events of a proven party, the word for an
+    /// id that is hidden, and a statistic over all events, which names nobody.
+    fn whole(&self) -> &Query {
+        self.whole.as_deref().unwrap_or(self)
+    }
+
+    /// This core, for an installation that signs events for the network: a relay serves them too.
+    #[must_use]
+    pub fn with_own_events(self) -> Query {
+        Query {
+            serves_own: true,
             ..self
         }
     }
@@ -190,24 +242,32 @@ impl Query {
     /// (docs/spec/api.md#res-events). Where `budget` ends before the page is full, the page has what was found and a
     /// `next`; it is refused with `422 query-too-broad` only when its position could not move. A page by arrival with
     /// `items` has a `next`, but at the end of a walk that `arrived_until` ends (docs/spec/api.md#arrival). A page of a
-    /// filter with `ids` or `coordinates` says which of them are `not_found`.
+    /// filter with `ids` or `coordinates` says which of them are `not_found`. `newest`: which events a list with no `until`
+    /// begins with.
     pub async fn events(
         &self,
         f: &Filter,
+        newest: Newest,
         after: Option<&Cursor>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        self.events_by(f, after, None, budget).await
+        self.events_by(f, newest, after, None, budget).await
     }
 
     /// `events` by one of `plan::paths`, or by the cheapest: the page is the same on each.
     pub async fn events_by(
         &self,
         f: &Filter,
+        newest: Newest,
         after: Option<&Cursor>,
         path: Option<Path>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
+        // a walk goes on as it began: with no end when its `since` was later than the end that a list had then
+        let f = &match after {
+            Some(after) if after.is_of(f) => f.clone(),
+            _ => f.ending(newest),
+        };
         let (fixed, page, f) = &self.admit(f, after)?;
         let question = self.question(f).await?;
         let mut doc = EventsDoc {
@@ -215,8 +275,11 @@ impl Query {
             items: None,
             matching_at_most: None,
             skipped_kinds: self.skipped(f),
+            restricted_kinds: self.left_out(&f.kinds),
             not_found: None,
+            restricted: None,
             missing: Missing::default(),
+            until: f.until,
             read_to: None,
             page: Page {
                 next: None,
@@ -224,8 +287,8 @@ impl Query {
                 as_of_ms: self.as_of().await?,
             },
         };
-        if is_never_stored(f, &doc.skipped_kinds) {
-            doc.missing = not_collected("items");
+        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+            doc.missing = Missing(vec![("items".to_owned(), word)]);
             return Ok(doc);
         }
         let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
@@ -239,7 +302,10 @@ impl Query {
         }
         doc.page.plan = page.plan.as_str().to_owned();
         doc.matching_at_most = page.matching_at_most;
-        doc.not_found = page.not_found;
+        if let Some(not_found) = page.not_found {
+            let (not_found, restricted) = self.split_hidden(not_found);
+            (doc.not_found, doc.restricted) = (Some(not_found), Some(restricted));
+        }
         doc.missing = self.unknown_of(&page.items);
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
@@ -256,6 +322,28 @@ impl Query {
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
         self.count_by(f, by, None, budget).await
+    }
+
+    /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
+    /// beside its rows, where the exact number (`count`) would read every row of the filter. `None`: this caller
+    /// gets no kind of `f`.
+    pub async fn count_to(
+        &self,
+        f: &Filter,
+        most: u64,
+        budget: Budget,
+    ) -> Result<Option<u64>, ReadError> {
+        let f = &Filter {
+            sort: EventSort::CreatedAt,
+            ..f.clone()
+        };
+        let (fixed, _, _) = self.admit(f, None)?;
+        let question = self.question(f).await?;
+        if no_kind_left(f, &self.skipped(f), &self.left_out(&f.kinds)).is_some() {
+            return Ok(None);
+        }
+        let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
+        reads.count_to(&self.open_part(f), most).await.map(Some)
     }
 
     /// `count` by one of `plan::paths`, or by the cheapest: the number is the same on each.
@@ -286,15 +374,16 @@ impl Query {
             complete_to: None,
             cut: None,
             skipped_kinds: self.skipped(f),
+            restricted_kinds: self.left_out(&f.kinds),
             missing: Missing::default(),
             plan: plan.as_str().to_owned(),
             as_of_ms: self.as_of().await?,
         };
-        if is_never_stored(f, &doc.skipped_kinds) {
-            doc.missing = not_collected("count");
+        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+            doc.missing = Missing(vec![("count".to_owned(), word)]);
         } else {
             let reads = walk::Reads::new(self, plan, budget, question);
-            let counted = reads.count(f, by, path).await?;
+            let counted = reads.count(&self.open_part(f), by, path).await?;
             doc.count = Some(counted.count);
             doc.basis = counted.basis;
             doc.items = counted.items;
@@ -302,6 +391,103 @@ impl Query {
             (doc.complete_to, doc.cut) = counted.cut.unzip();
         }
         Ok(doc)
+    }
+
+    /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no
+    /// newer version has replaced, and of the restricted kinds those of which it is a party
+    /// (docs/spec/api.md#archive-relay). A short page has a `next`, as a page of `events`; one with more than one event has
+    /// at most `bytes`.
+    pub async fn served(
+        &self,
+        f: &Filter,
+        party: &Party,
+        after: Option<&Cursor>,
+        bytes: u64,
+        budget: Budget,
+    ) -> Result<Served, ReadError> {
+        let (_, page, f) = &self.admit(f, after)?;
+        let parts = self.parts(f, party).await?;
+        let reads = self.reads_served(f, budget).await?;
+        let (events, next) = reads.served(&parts, f.limit, *page, bytes).await?;
+        Ok(Served {
+            events,
+            next: next.map(|key| Cursor::after(f, key)),
+        })
+    }
+
+    /// The number of the events that `served` gives to its end; refused with `422 query-too-broad` when it cannot be
+    /// exact inside the budget.
+    pub async fn served_count(
+        &self,
+        f: &Filter,
+        party: &Party,
+        budget: Budget,
+    ) -> Result<u64, ReadError> {
+        let (_, _, f) = &self.admit(f, None)?;
+        let parts = self.parts(f, party).await?;
+        self.reads_served(f, budget)
+            .await?
+            .served_count(&parts)
+            .await
+    }
+
+    /// The `created_at` and the id of the same events, in no order; more than `most` when there are more.
+    pub async fn served_ids(
+        &self,
+        f: &Filter,
+        party: &Party,
+        most: usize,
+        budget: Budget,
+    ) -> Result<Vec<(u64, EventId)>, ReadError> {
+        let (_, _, f) = &self.admit(f, None)?;
+        let parts = self.parts(f, party).await?;
+        let reads = self.reads_served(f, budget).await?;
+        reads.served_ids(&parts, most).await
+    }
+
+    /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
+    async fn parts(&self, f: &Filter, party: &Party) -> Result<Vec<Part>, ReadError> {
+        let mut parts = party.parts(f);
+        if f.search.is_some() && parts.iter().any(|part| part.share != Share::Open) {
+            let index = self.text_index().await?;
+            let is_held = |kind: &u16| {
+                index
+                    .as_ref()
+                    .is_some_and(|i| i.kinds.contains(Kind(*kind)))
+            };
+            for part in parts.iter_mut().filter(|part| part.share != Share::Open) {
+                part.filter.kinds.retain(is_held);
+            }
+            parts.retain(|part| part.share == Share::Open || !part.filter.kinds.is_empty());
+        }
+        Ok(parts)
+    }
+
+    async fn reads_served(&self, f: &Filter, budget: Budget) -> Result<walk::Reads<'_>, ReadError> {
+        let question = self.question(f).await?;
+        let plan = first_plan(plan::fixed(f), f);
+        Ok(walk::Reads::new(self, plan, budget, question))
+    }
+
+    /// Whether the installation stores no kind of `f` in full and signs no event of `f`, so that a relay has nothing to
+    /// serve for it.
+    pub async fn serves_none(&self, f: &Filter) -> Result<bool, ReadError> {
+        Ok(self.stores_none_whole(f) && self.signs_none(f).await?)
+    }
+
+    /// Whether the installation stores no kind of `f` in full, by its configuration alone.
+    pub fn stores_none_whole(&self, f: &Filter) -> bool {
+        let is_full = |k: &u16| self.kinds.level(Kind(*k)) == Level::Full;
+        !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
+    }
+
+    /// The key that signs the own events; `None` while there are none to serve.
+    pub async fn own_key(&self) -> Result<Option<PubKey>, ReadError> {
+        if !self.serves_own {
+            return Ok(None);
+        }
+        let signer = self.coordination.lock().await.own_signer().await?;
+        Ok(signer.map(PubKey))
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks
@@ -406,13 +592,17 @@ fn first_plan(fixed: Option<Plan>, f: &Filter) -> Plan {
     })
 }
 
-/// Whether every kind that `f` asks for is `skipped`: an empty answer would read as "none exist".
-fn is_never_stored(f: &Filter, skipped: &[u16]) -> bool {
-    !f.kinds.is_empty() && f.kinds.len() == skipped.len()
-}
-
-fn not_collected(field: &str) -> Missing {
-    Missing(vec![(field.to_owned(), MissingWord::NotCollected)])
+/// The word when every kind that `f` asks for is `skipped`, or `restricted` for the caller: an empty answer would read as
+/// "none exist".
+fn no_kind_left(f: &Filter, skipped: &[u16], restricted: &[u16]) -> Option<MissingWord> {
+    let is_out = |kind: &u16| skipped.contains(kind) || restricted.contains(kind);
+    if f.kinds.is_empty() || !f.kinds.iter().all(is_out) {
+        return None;
+    }
+    Some(match restricted.is_empty() {
+        true => MissingWord::NotCollected,
+        false => MissingWord::RestrictedKind,
+    })
 }
 
 /// The answer of a lookup of `what` as an error of the core.

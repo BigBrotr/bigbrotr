@@ -111,6 +111,16 @@ const RETRY_NEXT_CUT_S: u32 = 3_600;
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
 const RETRY_BUILDING_S: u32 = 60;
 
+/// What a caller without a token reads of an id with no event for it (docs/spec/api.md#without-a-token).
+pub const NOT_SHOWN: &str = "not stored here, or of a kind that is shown only with a token";
+
+fn with_a_token() -> Vec<String> {
+    vec![
+        "log in".to_owned(),
+        "send Authorization: Bearer <token>".to_owned(),
+    ]
+}
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, one entry per refused field.
@@ -153,6 +163,11 @@ pub enum ReadError {
     NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
+    /// `404 not-found` for an id, to a caller without a token: nothing has it, or an event of a kind that this caller does
+    /// not get; the answer is the same.
+    NotShown,
+    /// `401 restricted-kind`: a coordinate of a kind that a caller without a token does not get.
+    RestrictedKind,
     /// `404 not-found`: the key is no node of the graph of this run of the ranking.
     NotInTheGraph { run: u32 },
     /// `503 rank-unavailable`: seeds are set, and no run has converged yet: `last` is the newest, `over` the graph that
@@ -163,6 +178,8 @@ pub enum ReadError {
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
+    /// `404 not-found`: the URL waits for its first check, and is a relay of the registry only after it.
+    RelayWaits { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
     Status { why: Unread, writer: &'static str },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
@@ -338,6 +355,18 @@ impl ReadError {
                 ),
                 vec!["ask again after the next statistics job".to_owned()],
             ),
+            ReadError::RestrictedKind => ProblemDoc::new(
+                ProblemType::RestrictedKind,
+                "Events of this kind need a token".to_owned(),
+                "restricted_kind: events of this kind are shown only with a token".to_owned(),
+                with_a_token(),
+            ),
+            ReadError::NotShown => ProblemDoc::not_found(
+                Sought::Event,
+                "Not found".to_owned(),
+                format!("this id is {NOT_SHOWN}"),
+                with_a_token(),
+            ),
             ReadError::NotFound {
                 what: Sought::Ranking,
             } => ProblemDoc::not_found(
@@ -380,15 +409,22 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
+            ReadError::RelayWaits { url } => {
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
+                ProblemDoc::not_found(
+                    Sought::Relay,
+                    "Not found: the census has not checked this URL yet".to_owned(),
+                    format!("{url} waits for its first check, and collect reads a relay after it"),
+                    vec!["ask again after its first check".to_owned()],
+                )
+            }
             ReadError::Status {
                 why: Unread::NoRow,
                 writer,
             } => ProblemDoc::new(
                 ProblemType::NoStatus,
                 format!("{writer} has written no status row yet"),
-                format!(
-                    "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
-                ),
+                format!("{writer} writes the first one about 10 s after its start"),
                 start(writer).to_vec(),
             ),
             ReadError::Status { why, writer } => {
@@ -447,10 +483,13 @@ impl ReadError {
             | ReadError::ArrivalNotKept { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
+            | ReadError::RestrictedKind
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. }
+            | ReadError::NotShown
             | ReadError::NotInTheGraph { .. }
-            | ReadError::NoRelay { .. } => 4,
+            | ReadError::NoRelay { .. }
+            | ReadError::RelayWaits { .. } => 4,
             ReadError::IndexIncomplete { .. }
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }

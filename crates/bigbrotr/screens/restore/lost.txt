@@ -1,0 +1,38 @@
+$ bigbrotr restore pre-0.5.0
+✗ backup 2027-05-16T0911Z is restored, with 2 damaged months, and some of the
+  other events are bad; next:
+    bigbrotr config env && docker compose up -d
+    bigbrotr doctor
+damaged     sightings March 2026 · empty: no older backup has it whole
+            pieces/sightings/202603/2027-04-01T0910Z is not at the target
+            events March 2026 · empty: no older backup has it whole
+            pieces/events/202603/2027-04-01T0910Z is not at the target
+            events before 2020 · empty: no older backup has it whole
+            pieces/events/0/2027-04-01T0910Z is not at the target
+            an answer on such a month is "unknown", never "not seen"
+            until collect has asked the relays for it again
+config      the backup has no bigbrotr.toml: write one before config env
+backups     off after a restore: the target is the one of the old installation
+            its machine is gone: bigbrotr backup run --take-over
+            it still runs: another BIGBROTR_BACKUP_URL in .env for this one
+schema      clickhouse 0012 · postgres 0008
+            the first start brings both to this release
+postgres    14 tables · 41,204 rows
+events      88 partitions · 857,204,118 rows
+sightings   88 partitions · 8,301,557,004 rows
+sessions    1 partition · 88,120,411 rows
+cursors     41 of 3,604 moved back to the last live moment that is stored
+relays      2 copied to clickhouse · 0 copied to postgres
+numbers     the next relay is 19413, not 19410
+sample      100,000 events checked: 1 wrong id, 2 wrong signatures ✗
+            5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa
+orphans     1,204 events with no sighting in the backup removed
+            they came while it was written; collect fetches them again
+indexes     no backup holds them: maintain builds each one again, id_index
+            first and by_arrival last; until then a search that misses says
+            "index incomplete", never "not found"
+            to build one now: bigbrotr rebuild <index>
+            2 insert days marked for them
+            this release has no table old_day: not built
+pruned      what a prune removed or lowered after this backup is back,
+            that of bigbrotr prune --marked too: run each of them again

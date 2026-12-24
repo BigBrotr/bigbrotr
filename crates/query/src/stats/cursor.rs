@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::Question;
 use serde::{Deserialize, Serialize};
 
-use super::ask::first_day;
+use super::ask::insert_day;
 use crate::ReadError;
 use crate::cursor::{self, decode, encode, not_one};
 use crate::error::date;
@@ -57,7 +57,7 @@ impl Cursor {
             return Err(ReadError::CursorFilterMismatch);
         }
         let key = self.k.try_into().ok();
-        key.zip(day(&self.c)).ok_or_else(not_one)
+        key.zip(insert_day(&self.c).ok()).ok_or_else(not_one)
     }
 }
 
@@ -67,18 +67,6 @@ fn hash(question: Question, args: &str, runs: &BTreeMap<u32, u16>) -> String {
     }
     let runs: Vec<(&u32, &u16)> = runs.iter().collect();
     cursor::hash(&(question.word(), args, runs))
-}
-
-/// The day number of `YYYY-MM-DD`; `None` for any other text.
-fn day(text: &str) -> Option<u16> {
-    let (month, day) = text.rsplit_once('-')?;
-    let month: u32 = month.replace('-', "").parse().ok()?;
-    let day: u16 = day.parse().ok()?;
-    if month < 197_001 || !(1..=12).contains(&(month % 100)) || day == 0 {
-        return None;
-    }
-    let number = first_day(month).checked_add(day - 1)?;
-    (date(number.into()) == text).then_some(number)
 }
 
 #[cfg(test)]

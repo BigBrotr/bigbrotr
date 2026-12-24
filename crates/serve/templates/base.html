@@ -32,7 +32,7 @@
   {%- if !page.places().is_empty() %}
   <nav aria-label="Places">{% for place in page.places() %}<a{% if let Some(why) = page.closed(place) %} class="off" aria-disabled="true" title="{{ why }}"{% else %} href="{{ place.path() }}"{% endif %}{% if page.is_at(place) %} aria-current="page"{% endif %}>{{ place.name() }}</a>{% endfor %}</nav>
   {%- if !page.own_box && page.context.leads("/go") %}
-  <form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub, relay, kind or #hashtag" spellcheck="false" autocomplete="off"><button>Go</button></form>
+  <form class="find" action="/go" method="post" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open, or words to search</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub, relay, kind or words" spellcheck="false" autocomplete="off"><button>Go</button></form>
   {%- endif %}
   {%- endif %}
 </div></header>

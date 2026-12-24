@@ -186,8 +186,10 @@ pub(super) fn state(word: MissingWord) -> &'static str {
         MissingWord::NotCollected => "not collected",
         MissingWord::NotAudited => "not audited",
         MissingWord::NotMeasured => "not measured by this installation",
+        MissingWord::NotYet => bigbrotr_query::missing::label(word),
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over the budget of the request",
+        MissingWord::RestrictedKind => "restricted kind",
     }
 }
 

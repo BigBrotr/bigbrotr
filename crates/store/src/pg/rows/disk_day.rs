@@ -2,8 +2,9 @@
 //! `DiskLow` and `status` count down with (docs/spec/flow.md#disk). maintain writes it at its tick; the read needs
 //! PostgreSQL alone, so `status` gives the growth while ClickHouse is down.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::unix_ms;
 use tokio_postgres::GenericClient;
 
 use super::get;
@@ -30,9 +31,7 @@ pub struct Reading {
 /// Writes `bytes` as the reading of the UTC day of `at`, unless that day has one, and with a new reading removes those
 /// more than `KEEP_DAYS` days before it. Returns whether it wrote the reading.
 pub async fn put(c: &impl GenericClient, at: SystemTime, bytes: u64) -> Result<bool, Error> {
-    let ms = at
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let ms = unix_ms(at);
     let row = c
         .query_one(
             "WITH new AS (INSERT INTO disk_day (day, at, bytes) VALUES ($1, $2, $3) \

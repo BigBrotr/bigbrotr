@@ -20,7 +20,7 @@ pub struct AuthorDoc {
     pub format: AuthorFormat,
     /// Hex, lower case.
     pub pubkey: String,
-    /// The current kind 0 (the winner of `current`); null when no kind 0 is stored.
+    /// The current kind 0; null when no kind 0 is stored.
     pub profile: Option<Profile>,
     /// The published events up to `complete_to` (`author_kind`), also those that were replaced, deleted or expired
     /// since; null when each stored event of the key came after it.
@@ -32,6 +32,10 @@ pub struct AuthorDoc {
     pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
     pub follows: Option<u64>,
+    // docs/spec/security.md#public-mode.
+    /// The restricted kinds, which no number of this document counts, stored or not, because the request has no token;
+    /// `[]` with one.
+    pub restricted_kinds: Vec<u16>,
     /// Every stored event of the key is of a kind that a fresh key signs (445, 1059): no author, and in no author
     /// statistic.
     pub one_time_key: bool,
@@ -245,7 +249,9 @@ pub struct FollowsChange {
 }
 
 /// The marker of a relay in a kind 10002 (NIP-65); `""` is no marker: read and write. A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 pub enum Marker {
     #[serde(rename = "")]
     None,
@@ -275,6 +281,9 @@ pub enum OutboxReason {
     NotCovered,
     /// Covered events exist, and all are below a retention horizon of the relay; the counts are 0.
     BelowRetention,
+    /// The list came after the last closed insert day, or no day is closed: the next daily job checks it; the counts are
+    /// null.
+    NotYet,
 }
 
 // docs/spec/api.md#res-author.
@@ -343,7 +352,11 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
             );
         }
         match f.reason {
-            Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected) => {
+            Some(
+                OutboxReason::NotDeclaredForWrites
+                | OutboxReason::NotCollected
+                | OutboxReason::NotYet,
+            ) => {
                 if f.seen.is_some() || f.expected.is_some() || f.share.is_some() {
                     return bad("the counts and the share are null");
                 }
@@ -390,6 +403,7 @@ impl fmt::Display for OutboxError {
             Some(OutboxReason::Removed) => "removed",
             Some(OutboxReason::NotCovered) => "not_covered",
             Some(OutboxReason::BelowRetention) => "below_retention",
+            Some(OutboxReason::NotYet) => "not_yet",
         };
         write!(f, "{}: with the reason {reason}, {}", self.relay, self.why)
     }

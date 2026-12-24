@@ -34,6 +34,10 @@ changes since the last bigbrotr config env
         bigbrotr prune --kinds 7
 exposed
   pages, api    with a token only
+  relay         with a token only
+                no url in [serve]: a Nostr client cannot log in with its key, so
+                no key of the tokens file opens the relay, and nobody gets
+                direct messages and private app data (kinds 4, 78, 1059, 30078)
 apply       bigbrotr config env && docker compose up -d
             it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req

@@ -25,6 +25,7 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
@@ -46,7 +47,7 @@ use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
 use crate::host::{Resolver, engine_addresses, no_address};
 use crate::login::User;
-use crate::render::form::{count, counted, day, second, secs_ms, span, word};
+use crate::render::form::{count, counted, day, second, span, word};
 use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
 use crate::render::screen::Screen;
@@ -282,8 +283,8 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
     if store {
         return Failure::unbuilt("relay check --store").print(out);
     }
-    let identity = match crate::config::identity(&global.config) {
-        Ok(identity) => identity,
+    let identity = match crate::config::alone(&global.config) {
+        Ok(config) => config.identity,
         Err(errors) => {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }
@@ -882,7 +883,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         ),
         StepName::History => {
             let events = counted(style, step.events.unwrap_or(0).into(), "event", "events");
-            let answer = match step.created_at.map(|t| second(secs_ms(t))) {
+            let answer = match step.created_at.map(created) {
                 Some(at) if step.above.unwrap_or(0) > 0 => {
                     format!("{events} ({at}), newer than asked")
                 }

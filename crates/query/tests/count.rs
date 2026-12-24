@@ -6,10 +6,13 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
+use bigbrotr_query::{KindsSoFar, ReadError};
+use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
-use common::fixture::{A2, A4, fixture};
+use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
     query, rebuild, run, too_broad,
@@ -338,4 +341,128 @@ async fn authors_over_the_memory_of_a_query() {
     let doc = query(&db).await.count(&filter(&json), None, ANSWER).await;
     let doc = doc.unwrap();
     assert_eq!((doc.count, doc.basis), (Some(200), CountBasis::DistinctIds));
+}
+
+// Property (`count_to`): the number of a list for a person is the exact count of the filter while it is below the bound,
+// and the bound for a filter with more, for each kind of path: the time alone, a kind, an author, a tag, a relay, ids. Its
+// list of the newest events and the one of the later events share no event and leave none out. Source of truth: the count
+// of `/v1/events/count`, whose tests state it by the bodies.
+#[tokio::test]
+async fn a_bounded_count_equals_the_count() {
+    let db = fixture().await;
+    let q = query(&db).await;
+    let mut whole = 0;
+    for json in [
+        "{}".to_owned(),
+        r#"{"kinds": [1, 0]}"#.to_owned(),
+        format!(r#"{{"authors": ["{A1}"]}}"#),
+        format!(r#"{{"authors": ["{A1}"], "kinds": [1]}}"#),
+        r##"{"#t": ["nostr"]}"##.to_owned(),
+        r#"{"relay": "wss://r1.example.com"}"#.to_owned(),
+        format!(r#"{{"ids": ["{}"]}}"#, "00".repeat(32)),
+        r#"{"kinds": [65535]}"#.to_owned(),
+    ] {
+        let f = filter(&json);
+        let n = q.count(&f, None, ANSWER).await.unwrap().count.unwrap();
+        for most in [n + 1, n.max(1), (n / 2).max(1)] {
+            let found = q.count_to(&f, most, ANSWER).await.unwrap();
+            assert_eq!(found, Some(n.min(most)), "{json} {most}");
+        }
+        // the two lists of a page: up to an instant, and after it
+        let end = T0 + 4;
+        let (mut newest, later) = (f.clone(), f.after(end));
+        newest.until = Some(end);
+        let of = async |f| q.count_to(f, n + 1, ANSWER).await.unwrap().unwrap();
+        assert_eq!(of(&newest).await + of(&later).await, n, "{json}");
+        whole = whole.max(n);
+    }
+    assert!(whole > 10, "{whole}");
+    // a caller without a token: the number of the events that it gets, and none for kinds of which it gets no event
+    let hidden = Ev {
+        id: "4e".repeat(32),
+        pubkey: A1,
+        kind: 1059,
+        created_at: T0 + 1,
+        level: "full",
+        tags: vec![],
+    };
+    run(&db, &insert_events(&[hidden])).await;
+    rebuild(&db, &ALL).await;
+    let visitor = common::anonymous(&db).await;
+    for (json, less) in [
+        ("{}", 1),
+        (r#"{"kinds": [1, 1059]}"#, 1),
+        (r#"{"kinds": [1]}"#, 0),
+    ] {
+        let f = filter(json);
+        let n = q.count(&f, None, ANSWER).await.unwrap().count.unwrap();
+        let seen = visitor.count_to(&f, n, ANSWER).await.unwrap();
+        assert_eq!(seen, Some(n - less), "{json}");
+    }
+    let of_hidden = filter(r#"{"kinds": [1059, 4]}"#);
+    let seen = visitor.count_to(&of_hidden, 9, ANSWER).await.unwrap();
+    assert_eq!(seen, None);
+}
+
+// Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
+// index within a budget that no count fits, in the same order, and within a tenth of the counts. No state of a locator
+// changes them. Source of truth: a direct query over `events`.
+#[tokio::test]
+async fn the_largest_kinds() {
+    let db = database().await;
+    let q = query(&db).await;
+    assert_eq!(q.largest_kinds(3, ANSWER).await.unwrap().kinds, []);
+    let insert = |from: u32, n: u32, kind: &str| {
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex('{A1}'), {T0} + number, unhex(leftPad(lower(hex(number)), 64, '0')), \
+                    unhex(repeat('00', 64)), [], '', 0, 'full', {INS} FROM numbers({from}, {n})"
+        )
+    };
+    run(
+        &db,
+        &insert(0, 60, "multiIf(number < 30, 7, number < 50, 1, 0)"),
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    let few = q.largest_kinds(2, ANSWER).await.unwrap();
+    let of =
+        |k: &KindsSoFar| -> Vec<(u16, u64)> { k.kinds.iter().map(|k| (k.kind, k.count)).collect() };
+    assert_eq!((of(&few), few.is_about), (vec![(7, 30), (1, 20)], false));
+    // a locator that waits for its repair, as each does on the first day, takes no number away
+    for locator in ALL {
+        marked_day::mark(db.postgres(), locator, INS, SystemTime::now())
+            .await
+            .unwrap();
+    }
+    let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
+    let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));
+    assert!(waits, "{counted:?}");
+    assert_eq!(q.largest_kinds(2, ANSWER).await.unwrap(), few);
+
+    run(&db, &insert(100, 100_000, "if(number % 10 < 7, 1, 7)")).await;
+    rebuild(&db, &ALL).await;
+    let many = q.largest_kinds(2, budget(10_000)).await.unwrap();
+    assert!(many.is_about, "{many:?}");
+    let direct = "SELECT kind, count() AS n FROM events GROUP BY kind ORDER BY n DESC LIMIT 2";
+    let direct: Vec<(u16, u64)> = db.clickhouse().query(direct).fetch_all().await.unwrap();
+    for ((kind, about), (wanted, n)) in of(&many).into_iter().zip(direct) {
+        assert_eq!(kind, wanted, "{many:?}");
+        assert!(about.abs_diff(n) * 10 <= n, "{kind}: {about} for {n}");
+    }
+    // a visitor of the home reads the same index with the user that has no settings of its own
+    let visitor = common::anonymous(&db).await;
+    let seen = visitor.largest_kinds(2, budget(10_000)).await.unwrap();
+    let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
+    assert!(seen.is_about, "{seen:?}");
+    assert_eq!(kinds(&seen), kinds(&many));
+    // it hears of no hidden kind, by the count and by the index, also when most events are of one
+    run(&db, &insert(200_000, 100_000, "1059")).await;
+    rebuild(&db, &ALL).await;
+    for budget in [ANSWER, budget(10_000)] {
+        let seen = visitor.largest_kinds(3, budget).await.unwrap();
+        assert_eq!(kinds(&seen), [1, 7, 0], "{seen:?}");
+        let all = q.largest_kinds(1, budget).await.unwrap();
+        assert_eq!(kinds(&all), [1059], "{all:?}");
+    }
 }

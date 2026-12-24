@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::file;
 
-/// The relays that nostr.watch, applesauce and Amethyst read the feed from (gates/nip66-readers/run, START).
+/// The relays that nostr.watch, applesauce and Amethyst read the feed from.
 const FEED: [&str; 3] = [
     "wss://relay.nostr.watch",
     "wss://relaypag.es",

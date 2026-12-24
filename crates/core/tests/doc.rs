@@ -738,7 +738,13 @@ fn no_value_absent_zero() {
         ("checks", vec!["reason", "reason_text"]),
         (
             "events",
-            vec!["arrived_ms", "matching_at_most", "not_found", "relays"],
+            vec![
+                "arrived_ms",
+                "matching_at_most",
+                "not_found",
+                "relays",
+                "restricted",
+            ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),

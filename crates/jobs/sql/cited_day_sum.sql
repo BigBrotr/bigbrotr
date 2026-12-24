@@ -1,7 +1,8 @@
 -- The {places} most cited events of the insert day {d}, by the different authors of all references and of each kind of
 -- them (docs/spec/statistics.md#cited-day), from cited_day_part, whose key gives the targets one after the other. The
 -- author of the event itself does not count: id_index names it by 4 bytes of its key, and every key that begins so is
--- taken for it, together one author. An event so loses one author at most: only the events whose count is at most one
+-- taken for it, together one author. An event of a restricted kind counts as one that the record does not hold: these rows
+-- go to everybody, and a missing author would say that it is here and whose it is. An event so loses one author at most: only the events whose count is at most one
 -- below that of the last place can have a place, and only these are looked up.
 INSERT INTO cited_day_next
 WITH counted AS (
@@ -21,7 +22,8 @@ near AS (
 -- toFixedString: a comparison of a FixedString with a String drops the zero bytes at its end
 own AS (
   SELECT id8, groupUniqArray(pk4) AS keys FROM id_index
-  WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) GROUP BY id8)
+  WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) AND NOT has({restricted:Array(UInt16)}, kind)
+  GROUP BY id8)
 SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors, others[2], others[3], others[4], others[5], others[6]
 FROM (
   SELECT target,

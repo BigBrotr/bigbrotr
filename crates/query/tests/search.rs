@@ -6,10 +6,11 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
+use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_query::live::{Arrived, Watch};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
@@ -264,6 +265,26 @@ fn numbers(page: &EventsDoc) -> Vec<u64> {
     items.iter().map(|i| i.event.created_at - T0).collect()
 }
 
+/// The events of `db` as a live tail takes them, all under one epoch.
+async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
+    let start = q.arrivals_end().await.unwrap();
+    common::arrive(db, "1795000000000", "1").await;
+    let page = q.arrived(start, 1 << 20, ANSWER).await.unwrap();
+    assert_eq!(page.at, q.arrivals_end().await.unwrap());
+    page.events
+}
+
+/// The numbers of the events of `tail` that a live search of `text` takes, newest first.
+fn taken(tail: &[Arrived], text: &str) -> Vec<u64> {
+    let watch = Watch::new(filter(&searches(text)), Party::default()).unwrap();
+    let numbers = tail.iter().filter(|e| watch.takes(e)).map(|e| {
+        let event: EventBody = serde_json::from_str(&e.json).unwrap();
+        event.created_at - T0
+    });
+    let numbers: BTreeSet<u64> = numbers.collect();
+    numbers.into_iter().rev().collect()
+}
+
 fn refusal<T: std::fmt::Debug>(answer: Result<T, ReadError>) -> ProblemDoc {
     answer.unwrap_err().problem()
 }
@@ -280,7 +301,7 @@ async fn statements(db: &TempDb, n: usize) -> Vec<String> {
 // a query with no token is refused. Source of truth: docs/spec/api.md#search, applied by hand to seven texts.
 #[tokio::test]
 async fn grammar() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "Nostr relays are fast",
         "fast relays for Nostr",
         "e-mail me",
@@ -290,6 +311,7 @@ async fn grammar() {
         "see https://nostr.example",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("nostr relays", &[2, 1][..]),
         ("nostr relays nostr", &[2, 1]),
@@ -304,16 +326,20 @@ async fn grammar() {
         ("nothing", &[]),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
         assert_eq!(page.page.plan, "search");
         assert_eq!((page.page.next, page.read_to), (None, None));
         let counted = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(counted.count, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
-        let refused = refusal(q.events(&filter(&searches(text)), None, ANSWER).await);
+        let refused = refusal(
+            q.events(&filter(&searches(text)), Newest::OfAnyDate, None, ANSWER)
+                .await,
+        );
         assert_eq!(refused.status, 422, "{text}");
         assert_eq!(refused.kind, "/docs/problems#search-unavailable", "{text}");
         assert!(refused.detail.contains("gives no token"), "{refused:?}");
@@ -324,7 +350,7 @@ async fn grammar() {
 // and an emoji with a skin tone or a variation selector by the emoji alone. Source of truth: docs/spec/api.md#search.
 #[tokio::test]
 async fn cjk_phrase() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "我爱比特币",
         "比特 币",
         "比特，币",
@@ -333,6 +359,7 @@ async fn cjk_phrase() {
         "👍",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("比特币", &[1][..]),
         ("爱比", &[1]),
@@ -343,9 +370,10 @@ async fn cjk_phrase() {
         ("🤙🏽", &[5, 4]),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
 }
 
@@ -383,7 +411,11 @@ async fn pages(q: &Query, f: &Filter, budget: Budget, most: usize) -> Vec<Events
         let Some(after) = after.map_or(Some(None), |next| next.map(Some)) else {
             break;
         };
-        pages.push(q.events(f, after.as_ref(), budget).await.unwrap());
+        pages.push(
+            q.events(f, Newest::OfAnyDate, after.as_ref(), budget)
+                .await
+                .unwrap(),
+        );
     }
     pages
 }
@@ -454,7 +486,7 @@ async fn reads_from_the_index() {
     let (db, q) = archive().await;
     let start = common::Reads::from_now(&db).await;
     let f = filter(r#"{"search": "rare", "limit": 3}"#);
-    let page = q.events(&f, None, ANSWER).await.unwrap();
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
     assert_eq!(common::ids_of(&page).len(), 3);
     let reads = start.so_far(&db).await;
     let rows = common::rows(&reads);
@@ -657,7 +689,7 @@ async fn lowered_event() {
         (r#""gm three""#, &[3], 2),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(rows), "{text}");
         let counted = q.count(&f, None, ANSWER).await.unwrap();
@@ -708,7 +740,7 @@ async fn search_marks_inside_the_budget() {
     }
     run(&db, "OPTIMIZE TABLE deletion FINAL").await;
     let f = filter(r#"{"search": "gm", "limit": 60}"#);
-    let whole = q.events(&f, None, ANSWER).await.unwrap();
+    let whole = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
     assert_eq!(whole.page.next, None);
     let whole = whole.items.unwrap();
     assert_eq!(whole.len(), 60);
@@ -750,7 +782,14 @@ async fn holds(kinds: KindRuns, found: &[u16]) {
         json!({ "search": "gm" }),
         json!({ "search": "gm", "ids": all }),
     ] {
-        let page = q.events(&filter(&fields.to_string()), None, ANSWER).await;
+        let page = q
+            .events(
+                &filter(&fields.to_string()),
+                Newest::OfAnyDate,
+                None,
+                ANSWER,
+            )
+            .await;
         assert_eq!(common::ids_of(&page.unwrap()), scan, "{fields}");
     }
     let f = filter(&searches("gm"));
@@ -785,7 +824,10 @@ async fn kinds_list() {
 async fn index_is_used() {
     let (db, q) = searching(&array(&["gm", "gn"])).await;
     let f = filter(&searches("gm"));
-    assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
+    assert_eq!(
+        numbers(&q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap()),
+        [1]
+    );
     let sent = statements(&db, 1).await;
     let sent = sent.iter().find(|sql| sql.contains("hasAllTokens"));
     let sent = sent.unwrap().replace("['gm']", "['nobody']");
@@ -812,7 +854,7 @@ async fn kind_outside_is_refused() {
     let kinds: KindRuns = [0, 1, 30023].map(Kind).into_iter().collect();
     maintain_says(&db, &ready(&kinds)).await;
     let outside = filter(r#"{"search": "gm", "kinds": [7, 6300]}"#);
-    let refused = refusal(q.events(&outside, None, ANSWER).await);
+    let refused = refusal(q.events(&outside, Newest::OfAnyDate, None, ANSWER).await);
     assert_eq!(
         (refused.status, refused.kind.as_str()),
         (422, "/docs/problems#search-unavailable")
@@ -823,7 +865,10 @@ async fn kind_outside_is_refused() {
     );
     assert_eq!(refusal(q.count(&outside, None, ANSWER).await), refused);
     let beside = filter(r#"{"search": "gm", "kinds": [1, 7]}"#);
-    let page = q.events(&beside, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&beside, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(numbers(&page), [1]);
 }
 
@@ -881,13 +926,15 @@ async fn search_with_fields() {
     ];
     for (fields, found) in cases {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
-        for q in [&q, &visitor] {
-            let page = q.events(&f, None, ANSWER).await.unwrap();
+        for (q, is_visitor) in [(&q, false), (&visitor, true)] {
+            let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
             assert_eq!(numbers(&page), found, "{fields}");
             // no row of `events` says these fields
             let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
             let matching = if f.limit == 0 { 4 } else { count(&found) };
-            let matching = (!is_of_others).then_some(matching);
+            // a page of no event reads nothing, and the policy of a visitor reads the kind of each match
+            let is_left_out = is_of_others || is_visitor && f.limit == 0;
+            let matching = (!is_left_out).then_some(matching);
             assert_eq!(page.matching_at_most, matching, "{fields}");
             let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
             let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));
@@ -932,6 +979,7 @@ async fn search_with_fields() {
     let refused = refusal(
         q.events(
             &filter(r#"{"search": "gm", "sort": "arrived_ms"}"#),
+            Newest::OfAnyDate,
             None,
             ANSWER,
         )
@@ -954,7 +1002,7 @@ async fn states() {
         .batch_execute("DELETE FROM role_status")
         .await
         .unwrap();
-    let off = refusal(q.events(&f, None, ANSWER).await);
+    let off = refusal(q.events(&f, Newest::OfAnyDate, None, ANSWER).await);
     assert_eq!(
         (off.status, off.kind.as_str()),
         (422, "/docs/problems#search-unavailable")
@@ -969,7 +1017,7 @@ async fn states() {
         r#"{"state": "building", "progress": 41, "kinds": [[1, 1]], "stop": null}"#,
     )
     .await;
-    let building = q.events(&f, None, ANSWER).await;
+    let building = q.events(&f, Newest::OfAnyDate, None, ANSWER).await;
     assert_eq!(building.as_ref().err().map(ReadError::exit_code), Some(1));
     let building = refusal(building);
     assert_eq!(
@@ -981,5 +1029,8 @@ async fn states() {
     assert_eq!(statements(&db, 0).await, Vec::<String>::new());
 
     maintain_says(&db, &ready(&KindRuns::all())).await;
-    assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
+    assert_eq!(
+        numbers(&q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap()),
+        [1]
+    );
 }

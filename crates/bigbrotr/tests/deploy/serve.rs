@@ -70,8 +70,8 @@ fn serve_starts(release: &Release) {
 }
 
 /// Property: the four steps of docs/spec/deploy.md#public, with the internal CA of Caddy in place of a public
-/// certificate, give an anonymous client that trusts that CA the pages and the API on the public name, `401` on
-/// the operator view, and no `/metrics`; Caddy runs as the operator with the one capability that its binary needs, and
+/// certificate, give an anonymous client that trusts that CA the pages, the API and the WebSocket of the relay on the
+/// public name, `401` on the operator view, and no `/metrics`; Caddy runs as the operator with the one capability that its binary needs, and
 /// serve does not warn of a missing proxy. With the profile on and no `config env` after it Caddy does not start, and
 /// Docker makes no folder of root in its place. Sources of truth: `docker inspect`, the answers over HTTPS.
 fn public_behind_proxy(release: &Release) {
@@ -115,8 +115,28 @@ fn public_behind_proxy(release: &Release) {
         ("/v1/status", "401"),
         ("/metrics", "404"),
     ] {
-        assert_eq!(at(path).0, status, "{path}");
+        // a problem names itself and its request in the page
+        let (got, body) = at(path);
+        assert_eq!(got, status, "{path}: {body}");
     }
+    // the upgrade of the relay passes, and its first message comes back; curl ends at its own limit
+    let mut upgrade = Command::new("curl");
+    upgrade.args(["-s", "-i", "--http1.1", "--max-time", "5", "--resolve", &to]);
+    upgrade.arg("--cacert").arg(&root);
+    for header in [
+        "connection: Upgrade",
+        "upgrade: websocket",
+        "sec-websocket-version: 13",
+        "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==",
+    ] {
+        upgrade.args(["-H", header]);
+    }
+    let answer = upgrade.arg(format!("https://{NAME}:{port}/relay")).output();
+    let answer = String::from_utf8_lossy(&answer.unwrap().stdout).into_owned();
+    assert!(
+        answer.starts_with("HTTP/1.1 101 ") && answer.contains("[\"AUTH\",\""),
+        "{answer}"
+    );
 
     let of = release.inspect("proxy");
     let user = release.inspect("serve")["Config"]["User"].clone();

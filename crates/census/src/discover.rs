@@ -192,15 +192,16 @@ const STREAMS: [Stream; 3] = [
 ];
 
 /// One pass over the stored events at `at_ms` (docs/spec/census.md#sources). With `since` it reads every source from
-/// that insert day to today and moves no position. With no `queue` it writes nothing, and its report says what it
+/// that insert day to today and moves no position. `own`: `Options::own`. With no `queue` it writes nothing, and its report says what it
 /// would write.
 pub async fn pass(
     store: &Store,
     queue: Option<&mut Queue>,
+    own: Option<&RelayUrl>,
     since: Option<Day>,
     at_ms: i64,
 ) -> Result<Report, Error> {
-    let mut sorter = Sorter::new(store, queue, at_ms).await?;
+    let mut sorter = Sorter::new(store, queue, own, at_ms).await?;
     stored(&mut sorter, since, at_ms).await?;
     Ok(sorter.report)
 }
@@ -279,6 +280,7 @@ impl<'a> Sorter<'a> {
     async fn new(
         store: &'a Store,
         queue: Option<&'a mut Queue>,
+        own: Option<&RelayUrl>,
         at_ms: i64,
     ) -> Result<Sorter<'a>, Error> {
         let today = system_time(at_ms - at_ms.rem_euclid(DAY_MS));
@@ -296,7 +298,8 @@ impl<'a> Sorter<'a> {
             at: system_time(at_ms),
             at_ms,
             hosts,
-            seen: HashSet::new(),
+            // read before any source, so that no source brings it
+            seen: own.map(|url| mark(url.as_str())).into_iter().collect(),
             over: Vec::new(),
             again: 0,
             report: Report::default(),
@@ -487,6 +490,8 @@ pub struct Options {
     /// Kinds 10002 and 30166 are both stored below `lean`, so no stored event names a relay
     /// (docs/spec/census.md#sources, own small subscription).
     pub subscribe: bool,
+    /// `[serve] url`, the archive relay of this installation: no relay of the network.
+    pub own: Option<RelayUrl>,
 }
 
 /// The discovery of a census run.
@@ -586,7 +591,13 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             return Ok(());
         };
         let at_ms = self.clock.now_ms();
-        let mut sorter = Sorter::new(self.store, Some(&mut queue), at_ms).await?;
+        let mut sorter = Sorter::new(
+            self.store,
+            Some(&mut queue),
+            self.options.own.as_ref(),
+            at_ms,
+        )
+        .await?;
         let read = self.sources(&mut sorter, heard, at_ms).await;
         // What a cut pass counted holds: its parts are written.
         let report = &sorter.report;

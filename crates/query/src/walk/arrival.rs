@@ -257,7 +257,11 @@ impl Reads<'_> {
             self.relay = self.relay_addresses(f).await?;
         }
         // Read once: an epoch that ends while the request runs is for the next one.
-        let Some(end) = self.q.end_of_walk().await? else {
+        let end = match &self.epochs {
+            Some(epochs) => epochs.last().copied(),
+            None => self.q.end_of_walk().await?,
+        };
+        let Some(end) = end else {
             // no epoch yet: the start of the data
             let start = Key {
                 at: 0,
@@ -296,7 +300,12 @@ impl Reads<'_> {
             let current = self.current_versions(f).await?;
             Some(current.into_iter().map(|c| c.body.idp).collect())
         };
-        let c = Conditions::new(f, current);
+        let mut c = Conditions::new(f, current);
+        if let Some(epochs) = &self.epochs {
+            let epochs: Vec<String> = epochs.iter().map(u64::to_string).collect();
+            c.sql
+                .push_str(&format!(" AND {}", one_of("epoch", &epochs)));
+        }
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
         let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
@@ -347,16 +356,16 @@ impl Reads<'_> {
     }
 
     /// The first epoch of the record; 0 for an empty one. The engine answers it from the smallest key of each part,
-    /// with no row read.
+    /// with no row read, but not for a user with a row policy, who would read every row: the core of `reader` asks it.
     async fn first_epoch(&mut self, f: &Filter) -> Result<u64, ReadError> {
         let sql = "SELECT min(epoch) FROM bigbrotr.by_arrival";
-        self.estimate(sql, f).await?;
-        Ok(self
-            .fetch::<u64>(sql, f)
-            .await?
-            .first()
-            .copied()
-            .unwrap_or(0))
+        self.q = self.asked.whole();
+        let first = match self.estimate(sql, f).await {
+            Ok(_) => self.fetch::<u64>(sql, f).await,
+            Err(e) => Err(e),
+        };
+        self.q = self.asked;
+        Ok(first?.first().copied().unwrap_or(0))
     }
 
     /// The slice that the walk reads now from `from`, with its estimate, which is counted
