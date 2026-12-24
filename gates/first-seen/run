@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# The cost of a millisecond first_seen per sighting on live data (the study #524). No product code.
+#
+# usage: gates/first-seen/run [--source CONTAINER] [--hours H] [--relays K] [--keep]
+#   --source CONTAINER  the ClickHouse container that holds the live record (default bigbrotr-staging-clickhouse-1,
+#                       the staging stack). It is read with clickhouse-client --readonly 1 through docker exec: no
+#                       port of staging, no write to it
+#   --hours H           copy only the sightings of the first H hours of the record (by first_seen): the cost at a
+#                       shorter span, to see how it moves with the span
+#   --relays K          copy only the sightings of K relays of the record (the K lowest cityHash64 of the relay
+#                       number): the cost at fewer relays per event
+#   --keep              keep the scratch database (its name is printed); a test removes it 30 minutes after its last write
+#
+# Steps: the DDL of bigbrotr.sightings is read from the source, so the copies follow the live schema. Four tables
+# in a new database t_<unix>_<hex> of the development ClickHouse ($BB_TEST_CLICKHOUSE, the value of tools/gate) differ
+# only in the column first_seen:
+#   ms_zstd    DateTime64(3) CODEC(ZSTD(3))               the specified form (docs/spec/data.md#sightings)
+#   ms_delta   DateTime64(3) CODEC(Delta, ZSTD(3))
+#   ms_dd      DateTime64(3) CODEC(DoubleDelta, ZSTD(3))
+#   s_zstd     DateTime CODEC(ZSTD(3))                    seconds: toDateTime, the floor of the time
+# Each table has min_bytes_for_wide_part = 0: system.columns counts the bytes of Wide parts only, and a small month
+# would stay a Compact part with rows but no bytes. The source rows stream into ms_zstd (Native format), then
+# INSERT ... SELECT into the other three, then OPTIMIZE ... FINAL of each (optimize_throw_if_noop = 1, so a merge
+# that gives up is an error), so each partition is one part, as a merged month is.
+#
+# It prints the source, "rows N sightings_per_event E" (after the merge), and "bytes_per_row <table> <B>":
+# system.columns.data_compressed_bytes of first_seen over N. It exits 1 and prints no figure when the four row counts
+# differ, a part is not Wide, a partition has more than one part, or a figure is 0. Measured values only: the
+# thresholds are those of the study issue, read by the planner.
+set -euo pipefail
+
+SOURCE=bigbrotr-staging-clickhouse-1
+HOURS=""
+RELAYS=""
+KEEP=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --source) SOURCE=$2; shift 2;;
+    --hours) HOURS=$2; shift 2;;
+    --relays) RELAYS=$2; shift 2;;
+    --keep) KEEP=1; shift;;
+    *) sed -n '4,13p' "$0" >&2; exit 2;;
+  esac
+done
+case "$HOURS" in '') ;; *[!0-9]*|0) echo "first-seen: --hours takes a whole number above 0" >&2; exit 2;; esac
+case "$RELAYS" in '') ;; *[!0-9]*|0) echo "first-seen: --relays takes a whole number above 0" >&2; exit 2;; esac
+
+CH=${BB_TEST_CLICKHOUSE:-http://bigbrotr:bigbrotr@127.0.0.1:18123}
+DB=t_$(date +%s)_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+
+ch() { curl -sSf "$CH/" --data-binary "$1"; }
+src() { docker exec "$SOURCE" clickhouse-client --readonly 1 --max_threads 2 -q "$1"; }
+
+cleanup() { [ "$KEEP" = 1 ] || ch "DROP DATABASE IF EXISTS $DB" > /dev/null || true; }
+trap cleanup EXIT
+
+ddl=$(src "SHOW CREATE TABLE bigbrotr.sightings FORMAT TSVRaw")
+# shellcheck disable=SC2016 # the backticks quote a ClickHouse name, not a command
+grep -q '^ *`first_seen` ' <<< "$ddl" || { echo "first-seen: no column first_seen in the source DDL" >&2; exit 1; }
+
+where="1"
+if [ -n "$HOURS" ]; then
+  where="$where AND first_seen < (SELECT min(first_seen) FROM bigbrotr.sightings) + INTERVAL $HOURS HOUR"
+fi
+if [ -n "$RELAYS" ]; then
+  where="$where AND relay IN (SELECT DISTINCT relay FROM bigbrotr.sightings ORDER BY cityHash64(relay) LIMIT $RELAYS)"
+fi
+# A separate assignment: a failed query in "read <<< $(...)" would not stop the script under set -e.
+stats=$(src "SELECT round(dateDiff('second', min(first_seen), max(first_seen)) / 3600, 2), uniqExact(relay)
+  FROM bigbrotr.sightings WHERE $where FORMAT TSV")
+read -r span relays <<< "$stats"
+echo "source $SOURCE span_hours $span relays $relays"
+
+ch "CREATE DATABASE $DB" > /dev/null
+[ "$KEEP" = 0 ] || echo "database $DB"
+TABLES="ms_zstd ms_delta ms_dd s_zstd"
+for t in $TABLES; do
+  case $t in
+    ms_zstd)  col='SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3))';;
+    ms_delta) col='SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, ZSTD(3))';;
+    ms_dd)    col='SimpleAggregateFunction(min, DateTime64(3)) CODEC(DoubleDelta, ZSTD(3))';;
+    s_zstd)   col='SimpleAggregateFunction(min, DateTime) CODEC(ZSTD(3))';;
+  esac
+  # Line 1 names the table; the first_seen line is the only one that differs between the four.
+  ch "$(sed -e "1s/^CREATE TABLE [^ ]*/CREATE TABLE $DB.$t/" \
+            -e "s/^\( *\)\`first_seen\` .*/\1\`first_seen\` $col,/" <<< "$ddl")" > /dev/null
+  ch "ALTER TABLE $DB.$t MODIFY SETTING min_bytes_for_wide_part = 0" > /dev/null
+done
+
+src "SELECT * FROM bigbrotr.sightings WHERE $where FORMAT Native" \
+  | curl -sSf -X POST -T - "$CH/?query=INSERT%20INTO%20$DB.ms_zstd%20FORMAT%20Native" > /dev/null
+ch "INSERT INTO $DB.ms_delta SELECT * FROM $DB.ms_zstd" > /dev/null
+ch "INSERT INTO $DB.ms_dd SELECT * FROM $DB.ms_zstd" > /dev/null
+ch "INSERT INTO $DB.s_zstd SELECT * REPLACE (toDateTime(first_seen) AS first_seen) FROM $DB.ms_zstd" > /dev/null
+for t in $TABLES; do ch "OPTIMIZE TABLE $DB.$t FINAL SETTINGS optimize_throw_if_noop = 1" > /dev/null; done
+
+fail() { echo "first-seen: $1" >&2; shift; printf '%s\n' "$@" >&2; exit 1; }
+bad=$(ch "SELECT table, partition, count(), groupUniqArray(part_type) FROM system.parts
+  WHERE database = '$DB' AND active GROUP BY table, partition
+  HAVING count() > 1 OR has(groupUniqArray(part_type), 'Compact') ORDER BY table, partition FORMAT TSV")
+[ -z "$bad" ] || fail "a partition is not one Wide part (table, partition, parts, types):" "$bad"
+
+counts=$(ch "SELECT table, sum(rows) FROM system.parts WHERE database = '$DB' AND active GROUP BY table FORMAT TSV")
+rows=$(awk '{ print $2 }' <<< "$counts" | sort -u)
+if [ "$(wc -l <<< "$counts")" != 4 ] || [ "$(wc -l <<< "$rows")" != 1 ]; then
+  fail "the four tables do not hold the same rows:" "$counts"
+fi
+per_event=$(ch "SELECT round(count() / uniqExact(id), 3) FROM $DB.ms_zstd")
+figures=$(ch "SELECT table, round(data_compressed_bytes / $rows, 4) FROM system.columns
+    WHERE database = '$DB' AND name = 'first_seen' ORDER BY data_compressed_bytes FORMAT TSV")
+if [ "$(wc -l <<< "$figures")" != 4 ] || awk '$2 == 0 { z = 1 } END { exit !z }' <<< "$figures"; then
+  fail "a figure is missing or 0:" "$figures"
+fi
+echo "rows $rows sightings_per_event $per_event"
+while read -r t b; do echo "bytes_per_row $t $b"; done <<< "$figures"

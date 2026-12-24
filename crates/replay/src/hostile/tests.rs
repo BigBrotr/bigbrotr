@@ -1533,7 +1533,7 @@ fn closed_by_server(ws: &mut Ws) {
 /// Property: a client whose upgrade got 101 is closed by a `stop_backend` that runs right after it, with no step
 /// between: the connection is registered under the lock that answered the upgrade. Each of 64 relays plays the
 /// sequence once on a runtime of several threads, so the server task may still run when `stop_backend` does.
-/// Source of truth: the count of sockets that this test opened.
+/// Source of truth: the one socket that this test opens on each relay, which it reads to its end.
 #[test]
 fn stop_backend_closes_a_fresh_upgrade() {
     let rt = running();

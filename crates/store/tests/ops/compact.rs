@@ -1270,8 +1270,9 @@ async fn waits_for_replaced_parts() {
 // still written. A checkpoint whose end is as old as the wait is not waited for: the next run, with the read still on,
 // rewrites the second partition at once and ends on its own replaced parts. No verdict comes from a clock: a wait of 0
 // is over at the first read. Source of truth: docs/spec/data.md#replaced-parts (at the limit the run ends and its
-// partitions wait; a run first waits for the partition of the checkpoint when its end is less than the wait old), the
-// bytes of the active parts in `system.parts` before the runs, `system.parts` of the second partition.
+// partitions wait; a later run waits for the partition of the checkpoint the same way, so not past that limit after the
+// end of its rewrite), the bytes of the active parts in `system.parts` before the runs, `system.parts` of the second
+// partition.
 #[tokio::test]
 async fn replaced_wait_limit() {
     let db = setup().await;
