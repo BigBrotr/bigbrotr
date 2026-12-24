@@ -974,7 +974,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "`doctor` prints the relays and the times of the sightings",
-        "/sightings/relays /sightings/first_seen /sightings/last_seen /sightings/span_s",
+        "/sightings/relays /sightings/first_seen_ms /sightings/last_seen_ms /sightings/span_s",
     ),
     (
         "bigbrotr.status.history/1",

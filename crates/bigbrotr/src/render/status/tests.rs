@@ -62,7 +62,7 @@ fn first_start() -> StatusDoc {
         "events": 7_204, "relays": 398, "since_ms": since, "events_today": 7_204, "events_yesterday": 0
     });
     doc["sightings"] = json!({
-        "count": 31_880, "relays": 398, "first_seen": "2027-02-02T10:12:01Z", "last_seen": "2027-02-02T10:13:59Z",
+        "count": 31_880, "relays": 398, "first_seen_ms": since + 1_000, "last_seen_ms": since + 119_000,
         "span_s": 118, "as_of": null, "so_far_ms": now, "missing": {}
     });
     doc["lag"]["live_p95_s"] = json!(1.4);

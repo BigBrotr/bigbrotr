@@ -74,17 +74,17 @@ impl Surfaces {
     }
 }
 
-/// The time `ms` to the second, by PostgreSQL.
-async fn utc(db: &TempDb, ms: i64) -> String {
-    let sql = r#"SELECT to_char(to_timestamp($1::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#;
+/// The UTC day of `ms`, by PostgreSQL.
+async fn day_of(db: &TempDb, ms: i64) -> String {
+    let sql = "SELECT to_char(to_timestamp($1::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
     let row = db.postgres().query_one(sql, &[&(ms / 1000)]).await;
     row.unwrap().get(0)
 }
 
 /// The words of a count that is not there.
 fn none(word: &str) -> Value {
-    json!({ "count": null, "relays": null, "first_seen": null, "last_seen": null, "span_s": null, "as_of": null,
-            "so_far_ms": null, "missing": { "count": word, "relays": word, "first_seen": word, "last_seen": word,
+    json!({ "count": null, "relays": null, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
+            "so_far_ms": null, "missing": { "count": word, "relays": word, "first_seen_ms": word, "last_seen_ms": word,
                                             "span_s": word } })
 }
 
@@ -133,12 +133,12 @@ async fn sightings_are_one_count() {
     }
     done("relay_span", 20_502).await;
     let whole = |count: u64, as_of: &str| {
-        json!({ "count": count, "relays": 3, "first_seen": "2026-02-17T00:00:01Z", "last_seen": "2026-02-18T23:59:59Z",
+        json!({ "count": count, "relays": 3, "first_seen_ms": 1_771_286_401_250_i64, "last_seen_ms": 1_771_459_199_900_i64,
                 "span_s": 172_798, "as_of": as_of, "so_far_ms": null, "missing": {} })
     };
     surfaces.all_have(&whole(131, "2026-02-18"), "131 sightings up to 2026-02-18");
     let text = surfaces.run(&["doctor"], &surfaces.env).1;
-    let line = "data\tfirst_seen\t2026-02-17T00:00:01Z\t2026-02-18T23:59:59Z\t172798\n";
+    let line = "data\tfirst_seen\t2026-02-17 00:00:01 UTC\t2026-02-18 23:59:59 UTC\t172798\n";
     assert!(
         text.contains("data\trelays_with_sightings\t3\n") && text.contains(line),
         "{text}"
@@ -186,7 +186,7 @@ async fn first_day_so_far() {
     let ch = async |sql: &str| record::ch(&db, sql).await;
     let surfaces = Surfaces::new(&db).await;
     let so_far = |count: u64, relays: u64, times: Value| {
-        json!({ "count": count, "relays": relays, "first_seen": times[0], "last_seen": times[1], "span_s": times[2],
+        json!({ "count": count, "relays": relays, "first_seen_ms": times[0], "last_seen_ms": times[1], "span_s": times[2],
                 "as_of": null, "so_far_ms": null, "missing": {} })
     };
     surfaces.all_have(
@@ -229,7 +229,7 @@ async fn first_day_so_far() {
     .await;
     ch("INSERT INTO sightings SELECT created_at, id, 9, 'import', 1, first_seen - 86400, ins, kind FROM sightings WHERE relay = 1")
         .await;
-    let times = json!([utc(&db, first).await, utc(&db, first + 9_250).await, 9]);
+    let times = json!([first, first + 9_250, 9]);
     surfaces.all_have(&so_far(4, 2, times), "4 sightings so far, at ");
 
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
@@ -250,8 +250,8 @@ async fn first_day_so_far() {
     let mut want = so_far(
         4,
         1,
-        json!(["2026-02-17T00:00:00Z", "2026-02-17T00:00:09Z", 9]),
+        json!([1_771_286_400_000_i64, 1_771_286_409_000_i64, 9]),
     );
-    want["as_of"] = json!(utc(&db, now).await[..10]);
+    want["as_of"] = json!(day_of(&db, now).await);
     surfaces.all_have(&want, "4 sightings up to ");
 }

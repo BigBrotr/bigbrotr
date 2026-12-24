@@ -121,8 +121,8 @@
   "sightings": {
     "count": 8301557004,
     "relays": 1688,
-    "first_seen": "2027-05-12T09:11:41Z",
-    "last_seen": "2027-05-17T23:58:09Z",
+    "first_seen_ms": 1810113101000,
+    "last_seen_ms": 1810598289000,
     "span_s": 485188,
     "as_of": "2027-05-17",
     "so_far_ms": null,

@@ -279,11 +279,11 @@ pub struct Sightings {
     pub count: Option<u64>,
     /// The relays that they are on.
     pub relays: Option<u64>,
-    /// When the first event arrived here, RFC 3339; an import brings no time. Null with no arrival.
-    pub first_seen: Option<String>,
-    /// When a relay last gave or announced an event for the first time, RFC 3339. Null with no arrival.
-    pub last_seen: Option<String>,
-    /// `last_seen` − `first_seen` in whole seconds. Null with no arrival.
+    /// When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.
+    pub first_seen_ms: Option<i64>,
+    /// When a relay last gave or announced an event for the first time, Unix milliseconds. Null with no arrival.
+    pub last_seen_ms: Option<i64>,
+    /// The whole seconds between the two. Null with no arrival.
     pub span_s: Option<u64>,
     /// The closed insert day up to which all of it holds; null before the first one.
     pub as_of: Option<String>,
@@ -295,7 +295,7 @@ pub struct Sightings {
 impl Sightings {
     const COUNT: &str = "count";
     /// What rests on the arrivals of each relay.
-    const ARRIVALS: [&str; 4] = ["relays", "first_seen", "last_seen", "span_s"];
+    const ARRIVALS: [&str; 4] = ["relays", "first_seen_ms", "last_seen_ms", "span_s"];
 
     /// Nothing, for the cause `word`.
     pub fn none(word: MissingWord) -> Sightings {
@@ -303,8 +303,8 @@ impl Sightings {
         Sightings {
             count: None,
             relays: None,
-            first_seen: None,
-            last_seen: None,
+            first_seen_ms: None,
+            last_seen_ms: None,
             span_s: None,
             as_of: None,
             so_far_ms: None,

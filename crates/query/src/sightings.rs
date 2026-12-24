@@ -19,8 +19,8 @@ const WITHIN: Duration = Duration::from_secs(1);
 /// threads on the loaded development host, 4 M took 1.9 s.
 const FIRST_DAY: u64 = 2_000_000;
 
-/// The relays, the first and the last arrival, and the ms between them.
-type Arrivals = (u64, Option<String>, Option<String>, Option<i64>);
+/// The relays, and the ms of the first and the last arrival.
+type Arrivals = (u64, Option<i64>, Option<i64>);
 
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, what
 /// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader` does
@@ -38,12 +38,10 @@ pub async fn sightings(ch: &clickhouse::Client) -> Sightings {
     }
 }
 
-/// The first and the last of the arrivals `first` and `last` of each relay `relay`, as `Arrivals`.
+/// `Arrivals` from the columns `relay`, `first` and `last`.
 fn arrivals(relay: &str, first: &str, last: &str) -> String {
-    let form = "'%Y-%m-%dT%H:%i:%SZ', 'UTC'";
     format!(
-        "uniqExact({relay}), formatDateTime(minOrNull({first}) AS a, {form}), formatDateTime(maxOrNull({last}) AS b, {form}), \
-         toUnixTimestamp64Milli(b) - toUnixTimestamp64Milli(a)"
+        "uniqExact({relay}), toUnixTimestamp64Milli(minOrNull({first})), toUnixTimestamp64Milli(maxOrNull({last}))"
     )
 }
 
@@ -59,18 +57,9 @@ async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
          CROSS JOIN (SELECT {} FROM relay_span) AS r",
         arrivals("relay", "first_seen", "last_seen")
     );
-    type Row = (
-        u16,
-        u8,
-        u64,
-        u64,
-        u64,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-    );
+    type Row = (u16, u8, u64, u64, u64, Option<i64>, Option<i64>);
     let row: Row = ch.query(&sql).fetch_one().await?;
-    let (day, ahead, events, count, relays, first, last, span) = row;
+    let (day, ahead, events, count, relays, first, last) = row;
     if day == 0 {
         return Ok(None);
     }
@@ -78,7 +67,7 @@ async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
     if ahead == 1 {
         return Ok(Some(Sightings::count_alone(count, as_of)));
     }
-    let found = counted(events > 0, count, (relays, first, last, span));
+    let found = counted(events > 0, count, (relays, first, last));
     let as_of = found.count.map(|_| as_of);
     Ok(Some(Sightings { as_of, ..found }))
 }
@@ -97,16 +86,16 @@ async fn so_far(ch: &clickhouse::Client) -> Result<Sightings, Error> {
         WITHIN.as_secs()
     );
     let now = unix_ms(SystemTime::now());
-    type Row = (u64, u64, u64, Option<String>, Option<String>, Option<i64>);
+    type Row = (u64, u64, u64, Option<i64>, Option<i64>);
     let row: Row = ch.query(&sql).fetch_one().await?;
-    let (events, count, relays, first, last, span) = row;
-    let found = counted(events > 0, count, (relays, first, last, span));
+    let (events, count, relays, first, last) = row;
+    let found = counted(events > 0, count, (relays, first, last));
     let so_far_ms = found.count.map(|_| now);
     Ok(Sightings { so_far_ms, ..found })
 }
 
 /// The document of `count` sightings, with no cut yet; `events`: the record has one.
-fn counted(events: bool, count: u64, (relays, first_seen, last_seen, span): Arrivals) -> Sightings {
+fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arrivals) -> Sightings {
     if events && count == 0 {
         // Events on no relay: their provenance was never recorded.
         return Sightings::none(MissingWord::NotRecorded);
@@ -114,9 +103,11 @@ fn counted(events: bool, count: u64, (relays, first_seen, last_seen, span): Arri
     Sightings {
         count: Some(count),
         relays: Some(relays),
-        first_seen,
-        last_seen,
-        span_s: span.map(|ms| ms.unsigned_abs() / 1000),
+        first_seen_ms,
+        last_seen_ms,
+        span_s: first_seen_ms
+            .zip(last_seen_ms)
+            .map(|(first, last)| first.abs_diff(last) / 1000),
         as_of: None,
         so_far_ms: None,
         missing: Missing::default(),
