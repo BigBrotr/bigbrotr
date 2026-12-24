@@ -226,7 +226,7 @@ Distinct events seen on each canonical relay per UTC day of `created_at`, whatev
 
 ## stats/relay_first
 
-Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. Not the fastest relay: the times hold the network distance from the installation. Files: `stats/relay_first/part-NNNN.parquet`.
+Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation. Files: `stats/relay_first/part-NNNN.parquet`.
 
 | Column | Type | Meaning |
 |---|---|---|

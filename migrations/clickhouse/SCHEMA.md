@@ -1258,7 +1258,7 @@ SELECT relay, events, declared_share FROM bb.relay_declared ORDER BY events DESC
 
 Statistics view.
 
-Live events per relay and month, and those of which the first live arrival at this host came from the relay. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.
+Live events per relay and month, and those of which the first live arrival at this host came from the relay. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.
 
 Answers: From which relays do events first arrive live at this host, and does their author declare that relay?
 

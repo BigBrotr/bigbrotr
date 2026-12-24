@@ -43,9 +43,9 @@ FROM came GROUP BY r, month, declared, day ORDER BY ALL";
 // address counts for its canonical relay, and an arrival after AUTH is live too. The author declares the relay by the
 // list that held at `created_at`: not by a later list or a `read` entry, and with no list then, a list at `meta` or the
 // last second of 64 bits it is not known. No row for an event that was seen on a day before or by a request only, and
-// for a gift wrap and a group message, each signed by a one-time key. Over the relays the first arrivals are the events with a live arrival. The rows of a day stay as they
-// are when the next one comes, and a second run in slices and a rebuild write the same rows. Source of truth: the rows
-// by hand, and the direct query.
+// for a gift wrap and a group message, each signed by a one-time key. Over the relays the first arrivals are the events
+// with a live arrival. The rows of a day stay as they are when the next one comes, and a second run in slices and a
+// rebuild write the same rows. Source of truth: the rows by hand, and the direct query.
 #[tokio::test]
 async fn relay_first_live_only() {
     let rig = rig(&FIRST_STEPS, D + 1).await;
