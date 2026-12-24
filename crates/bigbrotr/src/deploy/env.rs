@@ -937,15 +937,15 @@ fn wrapper(input: &Input, project: &str, block: &[String]) -> String {
     ];
     let there = there.map(|(path, is)| format!("[ {}-e {path} ]", if is { "" } else { "! " }));
     include_str!("bigbrotr.sh")
-        .replace("{version}", env!("CARGO_PKG_VERSION"))
-        .replace("{project}", project)
-        .replace("{made}", &block.iter().find_map(key).unwrap_or_default())
-        .replace("{not_with}", &not_with.join("|"))
+        .replace("@version@", env!("CARGO_PKG_VERSION"))
+        .replace("@project@", project)
+        .replace("@made@", &block.iter().find_map(key).unwrap_or_default())
+        .replace("@not_with@", &not_with.join("|"))
         .replace(
-            "{reads}",
+            "@reads@",
             &READS.map(|read| format!("'{read} '*")).join("|"),
         )
-        .replace("{there}", &there.join(" && "))
+        .replace("@there@", &there.join(" && "))
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.

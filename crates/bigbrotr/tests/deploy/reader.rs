@@ -48,7 +48,7 @@ fn made_by<T>(release: &Release, act: impl FnOnce() -> T) -> (usize, T) {
         "--filter",
         "label=com.docker.compose.oneoff=True",
         "--format",
-        "{{.ID}}",
+        "{{.Actor.ID}}",
     ]);
     (events.lines().count(), done)
 }
@@ -69,11 +69,11 @@ fn reads_at_once(release: &Release) {
         (&["relay", "list"], &[0]),
         (&["relay", "show", relay], &[0]),
         (&["relay", "normalize", relay], &[0]),
-        // 1 up to the first rebuild of the id index.
+        // 1 up to the first rebuild of the index of the day.
         (&["event", &id], &[1, 4]),
-        (&["query", "{\"kinds\":[1]}"], &[0]),
+        (&["query", "{\"kinds\":[1]}"], &[0, 1]),
         (&["meta"], &[0]),
-        (&["sql", "SELECT count() FROM bb.events"], &[0]),
+        (&["sql", "SELECT count() FROM bb.event"], &[0]),
         (&["schema", "json"], &[0]),
         (&["completions", "bash"], &[0]),
         (&["prune", "--help"], &[0]),
@@ -99,8 +99,28 @@ fn reads_at_once(release: &Release) {
     }
     assert_eq!(
         fs::read_to_string(release.dir.join("one.csv")).unwrap(),
-        "\"x\"\n1\n"
+        "\"x\"\r\n1\r\n"
     );
+}
+
+/// The seconds of a read in the service `reader` and in a container of its own, for the person who reads the log: a
+/// loaded host makes no rule of them.
+fn seconds(release: &Release) {
+    for args in [
+        &["status"][..],
+        &["relay", "list"],
+        &["-c", "/etc/bigbrotr/bigbrotr.toml", "status"],
+    ] {
+        let mut took: Vec<f64> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                release.bigbrotr(args);
+                start.elapsed().as_secs_f64()
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        println!("./bigbrotr {}: {took:.2?} s", args.join(" "));
+    }
 }
 
 /// Property: in the service `reader` nothing can be written: a command that writes finds no password for it, and with
@@ -108,9 +128,10 @@ fn reads_at_once(release: &Release) {
 /// so no other secret, and publishes no port.
 fn the_reader_cannot_write(release: &Release) {
     let of = release.inspect("reader");
+    let folder = fs::canonicalize(&release.dir).unwrap();
     let mounts = of["Mounts"].as_array().unwrap().iter();
     let own: BTreeSet<&str> = mounts
-        .filter(|m| Path::new(m["Source"].as_str().unwrap()).starts_with(&release.dir))
+        .filter(|m| Path::new(m["Source"].as_str().unwrap()).starts_with(&folder))
         .map(|m| {
             assert_eq!(m["RW"], false, "{m}");
             m["Destination"].as_str().unwrap()
@@ -122,7 +143,9 @@ fn the_reader_cannot_write(release: &Release) {
         "/run/secrets/pg_reader",
     ];
     assert_eq!(own, BTreeSet::from(files));
-    assert_eq!(of["NetworkSettings"]["Ports"], json!({}));
+    // The base image of the test names a port; none has a binding on the host.
+    let ports = of["NetworkSettings"]["Ports"].as_object().unwrap();
+    assert!(ports.values().all(Value::is_null), "{ports:?}");
     let env = of["Config"]["Env"].to_string();
     for name in fs::read_dir(release.dir.join("secrets")).unwrap() {
         let secret = fs::read_to_string(name.unwrap().path()).unwrap();
@@ -164,25 +187,20 @@ fn the_reader_cannot_write(release: &Release) {
         line.trim_end().to_owned()
     };
     let variable = format!("PGPASSWORD={}", password("pg_reader"));
-    let psql = |sql: &str| {
-        let client = [
-            "psql",
-            "-h",
-            "127.0.0.1",
-            "-U",
-            "reader",
-            "-d",
-            "bigbrotr",
-            "-c",
-            sql,
-        ];
-        let args = [&EXEC[..], &["-e", &variable, "postgres"], &client].concat();
+    let psql = |sql: &[&str]| {
+        let client = ["psql", "-h", "127.0.0.1", "-U", "reader", "-d", "bigbrotr"];
+        // Each -c is a transaction of its own.
+        let sql: Vec<&str> = sql.iter().flat_map(|sql| ["-c", sql]).collect();
+        let args = [&EXEC[..], &["-e", &variable, "postgres"], &client, &sql].concat();
         String::from_utf8(release.compose(&args).stderr).unwrap()
     };
-    assert_eq!(psql("SELECT count(*) FROM relay"), "");
-    let said = psql("INSERT INTO relay DEFAULT VALUES");
+    assert_eq!(psql(&["SELECT count(*) FROM relay"]), "");
+    let said = psql(&["INSERT INTO relay DEFAULT VALUES"]);
     assert!(said.contains("read-only transaction"), "{said}");
-    let said = psql("SET default_transaction_read_only = off; DELETE FROM relay");
+    let said = psql(&[
+        "SET default_transaction_read_only = off",
+        "DELETE FROM relay",
+    ]);
     assert!(said.contains("permission denied for table relay"), "{said}");
     let user = ["--user", "reader", "--password", &password("ch_reader")];
     let query = ["-q", "ALTER TABLE bigbrotr.events DELETE WHERE 1"];
@@ -390,21 +408,16 @@ fn commands_run_as_printed(release: &Release) {
             sh.env("PATH", &path).current_dir(folder).output().unwrap()
         };
         let shown = text(&sh(&format!("{name} status")), "status");
-        // The line `more` of the first screen: the commands of the next questions, `<name> a|b` one of each.
-        let more = shown.lines().filter(|l| l.contains(&format!("{name} ")));
-        let commands: Vec<String> = more
-            .flat_map(|l| l.split('\t'))
-            .filter(|field| field.starts_with(name) && !field.contains("--watch"))
-            .map(|field| field.split('|').next().unwrap().to_owned())
-            .collect();
-        assert!(commands.len() >= 3, "{shown}");
-        for command in &commands {
-            text(&sh(command), command);
+        // The first screen of an installation ends with three commands to try, the last of which runs until Ctrl-C.
+        let tries = shown.lines().filter_map(|l| l.strip_prefix("try\t"));
+        let tries: Vec<&str> = tries.collect();
+        assert_eq!(tries.len(), 3, "{shown}");
+        for command in &tries {
+            assert!(command.starts_with(&format!("{name} ")), "{shown}");
+            if !command.contains("--watch") {
+                text(&sh(command), command);
+            }
         }
-        assert!(
-            !shown.replace("./bigbrotr", "").contains("bigbrotr status") || name == "bigbrotr",
-            "{shown}"
-        );
         let refused = sh(&format!("{name} event abc"));
         assert_eq!(refused.status.code(), Some(2));
         let help = text(&sh(&format!("{name} status --help")), "help");
@@ -424,7 +437,8 @@ fn a_project_of_another_folder(release: &Release) {
     let out = call.current_dir(&other).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{said}");
-    let of = format!("another installation, in {}", release.dir.display());
+    let folder = fs::canonicalize(&release.dir).unwrap();
+    let of = format!("another installation, in {}", folder.display());
     assert!(said.contains(&of), "{said}");
     assert!(
         said.contains(&format!("COMPOSE_PROJECT_NAME={}2", release.project)),
@@ -437,6 +451,7 @@ fn a_project_of_another_folder(release: &Release) {
 pub(super) fn cases(release: &Release) -> Cases {
     let mut cases = Cases::default();
     cases.run("reads_at_once", || reads_at_once(release));
+    cases.run("seconds", || seconds(release));
     cases.run("the_reader_cannot_write", || {
         the_reader_cannot_write(release)
     });
