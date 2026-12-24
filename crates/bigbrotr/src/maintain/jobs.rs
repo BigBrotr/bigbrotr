@@ -9,7 +9,8 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{HeavyMigration, NextJob};
+use bigbrotr_core::KindRuns;
+use bigbrotr_core::doc::{HeavyMigration, NextJob, SearchSurface, TextIndex};
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
@@ -24,10 +25,13 @@ use bigbrotr_store::migrations::{Files, SchemaLock};
 use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
-use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub};
+use bigbrotr_store::ops::{
+    Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index,
+};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use super::search::{Built, Search};
 use crate::config::QuietHour;
 use crate::date::unix_ms;
 use crate::rebuild::slice_rows;
@@ -88,6 +92,7 @@ enum Work {
     Compaction,
     Scrub,
     Migration,
+    TextIndex,
     Refetch,
 }
 
@@ -136,10 +141,10 @@ impl Job {
 /// two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not under
 /// a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The rewrite of a
-/// heavy migration is the last heavy one: it runs one partition at a time for hours or days, and each other job that is
-/// due goes before the next one. `refetch` is last, as it is due again at the tick after each step: before the others it
-/// would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 13] = [
+/// heavy migration and the build of the text index are the last heavy ones: each runs one partition at a time for hours
+/// or days, and each other job that is due goes before the next one. `refetch` is last, as it is due again at the tick
+/// after each step: before the others it would take the start of every tick from them.
+pub(crate) const TABLE: [Job; 14] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -187,6 +192,12 @@ pub(crate) const TABLE: [Job; 13] = [
     Job {
         every: Every::Needed,
         ..daily("migration", Work::Migration)
+    },
+    // It asks for the go-ahead itself, before each partition.
+    Job {
+        every: Every::Needed,
+        go_ahead: false,
+        ..daily("text_index", Work::TextIndex)
     },
     Job {
         every: Every::Needed,
@@ -281,6 +292,7 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    search: Search,
     quiet_ms: i64,
     /// The migrations of this binary, or in a test those and a heavy file after them.
     files: Files<'static>,
@@ -317,10 +329,12 @@ impl With {
     }
 
     /// Cancels the bulk statements of maintain in the engine, those of a killed run too, and ends the rewrite of a heavy
-    /// migration, which goes on after the cancel of its statement (docs/spec/cli.md#migrate).
+    /// migration and the build of the text index, which go on after the cancel of their statement
+    /// (docs/spec/cli.md#migrate).
     async fn cancel(&self) -> Result<(), bigbrotr_store::Error> {
         bulk::cancel(&self.store).await?;
-        rewrite::end(&self.store, self.files).await
+        rewrite::end(&self.store, self.files).await?;
+        text_index::TextIndex::of(&self.store).await?.end().await
     }
 }
 
@@ -344,6 +358,8 @@ pub(crate) struct Jobs {
     rewrites: Option<rewrite::Open>,
     /// A refetch waited or ran at the last `start`.
     refetch: bool,
+    /// The text index at the last `start` that read it; `None` before the first.
+    index: Option<Option<TextIndex>>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -357,6 +373,7 @@ impl Jobs {
         config: Checked,
         facts: Facts,
         (keep, quiet_hour): (Keep, QuietHour),
+        search: Option<KindRuns>,
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
@@ -371,6 +388,7 @@ impl Jobs {
                 config,
                 facts,
                 keep,
+                search: Search::new(search),
                 quiet_ms: quiet_hour.utc_ms(),
                 files: Files::BINARY,
                 turns: Turns::default(),
@@ -382,6 +400,7 @@ impl Jobs {
             lacking: Lacking::default(),
             rewrites: None,
             refetch: false,
+            index: None,
             cancel: None,
         }
     }
@@ -429,9 +448,21 @@ impl Jobs {
         self.rewrites = Some(rewrite::Open { first, due: false });
     }
 
+    /// `maintain.text_index` of `bigbrotr.status/1` as `start` last read it; `None` before the first read.
+    pub(crate) fn text_index(&self) -> Option<Option<&TextIndex>> {
+        self.index.as_ref().map(|i| i.as_ref())
+    }
+
+    /// Takes `text_index` of the last row of maintain, which stands until ClickHouse answers: a search does not stop
+    /// for a restart of maintain, and a stopped index does not start by one.
+    pub(crate) fn restore_text_index(&mut self, last: Option<TextIndex>) {
+        self.with.search.restore(last.as_ref());
+        self.index = Some(last);
+    }
+
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
-    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued, and
-    /// `refetch` only while a kind waits for it.
+    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued, the
+    /// build of the text index only while a partition lacks it, and `refetch` only while a kind waits for it.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
@@ -440,6 +471,10 @@ impl Jobs {
             Work::Locators => !self.lacking.whole.is_empty(),
             Work::MarkedDays => self.lacking.days,
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
+            Work::TextIndex => {
+                let index = self.index.as_ref().and_then(Option::as_ref);
+                index.is_some_and(|i| i.state == SearchSurface::Building)
+            }
             Work::Refetch => self.refetch,
             _ => true,
         }
@@ -549,6 +584,15 @@ impl Jobs {
             tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
             false
         });
+        // Not before the last row is read, which can hold a stop.
+        if self.index.is_some() {
+            match self.with.search.follow(store).await {
+                Ok(index) => self.index = Some(index),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the text index was not switched or read; the next tick does it");
+                }
+            }
+        }
         let mut bulk = None;
         for job in self.table {
             let mut same = self.running.iter().filter(|r| r.job.heavy == job.heavy);
@@ -877,6 +921,17 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             );
             Ok(End::Again(MARKED_EVERY_MS))
         }
+        Work::TextIndex => Ok(
+            match Box::pin(with.search.build(store, config.disk_free_min)).await? {
+                Built::Whole => {
+                    tracing::info!("the text index is built");
+                    End::Done
+                }
+                Built::Part => End::Again(0),
+                Built::Held => End::Again(MINUTE_MS),
+                Built::NoRoom => End::Again(AGAIN_MS),
+            },
+        ),
         Work::Refetch => loop {
             match refetch::step(with.job(store), now).await? {
                 Step::Idle => return Ok(End::Done),

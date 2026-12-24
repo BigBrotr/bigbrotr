@@ -1778,3 +1778,32 @@ fn two_runs_take_turns() {
     }
     assert_eq!(install.tree(), alone);
 }
+
+// Property: with `[search] enabled = false` the profile of `admin` leaves the text index out of its inserts, and with
+// the key on or absent it does not; the file of the profile is stale until the next run. Source of truth:
+// docs/spec/config.md#search, the name of the setting in ClickHouse.
+#[test]
+fn search_off_reaches_the_admin_profile() {
+    const USERS: &str = "deploy/clickhouse/users.d/users.xml";
+    const OFF: &str = "<profiles><admin><exclude_materialize_skip_indexes_on_insert>search_text\
+                       </exclude_materialize_skip_indexes_on_insert></admin></profiles>";
+    let install = Install::new();
+    install.config_env();
+    let on = install.read(USERS);
+    assert!(on.contains("<profiles><admin></admin></profiles>"), "{on}");
+    assert!(on.contains("<profile>admin</profile>"), "{on}");
+
+    let toml = install.read("bigbrotr.toml");
+    for (value, profile) in [
+        ("false", OFF),
+        ("true", "<profiles><admin></admin></profiles>"),
+    ] {
+        install.write(
+            "bigbrotr.toml",
+            &format!("{toml}\n[search]\nenabled = {value}\n"),
+        );
+        let doc = install.config_env();
+        assert!(names(&doc, "files").iter().any(|f| f == USERS), "{doc}");
+        assert!(install.read(USERS).contains(profile), "{value}");
+    }
+}

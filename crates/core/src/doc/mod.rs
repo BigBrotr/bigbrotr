@@ -74,7 +74,7 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use hidden::NamesRelays;
-pub use meta::{Nip85Surface, RankSurface};
+pub use meta::{Nip85Surface, RankSurface, SearchSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
@@ -124,10 +124,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
     Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
-    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle, every_key_required,
+    SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict,
+    VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.

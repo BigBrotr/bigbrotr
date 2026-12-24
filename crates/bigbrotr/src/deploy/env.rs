@@ -116,6 +116,9 @@ impl From<Refusal> for Failure {
     }
 }
 
+/// The setting of the profile of `admin` with `[search] enabled = false` (docs/spec/config.md#search).
+const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>search_text</exclude_materialize_skip_indexes_on_insert>";
+
 /// A `bigbrotr.toml` that passed every check: its bytes and what they say.
 #[derive(Clone)]
 pub(crate) struct Toml {
@@ -796,7 +799,16 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ),
         private(
             "deploy/clickhouse/users.d/users.xml".into(),
-            include_str!("clickhouse/users.xml").replace("{admin}", &input.admin),
+            include_str!("clickhouse/users.xml")
+                .replace("{admin}", &input.admin)
+                .replace(
+                    "{search_off}",
+                    if input.toml.config.search.enabled {
+                        ""
+                    } else {
+                        SEARCH_OFF
+                    },
+                ),
         ),
         file(
             "deploy/observe/prometheus.yml",

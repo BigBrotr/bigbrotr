@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bigbrotr_core::doc::HeavyState;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, verify};
+use bigbrotr_core::{
+    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, RelayId, verify,
+};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -68,6 +70,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         checked(),
         facts,
         (keep, QuietHour::default()),
+        None,
     );
     m
 }
@@ -611,6 +614,7 @@ async fn with_table<'a>(
         },
         facts.clone(),
         (Keep::default(), QuietHour::default()),
+        None,
     );
     m
 }
@@ -901,6 +905,7 @@ async fn a_lost_lock_holds_back_no_alert() {
         checked(),
         no_target(),
         (Keep::default(), QuietHour::default()),
+        None,
     );
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
@@ -963,6 +968,7 @@ async fn locators_after_a_restore() {
     }));
     Box::pin(cmd.run(b.store())).await.unwrap();
     std::fs::remove_file(&facts.restored).unwrap();
+    let b = b.with_own_users().await;
     admin(&b, 0).await;
     assert!(marked(&b).await.contains(&Locator::Tags));
     let unknown = EventId([0xab; 32]);
@@ -1021,6 +1027,12 @@ async fn locators_after_a_restore() {
     assert_eq!(open().await, Vec::<String>::new());
     assert_eq!(marked(&b).await, []);
     assert_eq!(next(&b).await.iter().find(|(j, _)| j == "locators"), None);
+    // The setting of a user holds for every database of the server: maintain changed that of the pair, no shared one.
+    let sql = "SELECT DISTINCT extract(query, '^ALTER USER `([^`]+)` MODIFY SETTINGS') AS altered \
+               FROM system.query_log WHERE current_database = ? AND event_date >= yesterday() \
+               AND type = 'QueryFinish' AND altered != ''";
+    let altered: Vec<String> = b.query_log(sql, 1).await;
+    assert_eq!(altered, [b.user("collect")]);
     kept.clean().await;
     new_host.clean().await;
 }
@@ -1892,6 +1904,7 @@ async fn slice_size_from_shares() {
             config,
             no_target(),
             (Keep::default(), QuietHour::default()),
+            None,
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -2422,6 +2435,142 @@ async fn migration_stays_with_clickhouse_down() {
     assert_eq!(still, Some(waits));
     assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
     m.stop(at(NOW + 3 * MINUTE_MS)).await;
+}
+
+// Property: with `[search] enabled` on, a maintain over an empty archive is `ready` at its first tick; over an archive
+// it says `building` until the job `text_index`, which waits for the go-ahead of the governor, has built each
+// partition, then `ready` with 100, and the job is none of the status row; with the key off the row has no text index
+// and the engine no data of it. Source of truth: docs/spec/config.md#search, docs/spec/code.md#maintain-jobs, the
+// status row and the sizes of the engine.
+#[tokio::test]
+async fn text_index_follows_the_key() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
+        let store = db.store_as(&name(&db)).await;
+        let keep = (Keep::default(), QuietHour::default());
+        let url = db.postgres_url();
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+    };
+    let shown = async || status(&db).await.fields["text_index"].clone();
+    let bytes = async || -> u64 {
+        let sql = "SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices \
+                   WHERE database = currentDatabase() AND name = 'search_text'";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    let state = |state: &str, progress: u8| {
+        let kinds = KindRuns::readable();
+        json!({ "state": state, "progress": progress, "kinds": kinds, "stop": null })
+    };
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (_, now) = until_idle(&mut m, NOW).await;
+    assert_eq!(shown().await, Value::Null);
+    with_key(&mut m, Some(KindRuns::readable())).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(!started.contains(&"text_index"), "{started:?}");
+    assert_eq!(shown().await, state("ready", 100));
+
+    with_key(&mut m, None).await;
+    let (_, now) = until_idle(&mut m, now).await;
+    // An import beside collect waits for a tick of it.
+    with_go_ahead(&db, async {
+        events(&db, JANUARY, 20).await;
+        events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
+    })
+    .await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    assert_eq!(bytes().await, 0);
+    with_key(&mut m, Some(KindRuns::readable())).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(started.contains(&"text_index"), "{started:?}");
+    assert_eq!(shown().await, state("building", 0), "the governor pauses");
+    assert_eq!(bytes().await, 0);
+    let (_, now) = with_go_ahead(&db, until_idle(&mut m, now + MINUTE_MS)).await;
+    assert_eq!(shown().await, state("ready", 100));
+    assert!(bytes().await > 0);
+    assert!(next(&db).await.iter().all(|(job, _)| job != "text_index"));
+
+    with_key(&mut m, None).await;
+    until_idle(&mut m, now).await;
+    assert_eq!(shown().await, Value::Null);
+    within("the data of the index goes", async {
+        while bytes().await > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+// maintain::search_memory_stop. Property: an insert of collect or a merge of `events` that fails on memory while the
+// index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
+// on; the stop stands over a restart with the key on, and goes with the key off or with other kinds, after which the old
+// failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The rows of the two
+// failures are written into the logs of the engine as it writes them; inserts that the engine refuses are in
+// `search_failed_inserts` of the store.
+#[tokio::test]
+async fn search_memory_stop() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
+        let store = db.store_as(&name(&db)).await;
+        let keep = (Keep::default(), QuietHour::default());
+        let url = db.postgres_url();
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+    };
+    let shown = async || status(&db).await.fields["text_index"].clone();
+    let reading = async || {
+        let index = bigbrotr_store::ops::text_index::TextIndex::of(db.store());
+        index.await.unwrap().read().await.unwrap()
+    };
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let mut now = NOW;
+    for step in ["insert", "merge"] {
+        with_key(&mut m, Some(KindRuns::readable())).await;
+        (_, now) = until_idle(&mut m, now).await;
+        assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
+
+        let sql = if step == "insert" {
+            "INSERT INTO system.query_log (type, event_date, event_time, query_kind, current_database, query, \
+             exception_code) SELECT 'ExceptionWhileProcessing', today(), now(), 'Insert', currentDatabase(), \
+             'INSERT INTO `events`(`kind`,`content`) FORMAT RowBinary', 241"
+        } else {
+            "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
+             SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241"
+        };
+        db.clickhouse().query(sql).execute().await.unwrap();
+        (_, now) = until_idle(&mut m, now).await;
+        let stopped = shown().await;
+        assert_eq!(stopped["state"], "disabled");
+        assert_eq!(stopped["stop"]["reason"], "memory");
+        assert_eq!(stopped["stop"]["step"], step);
+        assert!(stopped["stop"]["at_ms"].as_i64().unwrap() > NOW / 1_000);
+        assert!(reading().await.is_off());
+        with_go_ahead(&db, events(&db, JANUARY, 20)).await;
+        collect(&db, 0, Bulk::Pause, NOW).await;
+        assert!(reading().await.is_off(), "an insert builds no index");
+
+        with_key(&mut m, Some(KindRuns::readable())).await;
+        (_, now) = until_idle(&mut m, now).await;
+        assert_eq!(shown().await, stopped, "after a restart");
+        assert!(reading().await.is_off());
+        let alert = stored_row(&db, "TextIndexStopped").await;
+        assert_eq!(alert.state, alert_state::State::Firing);
+
+        let is_off = step == "insert";
+        with_key(&mut m, (!is_off).then(KindRuns::all)).await;
+        (_, now) = until_idle(&mut m, now).await;
+        (_, now) = until_idle(&mut m, now).await;
+        let index = shown().await;
+        assert_eq!((index.is_null(), &index["stop"]), (is_off, &Value::Null));
+        let alert = stored_row(&db, "TextIndexStopped").await;
+        assert_eq!(alert.state, alert_state::State::Resolved);
+        let empty = db.clickhouse().query("TRUNCATE TABLE events");
+        empty.execute().await.unwrap();
+    }
 }
 
 /// The value of `bb_jobs_lag_seconds{job}` as a scrape shows it; `None` with no such series.

@@ -5,6 +5,7 @@
 pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
+mod search;
 mod tick;
 
 use std::time::{Duration, SystemTime};
@@ -172,6 +173,7 @@ async fn run(
             checked,
             facts,
             (config.keep.clone(), config.quiet_hour),
+            config.search.enabled.then(|| config.search.kinds.runs()),
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

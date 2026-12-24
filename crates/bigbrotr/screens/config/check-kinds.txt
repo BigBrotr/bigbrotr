@@ -1,6 +1,6 @@
 $ bigbrotr config check --kinds 1,4,20001
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash b677d59e · 2 keys set, every other one a default
+file        hash ad9bec97 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
 kind   level  rule                          origin   class

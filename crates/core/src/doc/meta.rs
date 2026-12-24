@@ -1,7 +1,21 @@
-//! The words of `surfaces` in `bigbrotr.meta/1` that come with the ranking (docs/spec/api.md#res-meta).
+//! The words of `surfaces` in `bigbrotr.meta/1` that come with the ranking and with the search
+//! (docs/spec/api.md#res-meta).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// `surfaces.search`: whether a search runs (docs/spec/config.md#search).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum SearchSurface {
+    /// `[search] enabled = false`, or maintain stopped the text index for memory.
+    #[serde(rename = "disabled")]
+    Disabled,
+    /// A part of the archive has no text index yet: no search runs.
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "ready")]
+    Ready,
+}
 
 /// `surfaces.rank`: whether a rank can be read, or the first reason why not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

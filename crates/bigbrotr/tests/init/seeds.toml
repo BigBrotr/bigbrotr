@@ -66,6 +66,10 @@ relays = [                           # the best 20 of seeds.txt (2027-01-20), in
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
 # relays = []                        # push them here; empty: served only by the relay interface
 
+[search]
+# enabled = true                     # the text index of the search; false: no index, no search
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+
 [resources]
 memory = "6GB"                       # the whole installation; computed need for these answers: 5.9 GB; the smallest supported memory
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number

@@ -365,6 +365,8 @@ dependencies = [
  "clickhouse",
  "futures-util",
  "hex",
+ "icu_normalizer",
+ "regex",
  "serde",
  "serde_json",
  "tokio",

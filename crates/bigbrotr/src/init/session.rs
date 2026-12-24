@@ -10,7 +10,9 @@ use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::Cause;
 use crate::config::size;
-use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, runway, thousands};
+use crate::render::form::{
+    DASH, DOT, about, about_bytes, disk_size, gb1, runway, text_index, thousands,
+};
 use crate::render::screen::{WIDTH, pad, words};
 
 /// Prints a text; with a prompt also asks, and gives the answer, `None` at the end of the input.
@@ -153,7 +155,7 @@ impl<'a, 't> Session<'a, 't> {
                 String::new(),
                 format!(
                     "? 4/4 Memory for the whole installation (need: {} GB)",
-                    gb1(draft.derived.need)
+                    gb1(draft.derived.memory_need())
                 ),
                 size::text(draft.need()),
             ),
@@ -285,7 +287,7 @@ impl<'a, 't> Session<'a, 't> {
                     "unknown until 24 h of collection".to_owned()
                 };
                 vec![
-                    format!("{first}{DOT}memory need {} GB", gb1(derived.need)),
+                    format!("{first}{DOT}memory need {} GB", gb1(derived.memory_need())),
                     format!("traffic: {live}"),
                 ]
             }
@@ -445,6 +447,12 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         super::text::at_most(draft, disk.history),
         disk_size(disk.month)
     )];
+    if let Some(Ok(text)) = &draft.derived.text
+        && disk.index_month > 0
+    {
+        let month = Some(disk.index_month);
+        facts.push(text_index(disk.index_history, month, text.at_most));
+    }
     if let Some(download) = &draft.derived.history_download {
         facts.push(format!("download: {}", download.total()));
         facts.push(match download.cause {

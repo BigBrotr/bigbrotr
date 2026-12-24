@@ -1125,6 +1125,31 @@ fn the_next_two_jobs_of_maintain() {
     assert!(line(&[]).ends_with("no job is planned"));
 }
 
+// Property: the build of the text index and its stop are facts of the line of maintain, and a ready index is none. Source
+// of truth: the line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn text_index_on_the_maintain_line() {
+    let with = |index: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["text_index"] = index;
+        status(&serde_json::from_value(doc).unwrap(), &TTY)
+    };
+    let of = |state: &str, progress: u8| {
+        with(json!({ "state": state, "progress": progress, "kinds": [[1, 1]], "stop": null }))
+    };
+    let stop = json!({ "reason": "memory", "step": "merge", "at_ms": 1_810_198_260_000_i64 });
+    let stopped =
+        with(json!({ "state": "disabled", "progress": 0, "kinds": [[1, 1]], "stop": stop }));
+    let line = "text index stopped: not enough memory for a merge";
+    assert!(stopped.contains(line), "{stopped}");
+    let building = of("building", 41);
+    assert!(building.contains("text index build (41 %)"), "{building}");
+    assert_eq!(
+        of("ready", 100),
+        status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
+    );
+}
+
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
 // one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
 // clock").

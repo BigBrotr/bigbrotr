@@ -30,6 +30,10 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the ranking; first: bigbrotr key new nip85
 
+# [search]
+# enabled = true                     # the text index of the search: about 86 B an event with the kinds below, and memory
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list: [1, "30000-30009"]
+
 [resources]
 # Required: the memory of the whole stack, engines included, with a unit ("GB" = 10^9 B, "GiB" = 2^30 B).
 # At least "6GB". Every memory limit comes from it: config check prints the split.
