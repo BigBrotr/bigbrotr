@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
-use self::target::{Target, failed, safe_segment};
+use self::target::{S3_TRIES, Target, failed, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::Ids;
 use super::page::Page;
@@ -1310,8 +1310,8 @@ async fn backup_piece(
     piece: &str,
     base: Option<&str>,
 ) -> Result<Sizes, Error> {
-    let settings = base.map_or_else(String::new, |b| {
-        format!(" SETTINGS base_backup = {}", target.clickhouse(b))
+    let base = base.map_or_else(String::new, |b| {
+        format!(", base_backup = {}", target.clickhouse(b))
     });
     let at = || {
         ch_error(format!(
@@ -1323,14 +1323,30 @@ async fn backup_piece(
     let ch = store.clickhouse();
     ids.tag(
         ch.query(&format!(
-            "BACKUP TABLE {} PARTITION ID '{}' TO {destination}{settings}",
+            "BACKUP TABLE {} PARTITION ID '{}' TO {destination} SETTINGS {S3_TRIES}{base}",
             p.table, p.partition_id
         )),
         "backup",
     )
     .execute()
     .await
-    .map_err(at())?;
+    .map_err(|source| {
+        // 499, `S3_ERROR`: what the target answered, or that it did not. Any other error is of ClickHouse.
+        let of_target = matches!(&source, clickhouse::error::Error::BadResponse(text)
+            if text.starts_with("Code: 499."));
+        if of_target {
+            Error::BackupFailed {
+                detail: format!(
+                    "the target did not take the partition {}/{}: {source}",
+                    p.table, p.partition_id
+                ),
+                fix: "bigbrotr backup list: it reads the target; when it answers, run the same command again"
+                    .to_owned(),
+            }
+        } else {
+            at()(source)
+        }
+    })?;
     // The piece folder holds the backup id of this run, so the newest created row of its name is this `BACKUP`.
     ch.query(
         "SELECT total_size, compressed_size FROM system.backups WHERE name = ? AND status = 'BACKUP_CREATED' \

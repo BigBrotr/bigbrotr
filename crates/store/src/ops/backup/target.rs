@@ -36,6 +36,10 @@ const SIGNED_FOR: Duration = Duration::from_secs(3_600);
 /// One request to the target, its body included, ends within this time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The setting of a `BACKUP` and of a `RESTORE` of `backup verify`: how often ClickHouse asks an S3 target that does not
+/// answer, in place of its 1,000 times: half a minute at a refused connection, not 83 min (measured on 26.8.73.10).
+pub(super) const S3_TRIES: &str = "backup_restore_s3_retry_attempts = 12";
+
 const FIX_TARGET: &str = "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials";
 
 /// What `BIGBROTR_BACKUP_URL` names, read by the rules of the target and with no credential: those rules give a user,

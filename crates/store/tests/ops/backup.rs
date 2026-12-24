@@ -239,6 +239,59 @@ impl Drop for OwnCollection {
     }
 }
 
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a run ends the
+// run, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the run gets an address
+// that refuses the connection before the `BACKUP` of `events`, one partition of which chains on a base there: exit 1, and
+// the error names the partition, the answer, the backup that is not complete and the command to go on with, with no byte
+// of the secret. The backup before it is at the target byte for byte, and the next run takes the lock, chains on it and
+// passes. Source of truth: the address set here, where nothing listens, the listing of the target, the rows inserted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_goes_away_ends_the_run() {
+    let db = TempDb::new().await;
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
+    insert(&db, DEC, 5, 0).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let base = entry(&manifest(&target, &first.id).await, "events", "202412")
+        .piece
+        .clone();
+    let before = files(&target).await;
+
+    insert(&db, DEC, 3, 100).await;
+    let away = Hooks::awaiting(
+        Point::Counted("events"),
+        own.set("url = 'http://127.0.0.1:1/bigbrotr-test/'"),
+    );
+    let e = run_with(db.store(), &target, plan(t0 + 60), away)
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let Error::BackupFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    let failed = id_of(&db, t0 + 60).await;
+    for part in [
+        "events/202412",
+        "Connection refused",
+        &format!("backup {failed} is not complete"),
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert!(fix.contains("bigbrotr backup list"), "{fix}");
+    assert!(!format!("{e:?}").contains(SECRET), "{e:?}");
+    let after: BTreeMap<String, Vec<u8>> = files(&target).await.into_iter().collect();
+    for (path, bytes) in &before {
+        assert!(after.get(path) == Some(bytes), "{path}: gone or changed");
+    }
+
+    let next = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let m = manifest(&target, &next.id).await;
+    let events = entry(&m, "events", "202412");
+    assert_eq!((events.rows, &events.chain), (8, &vec![base]));
+    clean(&target).await;
+}
+
 /// The three keys that the write leaves, sorted.
 fn three_keys() -> Vec<Vec<u8>> {
     let mut keys: Vec<Vec<u8>> = ["url", "access_key_id", "secret_access_key"]

@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
-use super::target::{Target, failed, safe_segment};
+use super::target::{S3_TRIES, Target, failed, safe_segment};
 use super::{Lock, manifest_of, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
@@ -70,10 +70,6 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 /// (docs/spec/data.md#drop-limits).
 pub(crate) const NO_DROP_LIMIT: &str =
     "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
-
-/// How often ClickHouse asks an S3 target that does not answer, in place of its 1,000 times: half a minute at a refused
-/// connection, not 83 min (measured on 26.8.73.10). A target that comes back later is read by the next run.
-const S3_ATTEMPTS: u32 = 12;
 
 /// The codes of ClickHouse for a piece whose files are missing, cut or changed (each of the first group measured on
 /// 26.8.73.10 with a file of a piece damaged by hand).
@@ -757,13 +753,12 @@ impl Scratch {
         let source = format!("`{}`.`{}`", m.database, e.table);
         let into = format!("`{}`.`{}`", self.database, e.table);
         let from = target.clickhouse(&e.piece);
-        let tries = format!("backup_restore_s3_retry_attempts = {S3_ATTEMPTS}");
         let ch = store.clickhouse();
         let restore = async {
             self.ids
                 .tag(
                     ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {tries}"
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1, {S3_TRIES}"
                     )),
                     "verify",
                 )
@@ -775,7 +770,7 @@ impl Scratch {
             self.ids
                 .tag(
                     ch.query(&format!(
-                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {tries}"
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS {S3_TRIES}"
                     )),
                     "verify",
                 )
