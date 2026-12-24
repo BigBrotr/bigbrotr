@@ -15,8 +15,10 @@ pub(crate) const CENSUS: u64 = GIB;
 pub(crate) const MAINTAIN: u64 = GIB;
 /// The Tor proxy, which runs with `"tor"` in `networks` (start value).
 pub(crate) const TOR: u64 = GIB / 4;
-/// The memory bound of the ranking: this part of `memory` (docs/spec/config.md#rank, start value).
+/// The memory bound of the ranking: this part of `memory` (docs/spec/config.md#rank, start value). maintain gets it for
+/// the computation, and serve once more for the graph of the estimates.
 const RANK_PART: u64 = 16;
+const RANK_ROLES: u64 = 2;
 /// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
 const SHARES: [u64; 4] = [62, 28, 7, 3];
 /// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.
@@ -311,7 +313,9 @@ impl Helpers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
     pub(crate) fixed: u64,
-    /// The part of maintain in `fixed`, with the bound of the ranking when there is one.
+    /// The bound of the ranking, a part of maintain and once more of serve: 0 with no seeds.
+    pub(crate) rank: u64,
+    /// The part of maintain in `fixed`.
     pub(crate) maintain: u64,
     pub(crate) clickhouse: u64,
     pub(crate) collect: u64,
@@ -321,16 +325,18 @@ pub(crate) struct Split {
 
 impl Split {
     pub(crate) fn of(memory: u64, helpers: Helpers) -> Split {
-        let maintain = MAINTAIN + if helpers.rank { memory / RANK_PART } else { 0 };
+        let rank = if helpers.rank { memory / RANK_PART } else { 0 };
+        let maintain = MAINTAIN + rank;
         let fixed = CENSUS + maintain + helpers.tor();
-        let rest = memory.saturating_sub(fixed);
+        let rest = memory.saturating_sub(fixed + rank);
         let [clickhouse, collect, serve, postgres] = SHARES.map(|p| mul_div(rest, p, 100));
         Split {
             fixed,
+            rank,
             maintain,
             clickhouse,
             collect,
-            serve,
+            serve: serve + rank,
             postgres,
         }
     }
@@ -525,7 +531,7 @@ fn need_wide(sockets: u64, events_per_day: u64, helpers: Helpers) -> u128 {
     // The bound of the ranking is a part of the memory itself, so what it leaves has to hold the rest.
     if helpers.rank {
         let part = u128::from(RANK_PART);
-        (need * part).div_ceil(part - 1)
+        (need * part).div_ceil(part - u128::from(RANK_ROLES))
     } else {
         need
     }

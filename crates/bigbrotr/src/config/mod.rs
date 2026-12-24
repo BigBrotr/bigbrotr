@@ -350,7 +350,7 @@ impl Derived {
                     config.helpers(),
                 )
             } else {
-                split.fixed
+                split.fixed + split.rank
             },
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,

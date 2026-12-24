@@ -229,7 +229,7 @@ fn ranking(
             controller: crate::key::identity_npub(crate::env),
             name: config.identity.name.clone(),
         }),
-        bound: derived.split.maintain - config::MAINTAIN,
+        bound: derived.split.rank,
         threads: usize::try_from(machine::cores() / 4)
             .ok()
             .and_then(NonZeroUsize::new)

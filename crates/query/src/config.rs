@@ -83,11 +83,12 @@ pub struct RoleHashes {
 pub struct MemorySplit {
     /// The memory of the installation, in bytes.
     pub memory_bytes: u64,
-    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking once and the Tor proxy.
     pub fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub tor_bytes: u64,
-    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    /// The bound of the ranking, in the part of maintain for its computation and once more in the part of serve for the
+    /// graph of the estimates: 1/16 of `memory` with `[rank] seeds`, else 0.
     pub rank_bytes: u64,
     /// The memory of ClickHouse, in bytes.
     pub clickhouse_bytes: u64,

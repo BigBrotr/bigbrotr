@@ -9,7 +9,7 @@ use bigbrotr_store::disk;
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR, Relays,
+    Config, Derived, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays,
     SOCKET, TOR, WORKING_MEMORY,
 };
 
@@ -36,7 +36,7 @@ pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
             memory_bytes: derived.memory,
             fixed_bytes: derived.split.fixed,
             tor_bytes: if config.tor() { TOR } else { 0 },
-            rank_bytes: derived.split.maintain - MAINTAIN,
+            rank_bytes: derived.split.rank,
             clickhouse_bytes: derived.split.clickhouse,
             collect_bytes: derived.split.collect,
             serve_bytes: derived.split.serve,
