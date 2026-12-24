@@ -937,7 +937,6 @@ pub(crate) struct RelayNow {
     pub(crate) bucket: Option<f32>,
     pub(crate) read_pause_ms: Option<i64>,
     pub(crate) credit_bytes: Option<i64>,
-    pub(crate) served_today_bytes: Option<i64>,
     pub(crate) cold_bytes: Option<i64>,
     pub(crate) cold_per_relay_bytes: u64,
     /// The oldest receive time not acknowledged of a cold partition, Unix ms.
@@ -1021,7 +1020,6 @@ impl RelayNow {
             bucket: t.bucket,
             read_pause_ms: t.read_pause_ms,
             credit_bytes: t.credit_bytes,
-            served_today_bytes: t.served_today,
             cold_bytes: t.cold_bytes,
             cold_per_relay_bytes: cold_per_relay,
             pinned_ms: t.pinned,
