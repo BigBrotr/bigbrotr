@@ -388,9 +388,9 @@ async fn paid_relays() -> TempDb {
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + r)), {INS}, 1"
         ),
         format!(
-            "INSERT INTO write_relay_span \
-             SELECT unhex('{author}'), l.1, l.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
-             FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS l)"
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) \
+             SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
+             FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
