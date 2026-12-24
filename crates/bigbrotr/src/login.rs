@@ -65,7 +65,9 @@ pub(crate) fn clickhouse(
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, Refused> {
     let user = user.name();
-    with_login(env, "BIGBROTR_CLICKHOUSE_URL", "ch", |login| login.is_none().then_some(user))
+    with_login(env, "BIGBROTR_CLICKHOUSE_URL", "ch", |login| {
+        login.is_none().then_some(user)
+    })
 }
 
 /// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names a user of the installation and no password.
