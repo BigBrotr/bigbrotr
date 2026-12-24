@@ -263,6 +263,9 @@ async fn slow_bodies_stop_no_other_relay() {
     let wiring = Wiring {
         room: 2_200_000,
         hold_from,
+        // At a longer step a revisit of the two others is nearly always under way, and the last wait of this test wants
+        // a moment with none.
+        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;

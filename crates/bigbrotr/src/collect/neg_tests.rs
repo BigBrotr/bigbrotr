@@ -129,7 +129,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
 
 /// The wall clock, on which an epoch ends after 500 ms and not after the 2 s of `EPOCH_MIN`: a test that takes each step
 /// after the rows of the one before waits for tens of them. 500 ms is the pace of W (`admit::WATERMARK_EVERY`), so
-/// each epoch still has a W of its own, and the plan takes a step or two while an epoch is open.
+/// there is still about one W an epoch, and the plan takes a step or two while an epoch is open.
 pub(super) struct Brisk;
 
 impl chain::Clock for Brisk {
