@@ -76,9 +76,29 @@ impl Store {
         })
     }
 
+    /// The import runs with a `running` job row that can still write a body, in the order of their ids: a session holds
+    /// the job lock of the run, or an epoch number of it is open, whose insert can land after its process died. It asks
+    /// PostgreSQL alone: `census` and the readers may not read `system.processes`, as `live_imports` does. The locks
+    /// before the numbers: a process that went between the two reads left its number open.
+    pub(crate) async fn writing_imports(&self) -> Result<Vec<NonZeroU16>, Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            let mut runs = job::running_imports(pg).await?;
+            let mut held = Vec::new();
+            for &run in &runs {
+                if lock::held(pg, &Key::import(run)).await? {
+                    held.push(run);
+                }
+            }
+            let open = open_epoch::writers(pg).await?;
+            runs.retain(|&r| held.contains(&r) || open.contains(&BodyWriter::Import(r)));
+            Ok(runs)
+        })
+        .await
+    }
+
     /// The import runs with a `running` job row that have not stopped, each with what still runs of it, in the order of
-    /// their ids. It reads `system.processes` only for a run whose process went before its end. The caller holds the job
-    /// lock of the run `held`, so no process of that one does.
+    /// their ids. It reads `system.processes`, as `admin`, only for a run whose process went before its end. The caller
+    /// holds the job lock of the run `held`, so no process of that one does.
     pub(crate) async fn live_imports(
         &self,
         held: Option<NonZeroU16>,
