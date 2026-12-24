@@ -251,6 +251,7 @@ fn is_word(text: &str) -> bool {
         "",
         "discovered",
         "all",
+        "text",
         "none",
         "auto",
         "off",
@@ -679,6 +680,7 @@ mod tests {
             { "key": "identity.name", "value": "The MARK archive" },
             { "key": "collect.relays", "value": ["wss://a.example.com/MARK"] },
             { "key": "collect.keep", "value": "18 months" },
+            { "key": "search.kinds", "value": "text" },
             { "key": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
         ] });
         let names = names(&settings, Path::new("./MARK.toml"), &config);
@@ -705,6 +707,7 @@ mod tests {
             "clickhouse",
             "pass",
             "18 months",
+            "text",
             "/usr/bin/other",
         ] {
             assert!(!names.iter().any(|n| n == other), "{other}");
@@ -787,6 +790,7 @@ mod tests {
                 { "key": "collect.relays", "value": ["wss://a.example.com/MARK", "wss://b.example.com"] },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
@@ -821,6 +825,7 @@ mod tests {
                 { "key": "collect.relays", "value": 2 },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
