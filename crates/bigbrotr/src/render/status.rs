@@ -568,7 +568,7 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
                 "{table} waits for {} of free space",
                 disk_size(w.need_bytes)
             ),
-            format!("{} more than the disk has", disk_size(w.missing_free_bytes)),
+            format!("needs {} more free space", disk_size(w.missing_free_bytes)),
         ]
     });
     std::iter::once(jobs)

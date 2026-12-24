@@ -505,6 +505,73 @@ async fn a_killed_run_leaves_nothing() {
     assert_eq!(rig.read(NAMES).await, ["author_dist"]);
 }
 
+// Property (race): a run that lost its session, and with it the locks, does not drop the working table of the run that has
+// them now: the first run stands between its two steps when its session ends, the second one fills its own table, and the
+// first goes on and fails. The second one ends with the right numbers. Source of truth: the rows of the run before,
+// `system.tables`, docs/spec/statistics.md#lists-once.
+#[tokio::test]
+async fn a_run_with_no_lock_drops_no_table() {
+    let rig = rig().await;
+    counted(&rig, &graph()).await;
+    let rows = rig.read(ALL).await;
+    // The working table that has its groups.
+    let filled = async || {
+        let sql = "SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() \
+                   AND name = 'author_dist_part' AND total_rows > 0";
+        rig.read(sql).await.pop()
+    };
+    let holder = "FROM pg_locks WHERE locktype = 'advisory' AND granted \
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                  AND objid = (hashtext('rebuild:author_dist')::bigint & 4294967295)::oid";
+    let count = format!("SELECT count(*) {holder}");
+    let holders = async || {
+        let row = rig.db.postgres().query_one(&count, &[]).await.unwrap();
+        row.get::<_, i64>(0)
+    };
+
+    let turns = [Turns::default(), Turns::default()];
+    let [first, second] = [0, 1].map(|i| Job {
+        turns: Some(&turns[i]),
+        ..rig.job()
+    });
+    let (one, two) = (session(&rig).await, session(&rig).await);
+    let race = async {
+        // The turn after the first step of the lists: the run waits for it before the second.
+        let after_the_fill = async |run: usize, not: Option<String>| loop {
+            let turn = turns[run].take().await;
+            let table = filled().await;
+            if table.is_some() && table != not {
+                return (turn, table);
+            }
+        };
+        let mut lost = pin!(whole::run(first, &one, TABLES[1], &[], ONE));
+        let (turn, table) = tokio::select! {
+            ran = &mut lost => panic!("it ended: {ran:?}"),
+            held = after_the_fill(0, None) => held,
+        };
+        let kill = format!("SELECT pg_terminate_backend(pid) {holder}");
+        rig.db.postgres().batch_execute(&kill).await.unwrap();
+        while holders().await > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let mut next = pin!(whole::run(second, &two, TABLES[1], &[], ONE));
+        let (other, table) = tokio::select! {
+            ran = &mut next => panic!("it ended: {ran:?}"),
+            held = after_the_fill(1, table) => held,
+        };
+        drop(turn);
+        assert!(lost.await.is_err());
+        assert_eq!(filled().await, table);
+        drop(other);
+        next.await
+    };
+    let ended = Box::pin(rig.beside_collect(race)).await;
+    assert_eq!(ended.unwrap(), Some(D));
+    assert_eq!(rig.read(ALL).await, rows);
+    assert_eq!(rig.read(NAMES).await, ["author_dist"]);
+}
+
 // Property: a run whose last statement fails leaves no working table and the rows of the run before, and the next one ends
 // with the right numbers. Source of truth: `system.tables`, the rows of the run before.
 #[tokio::test]
@@ -529,7 +596,7 @@ async fn a_failed_run_drops_its_table() {
 }
 
 // Property: with too little free space no run starts, neither at a month end nor in a rebuild: the error names the table, the
-// space that it needs, 80 B for each row of the lists, and what is missing up to the history guard, 5/3 of
+// space that it needs, 110 B for each row of the lists, and what is missing up to the history guard, 5/3 of
 // `disk_free_min`; the rows and the state stay, and what a killed run left goes, for it holds the space. With room the
 // run works. Source of truth: docs/spec/statistics.md#author-dist and docs/spec/flow.md#disk.
 #[tokio::test]
@@ -567,7 +634,7 @@ async fn no_run_without_room() {
         else {
             panic!("{e}")
         };
-        assert_eq!((table, need), ("author_dist", lists * 80));
+        assert_eq!((table, need), ("author_dist", lists * 110));
         let guard = min / 3 * 5 + need;
         assert!((guard - total..=guard).contains(&missing), "{missing}");
     };

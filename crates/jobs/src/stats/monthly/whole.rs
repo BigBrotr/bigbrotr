@@ -52,9 +52,9 @@ struct Groups {
     count: &'static str,
 }
 
-/// The most bytes on disk that `<table>_part` takes for a row of the lists, with the parts that its merges replace (start
-/// value, docs/spec/statistics.md#lists-once).
-const ROW_BYTES: u64 = 80;
+/// The most bytes on disk that `<table>_part` takes for a row of the lists: three groups of 18 B that no other row shares,
+/// twice while a merge writes them again (start value, docs/spec/statistics.md#lists-once).
+const ROW_BYTES: u64 = 110;
 
 pub const TABLES: [Table; 2] = [
     Table {
@@ -165,6 +165,8 @@ impl Groups {
         table: &'static str,
         d: u16,
     ) -> Result<(), Error> {
+        // Without the locks `<table>_part` can be that of the run that has them now.
+        session.prove().await?;
         place::part(job.store, table, self.form).await?;
         let ran = async {
             run::statement(job, session, sql::load(self.fill)?, &[], self.fill).await?;
@@ -173,7 +175,10 @@ impl Groups {
         }
         .await;
         // After an error too: the table is large, and the next run can be far.
-        let dropped = place::drop_part(job.store, table).await;
+        let dropped = match session.prove().await {
+            Ok(()) => place::drop_part(job.store, table).await,
+            lost => lost,
+        };
         ran.and(dropped)
     }
 }

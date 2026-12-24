@@ -1766,9 +1766,9 @@ async fn statistics_jobs() {
 }
 
 // maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
-// does not start and its table stays as it is; `status` names the table, the space that it needs, 80 B for each of the
-// three rows of the lists, and what is missing up to the history guard; the job is due again an hour later. With room the
-// run works, and `status` names nothing. Source of truth: docs/spec/statistics.md#lists-once and docs/spec/flow.md#disk
+// does not start and its table stays as it is; `status` names the table, the space that it needs, 110 B for each of the
+// three rows of the lists, and what is missing up to the history guard, also when another table fails in the same run; the
+// job is due again an hour later. With room the run works, and `status` names nothing. Source of truth: docs/spec/statistics.md#lists-once and docs/spec/flow.md#disk
 // (5/3 of `disk_free_min`), `derived`.
 #[tokio::test]
 async fn month_end_waits_for_space() {
@@ -1784,8 +1784,19 @@ async fn month_end_waits_for_space() {
     };
     let table = whole::TABLES.into_iter().find(|t| t.name == "author_dist");
     let reads = table.unwrap().reads.iter().map(|read| row(read, day));
-    let rows: String = reads.chain([row("author_dist", day - 1)]).collect();
+    let rows = reads.chain([
+        row("author_dist", day - 1),
+        row("author_day", day),
+        row("author_cohort", day - 1),
+    ]);
+    let rows: String = rows.collect();
     db.postgres().batch_execute(&rows).await.unwrap();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("RENAME TABLE {from} TO {to}");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    };
+    // The run of `author_cohort` reads it.
+    rename("author_day", "away").await;
     let lists = "INSERT INTO list_span SELECT 3, toFixedString(if(number = 0, '', toString(number)), 32), \
                  toFixedString('a', 32), 1, toFixedString('l', 32), 18446744073709551615, 1, 1, 1, 0 FROM numbers(3)";
     db.clickhouse().query(lists).execute().await.unwrap();
@@ -1806,15 +1817,16 @@ async fn month_end_waits_for_space() {
     let wait = state().await;
     assert_eq!(
         (&wait["table"], &wait["need_bytes"]),
-        (&json!("author_dist"), &json!(240))
+        (&json!("author_dist"), &json!(330))
     );
-    let guard = min / 3 * 5 + 240;
+    let guard = min / 3 * 5 + 330;
     let missing = wait["missing_free_bytes"].as_u64().unwrap();
     assert!((guard - total..=guard).contains(&missing), "{wait}");
     let (_, again) = next(&db).await.remove(0);
     assert!(again > now && again <= now + HOUR_MS, "{again}");
     assert_eq!(done(&db, &["author_dist"]).await, [day - 1]);
 
+    rename("away", "author_day").await;
     let with = Arc::get_mut(&mut m.jobs.with).unwrap();
     with.config.disk_free_min = DiskFreeMin::Bytes(1);
     let (started, _) = until_idle_with(&db, &mut m, again).await;
