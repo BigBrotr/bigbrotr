@@ -27,9 +27,9 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
-- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
+- **Build**: every feature up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
 - **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, every exit table, then the one close: the run reports, the owner tags `0.1.0`. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. The order of starts is at the head of `tools/next`.
-- The planner writes the issues of each decided stage; the coordinator publishes them.
+- The planner writes each decided stage's issues; the coordinator publishes them.
 - The soak: staging runs the newest green `dev` build; the lead reads it in the build phase, after it the sweeper opens one `correctness` issue per defect. It gates nothing.
 - A longer proof is a v1.0 row ([early proofs](docs/EXIT.md#early-proofs)).
 
@@ -52,13 +52,14 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 
 ## Studies
 
-Each is a `Study:` issue of v1.0, with no lane, run by the planner in the harden phase; a result that changes a decision is a plan PR.
+Each is a `Study:` issue of v1.0, but #2114, a box of a hardening issue; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
 | #949 | what one census pass over the 19,286 relays of the test corpus costs | the pace of the census |
 | #954 | whether the CPU limits of the readers keep reads from slowing the writer | the reader limits |
 | #955 | how many bytes of `sessions` a day the soak writes (estimate 15 B per event) | codecs, the size budget |
+| #2114 | which codec of `first_seen` is smallest at every relay | codecs |
 
 ## Lanes
 
@@ -94,7 +95,7 @@ A file is in one lane, that of the longest path that holds it ([code.md](docs/sp
 
 ## Reserved mechanisms
 
-Nothing is built for these now. Each comes in when its trigger is measured.
+None is built: each waits for its trigger.
 
 | Mechanism | Trigger | Room that the design keeps |
 |---|---|---|
