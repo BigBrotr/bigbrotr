@@ -98,6 +98,26 @@ async fn refusals_by_answer() {
     }
 }
 
+// counts::notice_words_apart. Property: a `NOTICE` with a rate word counts under that word, so a reader tells a relay
+// that says `rate` from one that says `limit` or `slow`: three relays, one word each, in the case that the relay
+// writes. Source of truth: the names of docs/spec/data.md#postgresql (`refusals_day`), by hand, and the texts of this
+// test.
+#[tokio::test]
+async fn notice_words_apart() {
+    let counted = refused_in_one_day(vec![
+        Refusal::Notice("Rate exceeded"),
+        Refusal::Notice("too many requests: LIMIT reached"),
+        Refusal::Notice("please slow down"),
+    ])
+    .await;
+    let want = ["notice_rate", "notice_limit", "notice_slow"];
+    for ((requests, refusals, reason, got), answer) in counted.into_iter().zip(want) {
+        assert_eq!(refusals, json!({ answer: 1 }));
+        assert_eq!(reason.as_deref(), Some(answer));
+        assert_eq!((requests, got), (1, 1), "{answer}");
+    }
+}
+
 // counts::a_held_write_holds_no_heartbeat. Property: while PostgreSQL holds every write of `relay_status`, the first
 // tick and the pause of a relay that refuses among them, each tick of collect still writes its `governor` row, the
 // heartbeat, with its own time, and no relay row. Once the writes go on, the rows have what the last tick saw, the

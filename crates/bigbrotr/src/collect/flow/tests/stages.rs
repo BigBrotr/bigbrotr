@@ -380,7 +380,7 @@ async fn in_the_row() {
         Pool::new(0, calm().max, 0).credit(),
         calm(),
         bigbrotr_store::transfer::Received::default(),
-        mpsc::channel(1).1,
+        watch::channel(governor::ChainTimes::default()).1,
         watch::channel(None).1,
         epoch,
         watch::channel(serde_json::Value::Null).1,

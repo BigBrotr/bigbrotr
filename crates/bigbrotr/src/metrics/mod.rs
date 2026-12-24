@@ -81,7 +81,7 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = net
         .refused
         .get_or_create(&bigbrotr_net::metrics::AnswerLabel {
-            answer: "notice".into(),
+            answer: "notice_rate".into(),
         });
     let _ = net.received(bigbrotr_core::Method::Req);
     let _ = net

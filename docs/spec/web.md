@@ -317,7 +317,7 @@ The tabs are `?view=`; the Summary is the page without the parameter.
 | Summary | Health, 30 days | open and read, daily median; a strip of the rounds of each day by outcome: answered, `limited`, failed, refused and unknown; days with no round grey ("census stopped: unknown"); open success in 7 days as counts (attempted, ok; `limited`, refused and unknown left out) | `health_days` (`relay_health_day`), `open_success` | v0.5 |
 | Summary | Events seen, 30 days | events seen on this relay per `created_at` day (`relay_day`) | `collection.days` | v0.4 |
 | Summary | On no other relay | the share of its events of the last complete month seen on no other collected relay, "among 1,294 relays that covered 2026-11", split by whether the author declares the relay; for a month older than 30 days, "other relays may have held these events before their retention" | `collection.seen_on_no_other` | v0.4 |
-| Summary | For the operator of this relay | what this installation is to the relay, below | `live`, `received`, `latency.vantage`; `[identity]` of `/v1/meta` | v0.3 |
+| Summary | For the operator of this relay | what this installation is to the relay, below | `live`, `asked`, `received`, `latency.vantage`; `[identity]` of `/v1/meta` | v0.3 |
 | Checks | Latest checks | one row per check type with status, reason and detail; `open` with its phases (DNS apart, TCP, TLS, upgrade), the family and the TCP outcome of each family; host-level checks marked "shared by the host"; an address in the CDN ranges as "behind CDN <provider>", with no country and its ASN as "edge network"; the write probe as three facts or "write probe off"; then every check of 30 days | `…/-/checks` | v0.5 |
 | Collection | Removals | per month: events gone by cause (retention, superseded, deleted, expired, unexplained), events back, ids audited, the unexplained share or "not audited"; the NIP-11 `retention` that the relay declares beside the `retention` count; the view of the gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
 | Collection | Arrival delay on this relay | per month, the delay of the first live arrival on this relay behind the first live arrival anywhere, in milliseconds, for authors that declare the relay; the head says once "measured from this host" | `/v1/stats/relays/{relay}`: `arrival_delay` | v0.5 |
@@ -338,11 +338,12 @@ Four rows of the fact sheet come from the statistics plan (#2285): the place amo
 For the operator of this relay
 This installation reads the relay as  bigbrotr/0.6.0 (+https://bigbrotr.com/operators)
 In the last 24 h: 1 live socket · 0 history sockets · 45 checks · 1,110,526 events received
+Today (UTC): 31 connections · 412 requests · 17 MB of history · 0 refusals
 What it asks, how often, and how to limit or block it: bigbrotr.com/operators
 Contact of this installation: ops@example.org
 ```
 
-  The second line is `live`, `latency.checks` (the census checks of 24 h) and `received.last_24h` (what the relay sent, repeats of known events included). The contact is `[identity] contact`; with none set the line is not printed. With a refusal in force the block opens with the refusal line and "The pause is respected: no request until 11:12 UTC."
+  The second line is `live`, `latency.checks` (the census checks of 24 h) and `received.last_24h` (what the relay sent, repeats of known events included). The third line is `asked`, in the words of `relay show` ([cli.md#relay](cli.md#relay)); with `asked` null it is not printed. The contact is `[identity] contact`; with none set the line is not printed. With a refusal in force the block opens with the refusal line and "The pause is respected: no request until 11:12 UTC."
 - The place a network time was measured from stands once, in the Reach group. Health and the events seen say no more of whose view they are: the context line says it ([#context-rule](#context-rule)).
 
 The page of an alias shows "alias of <relay>" with the link and the date of the test, and nothing else.

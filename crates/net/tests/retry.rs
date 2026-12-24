@@ -17,7 +17,7 @@ mod retry {
     use tokio::time::Instant;
     use tokio_tungstenite::tungstenite::Message;
 
-    use bigbrotr_core::refusal::{Pause, Refusal};
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, Method, RelayId, SessionId, Window};
     use bigbrotr_net::actor::{Report, Stop};
@@ -253,7 +253,10 @@ mod retry {
             (upgrade(403, None, cf), false),
             (upgrade(503, Some(30), Vec::new()), false),
             (Hostile::Refuse(Mode::RateLimited { per_minute: 0 }), true),
-            (Hostile::Refuse(Mode::Notice), true),
+            (
+                Hostile::Refuse(Mode::Notice(bigbrotr_replay::RATE_NOTICE)),
+                true,
+            ),
         ] {
             let net = replay(config(Vec::new(), 0, vec![mode.clone()])).await;
             let mut run = spawn(Some((&net, 0)), None);
@@ -323,12 +326,28 @@ mod retry {
     fn notice_words() {
         let notice = |text, answered| Answer::Notice { text, answered };
         for (text, answered, class) in [
-            ("rate limit: slow down", false, Some(Refusal::Notice)),
-            ("RATE exceeded", false, Some(Refusal::Notice)),
-            ("over the Limit", false, Some(Refusal::Notice)),
-            ("please slow", false, Some(Refusal::Notice)),
+            (
+                "rate limit: slow down",
+                false,
+                Some(Refusal::Notice(RateWord::Rate)),
+            ),
+            (
+                "RATE exceeded",
+                false,
+                Some(Refusal::Notice(RateWord::Rate)),
+            ),
+            (
+                "over the Limit",
+                false,
+                Some(Refusal::Notice(RateWord::Limit)),
+            ),
+            ("please slow", false, Some(Refusal::Notice(RateWord::Slow))),
             // The words are words of the text, wherever they stand: start values (the soak measures them).
-            ("event generated", false, Some(Refusal::Notice)),
+            (
+                "event generated",
+                false,
+                Some(Refusal::Notice(RateWord::Rate)),
+            ),
             ("error: bad filter", false, None),
             ("auth-required: sign in", false, None),
             ("", false, None),
@@ -581,7 +600,7 @@ mod retry {
                 matches!(
                     reports.last(),
                     Some(Report::Refused {
-                        refusal: Refusal::Notice,
+                        refusal: Refusal::Notice(RateWord::Rate),
                         retry_after_s: None,
                         ..
                     })
@@ -792,7 +811,7 @@ mod retry {
         assert_eq!(
             refusals,
             [
-                Refusal::Notice,
+                Refusal::Notice(RateWord::Rate),
                 Refusal::ClosedRateLimited,
                 Refusal::ClosedRateLimited
             ],
@@ -959,7 +978,7 @@ mod retry {
         let net = replay(config(
             fixtures::synthetic(10),
             0,
-            vec![Hostile::Refuse(Mode::Notice)],
+            vec![Hostile::Refuse(Mode::Notice(bigbrotr_replay::RATE_NOTICE))],
         ))
         .await;
         let mut run = spawn(Some((&net, 0)), None);
