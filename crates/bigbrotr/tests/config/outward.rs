@@ -534,7 +534,11 @@ fn geo_file_with_no_place() {
             "city",
             Some(vec![
                 (at(0), 25, Value::Map(vec![country.clone()])),
-                (at(128), 25, Value::Map(vec![country, ("location", location)])),
+                (
+                    at(128),
+                    25,
+                    Value::Map(vec![country, ("location", location)]),
+                ),
             ]),
             false,
         ),

@@ -52,7 +52,7 @@ mod chain {
         };
         let runs = [
             vec![
-                Item::Session(live, Change::Keep),
+                Item::Session(live, Stream::Live, Change::Keep),
                 Item::Watermark(START + 500),
             ],
             // The restart: no watermark before the seal of its first epoch.
@@ -1684,6 +1684,7 @@ mod chain {
             let id = 900 + u64::try_from(k).unwrap();
             run.send(Item::Session(
                 session(id, relay, 0, 1, Status::Ok),
+                Stream::History,
                 Change::Keep,
             ))
             .await;
@@ -1820,6 +1821,7 @@ mod chain {
                 started_ms: RECV0 - 1_000,
                 ..session(1, relay, 0, 0, Status::Open)
             },
+            Stream::Live,
             Change::Keep,
         ))
         .await;
@@ -2565,8 +2567,12 @@ mod chain {
             ..session(id, relay, t_from, t_from + 10, Status::Open)
         };
         for (id, relay) in [(201, r[2]), (203, r[3]), (204, r[4])] {
-            run.send(Item::Session(open(id, relay, f.recv), Change::Keep))
-                .await;
+            run.send(Item::Session(
+                open(id, relay, f.recv),
+                Stream::History,
+                Change::Keep,
+            ))
+            .await;
         }
         let mut held = Vec::new();
         for _ in 0..3 {
@@ -2585,6 +2591,7 @@ mod chain {
                     ended_ms: ended,
                     ..session(id, relay, t_from, t_from + 10, Status::Ok)
                 },
+                Stream::History,
                 Change::Set(ended),
             ))
             .await;
@@ -2629,8 +2636,12 @@ mod chain {
         );
 
         // The crash while a final row waits: the restart closes the open row at `pinned`, before W.
-        run.send(Item::Session(open(205, r[2], f.recv), Change::Keep))
-            .await;
+        run.send(Item::Session(
+            open(205, r[2], f.recv),
+            Stream::History,
+            Change::Keep,
+        ))
+        .await;
         let (item, pinned) = f.copy(r[2], 202_212, 10);
         run.send(item).await;
         run.send(Item::Session(
@@ -2639,6 +2650,7 @@ mod chain {
                 ended_ms: pinned + 5,
                 ..session(205, r[2], t_from, t_from + 10, Status::Ok)
             },
+            Stream::History,
             Change::Keep,
         ))
         .await;

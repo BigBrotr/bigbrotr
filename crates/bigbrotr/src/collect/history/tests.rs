@@ -41,7 +41,7 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission, Hub};
+use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
 use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
@@ -279,7 +279,14 @@ fn acting(
     sink: mpsc::Sender<Report>,
 ) -> Acting {
     match stored {
-        Some(stored) => Acting::with_live(actor::spawn(relay, url, stored, shared, pool, sink)),
+        Some(stored) => Acting::with_live(actor::spawn(
+            relay,
+            url,
+            stored,
+            shared,
+            pool,
+            one_sink(sink),
+        )),
         None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
     }
 }
@@ -494,6 +501,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
+        Report::Mark { .. } => None,
     }
 }
 
@@ -683,8 +691,7 @@ impl Role {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -887,7 +894,7 @@ impl Role {
                         stored,
                         shared.clone(),
                         pool.clone(),
-                        sink.clone(),
+                        one_sink(sink.clone()),
                     );
                     (*id, Acting::with_live(a))
                 })

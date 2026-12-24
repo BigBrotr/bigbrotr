@@ -28,7 +28,7 @@ use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window};
 use bigbrotr_net::verify::Verify;
-use bigbrotr_store::writer::Ack;
+use bigbrotr_store::writer::{Ack, UnsureBodies};
 
 use super::rows::Seen;
 use super::scheduler::plan::{HISTORY_MONTHS, partition};
@@ -55,9 +55,11 @@ pub(super) enum Decided {
     Read,
     /// A new body: the map lacks its id in a proven range, so no read was needed (docs/spec/collect.md#proven-ranges).
     Proven,
-    /// A body: the fallback read found none, or the queue was full and no read checked it, so it can repeat a stored
-    /// one (`Seen::Unsure`: the chain counts it in `Ack::repeated`).
+    /// A new body: the fallback read found none.
     New,
+    /// A live copy of an id that the map lacks: the chain reads its key, and its acknowledgement says whether it was a
+    /// body or a copy of a stored one (`Ack::unsure`).
+    Unsure,
 }
 
 /// The time that the threads of the verify pool worked, read at one instant.
@@ -234,10 +236,10 @@ struct Run {
     holding: BTreeSet<String>,
     windows: Vec<Window>,
     wanted_since_ms: Option<i64>,
-    /// The bodies sent to the chain of this run, and those of them that `events` held before (`Ack::repeated`, a total
-    /// of the same chain).
+    /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
-    repeated: u64,
+    /// The last `Ack::unsure`, a total of the chain of this run.
+    unsure: UnsureBodies,
     /// The bodies that lay in no proven range of the map.
     unproven: u64,
     /// The verify pool at the tick before: each run has a pool of its own.
@@ -470,6 +472,7 @@ impl Tally {
                     t.run.unproven += 1;
                 }
             }
+            Decided::Unsure => {}
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
     }
@@ -483,7 +486,12 @@ impl Tally {
     /// (docs/spec/flow.md#metrics, the stage `record`).
     pub(super) fn ack(&self, at_ms: i64, ack: &Ack) {
         let mut t = self.inner();
-        t.run.repeated = ack.repeated;
+        let before = std::mem::replace(&mut t.run.unsure, ack.unsure);
+        let (known, new) = ack.unsure.since(&before);
+        t.by_read += known;
+        t.run.bodies += new;
+        t.run.unproven += new;
+        t.new.add(at_ms, new);
         let later = t.run.live_waiting.split_off(&ack.w_ms.saturating_add(1));
         let covered = std::mem::replace(&mut t.run.live_waiting, later);
         for (recv_ms, n) in covered {
@@ -624,7 +632,7 @@ impl Tally {
                 } else {
                     ratio(t.by_map, t.by_map + t.by_read)
                 },
-                repeated_bodies_share: ratio(t.run.repeated, t.run.bodies),
+                repeated_bodies_share: ratio(t.run.unsure.repeated, t.run.bodies),
             },
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
@@ -792,7 +800,7 @@ mod tests {
         Tally::new(1_700_000_000_000, "all", 1 << 30, String::new())
     }
 
-    /// An epoch with this W, a slowest locator step of 40 ms and no repeated body.
+    /// An epoch with this W, a slowest locator step of 40 ms and no `Unsure` body.
     fn acked(w_ms: i64) -> Ack {
         Ack {
             epoch: 1,
@@ -800,7 +808,7 @@ mod tests {
             rows: 0,
             chain_ms: 300,
             copies: 0,
-            repeated: 0,
+            unsure: UnsureBodies::default(),
             locators_ms: 40,
         }
     }
@@ -1049,9 +1057,10 @@ mod tests {
     }
 
     // Property: the share of copies of known ids that the map answered without a read is since the start; that of the
-    // repeated bodies, what the chain counts over the bodies sent to it, is since the chain started, so a run after a
-    // pause starts at 0; the rates are of the last minute. Source of truth: the counts by hand (6 by the map, 2 by a
-    // read, 3 bodies, of which the chain found 1 stored).
+    // repeated bodies, those that the chain writes over a poorer row, is since the chain started, so a run after a pause
+    // starts at 0; the rates are of the last minute. A live copy that the chain checks is a body or a known id once its
+    // epoch is acknowledged. Source of truth: the counts by hand (6 by the map, 2 by a read, 2 bodies; of 3 that the
+    // chain read, 1 stored, 1 stored poorer and 1 new: 4 bodies and 3 reads that found one).
     #[test]
     fn shares_and_rates() {
         let t = tally();
@@ -1064,7 +1073,12 @@ mod tests {
             ),
             (1.0, 0.0)
         );
-        for (how, n) in [(Decided::Map, 6), (Decided::Read, 2), (Decided::New, 3)] {
+        for (how, n) in [
+            (Decided::Map, 6),
+            (Decided::Read, 2),
+            (Decided::New, 2),
+            (Decided::Unsure, 3),
+        ] {
             for _ in 0..n {
                 t.copy(now, now - 3, how);
             }
@@ -1072,20 +1086,25 @@ mod tests {
         t.ack(
             now + 500,
             &Ack {
-                repeated: 1,
+                unsure: UnsureBodies {
+                    asked: 3,
+                    known: 1,
+                    repeated: 1,
+                },
                 ..acked(now)
             },
         );
         let c = t.collect(now + 1_000, &Reading::default());
-        assert_eq!(c.ingest.dedupe_hit_share, 0.75);
-        assert_eq!(c.ingest.repeated_bodies_share, 1.0 / 3.0);
-        assert_eq!(c.stages.admission.new_share, 3.0 / 11.0);
-        assert_eq!(c.ingest.received_per_s, 11.0 / 60.0);
-        assert_eq!(c.ingest.events_per_s, 3.0 / 60.0);
+        let hits = 6.0 / 9.0;
+        assert_eq!(c.ingest.dedupe_hit_share, hits);
+        assert_eq!(c.ingest.repeated_bodies_share, 0.25);
+        assert_eq!(c.stages.admission.new_share, 4.0 / 13.0);
+        assert_eq!(c.ingest.received_per_s, 13.0 / 60.0);
+        assert_eq!(c.ingest.events_per_s, 4.0 / 60.0);
         let later = t.collect(now + 61_000, &Reading::default());
         assert_eq!(
             (later.ingest.received_per_s, later.ingest.dedupe_hit_share),
-            (0.0, 0.75)
+            (0.0, hits)
         );
         let resumed = t.next_run().collect(now + 61_000, &Reading::default());
         assert_eq!(
@@ -1093,7 +1112,7 @@ mod tests {
                 resumed.ingest.dedupe_hit_share,
                 resumed.ingest.repeated_bodies_share
             ),
-            (0.75, 0.0)
+            (hits, 0.0)
         );
     }
 

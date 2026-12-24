@@ -41,6 +41,8 @@ mod relays;
 mod served;
 #[path = "collect/start.rs"]
 mod start;
+#[path = "collect/stop.rs"]
+mod stop;
 
 use common::role::{
     Collect, DEADLINE, clickhouse_admin_url, clickhouse_url, count, epochs, hosts, live_open,

@@ -133,7 +133,9 @@ fn verdicts(m: &AdmitMetrics, result: &str) -> u64 {
 /// `start` runs the stage on the wall clock with no runner; `start_on` on `clock`, and with `hub` the sessions
 /// that the test names in it are the runner's. The chain seals its epochs on the wall clock either way.
 struct Run {
+    /// The channel of live, on which a test without a word on it sends every report.
     actor: mpsc::Sender<Report>,
+    history: mpsc::Sender<Report>,
     stopping: oneshot::Sender<()>,
     stage: JoinHandle<()>,
     chain: JoinHandle<Result<(), bigbrotr_store::Error>>,
@@ -186,7 +188,8 @@ impl Run {
             })
         });
         let map: SharedMap = Arc::default();
-        let (actor, reports) = mpsc::channel(64);
+        let (sinks, inbox) = Inbox::new(64);
+        let (actor, history) = (sinks.live, sinks.history);
         for r in first {
             actor.send(r).await.unwrap();
         }
@@ -200,8 +203,7 @@ impl Run {
         let board = Board::default();
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(stage(
-            reports,
-            actor.clone(),
+            inbox,
             items,
             acks.clone(),
             Admission {
@@ -226,6 +228,7 @@ impl Run {
         ));
         Run {
             actor,
+            history,
             stopping,
             stage,
             chain,
@@ -396,8 +399,7 @@ async fn runner_rows_with(provenance: bool) {
         })
     };
     let stage = tokio::spawn(stage(
-        reports,
-        actor.clone(),
+        Inbox::one(reports, actor.clone()),
         items,
         acks_rx,
         Admission {
@@ -499,8 +501,8 @@ async fn runner_rows_with(provenance: bool) {
                 c.relay().0,
                 hex::encode(c.event().id.0)
             )),
-            Item::Session(r, _) if r.status == Status::Open => None,
-            Item::Session(r, _) => Some(format!("row {}", r.id.0)),
+            Item::Session(r, ..) if r.status == Status::Open => None,
+            Item::Session(r, ..) => Some(format!("row {}", r.id.0)),
             Item::Watermark(_)
             | Item::Check(_)
             | Item::Sample(_)
@@ -943,7 +945,7 @@ async fn failed_end_after_the_runner_is_interrupted() {
         assert_eq!(hub.void_rows(SessionId(8)), None);
         let mut rows = Vec::new();
         while let Ok(item) = chain.try_recv() {
-            if let Item::Session(row, _) = item
+            if let Item::Session(row, ..) = item
                 && row.status != Status::Open
             {
                 rows.push((row.status, row.t_from == row.t_to));
@@ -1070,8 +1072,7 @@ async fn final_rows_wait_for_w() {
     let (_acks, acks_rx) = watch::channel(None);
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(stage(
-        reports,
-        actor.clone(),
+        Inbox::one(reports, actor.clone()),
         items,
         acks_rx,
         bare(),
@@ -1105,7 +1106,7 @@ async fn final_rows_wait_for_w() {
     let f = finals(&seen);
     assert_eq!(f.len(), 2, "{seen:?}");
     assert!(f.iter().all(|(w, ended)| w >= ended), "{f:?}");
-    assert!(matches!(seen.last(), Some(Item::Session(row, _)) if row.ended_ms == later));
+    assert!(matches!(seen.last(), Some(Item::Session(row, ..)) if row.ended_ms == later));
     assert!(matches!(seen[seen.len() - 2], Item::Watermark(w) if w == later));
 }
 
@@ -1153,7 +1154,7 @@ fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
     while let Ok(item) = chain.try_recv() {
         match item {
             Item::Watermark(ms) => *w = (*w).max(ms),
-            Item::Session(row, pos) if row.status != Status::Open => {
+            Item::Session(row, _, pos) if row.status != Status::Open => {
                 assert!(row.ended_ms <= *w, "{row:?} sent before W {w}");
                 out.push((row.id.0, pos));
             }
@@ -1235,7 +1236,7 @@ async fn samples_before_final() {
                         s.claim, s.outcome, s.asked_at_ms
                     ));
                 }
-                Item::Session(r, _) if r.status != Status::Open => {
+                Item::Session(r, ..) if r.status != Status::Open => {
                     rows.push(format!("final {}", r.missing_known));
                 }
                 _ => {}
@@ -1331,8 +1332,7 @@ async fn final_rows_keep_order() {
     let (_acks, acks_rx) = watch::channel(None);
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(stage(
-        reports,
-        actor.clone(),
+        Inbox::one(reports, actor.clone()),
         items,
         acks_rx,
         bare(),
@@ -1349,7 +1349,7 @@ async fn final_rows_keep_order() {
     }
     let mut seen = Vec::new();
     let waited = tokio::time::timeout(DEADLINE, async {
-        while !matches!(seen.last(), Some(Item::Session(row, _)) if row.id == SessionId(9)) {
+        while !matches!(seen.last(), Some(Item::Session(row, ..)) if row.id == SessionId(9)) {
             seen.push(chain.recv().await.unwrap());
         }
     })
@@ -1365,7 +1365,7 @@ async fn final_rows_keep_order() {
     let rows: Vec<(u64, Change)> = seen
         .iter()
         .filter_map(|i| match i {
-            Item::Session(row, pos) => Some((row.id.0, *pos)),
+            Item::Session(row, _, pos) => Some((row.id.0, *pos)),
             _ => None,
         })
         .collect();
@@ -1390,7 +1390,7 @@ fn finals(items: &[Item]) -> Vec<(i64, i64)> {
     for item in items {
         match item {
             Item::Watermark(ms) => w = w.max(*ms),
-            Item::Session(row, _) if row.status != Status::Open => out.push((w, row.ended_ms)),
+            Item::Session(row, ..) if row.status != Status::Open => out.push((w, row.ended_ms)),
             _ => {}
         }
     }
@@ -1480,13 +1480,12 @@ async fn fallback_full_live_never_waits() {
 
 // stages::tally_by_path. Property: each copy that the stage sends to the chain counts once in the tally of the stage
 // summary, by how its verdict came: by the map with no read, by a fallback read that found the body, as a new body
-// after a read, or unchecked, a live copy written at once while the fallback queue is full; while copies wait, the
-// summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The share of repeated
-// bodies is exact: over the bodies written it is the rows of `events` above its ids. Source of truth:
-// docs/spec/collect.md#dedupe-map ("When the queue is full, history waits. A live copy never waits"; the only source of
-// repeated bodies), docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this
-// test sends, and `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is
-// full. Race: that live copy and the history copy of the same id that waits for its answer. Restricted: the fallback
+// after a read, or by the chain, for a live copy of an id that the map lacks; while copies wait, the summary shows the
+// ids in the queue, the bytes of every waiting copy, and the age of the first. No body has a second row, so the share of
+// repeated bodies is 0. Source of truth: docs/spec/collect.md#dedupe-map ("When the queue is full, history waits. A copy
+// of a live subscription never takes this read"), docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter
+// of the stage, the copies this test sends, and `events` read by SQL with its merges stopped. Hostile: a live copy of a
+// stored id while the queue is full. Race: that live copy and the history copy of the same id that waits for its answer. Restricted: the fallback
 // read is held. The stage runs on a clock that the test holds at one instant, and the test reads the summary at that
 // instant: the shares of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a
 // wait of over 60 s between the two live copies and the end left them out of `new_share`).
@@ -1523,6 +1522,7 @@ async fn tally_by_path() {
     let now = now_ms();
     let clock: Arc<dyn chain::Clock> = Arc::new(Manual::new(now));
     let mut run = Run::start_on(&db, 2, Some(Arc::clone(&gate)), Vec::new(), clock, None).await;
+    let run_metrics = run.metrics.clone();
     run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now))
         .await;
     run.send(open(3, a, Method::Req, "{}", now - 20_000)).await;
@@ -1540,7 +1540,7 @@ async fn tally_by_path() {
     };
     run.until(
         "both live copies written while the read is held",
-        || async { count(&db, &rows(l1)).await == 1 && count(&db, &rows(stored)).await == 2 },
+        || async { count(&db, &rows(l1)).await == 1 && sightings_of(&db, stored).await == 2 },
     )
     .await;
     let c = run.tally.collect(now, &stages::Reading::default());
@@ -1556,7 +1556,7 @@ async fn tally_by_path() {
 
     gate.add_permits(16);
     run.until("the answers of the read", || async {
-        count(&db, "SELECT count() FROM events").await == 5
+        count(&db, "SELECT count() FROM events").await == 4
     })
     .await;
     // The map knows l1 now: no read.
@@ -1579,6 +1579,10 @@ async fn tally_by_path() {
         BTreeMap::new(),
     ))
     .await;
+    run.until("the verdicts", async || {
+        verdicts(&run_metrics, "known") + verdicts(&run_metrics, "new") == 6
+    })
+    .await;
     let (tally, acks) = (run.tally.clone(), run.acks.clone());
     let (stage, chain, metrics) = run.stop();
     stage.await.unwrap();
@@ -1587,63 +1591,20 @@ async fn tally_by_path() {
     tally.ack(now, &acks.borrow().unwrap());
     let c = tally.collect(now, &stages::Reading::default());
     let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
-    assert_eq!((known, new), (2, 4));
+    assert_eq!((known, new), (3, 3));
     assert_eq!(tally.copies(), known + new);
     // The map has no proven range: no new body lay in one.
     assert_eq!(c.stages.dedupe.unproven_share, Some(1.0));
-    // Of the two copies of known ids, the map answered one (l1) with no read.
-    assert_eq!(c.ingest.dedupe_hit_share, 0.5);
-    assert_eq!(c.stages.admission.new_share, 4.0 / 6.0);
+    // Of the three copies of known ids, the map answered one (l1) with no read.
+    assert_eq!(c.ingest.dedupe_hit_share, 1.0 / 3.0);
+    assert_eq!(c.stages.admission.new_share, 0.5);
     assert_eq!(
         (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
         (0, 0)
     );
-    // Two of the four bodies went unchecked; one of them repeats a stored body.
     let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
-    assert_eq!(repeated, 1);
-    assert_eq!(c.ingest.repeated_bodies_share * 4.0, 1.0);
-}
-
-// Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
-// claims a live window over a copy that is not in it; once the answer comes, the copy is written and W moves on.
-// Source of truth: the definition of W in docs/spec/collect.md ("the receive time up to which every live row of
-// every relay is in a confirmed epoch"), and the receive time this test gives the copy.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn w_waits_for_a_live_copy_in_the_queue() {
-    let db = TempDb::new().await;
-    let a = relay(&db, "wss://a.example").await;
-    let gate = Arc::new(Semaphore::new(0));
-    let e = &synthetic(1)[0];
-    let now = now_ms();
-    let recv = now - 5_000;
-    // On the channel before the stage starts, the copy is in the queue before the first tick. Sent later, it
-    // finds W already past `recv`: a copy older than W is what the grace of the actors rules out.
-    let first = vec![
-        open(1, a, Method::Live, "{}", now - 20_000),
-        copy(e, a, 1, Method::Live, recv),
-    ];
-    let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), first).await;
-    run.until("W reaches the live copy that waits", || async {
-        w_ms(&db).await >= recv - 1
-    })
-    .await;
-    // Two more epochs: W stays where it is.
-    for _ in 0..2 {
-        run.acks.changed().await.unwrap();
-    }
-    assert_eq!(w_ms(&db).await, recv - 1);
-    assert_eq!(sightings_of(&db, e).await, 0);
-
-    gate.add_permits(16);
-    run.until("the copy is written and W moves past it", || async {
-        sightings_of(&db, e).await == 1 && w_ms(&db).await > recv
-    })
-    .await;
-    run.send(end(1, now - 20_000, now)).await;
-    let (stage, chain, metrics) = run.stop();
-    stage.await.unwrap();
-    chain.await.unwrap().unwrap();
-    assert_eq!(verdicts(&metrics, "new"), 1);
+    assert_eq!(repeated, 0);
+    assert_eq!(c.ingest.repeated_bodies_share, 0.0);
 }
 
 /// The ids of the copies of `pending`, in order.
@@ -1782,8 +1743,6 @@ async fn no_other_counts_dropped_and_needed_copies() {
     for e in &events {
         assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
-    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
-    assert!(s.answered(Default::default()).await.is_ok());
     // The rows of the bodies that came.
     assert!(s.line_out().await.is_ok());
     // The share of A in the 24 h and in the 7 days.
@@ -1822,8 +1781,8 @@ async fn no_other_counts_dropped_and_needed_copies() {
 
 // Property: the permit of a copy holds the bytes that the actor took for it until its item leaves the chain: while the
 // copy waits for its fallback answer, and while its item waits for its epoch, the live pool counts its bytes, and the
-// item carries the permit that the actor took, whole. A copy of a known id goes to the chain at once, a new one after
-// its answer. Restricted: a pool that counts each byte. Source of truth: docs/spec/flow.md#permits (the permit of a
+// item carries the permit that the actor took, whole. A copy of a known id goes to the chain at once, one of a
+// recovery `req` that the map does not know after its answer. Restricted: a pool that counts each byte. Source of truth: docs/spec/flow.md#permits (the permit of a
 // copy goes to the chain with it and holds its bytes until its epoch is acknowledged), the bytes that this test takes.
 #[tokio::test]
 async fn permit_goes_whole_to_the_chain() {
@@ -1835,17 +1794,13 @@ async fn permit_goes_whole_to_the_chain() {
     let (known_id, new) = (&events[0], &events[1]);
     known(&map, std::slice::from_ref(known_id));
     let a = RelayId(1);
-    assert!(
-        s.report(open(1, a, Method::Live, "{}", 1_000))
-            .await
-            .is_ok()
-    );
+    assert!(s.report(open(1, a, Method::Req, "{}", 1_000)).await.is_ok());
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     let bytes = |e: &Event| u64::try_from(e.to_json().len()).unwrap();
     for e in [known_id, new] {
         let permit = pool.try_take(PoolKind::Live, bytes(e)).unwrap();
         assert!(
-            s.report(copy_with(e, a, 1, Method::Live, 1_100, permit))
+            s.report(copy_with(e, a, 1, Method::Req, 1_100, permit))
                 .await
                 .is_ok()
         );
@@ -2117,34 +2072,37 @@ async fn late_body_leaves_no_session() {
     }
 }
 
-// Property: an id whose body is stored but which the map of this run does not know (a restart) is known by the
-// fallback read on the `events` key, run as the user `collect`: the copy writes a sighting and no second body.
+// Property: an id whose body is stored but which the map of this run does not know (a restart) is known by the read of
+// its `events` key, that of the chain for a live copy and the fallback read for one of a recovery `req`, run as the user
+// `collect`: the copy writes a sighting and no second body.
 // Source of truth: docs/spec/collect.md#dedupe-map ("A found id is a known copy"), the grants of the user
 // `collect` (docs/spec/code.md#roles), and `count()` of `events` without FINAL, which shows a repeated body row
 // before any merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stored_id_is_known_after_restart() {
     let db = TempDb::new().await;
-    let (a, b) = (
-        relay(&db, "wss://a.example").await,
-        relay(&db, "wss://b.example").await,
-    );
     let e = &synthetic(1)[0];
-    for (relay, session) in [(a, 4), (b, 5)] {
-        let run = Run::start(&db, 8, None, Vec::new()).await;
+    let copies = [
+        ("a", Method::Live, "new"),
+        ("b", Method::Live, "known"),
+        ("c", Method::Req, "known"),
+    ];
+    for (session, (name, method, result)) in (4..).zip(copies) {
+        let relay = relay(&db, &format!("wss://{name}.example")).await;
+        let mut run = Run::start(&db, 8, None, Vec::new()).await;
         let now = now_ms();
-        run.send(open(session, relay, Method::Live, "{}", now))
+        run.send(open(session, relay, method, "{}", now)).await;
+        run.send(copy(e, relay, session, method, now)).await;
+        let metrics = run.metrics.clone();
+        run.until("the verdict", async || verdicts(&metrics, result) == 1)
             .await;
-        run.send(copy(e, relay, session, Method::Live, now)).await;
         run.send(end(session, now, now + 1)).await;
-        let (stage, chain, metrics) = run.stop();
+        let (stage, chain, _) = run.stop();
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
-        let result = if relay == a { "new" } else { "known" };
-        assert_eq!(verdicts(&metrics, result), 1, "{result}");
     }
     assert_eq!(count(&db, "SELECT count() FROM events").await, 1);
-    assert_eq!(sightings_of(&db, e).await, 2);
+    assert_eq!(sightings_of(&db, e).await, 3);
 }
 
 /// What the stage got from the actors: the open of each session and the check of each admitted copy.
@@ -2255,7 +2213,7 @@ impl Actors {
             stored,
             self.shared.clone(),
             self.pool.clone(),
-            self.sink.clone(),
+            one_sink(self.sink.clone()),
         ));
         id
     }
@@ -2756,7 +2714,7 @@ async fn need_split() {
 // chain still counts it as a body that repeats a stored one, and it counts as one late richer row of its kind. An
 // `Unsure` copy that comes alone gives the same row and the same counts. Race: the live copy of the first event comes
 // between the fallback read of the refetch and its answer, that of the second after it. Source of truth:
-// docs/spec/collect.md#dedupe-map ("A live copy treated as new"), docs/spec/collect.md#refetch, docs/spec/data.md
+// docs/spec/collect.md#dedupe-map ("A live copy that the map does not know"), docs/spec/collect.md#refetch, docs/spec/data.md
 // ("`ins` of a stored id"), docs/spec/statistics.md#level-raise (rule 4), and the rows by SQL.
 #[tokio::test]
 async fn an_unsure_copy_beside_a_raise() {
@@ -2827,8 +2785,6 @@ async fn an_unsure_copy_beside_a_raise() {
         assert!(s.report(r).await.is_ok());
     }
     let answer = s.next_read(true).await.ok().flatten().unwrap().await;
-    // No room in the queue: a live copy is treated as new.
-    s.queue_max = 0;
     let live = |e| copy(e, a, 2, Method::Live, now);
     assert!(s.report(live(&events[0])).await.is_ok());
     assert!(s.answered(answer).await.is_ok());
@@ -2857,7 +2813,7 @@ async fn an_unsure_copy_beside_a_raise() {
         [(x, true), (x, false), (y, false), (y, true), (z, true)]
     );
     testkit::seal(&mut epoch, now, now);
-    assert_eq!(writer.commit(&epoch).await.unwrap().repeated, 3);
+    assert_eq!(writer.commit(&epoch).await.unwrap().unsure.repeated, 3);
     let full = "SELECT count() FROM events FINAL WHERE level = 'full' AND content != ''";
     assert_eq!(count(&db, full).await, 3);
     assert_eq!(count(&db, "SELECT count() FROM events FINAL").await, 3);
@@ -2911,6 +2867,7 @@ async fn need_written_through_a_stop() {
 }
 
 mod line;
+mod live;
 mod proven;
 
 /// The hold of each copy in the dedupe map by its method and its session (docs/spec/collect.md#dedupe-map, fill

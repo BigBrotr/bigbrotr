@@ -583,6 +583,7 @@ async fn slow_chain_lets_bulk_start() {
         };
         tx.send(chain::Item::Session(
             row,
+            bigbrotr_store::writer::Stream::History,
             bigbrotr_store::writer::Change::Keep,
         ))
         .await

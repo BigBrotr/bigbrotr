@@ -36,7 +36,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::StoreIds;
-use super::admit::{self, Admission};
+use super::admit::{self, Admission, Inbox, one_sink};
 use super::metrics;
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
@@ -184,8 +184,7 @@ impl<'a> Harness<'a> {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -247,7 +246,7 @@ impl<'a> Harness<'a> {
                 auth: None,
             },
             pool,
-            self.sink.clone(),
+            one_sink(self.sink.clone()),
         )
     }
 

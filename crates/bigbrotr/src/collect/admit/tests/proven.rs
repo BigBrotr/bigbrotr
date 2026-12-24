@@ -19,7 +19,7 @@ async fn reads(db: &TempDb, n: usize) -> Vec<String> {
 
 // collect::new_event_takes_no_read. Property: a new event of the live range, a new history event of an open window, and a
 // history copy that comes while the first load of its window runs are written with no fallback read; that last one waits
-// for the end of the load. A new event on the live subscription dated in no proven range takes one, with the read method
+// for the end of the load. A new event of a recovery `req` dated in no proven range takes one, with the read method
 // `pread`. `unproven_share` is its part of the new events. Source of truth: docs/spec/collect.md#proven-ranges and
 // #dedupe-map ("Fallback read"), docs/spec/flow.md#status (`unproven`); the reads of `system.query_log` with their
 // `Settings`; the events this test sends. Race: the read of the old event goes on beside the load of the window.
@@ -39,6 +39,7 @@ async fn new_event_takes_no_read() {
     hub.run(SessionId(3), a, None);
     run.send(open(2, a, Method::Live, "{}", now)).await;
     run.send(open(3, a, Method::Req, "{}", now)).await;
+    run.send(open(4, a, Method::Req, "{}", now)).await;
     let at = |days: u64| synthetic_at(1, now_s - days * DAY_S).remove(0);
     let window = |e: &Event| (e.created_at, e.created_at + 60);
     let stored = async |e: &Event| {
@@ -72,7 +73,7 @@ async fn new_event_takes_no_read() {
         () = std::future::ready(()) => {}
     }
     run.send(copy(&loading, a, 3, Method::Req, now)).await;
-    run.send(copy(&old, a, 2, Method::Live, now)).await;
+    run.send(copy(&old, a, 4, Method::Req, now)).await;
     run.until("the body of the old event", || async { stored(&old).await })
         .await;
     assert_eq!(run.metrics.fallback_queue.get(), 1);
@@ -101,12 +102,12 @@ async fn one_read_a_second() {
     let map: SharedMap = Arc::default();
     let (mut s, _chain, _hub, _toward) = hub_stage(&map, Vec::new());
     let events = synthetic(5);
-    s.report(open(2, relay, Method::Live, "{}", 1_000))
+    s.report(open(2, relay, Method::Req, "{}", 1_000))
         .await
         .ok()
         .unwrap();
     let came = async |s: &mut Stage, e: &Event| {
-        s.report(copy(e, relay, 2, Method::Live, 1_000))
+        s.report(copy(e, relay, 2, Method::Req, 1_000))
             .await
             .ok()
             .unwrap();

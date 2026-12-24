@@ -574,7 +574,11 @@ async fn chain_ends_on_a_new_fence() {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     drop(tx);
-    let ended = within("the chain ends", bigbrotr_store::chain::run(rx, w, acks)).await;
+    let ended = within(
+        "the chain ends",
+        Box::pin(bigbrotr_store::chain::run(rx, w, acks)),
+    )
+    .await;
     assert!(fenced(ended));
     assert!(ack.borrow().is_none());
     assert_eq!(epochs(&db).await, 0);
@@ -914,6 +918,7 @@ async fn lost_session_keeps_the_mark_false() {
                 compared: 0,
                 missing_known: 0,
             },
+            bigbrotr_store::writer::Stream::History,
             Change::Keep,
         ))
         .await

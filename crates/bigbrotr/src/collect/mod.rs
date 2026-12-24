@@ -81,8 +81,8 @@ use crate::status::stages::MaintainSeen;
 pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
 
-/// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
-/// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
+/// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
+/// channel stops the reads of the sockets that send on it. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
 const QUEUE: usize = 512;
 /// An engine that does not answer at start: collect tries again for this long, then exits 1
 /// (docs/spec/cli.md#short-commands).
@@ -117,7 +117,13 @@ enum Ended {
     /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
     /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
     SchemaLost(Cow<'static, str>),
+    /// The last epoch was not acknowledged `GIVE_UP` after the signal: an engine is away.
+    NotStored,
 }
+
+/// How long a stop waits for its last epoch, from the signal: under the 30 s that a clean stop may take, with room for
+/// the exit (docs/spec/collect.md#start-stop-crash).
+const GIVE_UP: Duration = Duration::from_secs(25);
 
 impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,6 +132,9 @@ impl fmt::Display for Ended {
             Ended::Host(what, e) => write!(f, "{what} does not start: {e}"),
             Ended::Engine(host) => write!(f, "the engine host {host} has no address"),
             Ended::SchemaLost(why) => write!(f, "{why}"),
+            Ended::NotStored => {
+                f.write_str("one epoch not stored, the next start asks for it again")
+            }
         }
     }
 }
@@ -221,7 +230,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     if let Err(why) = &ended {
         tracing::error!(reason = %why, "collect ends with no clean stop");
     }
-    if ended.is_ok() {
+    if matches!(ended, Ok(_) | Err(Ended::NotStored)) {
         crate::host::collect_stopped();
     }
     match ended {
@@ -237,6 +246,13 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             "collect lost its schema lock and ended with no clean stop".into(),
             format!("{why}; its last epoch would be written with no hold of the schema lock"),
             vec!["docker compose ps collect migrate".into()],
+        )
+        .print(out),
+        Err(why @ Ended::NotStored) => Failure::unavailable(
+            ProblemType::StoreUnavailable,
+            "collect stopped while an engine was away".into(),
+            why.to_string(),
+            vec!["docker compose ps clickhouse postgres".into()],
         )
         .print(out),
     }
@@ -419,7 +435,7 @@ impl Inputs<'_> {
         );
         let verify = shared.verify.clone();
 
-        let (reports, reports_rx) = mpsc::channel(QUEUE);
+        let (sinks, inbox) = admit::Inbox::new(QUEUE);
         let (items, items_rx) = mpsc::channel(QUEUE);
         // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
         let (acks, acks_rx) = watch::channel(None);
@@ -537,20 +553,24 @@ impl Inputs<'_> {
                 store: Arc::clone(&store),
                 hub,
                 toward,
-                stage: reports.clone(),
+                stage: sinks.history.clone(),
                 actors: Arc::clone(&actors),
                 board,
                 spawn: {
-                    let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
+                    let (shared, pool) = (shared.clone(), pool.clone());
                     Box::new(move |id, url, stored| {
                         told.tell([&url]);
-                        let (shared, pool, sink) = (shared.clone(), pool.clone(), reports.clone());
+                        let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
                         match stored {
                             Some(stored) => flow::Acting::with_live(actor::spawn(
-                                id, url, stored, shared, pool, sink,
+                                id, url, stored, shared, pool, sinks,
                             )),
                             None => flow::Acting::without_live(actor::spawn_probe(
-                                id, url, shared, pool, sink,
+                                id,
+                                url,
+                                shared,
+                                pool,
+                                sinks.history,
                             )),
                         }
                     })
@@ -579,14 +599,7 @@ impl Inputs<'_> {
             }
         });
         let (stopping, stopping_rx) = oneshot::channel();
-        let stage = tokio::spawn(admit::stage(
-            reports_rx,
-            reports,
-            items,
-            acks_rx,
-            admission,
-            stopping_rx,
-        ));
+        let stage = tokio::spawn(admit::stage(inbox, items, acks_rx, admission, stopping_rx));
         // Every clone of the session ids of the writer, which hold its lock connection, is in the actors and the
         // runner: once they end, the lock goes with the writer.
         drop(shared);
@@ -603,41 +616,65 @@ impl Inputs<'_> {
             },
             ended = &mut chain => return Err(lost(ended)),
         };
+        let not_stored = chain.abort_handle();
+        let paused = how.is_err();
         // The clean stop (docs/spec/collect.md#start-stop-crash), also for the pause: stop reading, close every
         // session, write the last epoch. The stage ends when the last actor has sent its last row; the chain ends
         // after it commits the last epoch.
-        let _ = stopping.send(());
-        listing.shutdown().await;
-        // The governor stops first: a state that it set after this would open a live subscription again.
-        let _ = flow_stop.send(());
-        // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
-        // and no last epoch is written.
-        let (rows, schema) = match flow.await {
-            Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
-            Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(_) => (None, None),
-        };
-        let stopped = async {
-            // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
-            let _ = runner_stop.send(());
-            joined(runner).await;
-            let actors =
-                std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
-            for a in actors.values() {
-                a.stop(actor::Stop::Clean);
+        let clean = Box::pin(async {
+            let _ = stopping.send(());
+            listing.shutdown().await;
+            // The governor stops first: a state that it set after this would open a live subscription again.
+            let _ = flow_stop.send(());
+            // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
+            // and no last epoch is written.
+            let (rows, schema) = match flow.await {
+                Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
+                Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
+                Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                Err(_) => (None, None),
+            };
+            let stopped = async {
+                // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+                let _ = runner_stop.send(());
+                joined(runner).await;
+                let actors =
+                    std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
+                for a in actors.values() {
+                    a.stop(actor::Stop::Clean);
+                }
+                let mut last = Vec::with_capacity(actors.len());
+                for (relay, a) in actors {
+                    last.push((relay, a.join().await));
+                }
+                // No actor dials any more: the budget counts the last connections.
+                let _ = budget_stop.send(());
+                joined(budget).await;
+                joined(stage).await;
+                last
+            };
+            stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
+        });
+        // The chain sends an epoch again for as long as its engine is away. A pause waits for that; a signal does not,
+        // also one that comes during the pause.
+        let mut signal = None;
+        let late = async {
+            if paused {
+                signal = Some(signals.next().await);
             }
-            let mut last = Vec::with_capacity(actors.len());
-            for (relay, a) in actors {
-                last.push((relay, a.join().await));
-            }
-            // No actor dials any more: the budget counts the last connections.
-            let _ = budget_stop.send(());
-            joined(budget).await;
-            joined(stage).await;
-            last
+            tokio::time::sleep(GIVE_UP).await;
         };
-        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
+        let ended = tokio::select! {
+            ended = clean => ended,
+            () = late => {
+                not_stored.abort();
+                return Err(Ended::NotStored);
+            }
+        };
+        match (ended, signal) {
+            (Ok(Outcome::Paused(_)), Some(how)) => Ok(Outcome::Stopped(how)),
+            (ended, _) => ended,
+        }
     }
 }
 

@@ -418,6 +418,7 @@ async fn run_commits_every_item() {
     .unwrap();
     tx.send(bigbrotr_store::chain::Item::Session(
         session(7_000, relays[0], 1, 2, Status::Ok),
+        Stream::History,
         Change::Keep,
     ))
     .await
@@ -683,7 +684,7 @@ async fn run_takes_w_from_the_producer() {
         // No watermark yet: W is 0.
         (
             vec![
-                Item::Session(live, Change::Keep),
+                Item::Session(live, Stream::Live, Change::Keep),
                 Item::Copy(copy(&events[0], relay, START + 100), Seen::New, permit()),
             ],
             0,
@@ -763,6 +764,7 @@ async fn w_never_ahead_of_queued_rows() {
             started_ms: START,
             ..session(1, relay, 0, 0, Status::Open)
         },
+        Stream::Live,
         Change::Keep,
     ))
     .await
@@ -1317,8 +1319,12 @@ mod writer {
             &events[0], relays[1], 8, ENDED_MS, Gone,
         )))
         .await;
-        run.send(Item::Session(session(8, r, 0, 1, Status::Ok), Change::Keep))
-            .await;
+        run.send(Item::Session(
+            session(8, r, 0, 1, Status::Ok),
+            Stream::History,
+            Change::Keep,
+        ))
+        .await;
         drop(run.tx);
         let error = run.chain.await.unwrap().unwrap_err();
         assert!(
@@ -2357,6 +2363,7 @@ async fn provenance_off_writes_no_sightings() {
     for (k, &r) in served.iter().enumerate() {
         tx.send(bigbrotr_store::chain::Item::Session(
             session(9_000 + u64::try_from(k).unwrap(), r, 1, 2, Status::Ok),
+            Stream::History,
             Change::Keep,
         ))
         .await

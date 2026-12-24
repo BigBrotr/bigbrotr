@@ -29,7 +29,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, Judged, Report, Samples, SessionEnd, SessionOpen, Skipped, Took,
+    CheckedId, Fingerprints, Judged, Report, Samples, SessionEnd, SessionOpen, Sinks, Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_store::Store;
@@ -39,6 +39,7 @@ use bigbrotr_store::dedupe::{Hold, KnownId, Map, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
     Ack, Change, CheckRow, ColdBytes, CursorMove, SampleRow, SessionMethod, SessionRow, Stream,
+    UnsureBodies,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -55,15 +56,15 @@ use super::stages::{self, Decided};
 use crate::config::WantedRows;
 use crate::metrics::{SpotKind, SpotResult};
 
-/// How often the stage tries to move W.
+/// How often the stage moves W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
 /// A fallback read starts at most this often, so that copies share its fixed cost, about 10 ms of CPU
 /// (docs/spec/collect.md#dedupe-map, "Fallback read"; start value).
 const READ_EVERY: Duration = Duration::from_secs(1);
-/// W stays this far behind the instant at which no report waits: an actor stamps a frame, admits it on the verify pool
+/// W stays this far behind the time of the mark that came back: an actor stamps a frame, admits it on the verify pool
 /// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
-/// for 4,000 parts on 4 threads, `bigbrotr_net::verify`, well under this) and sends the copy. So a copy that is not on
-/// the channel yet has a receive time after W.
+/// for 4,000 parts on 4 threads, `bigbrotr_net::verify`, well under this) and sends the copy. So a copy that asked for
+/// its place on the channel after the mark has a receive time after W.
 const GRACE_MS: i64 = 1_000;
 /// The map drops the ids that no fill rule holds any more this often (docs/spec/collect.md#dedupe-map).
 const EXPIRE_EVERY_MS: i64 = 60_000;
@@ -81,6 +82,9 @@ pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>;
 
 type InFlight = Pin<Box<dyn Future<Output = (Vec<Found>, Vec<Stored>)> + Send>>;
+
+/// A mark of W on its way to a place on the channel of live (`Stage::mark`).
+type Marking = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// One write of the `wanted` rows of NIP-77 need ids that `relay` announced and whose body is not in hand. It
 /// answers with the rows added once PostgreSQL holds them; the role's write tries again until then.
@@ -763,26 +767,80 @@ pub(super) fn wanted_of(store: Store) -> (Want, Announcers) {
 /// The chain has ended: only a panic ends it before the rows do.
 struct Closed;
 
-/// Runs until every actor has ended. `own` keeps the report channel open until `stopping` fires: the stage reads the
-/// channel's room through it. Then the stage drains the channel, the fallback queue and the line of PostgreSQL, sets
-/// W to the end of the last session, and closes the rows of the chain, which commits the last epoch.
+/// Where the reports of the actors come in (`bigbrotr_net::actor::Sinks`).
+pub(super) struct Inbox {
+    pub(super) live: mpsc::Receiver<Report>,
+    pub(super) history: mpsc::Receiver<Report>,
+    /// The place of the stage on the channel of live, for its marks (`Report::Mark`). It keeps that channel open until
+    /// the stop.
+    pub(super) own: mpsc::Sender<Report>,
+}
+
+impl Inbox {
+    /// The inbox and the sinks of the actors, of `reports` places each.
+    pub(super) fn new(reports: usize) -> (Sinks, Inbox) {
+        let (live, live_rx) = mpsc::channel(reports);
+        let (history, history_rx) = mpsc::channel(reports);
+        let inbox = Inbox {
+            live: live_rx,
+            history: history_rx,
+            own: live.clone(),
+        };
+        (Sinks { live, history }, inbox)
+    }
+
+    /// All reports on the one channel of `reports`, whose sender is `own`: a test then chooses the order of all of them.
+    #[cfg(test)]
+    pub(super) fn one(reports: mpsc::Receiver<Report>, own: mpsc::Sender<Report>) -> Inbox {
+        Inbox {
+            live: reports,
+            history: mpsc::channel(1).1,
+            own,
+        }
+    }
+}
+
+/// The sinks of an actor whose reports all go to `sink` (`Inbox::one`).
+#[cfg(test)]
+pub(super) fn one_sink(sink: mpsc::Sender<Report>) -> Sinks {
+    Sinks {
+        live: sink.clone(),
+        history: sink,
+    }
+}
+
+/// Runs until every actor has ended and `stopping` has fired. Then the stage drains both channels, the fallback queue and
+/// the line of PostgreSQL, sets W to the end of the last session, and closes the rows of the chain, which commits the
+/// last epoch.
+///
+/// Live comes first: a history report is read only when no live report waits. W speaks of live alone: every `WATERMARK_EVERY` the stage puts a mark on the channel of live,
+/// behind the reports that are on it or wait for a place, and W moves when the mark comes back. So neither a history
+/// that never pauses nor a live channel that is never empty holds it.
 pub(super) async fn stage(
-    mut reports: mpsc::Receiver<Report>,
-    own: mpsc::Sender<Report>,
+    inbox: Inbox,
     items: mpsc::Sender<Item>,
     mut acks: watch::Receiver<Option<Ack>>,
     admission: Admission,
     mut stopping: oneshot::Receiver<()>,
 ) {
+    let Inbox {
+        mut live,
+        mut history,
+        own,
+    } = inbox;
     let mut s = Stage::new(items, admission);
     let mut own = Some(own);
-    let mut open = true;
+    let (mut live_open, mut history_open) = (true, true);
     let mut acks_open = true;
     let mut read: Option<InFlight> = None;
     let mut statement: Option<Statement> = None;
     let mut tick = tokio::time::interval(WATERMARK_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // The mark that waits for its place on the channel, and whether one is on its way.
+    let mut mark: Option<Marking> = None;
+    let mut marked = false;
     loop {
+        let open = live_open || history_open;
         if read.is_none() {
             match s.next_read(!open).await {
                 Ok(next) => read = next,
@@ -812,21 +870,13 @@ pub(super) async fn stage(
                 statement = None;
                 s.executed(answer).await
             }
-            report = reports.recv(), if open => match report {
-                Some(r) => match s.in_line(r) {
-                    Some(r) => s.report(r).await,
-                    None => Ok(()),
-                },
-                None => {
-                    open = false;
-                    Ok(())
-                }
-            },
+            // What comes at a pace of its own goes before the reports too: they can come without a pause.
             changed = acks.changed(), if acks_open => {
                 match changed {
                     Ok(()) => {
                         let ack = *acks.borrow_and_update();
                         if let Some(a) = ack {
+                            s.chain_read(a.unsure);
                             s.confirm(a.w_ms);
                         }
                     }
@@ -835,13 +885,36 @@ pub(super) async fn stage(
                 Ok(())
             }
             _ = &mut stopping, if own.is_some() => {
-                own = None;
+                (own, mark) = (None, None);
                 Ok(())
             }
-            _ = tick.tick(), if own.is_some() => match &own {
-                // No report waits and no actor holds a place on the channel: every copy read before the grace is sent.
-                Some(tx) if tx.capacity() == tx.max_capacity() => s.tick(s.clock.now_ms()).await,
-                _ => Ok(()),
+            _ = tick.tick(), if own.is_some() && !marked => {
+                mark = own.clone().map(|own| s.mark(own));
+                marked = true;
+                Ok(())
+            }
+            () = async { match mark.as_mut() { Some(m) => m.await, None => std::future::pending().await } },
+                if mark.is_some() => {
+                mark = None;
+                Ok(())
+            }
+            report = live.recv(), if live_open => match report {
+                Some(Report::Mark { at_ms }) => {
+                    marked = false;
+                    s.tick(at_ms).await
+                }
+                Some(r) => s.take(r).await,
+                None => {
+                    live_open = false;
+                    Ok(())
+                }
+            },
+            report = history.recv(), if history_open => match report {
+                Some(r) => s.take(r).await,
+                None => {
+                    history_open = false;
+                    Ok(())
+                }
             },
         };
         if done.is_err() {
@@ -958,7 +1031,7 @@ enum By {
     Read,
     /// The fallback read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A live copy that found the queue full: no read.
+    /// A live copy of an id that the map lacks: no read, and the chain reads its key.
     Unchecked,
 }
 
@@ -968,6 +1041,7 @@ impl By {
             (Seen::Known { .. }, By::Read) => Decided::Read,
             (Seen::Known { .. }, _) => Decided::Map,
             (_, By::Map) => Decided::Proven,
+            (_, By::Unchecked) => Decided::Unsure,
             _ => Decided::New,
         }
     }
@@ -976,10 +1050,10 @@ impl By {
 /// What the stage keeps of a session from its open row to its final row.
 struct Open {
     relay: RelayId,
-    /// The session is of the runner: a walk, a NIP-77 session (its body fetch sends `req` copies of it) or a sweep. Known
+    /// The cursor that the session moves. History: the session is of the runner, a walk, a NIP-77 session (its body fetch sends `req` copies of it) or a sweep. Known
     /// when the stage meets it first: the runner can end it before its last copies come, or their fallback answers
     /// (`Hub::end`).
-    runner: bool,
+    stream: Stream,
     /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
     /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
     opened: bool,
@@ -1011,9 +1085,14 @@ struct Open {
 
 impl Open {
     fn new(relay: RelayId, runner: bool) -> Open {
+        let stream = if runner {
+            Stream::History
+        } else {
+            Stream::Live
+        };
         Open {
             relay,
-            runner,
+            stream,
             opened: false,
             asked: Asked::default(),
             row: None,
@@ -1036,7 +1115,7 @@ impl Open {
     fn hold(&self, method: Method) -> Hold {
         match method {
             Method::Live => Hold::Arrival,
-            Method::Req if !self.runner => Hold::Arrival,
+            Method::Req if self.stream == Stream::Live => Hold::Arrival,
             Method::Req | Method::Neg | Method::Import => Hold::Window,
         }
     }
@@ -1104,6 +1183,8 @@ struct Stage {
     held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
     expired_ms: i64,
+    /// The live copies whose keys the chain has read (`Ack::unsure`).
+    unsure: UnsureBodies,
     shares: Shares,
     hub: Option<Hub>,
     refused: Option<mpsc::UnboundedSender<RelayId>>,
@@ -1141,6 +1222,7 @@ impl Stage {
             held_bytes: 0,
             sessions: HashMap::new(),
             expired_ms: admission.clock.now_ms(),
+            unsure: UnsureBodies::default(),
             shares: admission.shares,
             hub: admission.hub,
             refused: admission.refused,
@@ -1153,8 +1235,26 @@ impl Stage {
         }
     }
 
+    /// The mark of now, once `own` has a place for it: the channel gives its places in the order in which they were
+    /// asked for, so every report that an actor sends before this comes back before it.
+    fn mark(&self, own: mpsc::Sender<Report>) -> Marking {
+        let at_ms = self.clock.now_ms();
+        // The stage holds the receiver, so the send has no error while it runs.
+        Box::pin(async move { drop(own.send(Report::Mark { at_ms }).await) })
+    }
+
+    /// A report as it comes from its channel: now, or later in the line (`in_line`).
+    async fn take(&mut self, r: Report) -> Result<(), Closed> {
+        match self.in_line(r) {
+            Some(r) => self.report(r).await,
+            None => Ok(()),
+        }
+    }
+
     async fn report(&mut self, r: Report) -> Result<(), Closed> {
         match r {
+            // Its own, which the loop takes from the channel (`stage`).
+            Report::Mark { .. } => Ok(()),
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
             Report::Skipped(k) => self.skipped(k).await,
             Report::Need {
@@ -1335,13 +1435,19 @@ impl Stage {
                         open.row = row;
                         Ok(())
                     }
-                    _ => self.send_open(row).await,
+                    Some(open) => {
+                        let stream = open.stream;
+                        self.send_open(row, stream).await
+                    }
+                    None => Ok(()),
                 }
             }
             Report::Asked { session } => {
-                let open = self.sessions.get_mut(&session);
-                let row = open.and_then(|open| open.row.take());
-                self.send_open(row).await
+                let Some(open) = self.sessions.get_mut(&session) else {
+                    return Ok(());
+                };
+                let (row, stream) = (open.row.take(), open.stream);
+                self.send_open(row, stream).await
             }
             Report::SessionEnd(mut e) => {
                 // An actor that stops opens no gap (`net::actor::Stop`), and its relay can come back to the registry
@@ -1408,8 +1514,9 @@ impl Stage {
     }
 
     /// One admitted copy: outside its session's filter it is counted and dropped; a known id goes to the chain at
-    /// once, and so does a new one of a proven range; any other id that the map lacks waits for the fallback read. With
-    /// the queue full a live copy is taken as new and a history copy waits. Its hold is chosen now, from its session
+    /// once, and so does a new one of a proven range. A live copy of any other id waits for no read: it goes to the
+    /// chain as `Seen::Unsure`, which reads its key before the bodies of its epoch. A copy of history, or of the
+    /// recovery after a reconnection, waits for the fallback read. Its hold is chosen now, from its session
     /// (`Open::hold`).
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
@@ -1439,13 +1546,15 @@ impl Stage {
                 open.weigh();
             }
         }
-        if copy.method() == Method::Live {
+        let live = copy.method() == Method::Live;
+        if live {
             self.tally.live(copy.recv_ms());
         }
         let id = copy.event().id;
         let seen = read_map(&self.map).lookup(&id, copy.event().created_at);
         let refetch = self.hub.as_ref().is_some_and(|h| h.refetches(session));
-        let read = seen == Seen::Unsure || refetch;
+        let unsure = seen == Seen::Unsure;
+        let read = refetch || (unsure && !live);
         open.pending += u32::from(read);
         let p = Pending {
             hold: open.hold(copy.method()),
@@ -1457,9 +1566,11 @@ impl Stage {
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
         if !read {
-            return self.write(p, By::Map).await;
+            let by = if unsure { By::Unchecked } else { By::Map };
+            return self.write(p, by).await;
         }
-        self.queue_or_wait(p).await
+        self.queue_or_wait(p);
+        Ok(())
     }
 
     /// A copy of a stored kind at `skip`: its id holds 48 h as skipped when it is the SHA-256 of its content, so the
@@ -1858,23 +1969,14 @@ impl Stage {
     }
 
     /// A copy that the map did not know, counted in `pending` of its session.
-    async fn queue_or_wait(&mut self, p: Pending) -> Result<(), Closed> {
+    fn queue_or_wait(&mut self, p: Pending) {
+        self.held_bytes += p.permit.bytes();
         if self.queue.len() + self.asked.len() < self.queue_max {
-            self.held_bytes += p.permit.bytes();
             self.queue.push(p);
-            self.gauge();
-            Ok(())
-        } else if p.copy.method() == Method::Live {
-            // A live copy never waits: verified and written. The chain counts a body that repeats a stored one, and the
-            // engine merges it.
-            self.done(p.copy.session());
-            self.write(p, By::Unchecked).await
         } else {
-            self.held_bytes += p.permit.bytes();
             self.waiting.push_back(p);
-            self.gauge();
-            Ok(())
         }
+        self.gauge();
     }
 
     /// The next fallback read, when none is in flight and `READ_EVERY` has passed since the last one: the copies of the
@@ -2022,10 +2124,6 @@ impl Stage {
         fresh: bool,
         by: By,
     ) -> Result<(), Closed> {
-        let result = match seen {
-            Seen::Known { .. } => "known",
-            Seen::New | Seen::Unsure => "new",
-        };
         let now = self.clock.now_ms();
         self.shares.copy(
             p.copy.relay(),
@@ -2034,9 +2132,15 @@ impl Stage {
             (seen == Seen::New).then_some(p.copy.event().created_at),
             now,
         );
-        self.metrics.count(result, 1);
+        let how = by.decided(seen);
+        match how {
+            Decided::Map | Decided::Read => self.metrics.count("known", 1),
+            Decided::Proven | Decided::New => self.metrics.count("new", 1),
+            // The chain decides it (`chain_read`).
+            Decided::Unsure => {}
+        }
         // Before the copy goes: the W that covers it goes after it.
-        self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
+        self.tally.copy(now, p.copy.recv_ms(), how);
         let body = body_of(&p);
         let item = match (raised, seen, by) {
             (Some(ins), ..) => Item::Raised(p.copy, ins, p.permit),
@@ -2196,6 +2300,13 @@ impl Stage {
         Ok(())
     }
 
+    /// The verdicts of the live copies that the chain read, which are `now` since its start.
+    fn chain_read(&mut self, now: UnsureBodies) {
+        let (known, new) = now.since(&std::mem::replace(&mut self.unsure, now));
+        self.metrics.count("known", known);
+        self.metrics.count("new", new);
+    }
+
     fn done(&mut self, session: SessionId) {
         if let Some(open) = self.sessions.get_mut(&session) {
             open.pending = open.pending.saturating_sub(1);
@@ -2279,18 +2390,9 @@ impl Stage {
         Ok(())
     }
 
-    /// Moves W forward to `w_ms`, but never to a live copy that waits for its fallback answer, then sends the final
-    /// rows that it now covers. The chain puts W in the epoch it seals next, so a final row never goes out in an
-    /// epoch whose W is before its end.
+    /// Moves W forward to `w_ms`, then sends the final rows that it now covers. The chain puts W in the epoch it seals
+    /// next, so a final row never goes out in an epoch whose W is before its end.
     async fn advance(&mut self, w_ms: i64) -> Result<(), Closed> {
-        let waiting_live = self
-            .queue
-            .iter()
-            .chain(&self.asked)
-            .filter(|p| p.copy.method() == Method::Live)
-            .map(|p| p.copy.recv_ms() - 1)
-            .min();
-        let w_ms = waiting_live.map_or(w_ms, |first| w_ms.min(first));
         if w_ms <= self.w_ms {
             return Ok(());
         }
@@ -2320,12 +2422,14 @@ impl Stage {
         }
         for (row, pos) in ready {
             let id = row.id;
+            let open = self.sessions.remove(&id);
+            // One that no actor opened is of the runner.
+            let stream = open.as_ref().map_or(Stream::History, |o| o.stream);
             // The samples go first: the chain holds them for the final row, so both are in one epoch.
-            let samples = self.sessions.remove(&id).map(|o| o.samples);
-            for sample in samples.unwrap_or_default() {
+            for sample in open.map(|o| o.samples).unwrap_or_default() {
                 self.send(Item::Sample(sample)).await?;
             }
-            self.send(Item::Session(row, pos)).await?;
+            self.send(Item::Session(row, stream, pos)).await?;
             self.ending(id);
         }
         Ok(())
@@ -2340,9 +2444,9 @@ impl Stage {
         self.rows(Vec::new(), ending.unwrap_or_default());
     }
 
-    async fn send_open(&mut self, row: Option<SessionRow>) -> Result<(), Closed> {
+    async fn send_open(&mut self, row: Option<SessionRow>, stream: Stream) -> Result<(), Closed> {
         match row {
-            Some(row) => self.send(Item::Session(row, Change::Keep)).await,
+            Some(row) => self.send(Item::Session(row, stream, Change::Keep)).await,
             None => Ok(()),
         }
     }

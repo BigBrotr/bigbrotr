@@ -38,7 +38,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission};
+use super::super::admit::{self, Admission, Inbox, one_sink};
 use super::super::evidence::Evidence;
 use super::super::metrics;
 use super::super::rows::{Board, Rows};
@@ -215,8 +215,7 @@ async fn guard_closes_subscriptions() {
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(
-        stage_rx,
-        stage_tx.clone(),
+        Inbox::one(stage_rx, stage_tx.clone()),
         items,
         acks.clone(),
         admission,
@@ -267,7 +266,7 @@ async fn guard_closes_subscriptions() {
                     actor::Stored::default(),
                     shared.clone(),
                     pool.clone(),
-                    tap.clone(),
+                    one_sink(tap.clone()),
                 );
                 (*id, Acting::with_live(a))
             })
@@ -1099,8 +1098,7 @@ impl Role {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -1200,7 +1198,7 @@ impl Role {
             actor::Stored::default(),
             self.shared.clone(),
             self.pool.clone(),
-            self.tap.clone(),
+            one_sink(self.tap.clone()),
         );
         self.actors
             .write()
@@ -2955,7 +2953,7 @@ async fn bandwidth_caps_history() {
             actor::Stored::default(),
             shared.clone(),
             pool.clone(),
-            sink.clone(),
+            one_sink(sink.clone()),
         );
         a.history(
             window,

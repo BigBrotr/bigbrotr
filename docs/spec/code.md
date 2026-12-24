@@ -454,7 +454,7 @@ impl Writer {
 }
 pub mod dedupe {
     pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: a miss in a proven range (collect.md#proven-ranges);
-                                                              // Unsure: any other miss, goes to the batched fallback read;
+                                                              // Unsure: any other miss, read by the fallback read, or by the chain (live);
                                                               // sig8 None: loaded from the record, full check first
     pub struct KnownId(/* private */);                        // only the map builds it: the body is stored or in this epoch
 }

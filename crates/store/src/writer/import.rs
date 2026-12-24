@@ -300,7 +300,7 @@ async fn acknowledge(
         epoch.number,
         epoch.w_ms,
         epoch.ins,
-        epoch.rows(),
+        epoch.rows(&Found::new()),
         chain_ms,
     )
     .await?;
@@ -469,12 +469,15 @@ impl ImportWriter {
             s.src = self.run.get();
         }
         let epoch = &epoch;
-        self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
+        // No body of it came `Unsure`: the import read its keys.
+        let found = &Found::new();
+        self.insert("by_arrival", &by_arrival_rows(epoch, found))
+            .await?;
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
         self.insert_refs("events", &bodies).await?;
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &Found::new()));
-        let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));
+        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
+        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
         tokio::try_join!(
             self.insert_refs("sightings", &sightings),
             self.insert("id_index", &id_index),
@@ -482,7 +485,7 @@ impl ImportWriter {
             self.insert("by_time", &by_time),
             self.insert("by_author", &by_author),
         )?;
-        let rows = epoch.rows();
+        let rows = epoch.rows(found);
         let ack = BlockAck {
             epoch: epoch.number,
             new,

@@ -896,7 +896,7 @@ async fn clean_end_on(store: &Store, ins: Day) {
     let (acks, _) = tokio::sync::watch::channel(None);
     within(
         "the chain ends",
-        bigbrotr_store::chain::run(rx, writer, acks),
+        Box::pin(bigbrotr_store::chain::run(rx, writer, acks)),
     )
     .await
     .unwrap();

@@ -1537,10 +1537,18 @@ mod chain {
         for (k, &relay) in r[..2].iter().enumerate() {
             for (i, (&ended, &pos)) in ends.iter().zip(&moves).enumerate().take(3 - k) {
                 let id = 10 * (u64::try_from(k).unwrap() + 1) + u64::try_from(i).unwrap();
-                run.send(Item::Session(live_open(id, relay), Change::Keep))
-                    .await;
-                run.send(Item::Session(live_final(id, relay, ended), pos))
-                    .await;
+                run.send(Item::Session(
+                    live_open(id, relay),
+                    Stream::Live,
+                    Change::Keep,
+                ))
+                .await;
+                run.send(Item::Session(
+                    live_final(id, relay, ended),
+                    Stream::Live,
+                    pos,
+                ))
+                .await;
                 ids.push(id);
             }
         }
@@ -1574,20 +1582,36 @@ mod chain {
             ended_ms: if status == Status::Open { 0 } else { x2 + 5 },
             ..session(40, r[2], t_from, t_from + 10, status)
         };
-        run.send(Item::Session(history_row(Status::Open), Change::Keep))
-            .await;
-        run.send(Item::Session(history_row(Status::Ok), Change::Keep))
-            .await;
+        run.send(Item::Session(
+            history_row(Status::Open),
+            Stream::History,
+            Change::Keep,
+        ))
+        .await;
+        run.send(Item::Session(
+            history_row(Status::Ok),
+            Stream::History,
+            Change::Keep,
+        ))
+        .await;
         run.send(Item::Cursor(history(r[2], t_from))).await;
         for (id, ended, pos) in [
             (41, x1 + 20, Change::Set(t1)),
             (42, x2 + 10, Change::Clear),
             (43, x1 + 10, Change::Set(t2)),
         ] {
-            run.send(Item::Session(live_open(id, r[2]), Change::Keep))
-                .await;
-            run.send(Item::Session(live_final(id, r[2], ended), pos))
-                .await;
+            run.send(Item::Session(
+                live_open(id, r[2]),
+                Stream::Live,
+                Change::Keep,
+            ))
+            .await;
+            run.send(Item::Session(
+                live_final(id, r[2], ended),
+                Stream::Live,
+                pos,
+            ))
+            .await;
         }
         run.send(Item::Watermark(x2 + 1_000)).await;
         run.epoch_at(t + 300_000).await;

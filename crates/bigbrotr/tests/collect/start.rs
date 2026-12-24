@@ -1,7 +1,7 @@
 //! The start path of `bigbrotr collect` as a process (docs/spec/collect.md#start-stop-crash, steps 2 to 4): the schema
 //! lock and the start table of docs/spec/deploy.md#upgrade, the pause for a migration announcement and the resume as
 //! after a start, the completion of a cut epoch from its `epoch_journal` row, the cursor check and the close of the
-//! sessions after an unclean stop, and the dedupe map loaded before the first dial.
+//! sessions after an unclean stop, and the events that an earlier run stored.
 //! The state before a start is written and the record is read with the SQL of this file, from the DDL of
 //! docs/spec/data.md, never with product code.
 
@@ -26,6 +26,7 @@ use super::common::role::{
     CLEAN_STOP, Collect, DEADLINE, clickhouse_admin_url, count, epochs, live_open, postgres_url,
     replay, urls, wait_until,
 };
+use super::served::{ADMITTED_KNOWN, listening, scrape};
 use super::{
     UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since,
     invariants, live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs,
@@ -272,7 +273,7 @@ async fn killed_run_is_named_once() {
 }
 
 /// `status --json` on `db`: the state of collect, and the state and the reason of the verdict.
-fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<String>) {
+pub(super) fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<String>) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["status", "--json"])
         .envs(super::common::role::env(db, urls))
@@ -1001,38 +1002,6 @@ async fn replace_refused_stops_the_start() {
     assert_eq!(sightings_final(&db).await, want);
 }
 
-/// Now on the clock of ClickHouse, in Unix microseconds: the clock of `query_log`.
-async fn server_now_us(db: &TempDb) -> i64 {
-    db.clickhouse()
-        .query("SELECT toUnixTimestamp64Micro(now64(6))")
-        .fetch_one()
-        .await
-        .unwrap()
-}
-
-/// The fallback reads that ClickHouse ran in this database and that started at `since_us` (`server_now_us`) or later:
-/// the read of the `events` key (docs/spec/collect.md#dedupe-map). A read of a process that ended before `since_us`
-/// started before it, also when the server ends it and logs it later (#2164: a count taken once before the second
-/// start counted such a read in the difference).
-async fn fallback_reads(db: &TempDb, since_us: i64) -> u64 {
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
-    db.clickhouse()
-        .query(
-            "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)') \
-             AND toUnixTimestamp64Micro(query_start_time_microseconds) >= ?",
-        )
-        .bind(db.name())
-        .bind(since_us)
-        .fetch_one()
-        .await
-        .unwrap()
-}
-
 /// A configuration file of the relays `urls` with `provenance`, beside the one of `common::role::config`.
 fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("collect");
@@ -1050,26 +1019,24 @@ fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
     path.display().to_string()
 }
 
-// Property: the start loads the ids of the last 48 h into the dedupe map before it dials, also with provenance `off`
-// (the load reads `events`, as no sighting gives the ids then). Copies of those ids that arrive again after a restart
-// are known in RAM: no fallback read, no second body row. A copy of an id from before the 48 h is not loaded: it takes
-// one fallback read, which finds its body, so it writes no body either.
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 4) and #dedupe-map (fill rule 1, the window load with
-// provenance `off`, the fallback read); ClickHouse's own `system.query_log`; `count()` of `events` with merges
-// stopped, which shows a repeated body row.
+// start::known_after_restart. Property: a copy of an event that an earlier run stored is known after a restart, also with
+// provenance `off`: it writes no second body row, and with `all` it writes its sighting. 20 events of 2 hours ago and
+// one of 49 hours ago come from the other relay, live, so no read answers them on their way. Source of truth:
+// docs/spec/collect.md#dedupe-map; `count()` of `events` with merges stopped, which shows a repeated body row; the count
+// of known copies on `/metrics`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn map_loaded_before_dial() {
+async fn known_after_restart() {
     for provenance in ["all", "off"] {
         let db = TempDb::new().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let now_s = u64::try_from(now_ms() / 1000).unwrap();
-        // Two hours old: outside the gap that a restart asks (from W − 120 s), inside the 48 h of the load.
-        let recent: Vec<Event> = synthetic_at(20, now_s - 7_200);
-        let old: Event = synthetic_at(1, now_s - 49 * 3_600).remove(0);
+        // Outside the gap that a restart asks (from W - 120 s): each comes once more, by the publish below.
+        let mut events: Vec<Event> = synthetic_at(20, now_s - 7_200);
+        events.extend(synthetic_at(1, now_s - 49 * 3_600));
 
         let first = live_only(&db, &urls(&net));
         live_open(&db, &first, 2).await;
-        for e in recent.iter().chain([&old]) {
+        for e in &events {
             net.publish(0, e.clone());
         }
         wait_until("relay 0's copies are in the record", &first, || async {
@@ -1084,8 +1051,6 @@ async fn map_loaded_before_dial() {
             .execute()
             .await
             .unwrap();
-        // After the first process ended: every read of it started before this instant.
-        let second_from = server_now_us(&db).await;
 
         let mut env = env(&db, &urls(&net));
         for (k, v) in &mut env {
@@ -1094,41 +1059,23 @@ async fn map_loaded_before_dial() {
             }
         }
         let second = Collect::spawn(&env, &[], Stdio::null());
+        let addr = listening(&second).await;
         // The live sessions of the first process are closed: only the second's are open.
         live_open(&db, &second, 2).await;
-        // On one socket in this order: when the read of `old` has run, every copy before it has passed the map.
-        for e in recent.iter().chain([&old]) {
+        for e in &events {
             net.publish(1, e.clone());
         }
-        wait_until(
-            "the fallback read of the old copy has run",
-            &second,
-            || async { fallback_reads(&db, second_from).await > 0 },
-        )
+        wait_until("21 known copies", &second, || async {
+            scrape(addr).await.unwrap()[ADMITTED_KNOWN] >= 21.0
+        })
         .await;
         let (status, log) = second.term().await;
         assert_eq!(status.code(), Some(0), "{provenance}; log:\n{log}");
-        assert_eq!(
-            fallback_reads(&db, second_from).await,
-            1,
-            "{provenance}: one read, for the copy from before the 48 h"
-        );
-        assert_eq!(
-            count(&db, "SELECT count() FROM events").await,
-            21,
-            "{provenance}: a second body row"
-        );
-        if provenance == "all" {
-            assert_eq!(
-                count(
-                    &db,
-                    "SELECT count() FROM (SELECT DISTINCT id, relay FROM sightings)"
-                )
-                .await,
-                42,
-                "every copy of the second process is a sighting"
-            );
-        }
+        let bodies = count(&db, "SELECT count() FROM events").await;
+        assert_eq!(bodies, 21, "{provenance}: a second body row");
+        let copies = "SELECT count() FROM (SELECT DISTINCT id, relay FROM sightings)";
+        let want = if provenance == "all" { 42 } else { 21 };
+        assert_eq!(count(&db, copies).await, want, "{provenance}");
     }
 }
 
@@ -1593,7 +1540,7 @@ fn publish(net: &bigbrotr_replay::Handle, events: &[Event]) {
 }
 
 /// `n` events at the seconds from `ago` seconds before now on.
-fn ago(n: usize, ago: u64) -> Vec<Event> {
+pub(super) fn ago(n: usize, ago: u64) -> Vec<Event> {
     synthetic_at(n, u64::try_from(now_ms() / 1000).unwrap() - ago)
 }
 

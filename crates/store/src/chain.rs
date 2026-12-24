@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, Retention, SampleRow, SessionRow,
+    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, Retention, SampleRow, SessionRow, Stream,
     Transition, Writer,
 };
 
@@ -35,7 +35,8 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 /// One row for the open epoch, or the watermark of the producer.
 #[derive(Debug)]
 pub enum Item {
-    /// A copy and the permit of its bytes. The chain keeps the permit, shrunk to the bytes of the rows, until the
+    /// A copy and the permit of its bytes, whose pool is that of its stream: the live part of an actor, recoveries
+    /// too, takes from `Live`, every history session from `History`. The chain keeps the permit, shrunk to the bytes of the rows, until the
     /// epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead, unless the
     /// total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
     Copy(Admitted, Seen, Permit),
@@ -49,10 +50,11 @@ pub enum Item {
         access: Access,
         recv_ms: i64,
     },
-    /// An open row, or a final row with the change of its relay's live `pos` that rides with it (`Change::Keep` for
-    /// every other row): the final row and that change wait together for the cold rows of the relay received before
+    /// An open row, or a final row, with the stream of its session, which a `req` row does not say (a walk or the
+    /// recovery of a live gap), and the change of its relay's live `pos` that rides with it (`Change::Keep` for every
+    /// other row): the final row and that change wait together for the cold rows of the relay received before
     /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
-    Session(SessionRow, Change),
+    Session(SessionRow, Stream, Change),
     /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
     Cursor(CursorMove),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
@@ -229,7 +231,7 @@ pub async fn run(
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
-                    Some(Item::Session(s, pos)) => cold.session(&mut open, s, pos),
+                    Some(Item::Session(s, _, pos)) => cold.session(&mut open, s, pos),
                     Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {

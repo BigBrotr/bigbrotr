@@ -351,7 +351,7 @@ async fn in_the_row() {
         let at = SystemTime::now();
         role.tick(at).await;
         let c = part(&db).await;
-        if c.lag.live_p95_s > 0.0 {
+        if c.lag.live_p95_s > 0.0 && c.ingest.events_per_s > 0.0 {
             break (at, c);
         }
         assert!(
