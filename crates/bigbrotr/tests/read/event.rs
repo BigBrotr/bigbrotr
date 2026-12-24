@@ -87,7 +87,7 @@ async fn absent_relays_all() {
         &db,
         &format!(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (1, 'collect', to_timestamp({at} / 1000.0), 0, 1, 0)"
+             VALUES (1, 'live', to_timestamp({at} / 1000.0), 0, 1, 0)"
         ),
     )
     .await;

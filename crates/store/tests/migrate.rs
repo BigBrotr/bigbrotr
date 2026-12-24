@@ -636,7 +636,7 @@ async fn one_row_tables_once() {
 
 /// What a writer of collect leaves after a first epoch and no clean end: its `batch` row and the mark cleared.
 const COLLECT_RAN: &str = "UPDATE collect_stop SET clean = false; \
-    INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 20796, 1, 1)";
+    INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), 20796, 1, 1)";
 
 /// The clean-stop mark and the token of the collect fence, by SQL.
 async fn mark_and_token(db: &TempDb) -> (bool, String) {
@@ -715,7 +715,7 @@ async fn collect_never_ran_sets_the_mark() {
     migrate_again(&db).await;
     assert_eq!(mark_and_token(&db).await, taken, "a journal row");
     pg.batch_execute(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (2, 'collect', now(), 20796, 1, 1); \
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (2, 'live', now(), 20796, 1, 1); \
          DELETE FROM epoch_journal",
     )
     .await
@@ -724,7 +724,7 @@ async fn collect_never_ran_sets_the_mark() {
     assert_eq!(mark_and_token(&db).await, taken, "a batch row of collect");
 
     // With neither row, nothing of collect is there: the first start ended before it wrote one.
-    pg.execute("DELETE FROM batch WHERE writer = 'collect'", &[])
+    pg.execute("DELETE FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap();
     migrate_again(&db).await;
@@ -754,7 +754,7 @@ async fn collect_lock_free(db: &TempDb) {
 async fn mark_fences_a_writer_with_no_session() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut writer = db.store().collect_writer(lock).await.unwrap();
+    let mut writer = db.store().collect_writers(lock).await.unwrap().live;
     let ended: i64 = db
         .postgres()
         .query_one(
@@ -1682,7 +1682,7 @@ async fn restored_installation_needs_no_pre_backup() {
     let epoch = async |n: i64, w: &str| {
         db.postgres()
             .batch_execute(&format!(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({n}, 'collect', {w}, 20796, 1, 1)"
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({n}, 'live', {w}, 20796, 1, 1)"
             ))
             .await
             .unwrap();
@@ -2006,7 +2006,7 @@ async fn heavy_waits_for_confirm() {
     assert_eq!(p.needs_free_bytes, needs(10_000_000_000));
     db.postgres()
         .batch_execute(
-            "INSERT INTO governor VALUES (1, now(), 0, 0, 2000, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, 0, \
+            "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, 0, \
              '', '{\"store\": {\"disk_free_min_bytes\": 30000000000}}')",
         )
         .await
@@ -2304,7 +2304,7 @@ async fn batch_row_fenced_by_the_schema_lock() {
         .postgres()
         .execute(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (3, 'collect', now(), 0, 0, 0), (4, 'collect', now(), 0, 0, 0)",
+             VALUES (3, 'live', now(), 0, 0, 0), (4, 'live', now(), 0, 0, 0)",
             &[],
         )
         .await;

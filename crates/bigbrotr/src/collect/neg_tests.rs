@@ -29,8 +29,8 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain;
 use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::fallback;
-use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::Ack;
+use bigbrotr_store::testkit::{self, Chains, TempDb};
+use bigbrotr_store::writer::{Ack, Lanes};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::registry::Registry;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -38,6 +38,7 @@ use tokio::task::JoinHandle;
 
 use super::StoreIds;
 use super::admit::{self, Admission, Inbox, one_sink};
+use super::flow::changed;
 use super::metrics;
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
@@ -88,14 +89,14 @@ impl Flow {
 }
 
 /// Waits over acknowledged epochs until `probe` holds.
-async fn until<F, Fut>(acks: &mut watch::Receiver<Option<Ack>>, what: &str, mut probe: F)
+async fn until<F, Fut>(acks: &mut Lanes<watch::Receiver<Option<Ack>>>, what: &str, mut probe: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
     let waited = tokio::time::timeout(DEADLINE, async {
         while !probe().await {
-            acks.changed().await.unwrap();
+            changed(acks).await;
         }
     })
     .await;
@@ -117,7 +118,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
         method: Method::Req,
         raw: e.to_json().into(),
         recv_ms: now_ms(),
-        permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        permit: pool.try_take(PoolKind::History, 1).unwrap(),
     };
     let copy = admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
     Report::Copy {
@@ -132,7 +133,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
 pub(super) struct Harness<'a> {
     db: &'a TempDb,
     ids: Arc<StoreIds>,
-    acks: watch::Receiver<Option<Ack>>,
+    acks: Lanes<watch::Receiver<Option<Ack>>>,
     stage_tx: mpsc::Sender<Report>,
     /// The store as the user `collect`: the reads of the role.
     store: Arc<Store>,
@@ -151,19 +152,17 @@ pub(super) struct Harness<'a> {
 
 impl<'a> Harness<'a> {
     pub(super) async fn new(db: &'a TempDb) -> Harness<'a> {
-        let writer = db.writer().await;
+        let writers = db.writers().await;
         let ids = Arc::new(StoreIds {
-            block: Mutex::new(writer.session_ids()),
+            block: Mutex::new(writers.live.session_ids()),
         });
-        let (items, items_rx) = mpsc::channel(512);
-        let (acks_tx, acks) = watch::channel(None);
-        let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(
-            items_rx,
-            writer,
-            acks_tx,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
+        let Chains {
+            rows: items,
+            acks,
+            cold,
+            run: chain,
+            ..
+        } = testkit::chains(testkit::short(writers));
         let mut registry = Registry::default();
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
@@ -544,6 +543,7 @@ async fn unserved_id_covers_window() {
 
     // The served bodies of the newest month, from another relay.
     let pool = Pool::new(1 << 30, 1 << 30, 1 << 30);
+    pool.credit().set(1 << 30);
     let s = run.session_id().await;
     run.stage_tx
         .send(Report::SessionOpen(actor::SessionOpen {

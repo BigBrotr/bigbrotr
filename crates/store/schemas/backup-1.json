@@ -32,7 +32,7 @@
     },
     "epoch": {
       "title": "Epoch",
-      "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
+      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting; `null` before the first epoch.",
       "$ref": "#/$defs/Cut"
     },
     "files": {
@@ -115,12 +115,12 @@
   ],
   "$defs": {
     "Cut": {
-      "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
+      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting; `null` before the first epoch.",
       "type": "object",
       "properties": {
         "insert_day": {
           "title": "Insert day",
-          "description": "`YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the events without a sighting of that day unrepaired.",
+          "description": "`YYYY-MM-DD`: the day of that epoch, or that of the lane of collect that is behind while collect runs. A manifest without this key does not read: a restore that did not know the cut would leave the events without a sighting of that day unrepaired.",
           "type": [
             "string",
             "null"

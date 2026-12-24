@@ -634,7 +634,6 @@ async fn collect_runs_governor() {
     let pool = Pool::new(GB, GB, GB);
     let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
-    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let mut g = Governor::new(
         pool.credit(),
         Limits {
@@ -645,7 +644,6 @@ async fn collect_runs_governor() {
         Received::default(),
         ended_rx,
         running_rx,
-        epoch_tx,
         watch::channel(serde_json::Value::Null).1,
         StoreMetrics::default(),
     );

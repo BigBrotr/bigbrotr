@@ -45,10 +45,9 @@ use bigbrotr_core::{
     Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
 };
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::EPOCH_MIN;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{Ack, Lane, SessionMethod, SessionRow, Writer};
 use secp256k1::{Keypair, schnorr};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -385,7 +384,7 @@ async fn measure(
     }
 
     let mut ticker = tokio::time::interval_at(start, TICK);
-    let mut seal_at = start + EPOCH_MIN;
+    let mut seal_at = start + Lane::Live.epoch();
     let (mut j, mut behind_max) = (0u64, Duration::ZERO);
     let mut idle = Some(writer);
     let mut flight: Option<(Commit, EpochLine)> = None;
@@ -446,9 +445,9 @@ async fn measure(
                 (w, ack, t.elapsed())
             });
             flight = Some((task, line));
-            seal_at = now + EPOCH_MIN;
+            seal_at = now + Lane::Live.epoch();
         } else if now >= seal_at && open_items == 0 {
-            seal_at = now + EPOCH_MIN;
+            seal_at = now + Lane::Live.epoch();
         }
         if pushing_done && flight.is_none() && open_items == 0 {
             break;

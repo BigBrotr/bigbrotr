@@ -1,10 +1,11 @@
-//! The chain: fills an epoch from the rows of collect, seals it after the epoch length, 128 MB of `events` rows or
-//! 1,000,000 rows, takes its number, commits it with retries, and passes each acknowledgement back. One epoch is in
-//! flight; the next fills meanwhile, past its length too, and is sealed when the chain is done
-//! (docs/spec/flow.md#epoch). The rows of cold months wait in `Cold` and join the epochs that it fills. The census has
-//! a chain of its own (`census`).
+//! The chains of collect, one for each lane (docs/spec/flow.md#lanes). A chain fills an epoch from the rows of its
+//! lane, seals it after the epoch length or when it is full (`Lane`), takes its number, commits it with retries, and
+//! passes each acknowledgement back. One epoch is in flight; the next fills meanwhile, past its length too, and is
+//! sealed when the chain is done (docs/spec/flow.md#epoch). The rows of cold months wait in `Cold` and join the epochs
+//! that it fills. The census has a chain of its own (`census`).
 
 pub mod census;
+pub(crate) mod queue;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,18 +16,19 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, EventId, RelayId, unix_ms};
+use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
+pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Retention, SampleRow, SessionRow, Stream,
-    Transition, Writer,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Retention, SampleRow, SessionRow,
+    Stream, Transition, Writer,
 };
 
-/// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
-pub const EPOCH_MIN: Duration = Duration::from_secs(2);
-/// The total cold quota without a configuration.
+/// The cold quota of a writer without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -70,7 +72,8 @@ pub enum Item {
     Retention(Retention),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
-    /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). The epoch sealed next takes the highest W
+    /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). Each lane has a W of its own rows; that of the
+    /// live lane is W, the one of the bulk lane says what history has stored. The epoch sealed next takes the highest W
     /// received, 0 before any: only the producer knows which rows are still on their way, so the seal time is never
     /// W (docs/spec/collect.md, W).
     Watermark(i64),
@@ -100,21 +103,18 @@ impl Clock for Wall {
 /// What the chain reads besides the rows (`Writer::with_inputs`).
 #[derive(Clone)]
 pub struct Inputs {
-    /// The epoch length that the governor sends (`Governor::new`); a value under `EPOCH_MIN` gives `EPOCH_MIN`.
-    pub epoch: watch::Receiver<Duration>,
     /// The hot months that the scheduler sends.
     pub hot: watch::Receiver<Hot>,
-    /// The total cold quota in bytes: 1/8 of the rest of the collector share (docs/spec/flow.md#permits).
+    /// The cold quota of the writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the
+    /// collector share (docs/spec/flow.md#permits).
     pub cold_quota: u64,
     pub clock: Arc<dyn Clock>,
 }
 
 impl Default for Inputs {
-    /// 2 s epochs, every month hot, the largest quota, the wall clock: the chain of a producer without a
-    /// governor or a scheduler.
+    /// Every month hot, the largest quota, the wall clock: the chain of a producer without a scheduler.
     fn default() -> Inputs {
         Inputs {
-            epoch: watch::channel(EPOCH_MIN).1,
             hot: watch::channel(Hot::Every).1,
             cold_quota: COLD_QUOTA_MAX,
             clock: Arc::new(Wall),
@@ -124,70 +124,101 @@ impl Default for Inputs {
 
 type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send>>;
 
-/// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
-/// returns. A failed commit is sent again with growing waits, and the open epoch takes rows meanwhile until it is full:
-/// a slow chain costs delay, and collect waits only at the bound of one epoch. The end does not wait for the `wanted`
-/// keys that the writer holds for later epochs: their rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens
-/// with the length on the governor's channel at that moment. The writer publishes the seal time of the epoch in flight
-/// from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
-/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says where
-/// it goes. `Err(CollectLocked)` at once when another process
-/// holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token: collect
-/// exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`,
-/// `Item::Sample`, `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer,
-/// ends the run at once, as a kill would: the rows of the open epoch are not written, and an epoch in flight is cut off
-/// and recovered after the restart. A transition or a horizon of another relay than its session's ends the run at the
-/// commit of its epoch, with `Err(NoOkFinalRow)`.
-///
-/// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
-/// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
-/// after a pause needs a new `Store::collect_lock`, whose first take clears the mark again.
+/// Runs the chains of both lanes, each in a task of its own, until their queues close and every row is acknowledged. At
+/// its normal end the writer of collect sets the clean-stop mark, after the last acknowledged epoch of both; an error
+/// of that write is the error of the run (docs/spec/statistics.md#clean-stop). An error of one chain (`lane`) ends the
+/// other as a kill would. The writers end with the run: a resume after a pause needs a new `Store::collect_lock`,
+/// whose first take clears the mark again.
 ///
 /// ```compile_fail,E0382
 /// # async fn f(store: bigbrotr_store::Store) -> Result<(), bigbrotr_store::Error> {
-/// let writer = store.collect_writer(store.collect_lock().await?).await?;
-/// let (_items, rx) = tokio::sync::mpsc::channel(1);
-/// let (acks, _) = tokio::sync::watch::channel(None);
+/// use bigbrotr_store::chain;
+/// use bigbrotr_store::writer::Lanes;
+/// let writers = store.collect_writers(store.collect_lock().await?).await?;
+/// let acks = || Lanes::each(|_| tokio::sync::watch::channel(None).0);
 /// let (told, _) = tokio::sync::mpsc::unbounded_channel();
-/// bigbrotr_store::chain::run(rx, writer, acks.clone(), told.clone()).await?;
-/// let (_items, rx) = tokio::sync::mpsc::channel(1);
-/// bigbrotr_store::chain::run(rx, writer, acks, told).await
+/// let (_rows, items) = chain::queues(&writers);
+/// chain::run(items, writers, acks(), told.clone()).await?;
+/// let (_rows, items) = chain::queues(&writers);
+/// chain::run(items, writers, acks(), told).await
 /// # }
 /// ```
 pub async fn run(
-    mut items: mpsc::Receiver<Item>,
+    items: Lanes<Items>,
+    writers: Lanes<Writer>,
+    acks: Lanes<watch::Sender<Option<Ack>>>,
+    told: mpsc::UnboundedSender<Acked>,
+) -> Result<(), Error> {
+    let mut chains = JoinSet::new();
+    chains.spawn(lane(items.live, writers.live, acks.live, told.clone()));
+    chains.spawn(lane(items.bulk, writers.bulk, acks.bulk, told));
+    // Until the mark is set both keep their session: a lane that ends first leaves the collect lock to no other writer.
+    let mut ended = Vec::with_capacity(2);
+    while let Some(writer) = chains.join_next().await {
+        match writer {
+            Ok(writer) => ended.push(writer?),
+            Err(e) => match e.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                // Nothing aborts a chain but the end of this run.
+                Err(_) => return Ok(()),
+            },
+        }
+    }
+    match ended.first() {
+        Some(writer) => writer.mark_clean().await,
+        None => Ok(()),
+    }
+}
+
+/// The chain of the lane of `writer`: runs until `items` ends, then writes every cold, waiting and held row in the
+/// epochs that follow, commits the last one and returns the writer. A failed commit is sent again with growing waits,
+/// and the open epoch takes rows meanwhile until it is full: a slow chain costs delay in its lane alone, and its
+/// producer waits only at the bound of one epoch. The end does not wait for the `wanted` keys that the writer holds for
+/// later epochs: their rows stay (docs/spec/flow.md#wanted-delete). The writer publishes the seal time of the epoch in
+/// flight from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
+/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says
+/// where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
+/// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
+/// #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
+/// `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
+/// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart. A
+/// transition or a horizon of another relay than its session's ends the run at the commit of its epoch, with
+/// `Err(NoOkFinalRow)`.
+pub async fn lane(
+    mut items: impl futures_util::Stream<Item = Item> + Unpin,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
     told: mpsc::UnboundedSender<Acked>,
-) -> Result<(), Error> {
-    let Inputs {
-        epoch: length,
-        mut hot,
-        clock,
-        ..
-    } = writer.inputs.clone();
+) -> Result<Writer, Error> {
+    let Inputs { mut hot, clock, .. } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
+    let (lane, bodies) = (writer.lane, writer.bodies.clone());
+    let mut beside = bodies.acks_beside(lane);
     let provenance = writer.provenance;
     let mut open = Epoch::new(0, provenance);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
-    let deadline = |from: i64| from + epoch_ms(*length.borrow());
+    let deadline = |from: i64| from + i64::try_from(lane.epoch().as_millis()).unwrap_or(i64::MAX);
     let mut due_at = deadline(clock.now_ms());
     let (mut due, mut closed, mut done) = (false, false, false);
     // The default inputs have no sender: `changed` would answer at once, every time.
     let mut hot_open = hot.has_changed().is_ok();
     let mut w_ms = 0;
     loop {
+        // Read before the bodies that the other lane has not acknowledged: an acknowledgement after them wakes the
+        // loop.
+        beside.borrow_and_update();
         // The epoch is due and no chain is in flight: seal it and start its chain. After the close, every epoch is
-        // due until no cold or held row is left.
+        // due until no cold or held row is left, but one that no row could join: it waits for the other lane.
         if !done
-            && (due || closed || open.full())
+            && (due || open.full(lane) || (closed && !(open.is_empty() && cold.only_waits())))
             && let Some(mut w) = idle.take()
         {
             let now = clock.now_ms();
             cold.fill(&mut open, now, closed);
             open.seal(now, w_ms);
             let mut sealed = std::mem::replace(&mut open, Epoch::new(0, provenance));
+            bodies.sealed(lane, sealed.body_ids());
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
@@ -209,12 +240,12 @@ pub async fn run(
             && chain.is_none()
             && let Some(w) = idle
         {
-            // Every epoch is acknowledged and no row is left: nothing of this writer can still come
-            // (docs/spec/statistics.md#clean-stop). An error of the mark leaves it false.
-            return w.mark_clean().await;
+            // Every epoch is acknowledged and no row is left: nothing of this lane can still come
+            // (docs/spec/statistics.md#clean-stop).
+            return Ok(w);
         }
         tokio::select! {
-            item = items.recv(), if !closed && !open.full() => {
+            item = items.next(), if !closed && !open.full(lane) => {
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
@@ -257,6 +288,8 @@ pub async fn run(
                 Err(_) => hot_open = false,
             },
             () = clock.until(due_at), if !due && !closed => due = true,
+            // The sender is in `bodies`: no end.
+            _ = beside.changed(), if closed => {}
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;
@@ -269,17 +302,13 @@ pub async fn run(
                 w.taken.send_replace(None);
                 idle = Some(w);
                 let ack = ack?;
+                bodies.acknowledged(lane);
                 // The `pinned` times that the epoch wrote are now in the cursor rows.
                 cold.acknowledged();
                 acks.send_replace(Some(ack));
             }
         }
     }
-}
-
-/// The length of an epoch that opens now, in milliseconds: the governor's value, never under `EPOCH_MIN`.
-fn epoch_ms(length: Duration) -> i64 {
-    i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `ProvenanceOffRow` or `NoOkFinalRow`: the errors that a

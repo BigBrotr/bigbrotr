@@ -20,7 +20,8 @@ serves      broad filters served · no depth limit
 invalid     none today
 silence     0 requests closed after 30 s today
 reading     bucket 1,840 · read pauses today 41 s · 2.1 MB of credit in flight
-cold        6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
+cold        6.2 MB (live and history at most 32 MB each)
+            oldest unconfirmed 2027-05-12 08:50:02 UTC
 wanted      0 ids
 written     2027-05-12 08:53:58 UTC
 received    544,918 in the sessions of the last 24 h · 0 announced

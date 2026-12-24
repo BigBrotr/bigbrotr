@@ -153,7 +153,10 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             "old months",
             doc.cold_bytes
                 .map(|b| format!("{} not yet written", bytes(b))),
-            format!("history waits at {}", bytes(doc.cold_quota_bytes)),
+            format!(
+                "history waits when its half of {} is full",
+                bytes(doc.cold_quota_bytes)
+            ),
         ),
         (
             Input::Memory,

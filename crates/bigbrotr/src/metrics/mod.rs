@@ -112,7 +112,13 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = store
         .chain_seconds
         .get_or_create(&bigbrotr_store::metrics::StepLabel {
+            lane: "live".into(),
             step: "events".into(),
+        });
+    let _ = store
+        .epoch_commit_limit_seconds
+        .get_or_create(&bigbrotr_store::metrics::LaneLabel {
+            lane: "live".into(),
         });
     let _ = census
         .relays
@@ -807,14 +813,15 @@ mod tests {
             }
         }
         // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
-        // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
+        // table families; the lane and the step on each of the 13 bucket samples, the sum and the count of the chain
+        // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
         // and health of the census relays; one job of the lags of maintain; one series per alert rule; the version and
         // the commit; the five states of the verdict.
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5
+            15 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5
         );
     }
 
