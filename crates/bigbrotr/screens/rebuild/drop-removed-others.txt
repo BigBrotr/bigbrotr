@@ -1,0 +1,7 @@
+$ bigbrotr rebuild relay_lag --drop-removed --dry-run
+plan     drop 2 months of relay_lag · 12,004 rows · 2024-11 → 2024-12
+         these numbers cannot be computed again: the record rows of these months
+         are gone
+         rows of other months can go or change too: a row needs the relay list
+         of its author, which can be in a removed month
+dry run: nothing was changed

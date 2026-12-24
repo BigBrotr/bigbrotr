@@ -1,15 +1,16 @@
 //! The documents that the binary itself defines (docs/spec/cli.md#json-contract), and the list of every document
 //! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
 
-use bigbrotr_core::doc::{self as core_doc, Document};
+use bigbrotr_core::doc::{self as core_doc, Document, schema_of};
 use bigbrotr_store::applied::Applied;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::around::Around;
 use crate::config::edit::{Change, Probe, probes};
+use crate::config::exposed::ExposedDoc;
 use crate::config::{
     self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
     Setting, kinds,
@@ -22,147 +23,152 @@ pub(crate) fn documents() -> Vec<Document> {
         Document {
             name: "migrate",
             major: 1,
-            schema: || schemars::schema_for!(MigrateDoc),
+            schema: schema_of::<MigrateDoc>,
         },
         Document {
             name: "config.check",
             major: 1,
-            schema: || schemars::schema_for!(ConfigCheckDoc),
+            schema: schema_of::<ConfigCheckDoc>,
         },
         Document {
             name: "config_keys",
             major: 1,
-            schema: || schemars::schema_for!(config::ConfigKeysDoc),
+            schema: schema_of::<config::ConfigKeysDoc>,
         },
         Document {
             name: "alert_rules",
             major: 1,
-            schema: || schemars::schema_for!(crate::alerts::AlertRulesDoc),
+            schema: schema_of::<crate::alerts::AlertRulesDoc>,
         },
         Document {
             name: "config.env",
             major: 1,
-            schema: || schemars::schema_for!(crate::deploy::ConfigEnvDoc),
+            schema: schema_of::<crate::deploy::ConfigEnvDoc>,
         },
         Document {
             name: "upgrade",
             major: 1,
-            schema: || schemars::schema_for!(crate::upgrade::UpgradeDoc),
+            schema: schema_of::<crate::upgrade::UpgradeDoc>,
         },
         Document {
             name: "init",
             major: 1,
-            schema: || schemars::schema_for!(crate::init::InitDoc),
+            schema: schema_of::<crate::init::InitDoc>,
         },
         Document {
             name: "init.secrets",
             major: 1,
-            schema: || schemars::schema_for!(crate::init::SecretsDoc),
+            schema: schema_of::<crate::init::SecretsDoc>,
         },
         Document {
             name: "report",
             major: 1,
-            schema: || schemars::schema_for!(crate::report::ReportDoc),
+            schema: schema_of::<crate::report::ReportDoc>,
         },
         Document {
             name: "relay.probe",
             major: 1,
-            schema: || schemars::schema_for!(crate::probe::ProbeDoc),
+            schema: schema_of::<crate::probe::ProbeDoc>,
         },
         Document {
             name: "relay.add",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::AddDoc),
+            schema: schema_of::<crate::relay::AddDoc>,
         },
         Document {
             name: "relay.block",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::BlockDoc),
+            schema: schema_of::<crate::relay::BlockDoc>,
         },
         Document {
             name: "relay.unblock",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::UnblockDoc),
+            schema: schema_of::<crate::relay::UnblockDoc>,
         },
         Document {
             name: "relay.alias",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::AliasDoc),
+            schema: schema_of::<crate::relay::AliasDoc>,
         },
         Document {
             name: "relay.normalize",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::NormalizeDoc),
+            schema: schema_of::<crate::relay::NormalizeDoc>,
         },
         Document {
             name: "relay.discover",
             major: 1,
-            schema: || schemars::schema_for!(crate::relay::DiscoverDoc),
+            schema: schema_of::<crate::relay::DiscoverDoc>,
         },
         Document {
             name: "keys",
             major: 1,
-            schema: || schemars::schema_for!(crate::key::ShowDoc),
+            schema: schema_of::<crate::key::ShowDoc>,
         },
         Document {
             name: "key.new",
             major: 1,
-            schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::NewFormat>),
+            schema: schema_of::<crate::key::WrittenDoc<crate::key::NewFormat>>,
         },
         Document {
             name: "key.import",
             major: 1,
-            schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::ImportFormat>),
+            schema: schema_of::<crate::key::WrittenDoc<crate::key::ImportFormat>>,
         },
         Document {
             name: "open",
             major: 1,
-            schema: || schemars::schema_for!(crate::open::OpenDoc),
+            schema: schema_of::<crate::open::OpenDoc>,
+        },
+        Document {
+            name: "token.new",
+            major: 1,
+            schema: schema_of::<crate::token::NewDoc>,
+        },
+        Document {
+            name: "tokens",
+            major: 1,
+            schema: schema_of::<crate::token::ListDoc>,
         },
         Document {
             name: "maintain.rebuild",
             major: 1,
-            schema: || schemars::schema_for!(crate::rebuild::RebuildDoc),
+            schema: schema_of::<crate::rebuild::RebuildDoc>,
         },
         Document {
             name: "notify",
             major: 1,
-            schema: || schemars::schema_for!(crate::alerts::notify::NotifyDoc),
+            schema: schema_of::<crate::alerts::notify::NotifyDoc>,
         },
         Document {
             name: "notify.test",
             major: 1,
-            schema: || schemars::schema_for!(crate::alerts::notify::by_hand::NotifyTestDoc),
+            schema: schema_of::<crate::alerts::notify::by_hand::NotifyTestDoc>,
         },
         Document {
             name: "status.collect",
             major: 1,
-            schema: || schemars::schema_for!(crate::status::parts::CollectDoc),
+            schema: schema_of::<crate::status::parts::CollectDoc>,
         },
         Document {
             name: "status.history",
             major: 1,
-            schema: || schemars::schema_for!(crate::status::parts::HistoryDoc),
+            schema: schema_of::<crate::status::parts::HistoryDoc>,
         },
         Document {
             name: "status.disk",
             major: 1,
-            schema: || schemars::schema_for!(crate::status::parts::DiskDoc),
+            schema: schema_of::<crate::status::parts::DiskDoc>,
         },
         Document {
             name: "status.relays",
             major: 1,
-            schema: || schemars::schema_for!(crate::status::relays::RelaysDoc),
+            schema: schema_of::<crate::status::relays::RelaysDoc>,
         },
         Document {
             name: "status.backup",
             major: 1,
-            schema: || schemars::schema_for!(crate::status::backup::BackupDoc),
-        },
-        Document {
-            name: "status.relay",
-            major: 1,
-            schema: || schemars::schema_for!(crate::status::RelayDoc),
+            schema: schema_of::<crate::status::backup::BackupDoc>,
         },
     ];
     core_doc::DOCUMENTS
@@ -177,7 +183,7 @@ pub(crate) fn documents() -> Vec<Document> {
 
 /// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
 /// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct MigrateDoc {
     #[serde(flatten)]
     pub(crate) store: bigbrotr_store::MigrateDoc,
@@ -224,6 +230,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
+    /// What the installation serves and sends with these values; `null` when the file has an error.
+    pub(crate) exposed: Option<ExposedDoc>,
     /// Every role that runs has loaded what the install folder gives it now; `null` with no role to compare.
     pub(crate) config_applied: Option<bool>,
     /// The roles that run something else, which the command of `apply` starts again.
@@ -559,6 +567,7 @@ pub(crate) struct TrafficPlan {
 
 impl ConfigCheckDoc {
     /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
+    /// The caller adds `exposed`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -677,6 +686,7 @@ impl ConfigCheckDoc {
             filters,
             kinds,
             relays_see,
+            exposed: None,
             config_applied: roles.all(),
             collect_since_ms: roles
                 .collect_since_ms

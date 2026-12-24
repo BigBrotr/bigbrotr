@@ -24,6 +24,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 utoipa.workspace = true
+# The encoding of an answer (docs/spec/api.md#conventions).
+zstd.workspace = true
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

@@ -6,18 +6,22 @@ use bigbrotr_store::applied::Applied;
 use clap::Parser;
 use serde_json::{Value, json};
 
-use super::check_tests::{block, spec};
+use super::check_tests::{block, screen, spec};
 use super::edit::{Change, Lowered, Stored, changes};
 use super::{Checked, check_text, seeds::Seeds};
 use crate::around::Around;
 use crate::cli::{Cli, Style};
+use crate::config::exposed::ExposedDoc;
 use crate::deploy::FilesPlan;
 use crate::doc::{ConfigCheckDoc, Install};
+use crate::render::config_check;
+use crate::render::screens::Reference;
 
 const TERMINAL: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 
@@ -67,22 +71,20 @@ fn document(new: Checked, install: Install) -> ConfigCheckDoc {
         rank: None,
     };
     let install = Some(install);
-    ConfigCheckDoc::new(
-        "bigbrotr.toml".into(),
-        new,
-        around,
-        false,
-        &[],
-        Vec::new(),
-        install,
-    )
+    let exposed = new
+        .valid
+        .as_ref()
+        .map(|(config, _)| ExposedDoc::of(config, true, true));
+    let path = "bigbrotr.toml".into();
+    ConfigCheckDoc {
+        exposed,
+        ..ConfigCheckDoc::new(path, new, around, false, &[], Vec::new(), install)
+    }
 }
 
-/// Property: the changes of the second example print as docs/spec/config.md#config-check says, line by line, no line is
-/// longer than 80 columns, and each command of them is one that the binary takes. The two files and the counts are
-/// written here. Source of truth: the example of the spec.
-#[test]
-fn change_block_renders() {
+/// The document of the example of a change of docs/spec/config.md#config-check: the two files and the counts are written
+/// here.
+fn changed() -> ConfigCheckDoc {
     let old = file(
         "",
         "\"30023\" = \"lean\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
@@ -106,13 +108,6 @@ fn change_block_renders() {
         })
     };
     let changes = changes(&new, &old, count);
-    for run in changes
-        .iter()
-        .flat_map(|c| &c.effects)
-        .filter_map(|e| e.run.as_deref())
-    {
-        Cli::try_parse_from(run.split(' ')).unwrap_or_else(|e| panic!("{run}: {e}"));
-    }
     let applied = Applied {
         collect: Some(false),
         census: Some(false),
@@ -122,16 +117,52 @@ fn change_block_renders() {
     };
     let mut doc = document(new, install(applied, changes));
     doc.hash = Some("5be091c2".into());
-    let text = crate::render::config_check(&doc, &TERMINAL);
+    doc
+}
+
+/// `config check` of a file with the lines `new` in `[serve]` after one with the lines `old`, with the public name
+/// `name` in `.env`.
+fn serving(old: &str, new: &str, name: Option<&str>) -> ConfigCheckDoc {
+    let [old, new] = [old, new].map(|serve| {
+        checked(&format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{serve}\n"
+        ))
+    });
+    let changes = changes(&new, &old, unread);
+    let mut install = install(Applied::default(), changes);
+    install.public_name = name.map(str::to_owned);
+    document(new, install)
+}
+
+const PRIVATE: &str = "access = \"private\"";
+const PUBLIC: &str = "access = \"public\"";
+const NAME: Option<&str> = Some("bigbrotr.example.org");
+
+/// The screens of a file that changes the installation.
+pub(crate) fn references() -> Vec<Reference> {
+    vec![
+        screen("config/check-change", "", changed()),
+        screen("config/check-public", "", serving(PRIVATE, PUBLIC, NAME)),
+    ]
+}
+
+/// Property: the changes of the example print as docs/spec/config.md#config-check says, line by line, no line is longer
+/// than 80 columns, and each command of them is one that the binary takes. Source of truth: the example of the spec.
+#[test]
+fn change_block_renders() {
+    let doc = changed();
+    let runs = doc.changes.iter().flat_map(|c| &c.effects);
+    for run in runs.filter_map(|e| e.run.as_deref()) {
+        Cli::try_parse_from(run.split(' ')).unwrap_or_else(|e| panic!("{run}: {e}"));
+    }
+    let text = config_check(&doc, &TERMINAL);
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line}");
     }
-    let (head, rest) = text.split_once('\n').unwrap();
-    let from = rest.find("  collect has run since").unwrap();
-    let to = rest.find("\nwarning: ").unwrap() + 1;
-    let shown = format!("$ bigbrotr config check\n{head}\n  …\n{}", &rest[from..to]);
+    let (shown, _) = text.split_once("\nfilters ").unwrap();
+    let shown = format!("$ bigbrotr config check\n{shown}\n");
     let of_spec = spec("config.md");
-    let of_spec = of_spec.split("Example, a change (").nth(1).unwrap();
+    let of_spec = of_spec.split("Example, a change;").nth(1).unwrap();
     let example = block(&format!("<a id=\"x\"></a>{of_spec}"), "x", "```");
     assert_eq!(shown, example);
 }
@@ -410,7 +441,7 @@ fn commands_whole_and_collect_stops() {
     assert!(text.contains("it restarts collect and census: live sockets"));
 
     let (_, text) = shown("default = \"skip\"", "encrypted = \"skip\"");
-    let apply = "docker compose up -d\n        it stops collect: no kind is stored, so no relay is read\n        it restarts census\n";
+    let apply = "docker compose up -d\n            it stops collect: no kind is stored, so no relay is read\n            it restarts census\n";
     assert!(text.contains(apply), "{text}");
     assert!(!text.contains("fetched again"), "{text}");
 }
@@ -486,23 +517,11 @@ fn engines_made_again_are_named() {
 /// docs/spec/config.md#config-check.
 #[test]
 fn change_to_public() {
-    let of = |old: &str, new: &str, name: Option<&str>| {
-        let [old, new] = [old, new].map(|serve| {
-            checked(&format!(
-                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{serve}\n"
-            ))
-        });
-        let changes = changes(&new, &old, unread);
-        let mut install = install(Applied::default(), changes);
-        install.public_name = name.map(str::to_owned);
-        crate::render::config_check(&document(new, install), &TERMINAL)
-    };
-    let (private, public) = ("access = \"private\"", "access = \"public\"");
-    let name = Some("bigbrotr.example.org");
+    let of = |old: &str, new: &str, name| config_check(&serving(old, new, name), &TERMINAL);
     let of_spec = spec("config.md");
     let example = of_spec.split("Example, the change to public mode").nth(1);
     let example = block(&format!("<a id=\"x\"></a>{}", example.unwrap()), "x", "```");
-    let text = of(private, public, name);
+    let text = of(PRIVATE, PUBLIC, NAME);
     let reads = "      anyone who reaches the port reads the pages and /v1 with no token\n";
     assert!(example.contains(reads) && text.contains(reads), "{text}");
     let then = |text: &str| text.find("then    ").map(|at| text[at..].to_owned());
@@ -510,8 +529,8 @@ fn change_to_public() {
     assert!(checks.ends_with("→ 401\n"), "{checks}");
     assert!(then(&text).unwrap().starts_with(&checks), "{text}");
 
-    let api = format!("{public}\nsurfaces = [\"api\"]");
-    let text = of("", &api, name);
+    let api = format!("{PUBLIC}\nsurfaces = [\"api\"]");
+    let text = of("", &api, NAME);
     assert!(
         text.contains("reads /v1 with no token") && !text.contains("example.org/  "),
         "{text}"
@@ -521,14 +540,14 @@ fn change_to_public() {
         "{text}"
     );
 
-    let back = of(public, private, name);
+    let back = of(PUBLIC, PRIVATE, NAME);
     assert!(
         back.contains("      every request needs a token\n"),
         "{back}"
     );
-    let less = of(public, &api, name);
+    let less = of(PUBLIC, &api, NAME);
     assert!(less.contains("reads /v1 with no token"), "{less}");
-    let none = [back, of(private, public, None), less];
+    let none = [back, of(PRIVATE, PUBLIC, None), less];
     assert!(none.iter().all(|text| then(text).is_none()), "{none:?}");
 }
 

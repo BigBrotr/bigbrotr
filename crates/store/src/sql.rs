@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -39,7 +39,7 @@ pub const TIMEOUT_HINT: &str = "add kind and a created_at range, or raise max_ex
 
 /// The way on from any other refusal of a statement: reader reads two databases under fixed limits.
 const STATEMENT_FIX: &str = "change the statement: reader reads the databases bigbrotr and bb, under the limits of \
-                             bb_reader (docs/spec/api.md#sql-limits)";
+                             bb_reader";
 
 /// The form of the rows of `Format::Rows` and `Format::Csv`: a line of names, a line of types, then one JSON array per
 /// row. The columns keep the order of the statement, and the types say where the FixedString bytes and the numbers are.
@@ -56,7 +56,7 @@ pub const PART_BYTES: usize = 64 * 1024;
 pub const DOCUMENT: Document = Document {
     name: "sql",
     major: 1,
-    schema: || schemars::schema_for!(SqlDoc),
+    schema: schema_of::<SqlDoc>,
 };
 
 /// The text of `bigbrotr.sql/1` before its first item and after its last: the document of the rows is printed as they
@@ -622,7 +622,6 @@ pub enum Body {
 /// the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`
 /// and of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(transform = next_is_required)]
 pub struct SqlDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: SqlFormat,
@@ -665,14 +664,6 @@ impl SqlDoc {
             out: None,
             estimate: None,
         }
-    }
-}
-
-/// `next` is in every document, as `null` (docs/spec/cli.md#sql), so the schema requires it: schemars leaves a field
-/// of type `Option` out of `required`, and `#[schemars(required)]` drops its `null`.
-fn next_is_required(schema: &mut schemars::Schema) {
-    if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.push("next".into());
     }
 }
 

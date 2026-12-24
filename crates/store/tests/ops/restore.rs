@@ -23,8 +23,8 @@ use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{
-    Facts, Halt, Hooks, LOCATORS, Marks, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild,
-    reconcile, repair,
+    Facts, Halt, Hooks, LOCATORS, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile,
+    repair,
 };
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -199,6 +199,7 @@ fn plan_of<'a>(
 ) -> Restore<'a> {
     Restore {
         id,
+        from: None,
         confirm: Some(id),
         secrets: &secrets.0,
         users,
@@ -341,12 +342,10 @@ async fn backup_of_other_schema_files_is_refused() {
             .get(0)
     };
     let (proofs_before, a_before) = (proofs().await, objects(&a).await);
-    let refused = |e: &Error| {
-        e.exit_code() == 2
-            && matches!(e, Error::BackupRefused { reason, fix }
-                if reason.contains("other schema files")
-                    && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
-                    && fix.contains("no other build can"))
+    let says = |reason: &str, fix: &str| {
+        reason.contains("other schema files")
+            && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
+            && fix.contains("no other build can")
     };
     for case in ["another fingerprint", "no fingerprint"] {
         let mut m = written.clone();
@@ -373,7 +372,8 @@ async fn backup_of_other_schema_files_is_refused() {
         )
         .await
         .unwrap_err();
-        assert!(refused(&e), "{case}: restore: {e}");
+        let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: restore: {e}");
         assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
         assert!(!toml.exists(), "{case}: restore wrote the configuration");
 
@@ -388,7 +388,8 @@ async fn backup_of_other_schema_files_is_refused() {
             .await
             .map(|_| ())
             .unwrap_err();
-        assert!(refused(&e), "{case}: backup verify: {e}");
+        let refused = matches!(&e, Error::BackupRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: backup verify: {e}");
         assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
         assert_eq!(proofs().await, proofs_before, "{case}");
     }
@@ -529,9 +530,7 @@ async fn backup_verify_restores_counts() {
         json.starts_with("{\"format\":\"bigbrotr.restore/1\",\"ok\":true,"),
         "{json}"
     );
-    for text in [json, doc.render(Marks::PIPE)] {
-        assert!(!text.contains(&user.password));
-    }
+    assert!(!json.contains(&user.password));
     let set: Vec<String> = b
         .query_log(
             &format!(
@@ -676,7 +675,7 @@ async fn refuses_non_empty() {
     t.eq(rows, 1);
     let named = "INSERT INTO job (name, args, state) VALUES ('backup', '{\"by\": \"backup run\", \"id\": \"x\"}', 'failed')";
     b.postgres().execute(named, &[]).await.unwrap();
-    let e = restore::plan(b.store(), &target, &backup.id)
+    let e = restore::plan(b.store(), &target, &backup.id, None)
         .await
         .unwrap_err();
     assert!(
@@ -685,7 +684,9 @@ async fn refuses_non_empty() {
     );
     let sql = "DELETE FROM job WHERE args ->> 'id' = 'x'";
     b.postgres().execute(sql, &[]).await.unwrap();
-    let planned = restore::plan(b.store(), &target, &backup.id).await.unwrap();
+    let planned = restore::plan(b.store(), &target, &backup.id, None)
+        .await
+        .unwrap();
     t.eq(planned.id.clone(), backup.id.clone());
     for sql in [
         "CREATE TABLE kinds_next AS kinds",
@@ -1098,7 +1099,7 @@ async fn unwritable_config_stops_before_the_engines() {
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
         assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
-        let (Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+        let (Error::RestoreRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
             panic!("{toml:?}: {e}")
         };
         assert!(fix.contains(says), "{toml:?}: {fix}");
@@ -1113,7 +1114,7 @@ async fn unwritable_config_stops_before_the_engines() {
     mode(0o644);
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
     t.eq(e.exit_code(), 2);
-    let Error::BackupRefused { reason, fix } = &e else {
+    let Error::RestoreRefused { reason, fix } = &e else {
         panic!("{e}")
     };
     t.ok(reason.contains(file.to_str().unwrap()), reason);
@@ -1144,7 +1145,7 @@ async fn unwritable_config_stops_before_the_engines() {
 }
 
 // Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each
-// partition holds the rows of the manifest, `config` is `null`, the text says to write the file by hand, and no
+// partition holds the rows of the manifest, `config` is `null`, and no
 // `bigbrotr.toml.restored` is written. `backup verify` of the same backup names the file before: exit 3, with the
 // partition of the step and each PostgreSQL file proven, and `ok` once the file is back. Source of truth: the object
 // deleted here at the target, the manifest, which still names it, and count() on B.
@@ -1181,12 +1182,6 @@ async fn lost_config_file_stops_no_restore() {
         doc.partitions.iter().all(|p| p.ok) && doc.postgres.iter().all(|p| p.ok),
         "{doc:?}"
     );
-    let text = doc.render(Marks::PIPE);
-    assert!(
-        text.contains("config/bigbrotr.toml is missing at the target"),
-        "{text}"
-    );
-    assert!(text.contains("the record is restorable"), "{text}");
     let report = OpsReport::Backup(backup::Report::Verify(doc));
     assert_eq!(report.exit_code(), 3, "{report:?}");
 
@@ -1201,8 +1196,6 @@ async fn lost_config_file_stops_no_restore() {
     let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(doc.config, None);
-    let text = doc.render(Marks::PIPE);
-    assert!(text.contains("write bigbrotr.toml by hand"), "{text}");
     assert!(!toml.exists());
     assert_eq!(counts(&b, &m).await, want(&m));
 
@@ -1259,7 +1252,7 @@ pub(crate) async fn command(
         Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
-                Error::BackupRefused { fix, .. }
+                Error::RestoreRefused { fix, .. }
                 | Error::BackupFailed { fix, .. }
                 | Error::Interrupted { fix, .. }
                 | Error::BackupNotFound { fix, .. } => fix.clone(),
@@ -1732,7 +1725,9 @@ async fn dry_run_writes_nothing() {
     // The collection of the binary is one of the shared engine, so a target with a name of its own shows a write.
     let name = format!("bb_backup_{}", b.name());
     let own = super::backup::target(&a).await.in_collection(&name);
-    restore::plan(b.store(), &own, &backup.id).await.unwrap();
+    restore::plan(b.store(), &own, &backup.id, None)
+        .await
+        .unwrap();
     assert_eq!(collections(&b, &name).await, Vec::<String>::new());
     assert_eq!(tables(&b).await, (0, 0));
 
@@ -1742,7 +1737,8 @@ async fn dry_run_writes_nothing() {
     let full = facts(Some(url.clone()), &out, &secrets, &user);
     let (code, plan) = command(a.store(), &dry, &full).await.unwrap_err();
     let confirm = format!("--confirm={}", backup.id);
-    let real = command(a.store(), &["restore", "pre-0.3.0", &confirm], &full).await;
+    let real = ["restore", "pre-0.3.0", &confirm, "--from", &url];
+    let real = command(a.store(), &real, &full).await;
     assert_eq!((code, plan), real.unwrap_err());
     assert_eq!(code, 2);
     clean(&target).await;
@@ -1806,13 +1802,13 @@ async fn stopped_restore_is_named() {
     let stopped = format!("a restore of {} stopped here", backup.id);
     for e in [
         restore::run(b.store(), &target, &r).await.unwrap_err(),
-        restore::plan(b.store(), &target, &backup.id)
+        restore::plan(b.store(), &target, &backup.id, None)
             .await
             .unwrap_err(),
     ] {
         assert_eq!(e.exit_code(), 2, "{e}");
         assert!(e.to_string().starts_with(&stopped), "{e}");
-        let Error::BackupRefused { fix, .. } = e else {
+        let Error::RestoreRefused { fix, .. } = e else {
             panic!("{e}")
         };
         for step in [
@@ -1853,7 +1849,7 @@ async fn stopped_restore_is_named() {
         .execute("SELECT pg_advisory_lock(hashtext('backup')::bigint)", &[])
         .await
         .unwrap();
-    let e = restore::plan(b.store(), &target, &backup.id)
+    let e = restore::plan(b.store(), &target, &backup.id, None)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("runs here now"), "{e}");
@@ -1984,13 +1980,12 @@ async fn old_day_is_never_not_found() {
     clean(&target).await;
 }
 
-// Property: after a restore the state of each of the five locators is `rebuilding`, in PostgreSQL and in its copy, and
-// the closing text says that maintain rebuilds each, after the line of the configuration file, in lines of at most 80
-// columns; `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
+// Property: after a restore the state of each of the five locators is `rebuilding`, in PostgreSQL and in its copy;
+// `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
 // engines is refused and changes no state. The rebuild of the marked days ends no state and closes no mark. The whole
 // rebuild of a locator ends its own state, closes its marked days and no other, while the others wait; after the last
-// one `doctor` finds nothing. Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/cli.md#backup (the
-// text), docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the
+// one `doctor` finds nothing. Source of truth: docs/spec/deploy.md#restore (step 8),
+// docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the
 // SQL of `rebuild::expected`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locators_state_ends_by_whole_rebuild() {
@@ -1998,24 +1993,7 @@ async fn locators_state_ends_by_whole_rebuild() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let doc = onto(&b, &target, &backup.id).await.unwrap();
-    let text = doc.render(Marks::PIPE);
-    let derived: Vec<&str> = text
-        .lines()
-        .skip_while(|l| !l.starts_with("derived"))
-        .take_while(|l| l.starts_with("derived") || l.starts_with(' '))
-        .collect();
-    assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
-    let derived = derived.join("\n");
-    for words in [
-        "maintain rebuilds each one whole,\n           id_index first and by_arrival last",
-        "a search that\n           misses and a walk by arrival answer \"index incomplete\", never\n           \"not found\"",
-        "to rebuild one now: bigbrotr rebuild <locator>",
-    ] {
-        assert!(derived.contains(words), "{text}");
-    }
-    let (_, after) = text.split_once("\nconfig ").unwrap();
-    assert!(after.contains("\nderived "), "{text}");
+    onto(&b, &target, &backup.id).await.unwrap();
 
     let open = async || {
         let mut open = Vec::new();
@@ -2078,7 +2056,7 @@ async fn locators_state_ends_by_whole_rebuild() {
 // Property: a restore brings back `batch` and no row of `by_arrival`, so the end of the walk is that of the backup and the
 // table is empty: the look that the walk by arrival takes is not complete then, nor while a rebuild of the table runs, nor
 // after one that stopped. After the whole rebuild it is, and every restored event has a row at or below the end of the
-// walk. `doctor` and the closing text name `by_arrival`. Source of truth: docs/spec/api.md#read-paths (a list that walks
+// walk. `doctor` names `by_arrival`. Source of truth: docs/spec/api.md#read-paths (a list that walks
 // an incomplete table is `503 index-incomplete`; `incomplete::arrival_waits_for_its_rebuild` of the query core reads the
 // page), the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2087,8 +2065,7 @@ async fn arrival_walk_waits_for_its_rebuild() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let doc = onto(&b, &target, &backup.id).await.unwrap();
-    assert!(doc.render(Marks::PIPE).contains("by_arrival"));
+    onto(&b, &target, &backup.id).await.unwrap();
     let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
         .await
         .unwrap();
@@ -2175,45 +2152,22 @@ async fn queues_statistics_rebuild() {
     assert_eq!(doc.statistics_unknown, ["gone_since"]);
 }
 
-// Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job, and the line
-// `derived` of the text names the locators only. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
+// Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
     let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
-    let text = doc.render(Marks::PIPE);
-    assert!(text.contains("\nderived    no backup holds the locators"));
-    assert!(!text.contains("statistics"), "{text}");
 }
 
-// Property (#2539): the block `derived` of the text says that maintain rebuilds the statistics tables, names a table that
-// no rebuild makes, with its control characters escaped, and stays in 80 columns; the document validates against the
-// committed schema with no key beyond it. Source of truth: the block `derived` of docs/spec/cli.md#backup, typed here;
+// Property (#2539): a name of `derived` that no rebuild makes stays in the document as the backup wrote it, and the
+// document validates against the committed schema with no key beyond it. Source of truth:
 // crates/store/schemas/restore-1.json.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn text_names_statistics() {
+async fn document_names_statistics() {
     let (_b, doc, _) = with_derived(&["kind_day", "gone\u{1b}[2J"]).await;
-    let text = doc.render(Marks::PIPE);
-    let derived: Vec<&str> = text
-        .lines()
-        .skip_while(|l| !l.starts_with("derived"))
-        .take_while(|l| l.starts_with("derived") || l.starts_with(' '))
-        .collect();
-    assert_eq!(
-        derived,
-        [
-            "derived    no backup holds the locators: maintain rebuilds each one whole,",
-            "           id_index first and by_arrival last; until then a search that",
-            "           misses and a walk by arrival answer \"index incomplete\", never",
-            "           \"not found\"",
-            "           to rebuild one now: bigbrotr rebuild <locator>",
-            "           statistics: maintain rebuilds them after start",
-            "           not rebuilt: the schema has no table gone\\u{1b}[2J",
-        ],
-        "{text}"
-    );
-    assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
+    assert_eq!(doc.statistics_queued, ["kind_day"]);
+    assert_eq!(doc.statistics_unknown, ["gone\u{1b}[2J"]);
     let schema = super::backup::committed("restore-1.json");
     let text = super::json(&OpsReport::Restore(Box::new(doc)));
     let value: Value = serde_json::from_str(&text).unwrap();
@@ -2384,13 +2338,6 @@ async fn rank_publication_off() {
         .map(|p| (p.name.as_str(), p.table.as_str()))
         .collect();
     assert_eq!(off, [("NIP-85", "[rank.publish]")]);
-    let text = doc.render(Marks::PIPE);
-    assert!(
-        text.contains(
-            "off after the restore: NIP-85; to publish again: enabled = true in [rank.publish]"
-        ),
-        "{text}"
-    );
     let stored = format!("backups/{}/config/bigbrotr.toml", backup.id);
     let stored = target.get(&stored).await.unwrap().unwrap();
     assert_eq!(stored, before.as_bytes());

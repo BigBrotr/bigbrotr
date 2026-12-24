@@ -11,17 +11,19 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::testkit::fresh_name;
+use bigbrotr_store::testkit::{TempDb, fresh_name};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::common::closed_port;
+use super::common::role::clickhouse_admin_url;
 use super::stack::release_compose;
 use super::{Removed, root, until};
 
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
 /// leave, each rounded down (docs/spec/config.md#shares).
 const LIMITS: &str = "\
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory (config.md#shares)
+BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
 BIGBROTR_MEM_POSTGRES=265575490
 BIGBROTR_MEM_COLLECT=2478704578
 BIGBROTR_MEM_CENSUS=1073741824
@@ -1100,9 +1102,10 @@ fn proxy_needs_domain() {
 
 // Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
 // Prometheus with its profile on, and the folder of a `file://` target; the folder of your own Prometheus rules too, so
-// that Docker does not make it as root. A bind folder of another uid ends config env, config check and doctor with
-// exit 2 and the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner
-// and the mode of each folder as the kernel gives them; /usr, a folder of root on every host.
+// that Docker does not make it as root. A bind folder of another uid ends config env, config check and a doctor whose
+// ClickHouse does not answer with exit 2; each asks first whether the disk of that folder of root is mounted, then gives
+// the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner and the mode
+// of each folder as the kernel gives them; /usr, a folder of root on every host; a port where nothing listens.
 #[test]
 fn config_env_bind_folders() {
     let install = Install::new();
@@ -1134,15 +1137,94 @@ fn config_env_bind_folders() {
 
     install.set_env("BIGBROTR_BACKUP_URL=file:///usr\n");
     let before = install.tree();
+    let nowhere = format!("127.0.0.1:{}", closed_port());
     for args in [&["config", "env"][..], &["config", "check"], &["doctor"]] {
-        let (code, text) = install.run(args);
+        let out = install
+            .command(args)
+            .env("BIGBROTR_CLICKHOUSE_URL", format!("http://{nowhere}/none"))
+            .env(
+                "BIGBROTR_POSTGRES_URL",
+                format!("postgres://{nowhere}/none"),
+            )
+            .output()
+            .unwrap();
+        let (code, text) = ended(&out);
         assert_eq!(code, 2, "{args:?}: {text}");
         let owner = format!("the folder /usr is owned by uid 0, not by BIGBROTR_UID {uid}");
         assert!(text.contains(&owner), "{args:?}: {text}");
         let fix = format!("sudo chown -R {uid}:{gid} /usr");
-        assert!(text.contains(&fix), "{args:?}: {text}");
+        let (disk, chown) = (text.find("is its disk mounted?"), text.find(&fix));
+        assert!(disk.is_some() && disk < chown, "{args:?}: {text}");
     }
     assert_eq!(install.tree(), before);
+}
+
+// doctor::one_wrong_folder. Property: with engines that answer, a bind folder of another uid is the first problem of
+// doctor beside every other check, not the end of the command: exit 3, the folder in `wrong_folders`, the disk question
+// before the `chown`, and the engines, the schema, the invariants and the disk in the same document as without the wrong
+// folder. The text has a `✗`-line of it. Source of truth: docs/spec/cli.md#doctor; doctor on the same pair with a folder
+// of this user; /usr, a folder of root on every host.
+#[tokio::test]
+async fn one_wrong_folder() {
+    let db = TempDb::new().await;
+    let install = Install::new();
+    let (uid, gid) = (install.uid(), install.gid());
+    let run = |target: &str, args: &[&str]| {
+        install.set_env(&format!("BIGBROTR_BACKUP_URL={target}\n"));
+        let out = install
+            .command(args)
+            .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db))
+            .env("BIGBROTR_POSTGRES_URL", db.postgres_url())
+            .output()
+            .unwrap();
+        ended(&out)
+    };
+    let doctor = |target: &str| -> (i32, Value) {
+        let (code, text) = run(target, &["doctor", "--json"]);
+        (
+            code,
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")),
+        )
+    };
+    let mine = format!("file://{}", install.dir.with_file_name("backups").display());
+    install.set_env(&format!("BIGBROTR_BACKUP_URL={mine}\n"));
+    install.config_env();
+    let (code, right) = doctor(&mine);
+    assert_eq!((code, right.get("wrong_folders")), (0, None), "{right}");
+
+    let (code, wrong) = doctor("file:///usr");
+    assert_eq!(code, 3, "{wrong}");
+    assert_eq!(wrong["format"], "bigbrotr.doctor/1");
+    assert_eq!(wrong["wrong_folders"], serde_json::json!(["/usr"]));
+    let first = &wrong["findings"][0];
+    assert_eq!(
+        (&first["key"], &first["severity"]),
+        (&"wrong_folders".into(), &"problem".into())
+    );
+    let owner = format!("the folder /usr is owned by uid 0, not by BIGBROTR_UID {uid}");
+    assert_eq!(first["detail"], owner.as_str());
+    let fix = first["fix"].as_array().unwrap();
+    assert!(
+        fix[0].as_str().unwrap().starts_with("is its disk mounted?"),
+        "{first}"
+    );
+    assert_eq!(fix[1], format!("sudo chown -R {uid}:{gid} /usr"));
+    assert_eq!(
+        wrong["summary"]["fail"].as_u64(),
+        right["summary"]["fail"].as_u64().map(|n| n + 1)
+    );
+    for key in ["engines", "schema", "invariants"] {
+        assert!(!wrong[key].is_null(), "{key}: {wrong}");
+        assert_eq!(wrong[key], right[key], "{key}");
+    }
+    assert!(!wrong["disk"].is_null(), "{wrong}");
+
+    let (code, text) = run("file:///usr", &["doctor"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(
+        text.contains(&owner) && text.contains("invariants"),
+        "{text}"
+    );
 }
 
 // Property: a data folder behind as many links as Linux follows is found, and one link more is refused. Source of truth:

@@ -3,16 +3,25 @@
 //! "Pipe or file" and "-q" and the symbol list of docs/spec/cli.md#output, applied to the documents of
 //! docs/spec/api.md (`crates/core/tests/golden/`).
 
-use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
-};
+use bigbrotr_core::doc::{ChecksDoc, EventDoc, EventRelaysDoc, RelaysDoc, SessionsDoc, StatusDoc};
 
 use super::ascii;
 use super::event::event;
 use super::examples::{checks, event_relays, golden, relays, sessions};
 use super::relay::relay;
 use super::status::status;
-use crate::cli::{Style, dumb_terminal, terminal_width, utf8_locale};
+use crate::cli::{Style, terminal_width};
+use crate::relay::RelayShown;
+use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
+
+/// `relay show` of the relay of api.md.
+fn shown() -> RelayShown {
+    RelayShown {
+        relay: golden("relay"),
+        now: Some(super::status::tests::relay_now()),
+        collect: Some(super::status::tests::collect_now()),
+    }
+}
 
 /// The text of each v0.3 read document of api.md in `style`, by command.
 fn texts(style: &Style) -> Vec<(&'static str, String)> {
@@ -22,7 +31,7 @@ fn texts(style: &Style) -> Vec<(&'static str, String)> {
         ("event", event(&golden::<EventDoc>("event"), &page, style)),
         ("event --relays", event_relays(&page, style)),
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
-        ("relay show", relay(&golden::<RelayDoc>("relay"), style)),
+        ("relay show", relay(&shown(), style)),
         (
             "--sessions",
             sessions(&golden::<SessionsDoc>("sessions"), style),
@@ -35,12 +44,14 @@ const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 
@@ -91,8 +102,8 @@ fn pipe_is_tab_separated_words() {
     );
     // Each line of `status` and `relay show` is its label, a tab, then its parts.
     let status_pipe = status(&golden("status"), &PIPE);
-    let relay_pipe = relay(&golden("relay"), &PIPE);
-    let nothing_lost = "Nothing was deleted. No acknowledged epoch was lost.";
+    let relay_pipe = relay(&shown(), &PIPE);
+    let nothing_lost = "Nothing was deleted, and nothing stored was lost.";
     for line in status_pipe.lines().chain(relay_pipe.lines()) {
         assert!(line.contains('\t') || line == nothing_lost, "{line}");
     }
@@ -109,10 +120,10 @@ fn pipe_is_tab_separated_words() {
     for line in [
         "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB",
         "fix\tbigbrotr status disk",
-        "collect\tpaused\tlive subscriptions closed\tthe live gap is fetched again when collection resumes",
-        "seen\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220 events new\tyesterday 1104871",
+        "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
+        "stored\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220\tyesterday 1104871",
         "backup\ts3\tlast ok 31 h ago warning:\tlast proven 12 d ago",
-        "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC",
+        "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC\t41 GB free, below 62 GB",
     ] {
         assert!(
             status_pipe.contains(&format!("{line}\n")),
@@ -139,6 +150,10 @@ fn quiet_keeps_the_result() {
             text,
             status(&doc, &style).lines().next().unwrap().to_owned() + "\n"
         );
+        // The answer of a detail screen, with no way forward.
+        let answer = relay(&shown(), &quiet);
+        assert!(answer.ends_with(". Nothing to do.\n"), "{answer}");
+        assert!(relay(&shown(), &style).starts_with(&answer), "{answer}");
         let list = relays(&golden("relays"), &quiet);
         assert_eq!(
             list,
@@ -166,17 +181,27 @@ fn dumb_terminal_is_ascii() {
         }
     };
     assert!(dumb_terminal(&env(&[("TERM", "dumb")])));
+    assert!(ascii_terminal(&env(&[
+        ("TERM", "dumb"),
+        ("LANG", "C.UTF-8")
+    ])));
     assert!(!dumb_terminal(&env(&[("TERM", "xterm-256color")])));
     // POSIX precedence: LC_ALL, then LC_CTYPE, then LANG; the first set and not empty names the encoding.
-    assert!(utf8_locale(&env(&[("LANG", "en_US.UTF-8")])));
-    assert!(utf8_locale(&env(&[("LC_ALL", "C.utf8"), ("LANG", "C")])));
-    assert!(!utf8_locale(&env(&[
+    assert!(!ascii_terminal(&env(&[("LANG", "en_US.UTF-8")])));
+    assert!(!ascii_terminal(&env(&[
+        ("LC_ALL", "C.utf8"),
+        ("LANG", "C")
+    ])));
+    assert!(ascii_terminal(&env(&[
         ("LC_ALL", "C"),
         ("LANG", "en_US.UTF-8")
     ])));
-    assert!(!utf8_locale(&env(&[("LC_ALL", ""), ("LC_CTYPE", "POSIX")])));
-    assert!(!utf8_locale(&env(&[("LANG", "de_DE.ISO-8859-1")])));
-    assert!(utf8_locale(&env(&[])));
+    assert!(ascii_terminal(&env(&[
+        ("LC_ALL", ""),
+        ("LC_CTYPE", "POSIX")
+    ])));
+    assert!(ascii_terminal(&env(&[("LANG", "de_DE.ISO-8859-1")])));
+    assert!(!ascii_terminal(&env(&[])));
     // The ASCII form of every text, on a terminal and in a pipe, holds ASCII only.
     for style in [TTY, PIPE] {
         for (command, text) in texts(&style) {

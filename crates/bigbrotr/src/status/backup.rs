@@ -2,11 +2,13 @@
 //! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
 
 use bigbrotr_core::doc::{SetupId, every_key_required};
+use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::View;
+use crate::alerts::BACKUP_LATE_MS;
 use crate::date::unix_ms;
 
 /// The word of the target of an installation that has none, as in its setup gap.
@@ -28,6 +30,9 @@ pub(crate) struct BackupDoc {
     /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
     /// a later one. Null while a partition has no passed proof.
     pub(crate) last_proven_ms: Option<i64>,
+    /// Since when a partition or a PostgreSQL file has no passed proof, once that is so long that the alert `BackupLate`
+    /// says it; null while no proof is late.
+    pub(crate) late_proof_ms: Option<i64>,
     /// The run that holds the target now; its row stays after its process died, until the next run starts.
     pub(crate) running: Option<Running>,
     /// The last `backup run` that ended, of maintain or of a person; null before the first.
@@ -45,6 +50,11 @@ pub(crate) struct BackupDoc {
     pub(crate) fix: Vec<String>,
 }
 format_word!(BackupFormat, "bigbrotr.status.backup/1");
+
+/// Whether the last good backup, which ended at `last_ok_ms`, is older than the alert `BackupLate` allows.
+pub(crate) fn late(last_ok_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(last_ok_ms) > BACKUP_LATE_MS
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
@@ -130,6 +140,8 @@ impl View {
             .as_ref()
             .map(|b| b.target.clone().unwrap_or_else(|| NO_TARGET.to_owned()));
         let failed = |run: Option<&BackupRun>| run.is_some_and(|r| r.state == State::Failed);
+        let cycle = b.cycle.as_ref();
+        let late_proof = cycle.filter(|c| verify::late(c, self.doc.as_of_ms).is_some());
         let command = |c: &str| c.to_owned();
         let fix = match target.as_deref() {
             None => super::text::start("maintain").to_vec(),
@@ -144,13 +156,17 @@ impl View {
             // Both commands take the one job lock, so another one only waits for the one that runs.
             Some(_) if running.is_some() => Vec::new(),
             Some(_) => {
-                let again = failed(run) || b.last_ok.is_none() || b.failures > 0;
-                let prove = failed(verify) || b.failures > 0;
+                let late = b
+                    .last_ok
+                    .as_ref()
+                    .is_none_or(|(at, _)| late(unix_ms(*at), self.doc.as_of_ms));
+                let again = failed(run) || late || b.failures > 0;
+                let prove = failed(verify) || b.failures > 0 || late_proof.is_some();
                 let waits = verify.is_some_and(|r| r.waits.is_some());
                 [
                     again.then(|| command("bigbrotr backup run")),
-                    prove.then(|| command("bigbrotr backup verify")),
                     waits.then(|| command("bigbrotr status disk")),
+                    prove.then(|| command("bigbrotr backup verify")),
                 ]
                 .into_iter()
                 .flatten()
@@ -164,7 +180,8 @@ impl View {
             target,
             last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
             last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),
-            last_proven_ms: b.cycle.as_ref().and_then(job::Cycle::proven_ms),
+            last_proven_ms: cycle.and_then(job::Cycle::proven_ms),
+            late_proof_ms: late_proof.map(|c| c.oldest_ms),
             running: running.map(|r| Running {
                 command: r.by.clone(),
                 backup: r.id.clone(),
@@ -172,7 +189,7 @@ impl View {
             }),
             run: run.map(RunRow::from),
             verify_run: verify.map(RunRow::from),
-            cycle: b.cycle.as_ref().map(|c| Cycle {
+            cycle: cycle.map(|c| Cycle {
                 cycle: c.cycle,
                 done: c.done,
                 total: c.total,

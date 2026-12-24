@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use toml::de::DeValue;
 
 use super::{Config, File, Item, Relays};
-use crate::init::answers::shown as shown_url;
 use crate::key::{KeyFile, Need};
 
 /// The digits of a geohash: base 32 without `a`, `i`, `l` and `o`.
@@ -322,7 +321,7 @@ impl File {
                         "{} holds {}, {of}, and networks holds only \"{only}\", so nothing contacts it; write \
                          networks = [\"clearnet\", \"tor\"] in [collect], or remove the relay",
                         key.rsplit('.').next().unwrap_or(key),
-                        shown_url(relay)
+                        relay.shown()
                     );
                     let f = self.finding(key, self.at(key), "network", message);
                     self.errors.push(f);

@@ -1,7 +1,7 @@
 //! `migrate`: the numbered SQL files of `migrations/` applied once each, in order, and recorded in the ledger
 //! `schema_migrations` of each engine (docs/spec/data.md#migrations, docs/spec/cli.md#migrate).
 //!
-//! The binary embeds the files, so an installer needs no source. Until the tag `0.1.0` each engine has one file,
+//! The binary embeds the files, so an installer needs no source. Until the tag `1.0.0` each engine has one file,
 //! which a schema change edits in place; from that tag a file is never edited after it merges
 //! (docs/spec/data.md#fold). The ledger keeps the SHA-256 of each applied file, and a ledger that differs from the
 //! files of this binary, or that names a version above the last one it knows, is refused before anything is applied:
@@ -35,6 +35,7 @@ pub use self::cmd::{
     SchemaAfter,
 };
 pub use self::limits::Machine;
+pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
@@ -105,7 +106,7 @@ impl Migration {
     }
 }
 
-/// The files of `migrations/clickhouse/`, in order: until the tag `0.1.0` the one schema file, which a schema change
+/// The files of `migrations/clickhouse/`, in order: until the tag `1.0.0` the one schema file, which a schema change
 /// edits in place (docs/spec/data.md#fold). The test `list_equals_directory` checks it against the folder.
 pub const CLICKHOUSE: &[Migration] = &[Migration {
     version: 1,
@@ -185,7 +186,7 @@ const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
 /// `pg_advisory_lock` key of `migrate`, "bbmigrat": two `migrate` of one installation never interleave, and a role
 /// takes an announcement as live only while a `migrate` holds this key (`SchemaLock::announced`). An advisory lock
 /// belongs to one database, so test databases never wait for each other.
-const LOCK: i64 = 0x6262_6d69_6772_6174;
+pub(crate) const LOCK: i64 = 0x6262_6d69_6772_6174;
 
 /// How a run reads its backup target.
 pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;

@@ -3,7 +3,7 @@
 use bigbrotr_core::doc::VerdictState;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
@@ -11,7 +11,7 @@ use crate::alerts::tests::calm;
 use crate::alerts::{Backup, Beside, inputs, role_rows};
 use crate::date::unix_ms;
 use crate::status::read;
-use crate::status::tests::{NOW, at, auto_180, derived, governor, part};
+use crate::status::tests::{NOW, at, auto_180, derived, governor, part, stopped};
 
 const MIN: i64 = 60_000;
 
@@ -75,6 +75,8 @@ fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
 async fn state_rows_follow_rules() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let t0 = NOW;
     let none = Beside::default();
     let mut prev = Previous::default();
@@ -165,7 +167,7 @@ async fn state_rows_follow_rules() {
             );
             assert_eq!(
                 e.verdict.fix,
-                ["docker compose ps", "docker compose logs <role>"]
+                ["docker compose ps", "docker compose logs collect"]
             );
         }
     }
@@ -301,6 +303,8 @@ fn time_left_disk_low() {
 async fn disk_low_follows_the_governor() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     #[allow(clippy::as_conversions)]
     let [.., history, alert] = crate::config::tests::disk_column(1).map(|gb| (gb * 1e9) as i64);
     let at_free = |ms: i64, free: i64| {
@@ -397,7 +401,7 @@ fn census(at_ms: i64, since_ms: i64, stopped: bool) -> RoleStatus {
 #[test]
 fn role_down_stopped_and_restarts() {
     let with = |rows: &[RoleStatus], now_ms: i64| Inputs {
-        roles: role_rows(rows, now_ms),
+        roles: role_rows(rows, &Sessions::new(), None, now_ms),
         ..calm()
     };
     let e = evaluate(
@@ -632,12 +636,19 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
         |i| i.live_lag_p95_s = None,
         |i| i.live_lag_p95_s = Some(1.0),
+    ),
+    // collect is down, or holds its subscriptions closed at the collection guard.
+    (
+        "NothingLive",
+        |i| i.live = Some((0, 3)),
+        |i| i.live = None,
+        |i| i.live = Some((1, 3)),
     ),
     (
         "HistoryCreditZero",
@@ -736,9 +747,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but four: the rows of `RefusedHigh`, `ListedRelayDown` and
-// `RelayMapCycle` always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of
-// truth: docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
+// fire starts at no such tick. Every rule is in the table but six: the rows of `RefusedHigh`, `ListedRelayDown`,
+// `RelayMapCycle` and `RoleLate` always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
+// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
@@ -746,7 +758,9 @@ fn a_reading_that_fails_ends_no_alert() {
         "RefusedHigh",
         "ListedRelayDown",
         "RelayMapCycle",
+        "EngineDown",
         "RoleDown",
+        "RoleLate",
     ]);
     names.sort_unstable();
     names.dedup();
@@ -793,6 +807,52 @@ fn a_reading_that_fails_ends_no_alert() {
     }
 }
 
+// alerts::a_start_ends_no_role_down. Property: a census that ends at each start, before its first tick, is down from
+// its first tick missed: one post, through every session of a few seconds between; its first tick ends the alert, and
+// so does a session of more than 30 s with no tick, which is `RoleLate` after 1 min more and then never both. Source of
+// truth: docs/spec/flow.md#late-role; the rows and the sessions written here.
+#[test]
+fn a_start_ends_no_role_down() {
+    let since = NOW - 60 * MIN;
+    let of = |now: i64, tick: i64, session: Option<i64>| Inputs {
+        roles: role_rows(
+            &[census(tick, since, false)],
+            &session
+                .map(|s| ("census".to_owned(), Some(at(s))))
+                .into_iter()
+                .collect(),
+            None,
+            now,
+        ),
+        ..calm()
+    };
+    let mut prev = Previous::default();
+    let mut posts = Vec::new();
+    let mut go = |now: i64, tick: i64, session: Option<i64>| {
+        let e = evaluate(&of(now, tick, session), &prev, now);
+        posts.extend(e.changes.iter().map(|c| (c.rule.name, c.row.state, now)));
+        prev = e.next;
+        (prev.firing(), std::mem::take(&mut posts))
+    };
+    let t = |s: i64| NOW + s * 1_000;
+    assert_eq!(go(t(30), NOW, None), (vec![], vec![]));
+    let fired = vec![("RoleDown", State::Firing, t(40))];
+    assert_eq!(go(t(40), NOW, None), (vec!["RoleDown"], fired));
+    for k in 5..60 {
+        let session = (k % 3 == 0).then(|| t(k * 10 - 2));
+        let still = (vec!["RoleDown"], vec![]);
+        assert_eq!(go(t(k * 10), NOW, session), still, "{k}");
+    }
+    let session = Some(t(600));
+    assert_eq!(go(t(630), NOW, session), (vec!["RoleDown"], vec![]));
+    let ended = vec![("RoleDown", State::Resolved, t(640))];
+    assert_eq!(go(t(640), NOW, session), (vec![], ended));
+    let late = vec![("RoleLate", State::Firing, t(700))];
+    assert_eq!(go(t(700), NOW, session), (vec!["RoleLate"], late));
+    let well = vec![("RoleLate", State::Resolved, t(710))];
+    assert_eq!(go(t(710), t(705), session), (vec![], well));
+}
+
 // alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the
 // restarts of a role goes on while this maintain has not seen the last 10 min of a role that started in them, with its
 // `since`, its value and no change, so no `resolved` post goes out on a count that nobody made; it ends when no role
@@ -815,7 +875,12 @@ fn a_restart_of_maintain_ends_no_restarts_alert() {
             ..census(now, NOW, false)
         };
         let i = Inputs {
-            roles: role_rows(&[census(now - age, since, false), own], now),
+            roles: role_rows(
+                &[census(now - age, since, false), own],
+                &Sessions::new(),
+                None,
+                now,
+            ),
             ..calm()
         };
         evaluate(&i, prev, now)

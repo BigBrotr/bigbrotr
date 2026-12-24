@@ -3,6 +3,7 @@
 //! (docs/spec/data.md#postgresql, docs/spec/flow.md#alerts, docs/spec/api.md#res-status). The row of collect is
 //! `governor`.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
@@ -11,8 +12,10 @@ use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;
+use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
-use crate::{Error, pg_error};
+use crate::pg::lock::{Key, holders_sql};
+use crate::{Error, Store, pg_error};
 
 text_enum! {
     /// The roles with a row here: collect writes the `governor` row instead.
@@ -78,13 +81,19 @@ pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error>
     Ok(())
 }
 
-/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run,
-/// so the row of a start that fails grows old and `RoleDown` judges it. Any other row stays as it is: of starts that
-/// fail one after the other, only the first writes, and the row keeps its age.
-pub async fn start(c: &impl GenericClient, role: Role, at: SystemTime) -> Result<(), Error> {
+/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run but
+/// `past`, which say what that run did, so the row of a start that fails grows old and `RoleDown` judges it. Any other
+/// row stays as it is: of starts that fail one after the other, only the first writes, and the row keeps its age.
+pub async fn start(
+    c: &impl GenericClient,
+    role: Role,
+    at: SystemTime,
+    past: &[&str],
+) -> Result<(), Error> {
     c.execute(
-        "UPDATE role_status SET at = $2, state = 'running', since = $2 WHERE role = $1 AND state = 'stopped'",
-        &[&role.as_str(), &at],
+        "UPDATE role_status SET at = $2, state = 'running', since = $2, fields = fields - $3::text[] \
+         WHERE role = $1 AND state = 'stopped'",
+        &[&role.as_str(), &at, &past],
     )
     .await
     .map_err(pg_error("write the start of a role into its status row"))?;
@@ -124,6 +133,54 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
         })
     })
     .collect()
+}
+
+/// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
+/// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
+/// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end; so
+/// are a collect that waits for a prune, by its lock `prune_waits`, and that prune itself, as [`PRUNE_PAUSE`].
+pub type Sessions = BTreeMap<String, Option<SystemTime>>;
+
+/// The name in [`Sessions`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
+pub const PRUNE_PAUSE: &str = "prune_pause";
+
+pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
+    let at = "read the sessions of the roles";
+    let holders = holders_sql(&SCHEMA.to_string());
+    let waits = holders_sql(Key::PRUNE_WAITS.sql());
+    let migrate = holders_sql(&LOCK.to_string());
+    let prune = holders_sql(Key::PRUNE_PAUSE.sql());
+    c.query(
+        &format!(
+            "SELECT substr(a.application_name, 10), max(a.backend_start) FROM pg_stat_activity a \
+             WHERE a.application_name LIKE 'bigbrotr %' AND (EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
+               OR EXISTS (SELECT 1 FROM {waits} AND l.pid = a.pid)) \
+             GROUP BY 1 \
+             UNION ALL \
+             SELECT 'migrate', max(a.backend_start) FROM pg_stat_activity a \
+             WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0 \
+             UNION ALL \
+             SELECT '{PRUNE_PAUSE}', max(a.backend_start) FROM pg_stat_activity a \
+             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING count(*) > 0"
+        ),
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
+impl Store {
+    /// `Coordination::role_statuses`, with the roles whose process lives. The sessions come last: a role that starts
+    /// between the two reads is alive with an old row, never dead with a new one.
+    pub async fn roles_alive(&self) -> Result<(Vec<RoleStatus>, Sessions), Error> {
+        self.postgres_run(Again::Always, |c| async move {
+            Ok((list(c).await?, sessions(c).await?))
+        })
+        .await
+    }
 }
 
 impl Coordination {

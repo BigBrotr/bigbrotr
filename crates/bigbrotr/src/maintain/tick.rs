@@ -30,12 +30,17 @@ use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
-use crate::status::{self, BACKUP_TARGET, KEEP, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{
+    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, SETUP, STALE_MS, WAITS, setup_gaps,
+};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
 /// The longest wait for the schema lock in a tick: a `migrate` that applies holds it, and the tick never waits for it.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// How long ClickHouse may take to answer a statement that reads nothing (start value). An engine that is held and not
+/// stopped takes the connection and never answers.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const DAY_MS: i64 = 86_400_000;
 
 /// What maintain keeps from one tick to the next.
@@ -66,28 +71,86 @@ pub(crate) struct Maintain<'a> {
     pub(crate) disk_day: Option<i64>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
+    /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
+    pub(crate) waits: bool,
     /// The tick that took `lock`, Unix ms.
     pub(crate) locked_ms: i64,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`), and for the cancel of a job before the lock goes.
     pub(crate) lock_wait: Duration,
+    /// `ANSWER_WAIT`.
+    pub(crate) answer_wait: Duration,
     /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
     pub(crate) answered_ms: Option<i64>,
+    /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
+    /// over ticks, so the time that maintain itself was held is no silence of the engine.
+    pub(crate) silent_ms: Option<i64>,
+    /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
+    pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
     pub(crate) jobs: Jobs,
+}
+
+/// ClickHouse for one tick. A step may be slow for as long as the engine answers `SELECT 1` beside it; once it has not,
+/// the step is dropped and no later one of the tick asks. So a held engine costs a tick two waits, never the tick, and
+/// `EngineDown` counts it (docs/spec/flow.md#who-watches). Every step that is dropped is done again at a later tick.
+struct Engine<'a> {
+    store: &'a Store,
+    wait: Duration,
+    silent: bool,
+}
+
+impl Engine<'_> {
+    /// `None`: the engine does not answer.
+    async fn of<T>(&mut self, step: impl Future<Output = T>) -> Option<T> {
+        if self.silent {
+            return None;
+        }
+        let (store, wait) = (self.store, self.wait);
+        // An error is an answer: the step on such an engine ends by itself.
+        let silence = async move {
+            loop {
+                tokio::time::sleep(wait).await;
+                if tokio::time::timeout(wait, store.clickhouse_answers())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            done = step => return Some(done),
+            () = silence => {}
+        }
+        self.silent = true;
+        tracing::warn!(waited = ?wait, "ClickHouse does not answer: this tick asks it nothing more");
+        None
+    }
 }
 
 impl Maintain<'_> {
     /// The tick at `now`, and its end in the status row when both engines answer then.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
         let began = Instant::now();
-        self.steps(now).await;
-        match self.store.clickhouse_answers().await {
-            Ok(()) => {
+        let mut engine = Engine {
+            store: self.store,
+            wait: self.answer_wait,
+            silent: false,
+        };
+        // On the heap: each step waits beside the watch of the engine, which makes the future of a tick large.
+        Box::pin(self.steps(now, &mut engine)).await;
+        match engine.of(self.store.clickhouse_answers()).await {
+            Some(Ok(())) => {
+                self.silent_ms = None;
                 self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick")
+            no => {
+                self.silent_ms.get_or_insert(unix_ms(now));
+                if let Some(Err(e)) = no {
+                    tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick");
+                }
             }
         }
     }
@@ -104,7 +167,7 @@ impl Maintain<'_> {
     /// tick, never the row of a run before a restart. Without the schema lock a `migrate` waits or applies, and only the
     /// status row is written (docs/spec/deploy.md#upgrade, step 2): a change that a tick posts and does not store is
     /// unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
-    async fn steps(&mut self, now: SystemTime) {
+    async fn steps(&mut self, now: SystemTime, engine: &mut Engine<'_>) {
         let now_ms = unix_ms(now);
         self.jobs.reap(now_ms).await;
         self.last_migration().await;
@@ -115,18 +178,18 @@ impl Maintain<'_> {
             return;
         }
         if let Some(boot_id) = &self.boot_id {
-            match repair::run(self.store, boot_id, now).await {
-                Ok(c) if c.marked > 0 || !c.queued.is_empty() => {
+            match engine.of(repair::run(self.store, boot_id, now)).await {
+                Some(Ok(c)) if c.marked > 0 || !c.queued.is_empty() => {
                     tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
                 }
-                Ok(_) => {}
-                Err(e) => {
+                Some(Ok(_)) | None => {}
+                Some(Err(e)) => {
                     tracing::warn!(error = %e, "the repair check did not run; the next tick runs it")
                 }
             }
         }
-        match self.store.free_stopped_writers(now).await {
-            Ok(writers) => {
+        match engine.of(self.store.free_stopped_writers(now)).await {
+            Some(Ok(writers)) => {
                 for (writer, freed) in writers {
                     match freed {
                         Ok(numbers) => {
@@ -138,14 +201,15 @@ impl Maintain<'_> {
                     }
                 }
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
             }
+            None => {}
         }
-        if let Err(e) = self.governor(now).await {
+        if let Some(Err(e)) = engine.of(self.governor(now)).await {
             tracing::warn!(error = %e, "the governor row was not written; the next tick writes it");
         }
-        let evaluation = match self.evaluate(now).await {
+        let evaluation = match self.evaluate(now, engine).await {
             Ok(e) => e,
             Err(why) => {
                 tracing::warn!(error = %why, "the alert rules were not evaluated; the next tick evaluates them");
@@ -170,12 +234,16 @@ impl Maintain<'_> {
             }
             self.previous = e.next.clone();
             self.courier.metrics.firing.set(&self.previous.firing());
+            self.evaluated_ms = Some(now_ms);
         }
         let verdict = evaluation.as_ref().map(|e| &e.verdict);
         let beat = self.courier.beats(verdict, now_ms);
         // The state goes first: a process that dies between the two sends its posts again after the start, and sends no
         // second heartbeat. A state that PostgreSQL does not take holds back no post: the alert may be about it.
         self.write_alerts().await;
+        if evaluation.is_some() {
+            self.status(now, self.state()).await;
+        }
         let mut changes = Vec::new();
         if let Some(e) = &evaluation {
             changes.append(&mut self.undelivered);
@@ -183,28 +251,30 @@ impl Maintain<'_> {
         }
         self.courier
             .send(verdict.map(|v| (&changes[..], v)), beat, now_ms);
-        match disk::apply_engine_setting(self.store, self.disk_free_min).await {
-            Ok(tables) if !tables.is_empty() => {
+        let refusal = disk::apply_engine_setting(self.store, self.disk_free_min);
+        match engine.of(refusal).await {
+            Some(Ok(tables)) if !tables.is_empty() => {
                 tracing::info!(?tables, "engine refusal of disk_free_min written")
             }
-            Ok(_) => {}
-            Err(e) => {
+            Some(Ok(_)) | None => {}
+            Some(Err(e)) => {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
         }
         let lag = self
             .lag
             .read(self.store, &self.coordination, self.target.is_some(), now);
-        if let Err(e) = lag.await {
+        if let Some(Err(e)) = engine.of(lag).await {
             tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
         }
-        self.jobs.start(self.store, now).await;
+        engine.of(self.jobs.start(self.store, now)).await;
     }
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement the jobs stop, and it lets go
     /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone
     /// (docs/spec/deploy.md#upgrade).
     async fn schema(&mut self, now_ms: i64) {
+        self.waits = false;
         if self.jobs.gives_way() {
             return;
         }
@@ -242,10 +312,13 @@ impl Maintain<'_> {
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
             }
-            Err(_) => tracing::warn!(
-                waited = ?self.lock_wait,
-                "PostgreSQL did not give the schema lock in time: no alert rule is evaluated; the next tick takes it"
-            ),
+            Err(_) => {
+                self.waits = true;
+                tracing::warn!(
+                    waited = ?self.lock_wait,
+                    "PostgreSQL did not give the schema lock in time: no alert rule is evaluated; the next tick takes it"
+                );
+            }
         }
     }
 
@@ -329,17 +402,22 @@ impl Maintain<'_> {
     }
 
     /// The growth of the last 7 days at `now`, after the first tick of a UTC day wrote the size of the tables.
-    async fn growth(&mut self, now: SystemTime) -> Result<Option<u64>, Error> {
+    async fn growth(
+        &mut self,
+        now: SystemTime,
+        engine: &mut Engine<'_>,
+    ) -> Result<Option<u64>, Error> {
         let today = unix_ms(now).div_euclid(DAY_MS);
         if self.disk_day != Some(today) {
-            let written = match disk::partitions(self.store).await {
-                Ok(parts) => {
+            let written = match engine.of(disk::partitions(self.store)).await {
+                None => return self.coordination.growth_per_day(now).await,
+                Some(Ok(parts)) => {
                     let bytes = parts
                         .iter()
                         .fold(0, |sum: u64, p| sum.saturating_add(p.bytes));
                     self.coordination.put_disk_day(now, bytes).await
                 }
-                Err(e) => Err(e),
+                Some(Err(e)) => Err(e),
             };
             match written {
                 Ok(_) => self.disk_day = Some(today),
@@ -364,7 +442,11 @@ impl Maintain<'_> {
     /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while the row of a role is
     /// old enough for `RoleDown`: it can be from before a `migrate` or a stop of the host, and the role starts beside
     /// maintain (docs/spec/flow.md#alerts).
-    async fn evaluate(&mut self, now: SystemTime) -> Result<Option<Evaluation>, String> {
+    async fn evaluate(
+        &mut self,
+        now: SystemTime,
+        engine: &mut Engine<'_>,
+    ) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
         let rows = crate::status::read(&mut self.coordination, now)
@@ -392,6 +474,7 @@ impl Maintain<'_> {
             .filter_map(|r| i32::try_from(r.id.0).ok())
             .collect();
         let beside = Beside {
+            engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
@@ -402,15 +485,16 @@ impl Maintain<'_> {
                 .map(|(relay, _)| relay)
                 .collect(),
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
-            record_parts_broken: match doctor::broken_parts(self.store).await {
-                Ok(n) => Some(n),
-                Err(e) => {
+            record_parts_broken: match engine.of(doctor::broken_parts(self.store)).await {
+                Some(Ok(n)) => Some(n),
+                Some(Err(e)) => {
                     tracing::warn!(error = %e, "the broken parts were not read; the next tick reads them");
                     None
                 }
+                None => None,
             },
             scrub_failed: self.jobs.scrub_failed(),
-            growth_per_day: self.growth(now).await.map_err(|e| e.to_string())?,
+            growth_per_day: self.growth(now, engine).await.map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
@@ -460,6 +544,9 @@ impl Maintain<'_> {
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
+        fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
+        fields.insert(WAITS.into(), serde_json::json!(self.waits));
+        fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));
         fields.insert(LOADED.into(), serde_json::json!(self.config));
         let row = RoleStatus {
             role: Role::Maintain,

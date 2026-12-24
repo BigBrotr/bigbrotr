@@ -11,8 +11,10 @@ use std::time::SystemTime;
 use tokio_postgres::Client;
 
 use crate::coordination::Coordination;
+use crate::ops::rebuild;
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, State};
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store};
 
@@ -83,6 +85,21 @@ impl Store {
 }
 
 impl Coordination {
+    /// Whether the rebuild of one of `locators` waits or runs, which a prune queues: until its end the locator can have
+    /// rows of removed events.
+    pub async fn is_queued(&self, locators: &[Locator]) -> Result<bool, Error> {
+        let names: Vec<String> = locators.iter().map(|l| rebuild::job_name(*l)).collect();
+        let names = &names;
+        let states = self
+            .run(Again::Always, |pg| async move {
+                let states = job::states(&pg, names).await;
+                (pg, states)
+            })
+            .await?;
+        let is_open = |state| matches!(state, job::State::Queued | job::State::Running);
+        Ok(states.into_iter().any(|(_, state)| is_open(state)))
+    }
+
     /// The two signs of `locator` now.
     pub async fn look(&self, locator: Locator) -> Result<Look, Error> {
         self.run(Again::Always, |pg| async move {

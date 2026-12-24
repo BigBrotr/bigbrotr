@@ -46,7 +46,7 @@ const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
 /// The public part of the identity key, the name that the read commands give to this installation.
-const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
+pub(crate) const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";
@@ -260,11 +260,16 @@ impl Installed {
     }
 }
 
+/// Docker makes a bind folder that is missing, as root: a folder of root is first of all the place of a disk that is
+/// away. A running container keeps the folder that it started with.
 fn foreign(folder: &str, owner: u32, uid: u32, gid: u32) -> Refusal {
-    Refusal::new(
-        format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
-        chown(uid, gid, folder),
-    )
+    let mounted =
+        "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain";
+    let away = (owner == 0).then(|| mounted.to_owned());
+    Refusal {
+        what: format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
+        fix: away.into_iter().chain([chown(uid, gid, folder)]).collect(),
+    }
 }
 
 fn chown(uid: u32, gid: u32, path: &str) -> String {
@@ -355,7 +360,14 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         match folder.state(machine.uid)? {
             State::Ready => {}
             State::Missing if stale.is_empty() => {
-                stale.push(format!("the folder {} is missing", folder.path));
+                // `config env` makes it on the disk of the host, which is no backup of itself.
+                let backup = machine.backups() == Some(folder.path.as_str());
+                let ask = if backup {
+                    " (is its disk mounted?)"
+                } else {
+                    ""
+                };
+                stale.push(format!("the folder {} is missing{ask}", folder.path));
             }
             State::Missing => {}
             State::Foreign(owner) => foreign.push((folder.path.clone(), owner)),
@@ -485,7 +497,7 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
     let password = |why: String| {
         Refusal::new(
             format!("the secret file {} cannot be used: {why}", admin.display()),
-            "bigbrotr init --secrets writes a missing one; its file rules: docs/spec/security.md#secrets",
+            "bigbrotr init --secrets writes a missing one",
         )
     };
     let secret = read_secret(admin).map_err(|why| password(why.to_string()))?;
@@ -494,8 +506,7 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
     let npub = crate::key::npub_of(key).map_err(|why| {
         Refusal::new(
             format!("the secret file {IDENTITY} cannot be used: {why}"),
-            "bigbrotr key import identity <file>, with your copy of the key; its file rules: \
-             docs/spec/security.md#secrets",
+            "bigbrotr key import identity <file>, with your copy of the key",
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
@@ -607,7 +618,7 @@ impl Machine {
                         Error::BackupRefused { reason, .. } => reason,
                         other => other.to_string(),
                     },
-                    "correct BIGBROTR_BACKUP_URL in .env (docs/spec/deploy.md#backup)",
+                    "correct BIGBROTR_BACKUP_URL in .env: file:///<folder> or s3://<bucket>/<prefix>",
                 )
             })
         };
@@ -809,7 +820,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let mut lines = vec![
         format!("{FILES}={files}"),
         format!(
-            "{:<44}# the memory limits in bytes, from memory (config.md#shares)",
+            "{:<44}# the memory limits in bytes, from memory: bigbrotr config check",
             limit("CLICKHOUSE", split.clickhouse)
         ),
         limit("POSTGRES", split.postgres),

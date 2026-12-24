@@ -77,6 +77,11 @@ pub struct StatusDoc {
     pub alerts_ended: Option<Vec<EndedAlert>>,
     /// The firing warnings, with the fields of an alert; they wake nobody.
     pub warnings: Option<Vec<Alert>>,
+    /// The conditions that hold and have not fired their rule yet. `[]`: read, and none.
+    pub pending: Option<Vec<Pending>>,
+    /// The values of the row of collect that no collect gives, each named with what is wrong: the document holds the
+    /// nearest value that is possible. `[]`: none; null without a row of collect.
+    pub wrong_values: Option<Vec<String>>,
 }
 
 format_word!(StatusFormat, "bigbrotr.status/1");
@@ -85,18 +90,32 @@ format_word!(StatusFormat, "bigbrotr.status/1");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verdict {
     pub state: VerdictState,
-    /// The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.
+    /// The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the
+    /// verdict is `ok` or `unknown`.
     pub reason: Option<String>,
+    /// What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.
+    pub value: Option<String>,
     pub fix: Vec<String>,
 }
 
-/// `fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.
+/// `fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;
+/// `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerdictState {
     Ok,
     Warn,
     Fail,
+    Unknown,
+}
+
+/// A rule whose condition holds, and which fires when it has held for the hold time of the rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pending {
+    pub name: String,
+    pub since_ms: i64,
+    /// When the rule fires, if the condition holds until then.
+    pub fires_ms: i64,
 }
 
 /// One part of the installation that is not set up, with the steps that close it.
@@ -153,8 +172,9 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription
-/// closed (docs/spec/flow.md#disk).
+/// `late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the
+/// role gives no sign of life. `paused`: collect with every live subscription closed, at the
+/// collection guard (docs/spec/flow.md#disk) or while a prune runs (docs/spec/collect.md#prune-pause).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {
@@ -162,6 +182,7 @@ pub enum RoleState {
     Idle,
     Paused,
     Stopped,
+    Late,
     Stale,
 }
 
@@ -170,10 +191,13 @@ pub enum RoleState {
 #[schemars(transform = every_key_required)]
 pub struct CollectStatus {
     pub state: RoleState,
-    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    /// The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
+    /// `chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;
+    /// null while nothing is known to hold collect.
+    pub held_by: Option<String>,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub governor: Governor,
@@ -224,7 +248,7 @@ pub struct Traffic {
 #[schemars(transform = every_key_required)]
 pub struct CensusStatus {
     pub state: RoleState,
-    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    /// The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
@@ -253,7 +277,7 @@ pub struct CensusRelays {
 #[schemars(transform = every_key_required)]
 pub struct ServeStatus {
     pub state: RoleState,
-    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    /// The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
@@ -275,7 +299,7 @@ pub enum AccessMode {
 #[schemars(transform = every_key_required)]
 pub struct MaintainStatus {
     pub state: RoleState,
-    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    /// The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,

@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
@@ -137,6 +138,9 @@ pub struct SessionOpen {
     /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
     /// one, and its end came before. `None` for every other session.
     pub retries: Option<SessionId>,
+    /// The session has its row from here on. A history session opens before its first request, and has none until its
+    /// `Report::Asked`.
+    pub asked: bool,
 }
 
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
@@ -158,7 +162,7 @@ pub struct SessionEnd {
     pub found: u64,
     /// `neg`: ids announced and never served.
     pub missing: u64,
-    /// `neg`: the size of the relay's set for the window; 0 for `live` and `req`.
+    /// `neg`: the size of the relay's set for the finished pieces; 0 for `live` and `req`.
     pub remote_ids: u64,
     /// The payload bytes of `messages`, the text messages of the relay that count in this session
     /// (docs/spec/data.md#session-bytes).
@@ -171,6 +175,8 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
+    /// The session had its `Report::Asked`: without it, it says nothing of the relay (docs/spec/collect.md#sessions).
+    pub asked: bool,
     /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
     /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
     /// which changes no gap (docs/spec/collect.md#live, "the kept start of a gap").
@@ -333,6 +339,11 @@ pub enum Report {
     /// of its socket, the history part at the end of a work item. Two reports of one relay and bucket add up.
     Delivered(Delivered),
     SessionOpen(SessionOpen),
+    /// The first request of a history session went out, and an answer or its silence came, no stop: the session has a row
+    /// from now on.
+    Asked {
+        session: SessionId,
+    },
     SessionEnd(SessionEnd),
 }
 
@@ -628,6 +639,9 @@ pub struct Shared<R> {
     /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
     /// (docs/spec/collect.md#backoff). `false`: none of the three.
     pub evidence: bool,
+    /// The requests that went out and the refusals, for the day counters of the status rows: collect writes them at its
+    /// tick (docs/spec/flow.md#status).
+    pub asks: Asks,
     /// The key that answers a NIP-42 challenge after the relay refused a read with `auth-required:` or `restricted:`
     /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
     /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
@@ -654,6 +668,7 @@ impl<R> Clone for Shared<R> {
             bandwidth: self.bandwidth.clone(),
             samples: self.samples,
             evidence: self.evidence,
+            asks: self.asks.clone(),
             auth: self.auth.clone(),
         }
     }
@@ -1049,7 +1064,7 @@ struct Running {
     cost: Cost,
     received: u64,
     invalid: u64,
-    /// `neg`: the size of the relay's set for the window, summed over its pieces.
+    /// `neg`: the size of the relay's set for the pieces that it finished.
     remote_ids: u64,
     rejected: BTreeMap<String, u32>,
     /// `Ctx::skips_stored`.
@@ -1068,10 +1083,22 @@ struct Running {
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
+    /// A body fetch: how many messages above the message limit its request reads past, one for each id asked. Such a
+    /// message holds an event that the record does not keep, and the other ids of the request come after it.
+    past: usize,
+    /// A history session: it had its `Report::Asked`. `None` in every other session.
+    asked: Option<bool>,
     span: Span,
 }
 
 impl Running {
+    /// The end of `within` for the request that went out last.
+    fn until(&self) -> Option<Duration> {
+        self.within
+            .zip(self.sent)
+            .map(|(within, sent)| sent + within)
+    }
+
     /// The `filter` column: the members of the filter asked, then the notes.
     fn filter_json(&self) -> String {
         let mut members = match &self.listed {
@@ -1247,9 +1274,11 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             bad: None,
+            past: 0,
             sent: None,
             sent_ms: 0,
             within: None,
+            asked: None,
             span,
         }
     }
@@ -1265,6 +1294,7 @@ impl<R> Ctx<R> {
             filter: s.filter_json(),
             started_ms: s.started_ms,
             retries: s.retries,
+            asked: s.asked != Some(false),
         })
     }
 
@@ -1310,6 +1340,7 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
+            asked: s.asked != Some(false),
             gap_from_ms,
         })
     }
@@ -1345,6 +1376,7 @@ impl<R> Ctx<R> {
         let now_ms = self.shared.clock.unix_ms();
         let own = refused::own_wait_s(answer, now_ms);
         self.shared.table.refused(&self.url, refusal, own, spread());
+        self.shared.asks.refusal(self.relay, now_ms, refusal);
         self.note(|s| {
             s.outcome = Some(Outcome::Refused(refusal));
             s.outcome_at_ms = Some(now_ms);
@@ -1366,6 +1398,21 @@ impl<R> Ctx<R> {
             retry_after: failed.kept.retry_after.as_deref(),
         };
         self.refused(&answer).await
+    }
+
+    /// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every one goes out here and
+    /// nowhere else, and each one that went out counts in the day of the relay (`Shared::asks`). The caller starts its
+    /// silence clock after the send: the wait for the slot is not silence. `Err` as `write`.
+    async fn request(
+        &self,
+        socket: &mut Socket,
+        slot: RequestSlot,
+        text: String,
+    ) -> Result<(), ()> {
+        request(socket, slot, text).await?;
+        let now_ms = self.shared.clock.unix_ms();
+        self.shared.asks.request(self.relay, now_ms);
+        Ok(())
     }
 
     /// The wait for the slot of one live request to the relay under the ceiling of its host (`Table::request`); a
@@ -1487,9 +1534,8 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
-/// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
-/// after the send: the wait for the slot is not silence. `Err` as `write`.
+/// Sends one request, only with the slot that the ceiling of its host gave for it, used up by the send
+/// (docs/spec/collect.md#req-walk, rule 6). An actor sends through `Ctx::request`, which counts it. `Err` as `write`.
 pub(super) async fn request(
     socket: &mut Socket,
     _slot: RequestSlot,

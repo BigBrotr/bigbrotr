@@ -1,0 +1,5 @@
+$ bigbrotr relay check wss://nos.lol
+wss://nos.lol · clearnet
+  history  ✗ REQ until now−1h limit 1 → 4,294,967,295 events, none valid
+  class    live · auth required · page 500 · broad filters served
+           not written: the registry does not hold this relay

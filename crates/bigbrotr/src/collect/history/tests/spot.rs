@@ -625,7 +625,7 @@ async fn walk_ends_during_the_last_plan_step() {
     assert!(step_waits(&db).await, "the step ended before the stop");
 
     // The first poll of the stop sends it; the lock goes after.
-    let ((), committed) = tokio::join!(role.stop(), lock.batch_execute("COMMIT"));
+    let (_, committed) = tokio::join!(role.stop(), lock.batch_execute("COMMIT"));
     committed.unwrap();
     for &w in &walks {
         let rows = asked_november(&db, w, "req").await;
@@ -1673,6 +1673,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         rejected: BTreeMap::new(),
         unserved: Vec::new(),
         status: Status::Ok,
+        asked: true,
         gap_from_ms: None,
     };
     c.hub.cut_unproved(&mut e);

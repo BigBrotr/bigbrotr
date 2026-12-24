@@ -26,7 +26,10 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+mod problem;
 pub mod rank;
+mod reach;
+pub mod reading;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]
@@ -40,6 +43,7 @@ use std::future::Future;
 use std::num::NonZeroU16;
 
 use bigbrotr_core::doc::Document;
+use reach::{NoConnection, Tries, Unreachable};
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
@@ -59,6 +63,14 @@ impl Engine {
             Engine::Postgres => "postgres",
         }
     }
+
+    /// The name for a person.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Engine::ClickHouse => "ClickHouse",
+            Engine::Postgres => "PostgreSQL",
+        }
+    }
 }
 
 impl fmt::Display for Engine {
@@ -75,6 +87,8 @@ pub enum Error {
         engine: Engine,
         reason: &'static str,
     },
+    /// An engine took no connection when a command, a role or a check opened its first one.
+    Unreachable(Box<Unreachable>),
     /// A ClickHouse request failed; `at` says which step.
     ClickHouse {
         at: String,
@@ -126,6 +140,9 @@ pub enum Error {
     /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the
     /// file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
     BackupRefused { reason: String, fix: String },
+    /// `restore` refused before it wrote a row: no confirmation or a wrong one, engines that are not empty, a backup of
+    /// other schema files, a file that it cannot write (docs/spec/cli.md#backup). `fix` is the way on.
+    RestoreRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
     /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
@@ -188,49 +205,18 @@ pub enum Error {
 }
 
 impl Error {
-    /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine, 3 for a schema
-    /// behind this binary, as `doctor` exits on it, 4 for a backup that is not there, 130 for Ctrl-C.
-    pub fn exit_code(&self) -> u8 {
-        match self {
-            Error::Url { .. }
-            | Error::Changed { .. }
-            | Error::Newer { .. }
-            | Error::NoBackupTarget
-            | Error::BackupRefused { .. }
-            | Error::PruneRefused { .. }
-            | Error::MigrateRefused { .. }
-            | Error::SqlRefused { .. } => 2,
-            Error::ClickHouse { .. }
-            | Error::Postgres { .. }
-            | Error::CollectLocked
-            | Error::CollectFenced
-            | Error::CensusLocked
-            | Error::Import { .. }
-            | Error::NoRelay { .. }
-            | Error::Timeout { .. }
-            | Error::EpochInFlight { .. }
-            | Error::BackupFailed { .. }
-            | Error::PruneRunning { .. }
-            | Error::PruneNoRoom { .. }
-            | Error::PruneIndexIncomplete { .. }
-            | Error::CollectNotStopped { .. }
-            | Error::ChainHeld { .. }
-            | Error::SchemaHeld { .. }
-            | Error::NoOkFinalRow { .. }
-            | Error::ProvenanceOffRow { .. }
-            | Error::SqlFailed { .. }
-            | Error::SqlOutFailed { .. } => 1,
-            Error::Behind { .. } => 3,
-            Error::BackupNotFound { .. } => 4,
-            Error::Interrupted { .. } => 130,
-        }
+    /// ClickHouse refused a query because its user runs as many as it may at once: the same query can pass later.
+    pub fn is_busy(&self) -> bool {
+        // TOO_MANY_SIMULTANEOUS_QUERIES
+        matches!(self, Error::ClickHouse { source: clickhouse::error::Error::BadResponse(text), .. }
+            if text.starts_with("Code: 202."))
     }
 }
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Url { engine, reason } => write!(f, "the {engine} URL cannot be read: {reason}"),
+            Error::Unreachable(u) => write!(f, "{}: {}", u.address, u.cause),
             Error::ClickHouse { at, source } => write!(f, "clickhouse: {at}: {source}"),
             Error::Postgres { at, source } => match source.as_db_error() {
                 Some(db) => write!(f, "postgres: {at}: {}", db.message()),
@@ -238,7 +224,7 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: another build made this database, and no build before the release 0.1.0 keeps \
+                "migrations/{engine}/{file}: another build made this database, and no build before the release 1.0.0 keeps \
                  data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
@@ -268,7 +254,9 @@ impl fmt::Display for Error {
             Error::NoBackupTarget => f.write_str(
                 "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
             ),
-            Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
+            Error::BackupRefused { reason, .. } | Error::RestoreRefused { reason, .. } => {
+                write!(f, "{reason}; nothing was written")
+            }
             Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
@@ -324,6 +312,7 @@ impl std::error::Error for Error {
             Error::ClickHouse { source, .. } => Some(source),
             Error::Postgres { source, .. } => Some(source),
             Error::Url { .. }
+            | Error::Unreachable(_)
             | Error::Changed { .. }
             | Error::Newer { .. }
             | Error::CollectLocked
@@ -336,6 +325,7 @@ impl std::error::Error for Error {
             | Error::Behind { .. }
             | Error::NoBackupTarget
             | Error::BackupRefused { .. }
+            | Error::RestoreRefused { .. }
             | Error::BackupFailed { .. }
             | Error::BackupNotFound { .. }
             | Error::PruneRefused { .. }
@@ -398,20 +388,79 @@ async fn answers(client: &clickhouse::Client) -> Result<(), Error> {
         .map_err(ch_error("connect"))
 }
 
+/// The error `e` of ClickHouse with what PostgreSQL does now: `status` works without ClickHouse, so a person can go on.
+async fn beside(mut e: Error, pg: &tokio_postgres::Config) -> Error {
+    if let Error::Unreachable(u) = &mut e {
+        let answer = postgres_client(pg).await;
+        u.postgres = Some(answer.map(|_| ()).map_err(|e| NoConnection {
+            address: reach::postgres_address(pg),
+            cause: reach::why(&e),
+        }));
+    }
+    e
+}
+
 impl Store {
     /// `clickhouse_url`: `http://user:password@host:port/database`; `postgres_url`: a libpq URL. Both connect as the
-    /// admin user of the engine.
+    /// admin user of the engine. An engine that takes no connection is tried 3 times in 6 s: this is the connect of a
+    /// command, for which a person waits.
     pub async fn connect(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
         let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        Store::open(&ch, &pg).await
+        Store::reach(&ch, &pg, Tries::patient).await
     }
 
+    /// `connect` with one try: for a check of how the engines are now, and for a caller that tries again itself.
+    pub async fn connect_once(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        Store::reach(&ch, &pg, Tries::one).await
+    }
+
+    /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
+    /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
+    pub async fn connect_as(
+        clickhouse_url: &str,
+        postgres_url: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        let ch = ClickHouseUrl {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            ..ch
+        };
+        Store::reach(&ch, &pg, Tries::patient).await
+    }
+
+    async fn reach(
+        ch: &ClickHouseUrl,
+        pg: &tokio_postgres::Config,
+        tries: fn() -> Tries,
+    ) -> Result<Store, Error> {
+        let client = clickhouse_client(ch);
+        let mut asked = tries();
+        // The client connects at the first request: this one fails at once on a wrong address, user or database.
+        loop {
+            let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
+            let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
+            let Err(e) = answer.map_err(silent).flatten() else {
+                break;
+            };
+            match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
+                Ok(wait) => tokio::time::sleep(wait).await,
+                Err(e) => return Err(beside(e, pg).await),
+            }
+        }
+        let shared = pg::Shared::open(pg, tries()).await?;
+        Ok(Store::of(client, shared, ch, pg))
+    }
+
+    #[cfg(feature = "testkit")]
     pub(crate) async fn open(
         ch: &ClickHouseUrl,
         pg: &tokio_postgres::Config,
     ) -> Result<Store, Error> {
         let client = clickhouse_client(ch);
-        // The client connects at the first request: this one fails at once on a wrong address, user or database.
         answers(&client).await?;
         Store::unasked(client, ch, pg).await
     }
@@ -430,14 +479,25 @@ impl Store {
     }
 
     /// The store on `client`, the client of the URL `ch`, whose ClickHouse this asks nothing.
+    #[cfg(feature = "testkit")]
     async fn unasked(
         client: clickhouse::Client,
         ch: &ClickHouseUrl,
         pg: &tokio_postgres::Config,
     ) -> Result<Store, Error> {
-        Ok(Store {
+        let shared = pg::Shared::open(pg, Tries::one()).await?;
+        Ok(Store::of(client, shared, ch, pg))
+    }
+
+    fn of(
+        client: clickhouse::Client,
+        shared: pg::Shared,
+        ch: &ClickHouseUrl,
+        pg: &tokio_postgres::Config,
+    ) -> Store {
+        Store {
             ch: client,
-            pg: pg::Shared::open(pg).await?,
+            pg: shared,
             pg_config: pg.clone(),
             pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
@@ -445,7 +505,7 @@ impl Store {
                 password: String::new(),
                 ..ch.clone()
             },
-        })
+        }
     }
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
@@ -477,6 +537,11 @@ impl Store {
     /// The crates that may use it are those that may depend on an engine client (docs/spec/code.md#interfaces).
     pub fn clickhouse(&self) -> &clickhouse::Client {
         &self.ch
+    }
+
+    /// The client of this store for a read of the read path, which a request can count.
+    pub fn reading(&self) -> reading::Reading {
+        self.ch.clone().into()
     }
 
     pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {
@@ -532,15 +597,11 @@ pub(crate) fn postgres_config(url: &str) -> Result<tokio_postgres::Config, Error
         })
 }
 
-/// The longest wait for a new PostgreSQL connection when the URL sets no `connect_timeout`. A started server answers
-/// in milliseconds; a stopped or hung one makes each call that needs a new connection fail in this time, not hang.
-const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 fn connect_wait(config: &tokio_postgres::Config) -> std::time::Duration {
     config
         .get_connect_timeout()
         .copied()
-        .unwrap_or(CONNECT_TIMEOUT)
+        .unwrap_or(reach::ANSWER)
 }
 
 /// The error of a new connection that PostgreSQL did not answer in the connect timeout of `config`.
@@ -552,7 +613,7 @@ pub(crate) fn connect_timed_out(config: &tokio_postgres::Config) -> Error {
 }
 
 /// The client of one PostgreSQL connection, whose connection task runs until the client drops or the server ends it,
-/// and how that task ended (`pg::Ended`). The connect timeout of the URL, else `CONNECT_TIMEOUT`, bounds the whole
+/// and how that task ended (`pg::Ended`). The connect timeout of the URL, else `reach::ANSWER`, bounds the whole
 /// connect: `tokio-postgres` bounds only the TCP connect with it, and a server that takes the socket and never answers
 /// would hang the call.
 pub(crate) async fn postgres_client(
@@ -612,11 +673,11 @@ pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
 /// The database commands of the binary, flattened into its command tree (docs/spec/code.md#workspace).
 #[derive(clap::Subcommand, Debug)]
 pub enum StoreCmd {
-    /// Apply the pending migrations of both engines, then exit (docs/spec/cli.md#migrate)
+    /// Apply pending schema migrations; --dry-run prints the plan
     Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
-    /// Run SQL, or open the ClickHouse client, as the reader user (docs/spec/cli.md#sql)
+    /// Run SQL, or open the ClickHouse client, as the reader user
     Sql(sql::SqlCmd),
 }
 

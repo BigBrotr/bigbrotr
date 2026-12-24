@@ -1,0 +1,12 @@
+$ bigbrotr status collect
+Collect keeps up: a new event is stored 1.9 s after it arrives. History is as
+fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
+collect   ● running   up 6 d 3 h · last tick 3 s ago
+relays    1,642 of 1,812 relays answer · 3 connect now · 155 are down · 9 wait
+          3 refuse
+events    34.7 stored/s · 336.0 received/s
+traffic   live 10.2 MB/s · history 59.8 MB/s
+memory    collect 2.1 of 2.48 GB
+          clickhouse at most 5.49 GB
+          postgres at most 0.27 GB
+more      bigbrotr status collect -v

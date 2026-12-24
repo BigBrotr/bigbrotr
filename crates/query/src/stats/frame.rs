@@ -344,6 +344,10 @@ impl<const N: usize> Frame<N> {
         }
     }
 
+    pub(super) fn into_cut(self) -> Cut {
+        self.cut
+    }
+
     /// The cursor after the item with the key `key`.
     pub(super) fn next(&self, key: [u32; N]) -> String {
         let of = (self.question, self.filter.args());
@@ -371,8 +375,8 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
         instead: match question {
             Question::Authors => Instead::Recipe(12),
             Question::Overlap => Instead::Recipe(13),
-            Question::Replication(_) => Instead::Methods("statistics.md#replication-month"),
-            _ => Instead::Methods("statistics.md#reads"),
+            Question::Replication(_) => Instead::Methods("/docs/methods#replication-month"),
+            _ => Instead::Methods("/docs/methods#reads"),
         },
     }
 }

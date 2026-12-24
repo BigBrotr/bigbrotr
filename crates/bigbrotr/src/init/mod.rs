@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Component, Path};
 
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
 use bigbrotr_store::ops::backup::target::Address;
 use schemars::JsonSchema;
@@ -27,7 +28,7 @@ use crate::deploy::env::Toml;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
-use answers::{Answers, Draft, Which, kind_list, shown};
+use answers::{Answers, Draft, Which, kind_list};
 use session::{Given, Session};
 
 /// The `compose.yaml` of the release in its image (docs/spec/deploy.md#compose).
@@ -55,10 +56,9 @@ pub(crate) struct Host<'a> {
 }
 
 impl Host<'_> {
-    /// The version that a URL of the documentation has: `0.3` of `0.3.1`.
-    fn release(&self) -> &str {
-        let release = self.version.rsplit_once('.');
-        release.map_or(self.version, |(release, _)| release)
+    /// The address of `page` in the documentation of the release that `init` installs.
+    fn docs(&self, page: &str) -> String {
+        crate::site::docs(self.version, page)
     }
 }
 
@@ -298,7 +298,11 @@ fn document(
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
                 Which::Seeds(n) => format!("seeds:{n}"),
-                Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+                Which::Own(own) => own
+                    .iter()
+                    .map(RelayUrl::shown)
+                    .collect::<Vec<_>>()
+                    .join(" "),
             },
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
@@ -518,13 +522,13 @@ fn too_small(host: &Host<'_>) -> Failure {
         format!(
             "{} GB of memory available, and the smallest supported memory is {}GB.\n\
              The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
-             (https://bigbrotr.com/docs/{}/requirements). Nothing was written.\n\
-             To prepare the files here for another host:",
+             ({}). Nothing was written.",
             gb1(host.memory.available),
             gb_short(SMALLEST_MEMORY),
-            host.release(),
+            host.docs("requirements"),
         ),
-        vec!["bigbrotr init --force".into()],
+        // The host has no `bigbrotr` yet: the command is the `docker run` that the person has just typed.
+        vec!["to make the files here for another host, run it again with --force".into()],
     )
 }
 
@@ -541,9 +545,9 @@ fn secrets(out: &Out) -> Result<u8, Failure> {
     let mut notes = Vec::new();
     if has("pg_bigbrotr") {
         notes.push(
-            "a database that is there keeps its old password until PostgreSQL has the new one: \
-             docs/spec/deploy.md#secrets"
-                .to_owned(),
+            "a database that is there keeps its old password until PostgreSQL has the new one: "
+                .to_owned()
+                + &crate::site::here("setup#passwords"),
         );
     }
     if has(files::IDENTITY) {

@@ -23,6 +23,8 @@ mod apply;
 mod backup;
 mod builds;
 mod cli;
+#[path = "../common/mod.rs"]
+mod common;
 mod completions;
 mod config_env;
 mod example;

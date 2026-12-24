@@ -34,6 +34,8 @@ pub enum TooBroad {
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
+    /// The count has more groups than a document holds.
+    Groups,
     /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
     Time(Option<Estimate>),
     /// A read took more than the memory of one query of its ClickHouse user, after reads of this estimate; `None` for a
@@ -44,7 +46,7 @@ pub enum TooBroad {
 impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
-            TooBroad::NoPath => None,
+            TooBroad::NoPath | TooBroad::Groups => None,
             TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
             TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
@@ -73,6 +75,7 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
+            TooBroad::Groups => f.write_str("the count has more than 5000 groups"),
             TooBroad::Memory(_) => f.write_str(
                 "one read took more memory than ClickHouse gives one query of this user",
             ),
@@ -110,6 +113,8 @@ pub enum ReadError {
         budget: Option<Budget>,
         cause: TooBroad,
         fix: Vec<String>,
+        /// The oldest `since` with which the request would be inside the budget, when an estimate says one.
+        fits: Option<u64>,
     },
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
@@ -126,11 +131,20 @@ pub enum ReadError {
     NoRelay { url: RelayUrl },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
-    /// `503 store-unavailable`: an engine did not answer, or answered with an error.
+    /// An engine did not answer (`503 store-unavailable`), refused the read (`503 store-refused`) or lacks a grant
+    /// (`403 store-privilege`).
     Store(bigbrotr_store::Error),
 }
 
 impl ReadError {
+    /// The refusal with the `since` that an estimate finds inside the budget.
+    pub(crate) fn with_fits(mut self, since: Option<u64>) -> ReadError {
+        if let ReadError::QueryTooBroad { fits, .. } = &mut self {
+            *fits = since;
+        }
+        self
+    }
+
     /// The document of the error, without `request_id`, which the HTTP adapter adds.
     pub fn problem(&self) -> ProblemDoc {
         match self {
@@ -169,7 +183,12 @@ impl ReadError {
                 "the cursor was made for a page of another filter".to_owned(),
                 vec!["start again without a cursor".to_owned()],
             ),
-            ReadError::QueryTooBroad { budget, cause, fix } => {
+            ReadError::QueryTooBroad {
+                budget,
+                cause,
+                fix,
+                fits,
+            } => {
                 let limits = budget.map_or_else(
                     || {
                         "a scan has the limits of SQL: 600 s and the memory of one query in the profile bb_reader"
@@ -192,6 +211,10 @@ impl ReadError {
                         rows: e.rows,
                         plan: e.plan.as_str().to_owned(),
                     }),
+                    fits: Some(fits.map(|since| doc::Fits {
+                        since,
+                        estimate: true,
+                    })),
                     ..ProblemDoc::new(
                         ProblemType::QueryTooBroad,
                         "The filter needs more than one request budget".to_owned(),
@@ -239,7 +262,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),
@@ -247,7 +270,28 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
-            // The engine's text can hold bytes of the filter or of the record: the document names the step only.
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
+                ProblemType::Busy,
+                "Too many requests at once".to_owned(),
+                "ClickHouse runs as many queries of this user as it may at once".to_owned(),
+                vec!["ask again in some seconds".to_owned()],
+            ),
+            // The engine's text can hold bytes of the filter or of the record, and the address of an engine is no
+            // answer for a reader of the API: the document has the type of the error and words of its own.
+            ReadError::Store(e) if e.problem().is(ProblemType::StoreRefused) => ProblemDoc::new(
+                ProblemType::StoreRefused,
+                "The store refused the read".to_owned(),
+                "ClickHouse or PostgreSQL answered the read with an error: over a limit that all reads share, a full \
+                 disk or a missing table"
+                    .to_owned(),
+                vec!["ask again later: other reads share the limits".to_owned()],
+            ),
+            ReadError::Store(e) if e.problem().is(ProblemType::StorePrivilege) => ProblemDoc::new(
+                ProblemType::StorePrivilege,
+                "The store does not allow the read".to_owned(),
+                "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
+                vec!["bigbrotr migrate".to_owned()],
+            ),
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,
                 "The store did not answer".to_owned(),
@@ -406,6 +450,7 @@ mod tests {
             budget: Some(Budget::OPERATOR),
             cause: TooBroad::NoPath,
             fix: vec!["add authors".to_owned()],
+            fits: None,
         }
         .problem();
         for (doc, name) in [
@@ -453,7 +498,7 @@ mod tests {
         assert_eq!(last_state.get("methods"), None);
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("statistics.md#replication");
+        let methods = Instead::Methods("/docs/methods#replication");
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (
@@ -467,7 +512,7 @@ mod tests {
         ] {
             let got = problem("2026-01-01", Some(available.clone()), methods);
             assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
-            assert_eq!(got["methods"], "statistics.md#replication");
+            assert_eq!(got["methods"], "/docs/methods#replication");
             assert_eq!(got.get("recipe"), None);
             assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
             assert_eq!(
@@ -541,6 +586,7 @@ mod tests {
                 budget: Some(Budget::OPERATOR),
                 cause,
                 fix: Vec::new(),
+                fits: None,
             }
             .problem();
             assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");

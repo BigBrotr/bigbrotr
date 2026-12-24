@@ -12,8 +12,13 @@ pub(crate) mod schema;
 pub(crate) mod seed_list;
 pub(crate) mod terminal;
 
+/// A port of 127.0.0.1 where nothing listens: bound, then closed.
+pub(crate) fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
 /// The two copies that `config env` leaves for a backup in the install folder `dir` (docs/spec/deploy.md#install-files).
-#[allow(dead_code)]
 pub(crate) fn copies(dir: &std::path::Path) {
     let folder = dir.join("deploy/config");
     std::fs::create_dir_all(&folder).unwrap();

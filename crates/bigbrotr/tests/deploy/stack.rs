@@ -83,6 +83,8 @@ pub(super) fn docker(args: &[&str]) -> String {
 pub(super) struct Release {
     pub(super) dir: PathBuf,
     pub(super) project: String,
+    /// What `init` printed, as a pipe gets it.
+    said: String,
     _removed: Removed,
 }
 
@@ -130,9 +132,10 @@ impl Release {
             "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://seed1.example.net  # 0.178 1\n",
         )
         .unwrap();
-        let release = Release {
+        let mut release = Release {
             dir,
             project,
+            said: String::new(),
             _removed: Removed(at.clone()),
         };
         if !released() {
@@ -171,7 +174,7 @@ impl Release {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        text(&out, "init");
+        release.said = text(&out, "init");
         release
     }
 
@@ -789,6 +792,34 @@ fn secrets_readable_under_compose() {
     });
 }
 
+/// Property: the commands of the `next:` block of `init --yes` work as a person pastes them, one after the other in a
+/// shell in the install folder: the first starts every service on empty engines, and the second then exits 0 and prints
+/// the first screen. Source of truth: the block that `init` printed, and the services that Docker says are running.
+#[test]
+fn next_block_works_as_pasted() {
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    let next = release
+        .said
+        .lines()
+        .filter_map(|l| l.strip_prefix("next\t"));
+    let next: Vec<&str> = next.collect();
+    assert_eq!(next, ["docker compose up -d", "./bigbrotr status"]);
+    let paste = |command: &str| {
+        text(
+            &release.command("sh", &["-c", command]).output().unwrap(),
+            command,
+        )
+    };
+    let shown: Vec<String> = next.into_iter().map(paste).collect();
+    assert!(shown[1].starts_with("verdict\t"), "{}", shown[1]);
+    let running = release.compose(&["ps", "--services", "--status", "running"]);
+    let running = text(&running, "ps");
+    assert_eq!(
+        running.lines().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["census", "clickhouse", "collect", "maintain", "postgres"])
+    );
+}
+
 /// Property: `./bigbrotr` gives the binary the terminal of the person: with `LANG=C` a terminal shows the ASCII forms of
 /// docs/spec/cli.md#output where a UTF-8 locale shows marks, with `NO_COLOR=1` no escape sequence where one is without
 /// it, and `COLUMNS` of the shell is that of the container. Hostile: with no `bigbrotr.toml` it ends with an error and
@@ -796,14 +827,13 @@ fn secrets_readable_under_compose() {
 #[test]
 fn cli_service_terminal_and_config() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
-    // `config check` on a terminal, with the marks of its lines.
+    // `config env` on a terminal, with the mark of its line.
     let shown = |variables: &[(&str, &str)]| {
-        let mut script =
-            release.command("script", &["-qec", "./bigbrotr config check", "/dev/null"]);
+        let mut script = release.command("script", &["-qec", "./bigbrotr config env", "/dev/null"]);
         script
             .env("TERM", "xterm-256color")
             .envs(variables.iter().copied());
-        text(&script.output().unwrap(), "config check on a terminal")
+        text(&script.output().unwrap(), "config env on a terminal")
     };
     let plain = shown(&[("LANG", "C"), ("NO_COLOR", "1")]);
     assert!(plain.is_ascii() && !plain.contains('\u{1b}'), "{plain}");

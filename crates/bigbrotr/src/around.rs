@@ -24,7 +24,6 @@ use crate::config::edit::{Change, Lowered, Stored, changes};
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
-use crate::init::answers::shown;
 use crate::key::{identity, npub_text, secret_mode};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb1, thousands};
@@ -123,8 +122,8 @@ async fn stored(clickhouse: &str, postgres: &str, lowered: &Lowered<'_>) -> Resu
         stores: vec![lowered.to; list.kinds().len()],
         list,
     };
-    let problem = |e: bigbrotr_store::Error| crate::store_problem(&e).title;
-    let store = Store::connect(clickhouse, postgres)
+    let problem = |e: bigbrotr_store::Error| e.problem().title;
+    let store = Store::connect_once(clickhouse, postgres)
         .await
         .map_err(problem)?
         .ending_dropped_reads();
@@ -150,7 +149,7 @@ pub(crate) fn applied(
         return Applied::default();
     };
     let rows = read(async {
-        let rows = async { Coordination::connect(&url).await?.snapshot(1).await };
+        let rows = async { Coordination::connect_once(&url).await?.snapshot(1).await };
         rows.await.map_err(|e| e.to_string())
     });
     match rows {
@@ -168,9 +167,9 @@ pub(crate) fn applied(
 fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     let (config, _) = checked.valid.as_ref()?;
     let read = read(async {
-        let coordination = Coordination::connect(postgres_url).await;
+        let coordination = Coordination::connect_once(postgres_url).await;
         let relays = async { coordination?.relays().await };
-        relays.await.map_err(|e| crate::store_problem(&e).title)
+        relays.await.map_err(|e| e.problem().title)
     });
     let registry = match read {
         Ok(registry) => registry,
@@ -208,7 +207,7 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
                     };
                     warnings.push(format!(
                         "{} is {what} in the registry, so collect does not read it",
-                        shown(url)
+                        url.shown()
                     ));
                     false
                 })
@@ -247,8 +246,8 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
     let of_record = urls.transpose().map(|urls| {
         let (clickhouse, postgres) = urls?;
         read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let store = store.map_err(|e| crate::store_problem(&e).title)?;
+            let store = Store::connect_once(&clickhouse, &postgres).await;
+            let store = store.map_err(|e| e.problem().title)?;
             let disk_free_min = config.disk_free_min.of_store();
             let job = Job {
                 store: &store,
@@ -258,14 +257,14 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
             };
             let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
             let plan = plan.map_err(|e| match e {
-                bigbrotr_jobs::Error::Store(e) => crate::store_problem(&e).title,
+                bigbrotr_jobs::Error::Store(e) => e.problem().title,
                 other => other.to_string(),
             })?;
             let of_disk =
                 async { Ok((disk::volume(&store).await?, disk::partitions(&store).await?)) };
             let (volume, partitions) = of_disk
                 .await
-                .map_err(|e: bigbrotr_store::Error| crate::store_problem(&e).title)?;
+                .map_err(|e: bigbrotr_store::Error| e.problem().title)?;
             Ok((plan, volume, partitions))
         })
     });
@@ -361,7 +360,7 @@ fn rank(
                 let owners = owners(&store, &publish.relays).await?;
                 Ok((store.last_rank_runs().await?, owners))
             };
-            let title = |e: bigbrotr_store::Error| crate::store_problem(&e).title;
+            let title = |e: bigbrotr_store::Error| e.problem().title;
             of_store.await.map_err(title)
         })
     });
@@ -407,7 +406,7 @@ fn rank(
                 };
                 let message = format!(
                     "[rank.publish] relays[{i}] = \"{}\" {why}: {first}; ask its operator first",
-                    shown(relay)
+                    relay.shown()
                 );
                 warnings.push(("rank.publish.relays", "not-own-relay", message));
             }
@@ -416,7 +415,7 @@ fn rank(
                 secret_mode: secret_mode(&env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
-                relays: publish.relays.iter().map(shown).collect(),
+                relays: publish.relays.iter().map(RelayUrl::shown).collect(),
                 first_push_events: pushed,
                 first_push_bytes: pushed.map(|events| events * ASSERTION),
             })

@@ -163,7 +163,7 @@ async fn asks_on_terminal() {
     assert_eq!(code, Some(0), "{shown}");
     let (plan, result) = shown.split_once(QUESTION).unwrap();
     let head = format!(
-        "Restore backup {} ({TAG}, {} partitions, ",
+        "Restore backup {} ({TAG}, {} partition, ",
         hosts.id, hosts.plan["partitions"]
     );
     assert!(plan.contains(&head), "{shown}");
@@ -172,12 +172,9 @@ async fn asks_on_terminal() {
         "{shown}"
     );
     assert!(!result.contains("Restore backup"), "{shown}");
-    assert!(result.contains("sample of 0 events"), "{shown}");
-    let last = result.trim_end().lines().last().unwrap();
-    assert!(
-        last.contains(&format!("restored {} · next: ", hosts.id)),
-        "{shown}"
-    );
+    assert!(result.contains("no event to check"), "{shown}");
+    let done = format!(" backup {} ({TAG}) is restored; next:", hosts.id);
+    assert!(result.contains(&done), "{shown}");
     assert_ne!(hosts.tables().await, (0, 0));
 }
 
@@ -274,9 +271,65 @@ async fn refusal_before_question() {
     let out = bigbrotr(&["restore", TAG], &hosts.env(&hosts.new), "");
     let said = text(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{said}");
-    assert!(
-        !said.contains(QUESTION) && said.contains(&format!("--confirm={}", hosts.id)),
-        "{said}"
+    let whole = format!("bigbrotr restore {0} --confirm={0}", hosts.id);
+    assert!(!said.contains(QUESTION) && said.contains(&whole), "{said}");
+    assert_eq!(hosts.tables().await, (0, 0));
+}
+
+// Property: a refusal of `restore` is a problem of its own, not one of the backup, and its way forward ends with the
+// whole command of the backup that was named, with the `--from` that was given: with no `--confirm`, with a wrong one,
+// and for engines that hold a record, whose way forward says first where empty ones come from. Nothing is written.
+// Source of truth: docs/spec/api.md#errors (`restore-refused`), docs/spec/cli.md#rules ("a way forward is a whole
+// command") and #backup.
+#[tokio::test]
+async fn refusals_are_of_the_restore() {
+    let hosts = Hosts::new().await;
+    let (id, url) = (hosts.id.as_str(), hosts.url.as_str());
+    let whole = format!("bigbrotr restore {id} --confirm={id}");
+    let from = format!("bigbrotr restore {id} --from '{url}' --confirm={id}");
+    let confirm = format!("--confirm={id}");
+    let elsewhere = format!(
+        "on a new host, or here after docker compose down and with a new data folder (BIGBROTR_DATA in .env): \
+         bigbrotr config env, docker compose \
+         up -d clickhouse postgres, then: {whole}"
     );
+    for (db, args, says, fix) in [
+        (&hosts.new, &["restore", TAG][..], "needs its id", &whole),
+        (
+            &hosts.new,
+            &["restore", TAG, "--from", url],
+            "needs its id",
+            &from,
+        ),
+        (
+            &hosts.new,
+            &["restore", id, "--confirm=before-0.2.0"],
+            "is not the id of backup",
+            &whole,
+        ),
+        (
+            &hosts.old,
+            &["restore", id, &confirm],
+            "restore writes only into empty engines",
+            &elsewhere,
+        ),
+    ] {
+        let out = bigbrotr(&[args, &["--json"]].concat(), &hosts.env(db), "");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(problem(&out), "/docs/problems#restore-refused", "{args:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["title"], "the restore was refused");
+        let detail = doc["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(says) && detail.ends_with("; nothing was written"),
+            "{detail}"
+        );
+        assert_eq!(doc["fix"], serde_json::json!([fix]), "{args:?}");
+    }
     assert_eq!(hosts.tables().await, (0, 0));
 }

@@ -330,12 +330,14 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 
@@ -462,6 +464,11 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    let of_file = super::OfFile {
+        collect: listed,
+        cold_per_relay: 1,
+        postgres_url: db.postgres_url(),
+    };
     for (sessions, checks) in [(false, false), (true, false), (false, true)] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
@@ -472,7 +479,8 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let shown = super::shown(&store, &url, &show, &listed, now, None)
+        let file = (!sessions && !checks).then_some(&of_file);
+        let shown = super::shown(&store, &url, &show, file, now, None)
             .await
             .unwrap();
         for style in [PIPE, TTY] {
@@ -491,6 +499,51 @@ async fn text_renders_from_document() {
             assert!(!a.is_empty());
             assert_eq!(a, b, "{shown:?}");
         }
+    }
+}
+
+// Property: with a file that runs no collect, `relay show` says that the relay is not collected, also over the row that a
+// collect of an earlier file left; with one that reads the relay it has that row. Source of truth: docs/spec/cli.md#status
+// ("Where every kind of the file is `skip`"), and the row written here.
+#[tokio::test]
+async fn show_where_no_collect_runs() {
+    use bigbrotr_store::ops::page::Page;
+    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
+    relay_status::upsert_changed(db.postgres(), std::time::SystemTime::now(), &[Tick::new(1)])
+        .await
+        .unwrap();
+    let store = db.store_as(&db.reader().await).await;
+    let args = crate::cli::RelayShowArgs {
+        relay: url.as_str().to_owned(),
+        sessions: false,
+        checks: false,
+        check_type: None,
+        since: None,
+        until: None,
+        page: Page::default(),
+    };
+    for runs in [true, false] {
+        let mut collect = super::collect(&crate::config::Config::default());
+        collect.runs = runs;
+        let file = super::OfFile {
+            collect,
+            cold_per_relay: 1,
+            postgres_url: db.postgres_url(),
+        };
+        let shown = super::shown(&store, &url, &args, Some(&file), now, None);
+        let super::Shown::Relay(doc) = shown.await.unwrap() else {
+            panic!("not the relay")
+        };
+        assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
+        // No collect of this database gave a tick.
+        assert_eq!(doc.collect, None);
+        let text = crate::render::relay::relay(&doc, &crate::render::screens::TTY);
+        assert_eq!(text.contains("not collected"), !runs, "{text}");
     }
 }
 
@@ -523,14 +576,8 @@ async fn later_page_keeps_the_range() {
             ..Page::default()
         },
     };
-    let discovered = super::collect(&crate::config::Config::default());
     let page = async |now: i64, cursor: Option<&str>| match super::shown(
-        &store,
-        &url,
-        &args,
-        &discovered,
-        now,
-        cursor,
+        &store, &url, &args, None, now, cursor,
     )
     .await
     {

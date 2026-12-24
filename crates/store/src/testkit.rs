@@ -694,7 +694,7 @@ impl Drop for TempDb {
             self.shared.then(|| self.pg_admin.clone()),
         );
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
-        // runtime of its own. A failure only leaves the pair for a later test, which removes it after 24 h.
+        // runtime of its own. A failure only leaves the pair for a later test, which removes it after 30 min.
         let removal = Removal {
             name: self.name.clone(),
             thread: Some(std::thread::spawn(move || {
@@ -890,8 +890,9 @@ impl Names {
     }
 }
 
-/// The age from which a pair is a leftover of a killed test: no test runs for a day.
-const LEFT_AFTER_S: u64 = 24 * 60 * 60;
+/// The age from which a pair is a leftover of a killed test. No test runs so long. Soon, not after a day: with 27,700
+/// objects of ended tests on the shared server one CREATE took 130 to 600 ms, and 1 ms with none (2026-12-23).
+const LEFT_AFTER_S: u64 = 30 * 60;
 
 /// How many leftover pairs one call of `leftovers` tries: the test that ends waits for them.
 const AT_ONCE: usize = 4;
@@ -959,17 +960,26 @@ async fn leftovers(
     Ok(())
 }
 
-/// Whether a query runs in a ClickHouse database of `pair`, or one has a part made after `since`: a harness of `gates/`
+/// Whether a query or a merge runs in a ClickHouse database of `pair`, or one has a part made or a SELECT ended after
+/// `since` (only a SELECT: a killed test leaves the CREATE and the GRANT of its own in the log). A harness of `gates/`
 /// has a database of such a name in ClickHouse only, so no client in PostgreSQL shows that it is at work.
 async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool, String> {
     ch.query(
         "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
          UNION ALL SELECT 1 FROM system.parts WHERE startsWith(database, ?) \
-         AND toUnixTimestamp(modification_time) > ?)",
+         AND toUnixTimestamp(modification_time) > ? \
+         UNION ALL SELECT 1 FROM system.merges WHERE startsWith(database, ?) \
+         UNION ALL SELECT 1 FROM system.query_log WHERE event_date >= toDate(toDateTime(?)) \
+         AND toUnixTimestamp(event_time) > ? AND query_kind = 'Select' \
+         AND arrayExists(d -> startsWith(d, ?), databases))",
     )
     .bind(pair)
     .bind(pair)
     .bind(since)
+    .bind(pair)
+    .bind(since)
+    .bind(since)
+    .bind(pair)
     .fetch_one::<bool>()
     .await
     .map_err(|e| e.to_string())

@@ -123,6 +123,8 @@ pub(super) struct Reading {
     pub(super) read_pause_s: f64,
     /// The memory in use and its limit, in bytes (`memory`).
     pub(super) memory: (u64, u64),
+    /// The hold of the memory of history (docs/spec/flow.md#history-memory).
+    pub(super) memory_hold: bool,
     /// The ids of the dedupe map at the last read of a tick that found the map free; `None` before the first.
     pub(super) map_entries: Option<u64>,
     /// The verify pool of the actors.
@@ -536,6 +538,8 @@ impl Tally {
         Collect {
             at_ms,
             since_ms: t.since_ms,
+            stopped: false,
+            started_ms: None,
             config_loaded: t.loaded.clone(),
             maintain: reading.seen.maintain.clone(),
             no_other: reading.seen.no_other,
@@ -571,6 +575,7 @@ impl Tally {
                 limit_bytes: reading.memory.1,
             },
             history: History {
+                memory_hold: reading.memory_hold,
                 since: t.since.clone(),
                 open_from: t.run.windows.iter().map(|w| w.t_from).min().map(month),
                 open_to: t

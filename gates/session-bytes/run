@@ -15,7 +15,7 @@
 #                       d6e1e44c, which put the 200 relays with history on staging)
 #   --ready             print "days N [from D to D]" and exit 0 when the record has --days full days, else 1; copy
 #                       nothing
-#   --keep              keep the scratch database (its name is printed)
+#   --keep              keep the scratch database (its name is printed); a test removes it 30 minutes after its last write
 #
 # The days: the UTC days, by the time a session ended, with a closed session in each of their 24 hours (the soak ran
 # all day), from the day after the first session (a start or a schema drop of staging gives a partial first day) and

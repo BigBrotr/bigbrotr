@@ -3,6 +3,7 @@
 //! hash of each role from the install folder. `status`, `doctor` and `config check` compare the two here.
 
 use bigbrotr_core::unix_ms;
+use serde_json::Value;
 
 use crate::pg::rows::governor::Governor;
 use crate::pg::rows::role_status::{Role, RoleStatus, State};
@@ -37,7 +38,8 @@ pub struct Installed {
     pub current: bool,
 }
 
-/// Whether each role runs the files; `None`: a role that is stopped, stale or never ran is not compared.
+/// Whether each role runs the files; `None`: a role that is stopped, whose last tick is old (late or stale), or that has
+/// given no tick since its start is not compared: its row says what an earlier run loaded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub collect: Option<bool>,
@@ -56,11 +58,13 @@ impl Applied {
     ) -> Applied {
         let part = governor.and_then(|g| g.stages.get("collect"));
         let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
-        let collect = part.filter(|c| c["at_ms"].as_i64().is_some_and(ticks));
+        let of_this_run = |c: &Value| c["stopped"] != true && c.get("started_ms").is_none();
+        let collect = part.filter(|c| c["at_ms"].as_i64().is_some_and(ticks) && of_this_run(c));
         let other = |role: Role, hash: &str| {
             let row = roles.iter().find(|r| r.role == role)?;
             let runs = row.state != State::Stopped && ticks(unix_ms(row.at));
-            runs.then(|| row.fields.get(LOADED).and_then(|l| l.as_str()) == Some(hash))
+            let loaded = row.fields.get(LOADED).filter(|_| runs)?;
+            Some(loaded.as_str() == Some(hash))
         };
         Applied {
             collect_since_ms: collect.and_then(|c| c["since_ms"].as_i64()),

@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.status/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDoc",
   "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
@@ -109,6 +110,16 @@
         }
       ]
     },
+    "pending": {
+      "description": "The conditions that hold and have not fired their rule yet. `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/Pending"
+      }
+    },
     "roles": {
       "$ref": "#/$defs/Roles"
     },
@@ -159,6 +170,16 @@
       "items": {
         "$ref": "#/$defs/Alert"
       }
+    },
+    "wrong_values": {
+      "description": "The values of the row of collect that no collect gives, each named with what is wrong: the document holds the\nnearest value that is possible. `[]`: none; null without a row of collect.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -166,25 +187,27 @@
     "bigbrotr",
     "as_of_ms",
     "verdict",
+    "setup",
+    "config_hash",
+    "config_applied",
+    "generated_current",
+    "config_fix",
     "schema",
     "collects",
     "roles",
+    "seen",
+    "traffic",
     "lag",
     "disk",
     "memory",
+    "backup",
+    "notify",
+    "heartbeat",
     "alerts",
     "alerts_ended",
-    "backup",
-    "config_applied",
-    "config_fix",
-    "config_hash",
-    "generated_current",
-    "heartbeat",
-    "notify",
-    "seen",
-    "setup",
-    "traffic",
-    "warnings"
+    "warnings",
+    "pending",
+    "wrong_values"
   ],
   "$defs": {
     "AccessMode": {
@@ -263,6 +286,8 @@
         }
       },
       "required": [
+        "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -329,13 +354,13 @@
         }
       },
       "required": [
-        "addresses",
-        "addresses_cdn",
-        "down",
+        "up",
         "flaky",
-        "refusing",
+        "down",
         "unknown",
-        "up"
+        "refusing",
+        "addresses",
+        "addresses_cdn"
       ]
     },
     "CensusStatus": {
@@ -343,7 +368,7 @@
       "type": "object",
       "properties": {
         "config_applied": {
-          "description": "The role runs the files of the install folder; null when it is stopped or stale: it is not compared.",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
             "null"
@@ -375,11 +400,11 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
-        "relays",
-        "config_applied",
-        "last_check_ms"
+        "last_check_ms",
+        "relays"
       ]
     },
     "CollectRelays": {
@@ -451,7 +476,7 @@
           "type": "string"
         },
         "config_applied": {
-          "description": "The role runs the files of the install folder; null when it is stopped or stale: it is not compared.",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
             "null"
@@ -464,6 +489,13 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "held_by": {
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;\nnull while nothing is known to hold collect.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "history": {
           "$ref": "#/$defs/HistoryLeft"
@@ -484,14 +516,15 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
+        "held_by",
         "relays",
         "ingest",
         "governor",
         "history",
-        "bottleneck",
-        "config_applied"
+        "bottleneck"
       ]
     },
     "Delivery": {
@@ -516,7 +549,9 @@
         }
       },
       "required": [
-        "on"
+        "on",
+        "last_sent_ms",
+        "last_error"
       ]
     },
     "Disk": {
@@ -649,11 +684,11 @@
         }
       },
       "required": [
-        "wanted",
         "credit_share",
-        "delayed_inserts",
+        "parts_max",
         "merge_pool_share",
-        "parts_max"
+        "wanted",
+        "delayed_inserts"
       ]
     },
     "HeavyMigration": {
@@ -700,7 +735,8 @@
         "state",
         "partitions",
         "partitions_done",
-        "bytes"
+        "bytes",
+        "missing_free_bytes"
       ]
     },
     "HeavyState": {
@@ -848,9 +884,9 @@
       },
       "required": [
         "admit_s",
+        "epoch_s",
         "chain_s",
         "derived_s",
-        "epoch_s",
         "live_p95_s"
       ]
     },
@@ -882,7 +918,7 @@
       "type": "object",
       "properties": {
         "config_applied": {
-          "description": "The role runs the files of the install folder; null when it is stopped or stale: it is not compared.",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
             "null"
@@ -953,14 +989,14 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "next",
-        "config_applied",
         "keep",
-        "migration",
+        "text_index",
         "rank",
-        "text_index"
+        "migration"
       ]
     },
     "Memory": {
@@ -1017,8 +1053,8 @@
         }
       },
       "required": [
-        "limit_bytes",
-        "used_bytes"
+        "used_bytes",
+        "limit_bytes"
       ]
     },
     "NextJob": {
@@ -1035,6 +1071,29 @@
       "required": [
         "job",
         "at_ms"
+      ]
+    },
+    "Pending": {
+      "description": "A rule whose condition holds, and which fires when it has held for the hold time of the rule.",
+      "type": "object",
+      "properties": {
+        "fires_ms": {
+          "description": "When the rule fires, if the condition holds until then.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "type": "string"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "since_ms",
+        "fires_ms"
       ]
     },
     "RankRun": {
@@ -1077,6 +1136,7 @@
         "as_of",
         "passes",
         "converged",
+        "in_force",
         "state"
       ]
     },
@@ -1103,13 +1163,14 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the\nrole gives no sign of life. `paused`: collect with every live subscription closed, at the\ncollection guard (docs/spec/flow.md#disk) or while a prune runs (docs/spec/collect.md#prune-pause).",
       "type": "string",
       "enum": [
         "running",
         "idle",
         "paused",
         "stopped",
+        "late",
         "stale"
       ]
     },
@@ -1203,7 +1264,7 @@
           "$ref": "#/$defs/AccessMode"
         },
         "config_applied": {
-          "description": "The role runs the files of the install folder; null when it is stopped or stale: it is not compared.",
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
           "type": [
             "boolean",
             "null"
@@ -1232,12 +1293,12 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "listen",
         "access_mode",
-        "requests",
-        "config_applied"
+        "requests"
       ]
     },
     "SetupGap": {
@@ -1329,7 +1390,8 @@
       },
       "required": [
         "state",
-        "progress"
+        "progress",
+        "stop"
       ]
     },
     "TextIndexStop": {
@@ -1386,9 +1448,9 @@
         }
       },
       "required": [
+        "month_bytes",
         "cap_bytes",
-        "cap_reached_ms",
-        "month_bytes"
+        "cap_reached_ms"
       ]
     },
     "Verdict": {
@@ -1402,7 +1464,7 @@
           }
         },
         "reason": {
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the\nverdict is `ok` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -1410,20 +1472,30 @@
         },
         "state": {
           "$ref": "#/$defs/VerdictState"
+        },
+        "value": {
+          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "state",
+        "reason",
+        "value",
         "fix"
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;\n`unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well.",
       "type": "string",
       "enum": [
         "ok",
         "warn",
-        "fail"
+        "fail",
+        "unknown"
       ]
     },
     "VerifyCycle": {
@@ -1464,6 +1536,8 @@
       "required": [
         "cycle_done",
         "cycle_total",
+        "last_failure_ms",
+        "last_proven_ms",
         "unproven"
       ]
     }

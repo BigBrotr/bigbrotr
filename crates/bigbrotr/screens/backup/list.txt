@@ -1,0 +1,4 @@
+$ bigbrotr backup list
+backups at file:///mnt/usb/bigbrotr-backups
+BACKUP            TAG        WRITTEN  PIECES  SHARED  VERIFIED
+2027-05-16T0911Z  pre-0.5.0   612 MB      31       4  42 of 112

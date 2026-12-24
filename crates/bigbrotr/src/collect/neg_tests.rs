@@ -243,6 +243,7 @@ impl<'a> Harness<'a> {
                 bandwidth: None,
                 samples: false,
                 evidence: false,
+                asks: Default::default(),
                 auth: None,
             },
             pool,
@@ -550,6 +551,7 @@ async fn unserved_id_covers_window() {
             filter: "{}".into(),
             started_ms: now_ms(),
             retries: None,
+            asked: true,
         }))
         .await
         .unwrap();

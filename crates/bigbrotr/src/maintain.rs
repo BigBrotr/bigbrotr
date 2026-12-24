@@ -2,7 +2,7 @@
 //! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
 //! starts its jobs (`jobs`).
 
-mod health;
+pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
 mod tick;
@@ -159,7 +159,11 @@ async fn run(
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
+        answer_wait: tick::ANSWER_WAIT,
         answered_ms: None,
+        waits: false,
+        silent_ms: None,
+        evaluated_ms: None,
         lag,
         jobs: Jobs::new(
             &jobs::TABLE,

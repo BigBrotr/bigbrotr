@@ -18,7 +18,7 @@ use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
-use bigbrotr_store::ops::{Hooks, LOCATORS, Marks, OpsCmd, OpsReport, compact, rebuild};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
@@ -243,10 +243,6 @@ async fn before_drops_months() {
     assert_eq!(plan.rows, want_rows);
     assert!(plan.bytes > 0);
     assert_eq!((plan.id, plan.dry_run, plan.free_bytes), (None, true, None));
-    assert!(
-        plan.render(bigbrotr_store::ops::Marks::PIPE)
-            .contains("dry run: nothing was changed")
-    );
     assert_eq!(partitions(&db).await, all);
     assert_eq!(record_rows(&db).await, before_rows);
     assert!(log(&db).await.is_empty());
@@ -294,13 +290,6 @@ async fn before_drops_months() {
         .collect();
     assert_eq!(stored, kept);
     assert_eq!(kept.len(), 11);
-    let text = doc.render(bigbrotr_store::ops::Marks::PIPE);
-    assert!(text.contains("drop 2 months 2024-11 → 2024-12"), "{text}");
-    assert!(
-        text.contains("of events, sightings, transitions, samples, locators"),
-        "{text}"
-    );
-    assert!(text.contains("statistics keep these rows"), "{text}");
 
     // A second run finds nothing before the month: no new row, no new job.
     let again = prune_m(db.store()).await.unwrap();
@@ -1329,12 +1318,6 @@ async fn samples_need_no_marker() {
         ),
         (vec![], vec![202_411], None, 1)
     );
-    assert!(
-        doc.render(Marks::PIPE)
-            .contains("dropped 1 rows of samples"),
-        "{}",
-        doc.render(Marks::PIPE)
-    );
     assert!(log(&db).await.is_empty());
     assert_eq!(
         partitions(&db).await,
@@ -2226,10 +2209,8 @@ async fn import_removes_one_run() {
     assert_eq!(moved.to, 3);
     let again = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!((again.id, again.rows), (None, 0));
-    assert_eq!(
-        again.render(Marks::PIPE),
-        "ok nothing to remove: no import 2\n"
-    );
+    let of = again.import.unwrap();
+    assert_eq!((of.import_id, of.source), (2, None));
 
     let writer = import(&db, db.store(), NonZeroU16::new(3).unwrap()).await;
     let ack = writer.block(import_block(&two, RelayId(1)), |_| Checkpoint::new());
@@ -2274,15 +2255,12 @@ async fn import_confirm() {
     assert_eq!(import_jobs(&db).await, ["import:1 done", "import:2 done"]);
     assert!(log(&db).await.is_empty());
 
-    let text = plan.render(Marks::PIPE);
-    for line in [
-        "plan     import 2 · jsonl:2 · 2026-12-12",
-        "         12 sightings go: each one with src = 2",
-        "         7 events go: no other source has a sighting of them",
-        "dry run: nothing was changed",
-    ] {
-        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
-    }
+    let of = plan.import.clone().unwrap();
+    assert_eq!((of.sightings, plan.events), (12, Some(7)));
+    assert_eq!(
+        (of.source.as_deref(), of.day.as_deref()),
+        (Some("jsonl:2"), Some("2026-12-12"))
+    );
     let done = command(db.store(), &["--import", "2", "--confirm=2"])
         .await
         .unwrap();
@@ -2497,12 +2475,6 @@ async fn import_sets_a_stopped_folder_back() {
     let plan = prune::apply(db.store(), Action::Import(ONE), None, true)
         .await
         .unwrap();
-    let line = "import 2 did not end: it reads its source again when it goes on\n";
-    assert!(
-        plan.render(Marks::PIPE).contains(line),
-        "{}",
-        plan.render(Marks::PIPE)
-    );
     assert_eq!(
         (plan.events, plan.import.unwrap().start_over),
         (Some(3), vec![2])
@@ -2557,14 +2529,6 @@ async fn import_sets_a_stopped_folder_back() {
     doctor_clean(&db).await;
 }
 
-/// The lines of the plan of `--import` for `n` events that collect can have received too.
-fn stay(n: u64) -> String {
-    format!(
-        "         {n} events stay: collect can have received them with no trace,\n         \
-         as provenance was off or pruned since they came\n"
-    )
-}
-
 // Property (restricted): the plan counts the events with no sighting that stay: on an insert day with provenance `off`
 // no row says whether import 2, which stopped before its first sighting, or collect brought them. Source of truth:
 // docs/spec/cli.md#prune (`<n> events stay`), the rows before the prune.
@@ -2583,7 +2547,6 @@ async fn import_counts_the_events_that_stay() {
     let stored = checksums(&db).await;
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, stored);
-    assert!(doc.render(Marks::PIPE).contains(&stay(6)));
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 6));
 }
 
@@ -2623,7 +2586,6 @@ async fn import_keeps_local_bodies() {
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, before);
     assert_eq!((doc.events, doc.rows), (Some(2), 10));
-    assert!(doc.render(Marks::PIPE).contains(&stay(6)));
     assert_eq!(doc.import.unwrap().events_kept, 6);
 }
 
@@ -2673,7 +2635,6 @@ async fn import_keeps_what_collect_can_have_seen() {
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     let left = ids_in(&db, "events", "1").await;
     assert!(left.is_superset(&ids(&two)), "events of collect went");
-    assert!(doc.render(Marks::PIPE).contains(&stay(3)));
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
     assert_eq!(ids_in(&db, "sightings", "src = 2").await, BTreeSet::new());
     doctor_clean(&db).await;
@@ -2774,7 +2735,6 @@ async fn import_keeps_the_events_of_a_month_with_no_provenance() {
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(ids_in(&db, "events", "1").await, ids(&own));
     assert_eq!(ids_in(&db, "sightings", "1").await, BTreeSet::new());
-    assert!(doc.render(Marks::PIPE).contains(&stay(3)));
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
     doctor_clean(&db).await;
     assert_eq!(kept_by_prune(&db).await, None);
@@ -3384,8 +3344,6 @@ async fn author_and_id_exact() {
     assert_eq!(plan.months, vec![202_411, 202_412, 202_501, 202_502]);
     assert_eq!((plan.id, plan.dry_run), (None, true));
     assert!(plan.bytes > 0);
-    let text = plan.render(Marks::PIPE);
-    assert!(text.contains("can arrive again from relays"), "{text}");
     assert_eq!(record_rows(&db).await, before);
     assert!(log(&db).await.is_empty());
 
@@ -3463,7 +3421,7 @@ async fn author_and_id_exact() {
     .await
     .unwrap();
     assert_eq!((again.id, again.events), (None, Some(0)));
-    assert!(again.render(Marks::PIPE).contains("nothing to remove"));
+    assert!(again.months.is_empty());
     let unknown = hex::encode([0xab; 32]);
     let none = command(
         db.store(),
@@ -3761,16 +3719,9 @@ async fn level_rewrites_in_place() {
         (plan.what.as_str(), plan.events, plan.kinds[0].from.clone()),
         ("level", Some(12), vec!["full".to_owned()])
     );
-    let text = plan.render(Marks::PIPE);
-    assert!(
-        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions\n")
-            && text.contains("4 partitions (2024-11 → 2025-02),\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("check    bigbrotr.toml stores kind 4 as lean ok"),
-        "{text}"
-    );
+    let months = vec![202_411, 202_412, 202_501, 202_502];
+    assert_eq!((&plan.kinds[0].months, &plan.months), (&months, &months));
+    assert_eq!(plan.kinds[0].stores, "lean");
     assert_eq!(bodies(&db).await, before);
 
     let doc = confirmed(db.store(), lean).await;
@@ -4059,7 +4010,6 @@ async fn kinds_stop_names_what_is_left() {
         doc.kinds.iter().map(|k| k.events).collect::<Vec<_>>(),
         [0, 12]
     );
-    assert!(doc.render(Marks::PIPE).contains("kind 4 · 0 rows"));
     assert_eq!(levels(&db, 1059).await, one("lean"));
     doctor_clean(&db).await;
 
@@ -4189,16 +4139,10 @@ async fn provenance_drops_sightings_only() {
         (plan.what.as_str(), plan.months.clone(), plan.rows),
         ("provenance", vec![202_411, 202_412], 32)
     );
-    assert!(plan.render(Marks::PIPE).contains("the events stay"));
     assert_eq!(record_rows(&db).await, before);
 
     let doc = confirmed(db.store(), provenance(M)).await;
     assert_eq!((doc.id, doc.rows, doc.rebuilds.len()), (Some(1), 32, 0));
-    let text = doc.render(Marks::PIPE);
-    assert!(
-        text.contains("ok dropped the sightings and transitions of 2 months · 32 rows"),
-        "{text}"
-    );
     let removed: Vec<String> = before
         .iter()
         .filter(|r| {

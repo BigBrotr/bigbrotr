@@ -1,8 +1,8 @@
 //! The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars. The CLI renders text
 //! from them; serve writes them as JSON; neither adds a fact.
 //!
-//! A settled document has its generated schema committed as `crates/core/schemas/<name>-<major>.json`, and the
-//! schema changes only by added keys (docs/spec/code.md#migrations): `removed_or_retyped` is that check.
+//! A document that a held-out script reads has its generated schema committed as
+//! `crates/core/schemas/<name>-<major>.json` (docs/spec/code.md#migrations).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,6 +41,7 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod hidden;
 mod meta;
 mod page;
 mod presence;
@@ -55,7 +56,7 @@ pub use author::{
     DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
     OutboxReason, Profile, RankState,
 };
-pub use count::{CountBasis, CountDoc, CountFormat};
+pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
     Window,
@@ -72,6 +73,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use hidden::NamesRelays;
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{
@@ -80,8 +82,8 @@ pub use presence::{
 };
 use presence::{add_up, sum};
 pub use problem::{
-    AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Sought,
+    AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
+    ProblemType, Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -123,9 +125,9 @@ pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
-    RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState,
-    StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -143,7 +145,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         name: "status",
         major: 1,
-        schema: || schemars::schema_for!(StatusDoc),
+        schema: schema_of::<StatusDoc>,
     },
     Document {
         name: "event",
@@ -283,9 +285,9 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
-/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
+/// The JSON Schema of every document (`Document::schema`), as the binary writes it: `$id` is the name of its format, and every key that is always
 /// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
-fn schema_of<T: JsonSchema>() -> Schema {
+pub fn schema_of<T: JsonSchema>() -> Schema {
     let mut schema = SchemaSettings::draft2020_12()
         .for_serialize()
         .into_generator()
@@ -435,20 +437,6 @@ pub fn keys(schema: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     walk(schema, schema, "", &mut out);
     out
-}
-
-/// The keys of `committed` that `generated` removes or retypes, each as `<path>: <what changed>`; empty when
-/// `generated` only adds keys.
-pub fn removed_or_retyped(committed: &Value, generated: &Value) -> Vec<String> {
-    let now = keys(generated);
-    keys(committed)
-        .into_iter()
-        .filter_map(|(path, was)| match now.get(&path) {
-            None => Some(format!("{path}: removed (was {was})")),
-            Some(is) if *is != was => Some(format!("{path}: {was} became {is}")),
-            Some(_) => None,
-        })
-        .collect()
 }
 
 // A path or a chain of variants this deep is a recursive type; the documents have none, and the walk must end.

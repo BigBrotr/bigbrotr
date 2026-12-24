@@ -15,7 +15,6 @@ use serde_json::Value;
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
 use super::{Checked, Config, Directory};
-use crate::init::answers::shown;
 use crate::render::form::{about_bytes, first_items, thousands};
 
 /// One key whose value changes.
@@ -209,7 +208,7 @@ fn items(value: &Value, config: &Config) -> Option<Items> {
     let directories = &config.census.directories;
     let item = |(n, item): (usize, &Value)| match item {
         Value::String(text) => {
-            let relay = canonical(text).ok().map(|url| shown(&url));
+            let relay = canonical(text).ok().map(|url| url.shown());
             (text.clone(), relay.unwrap_or_else(|| text.clone()))
         }
         other => (

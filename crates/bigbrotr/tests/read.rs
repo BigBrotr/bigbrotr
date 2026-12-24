@@ -213,7 +213,7 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show` and `status relay`, an unknown question of `stats`, also
+// unknown relay URL is `relay` in `relay show`, an unknown question of `stats`, also
 // one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
 // exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
 // release" of docs/spec/api.md#res-stats.
@@ -234,7 +234,6 @@ async fn not_found_says_what() {
         (&["event", &id][..], "event"),
         (&["event", &coordinate], "coordinate"),
         (&["relay", "show", url], "relay"),
-        (&["status", "relay", url], "relay"),
         (&["stats", "nosuch"], "question"),
         (
             &["stats", "arrival-spread", "--since", "2026-11"],
@@ -324,7 +323,7 @@ async fn refusal_lines() {
         (
             "wss://p.example",
             format!(
-                "refused\tpaused (rate limit) until {} (HTTP 429 with Retry-After 600)",
+                "refused\twaiting (rate limit) until {} (HTTP 429 with Retry-After 600)",
                 record::time(now + 10 * MIN)
             ),
         ),

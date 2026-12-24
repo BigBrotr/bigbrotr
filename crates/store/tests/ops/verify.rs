@@ -20,7 +20,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
     self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
 };
-use bigbrotr_store::ops::{Hooks, Marks, OpsReport};
+use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle, State};
@@ -380,7 +380,7 @@ async fn a_pause_is_caught_up() {
 }
 
 // Property (docs/spec/deploy.md#backup-verify step 4): a partition with no room above the history guard holds back no
-// other one: the run names it with its size in `no_room` and in its text, and proves the next one in its place; with
+// other one: the run names it with its size in `no_room`, and proves the next one in its place; with
 // `--all` the run proves the others and then ends with the wait. The `job` row of each names that partition and what it
 // needs, and counts it as not proven since the backup that names it first, so the backup as a whole is not proven,
 // whatever the other proofs say. Source of truth: the size that this test writes into the manifest at the target,
@@ -414,15 +414,7 @@ async fn a_partition_with_no_room_holds_back_no_other() {
         panic!("{step:?}")
     };
     assert_eq!((no_room.table.clone(), no_room.partition.clone()), name);
-    let marks = Marks {
-        ok: "ok",
-        error: "error:",
-    };
-    let line = format!(
-        "no room      {} {} needs 100,000,000.0 GB above the history guard\n",
-        name.0, name.1
-    );
-    assert!(step.render(marks).contains(&line), "{}", step.render(marks));
+    assert_eq!(no_room.bytes, HUGE);
     let n = u64::try_from(m.tables.len()).unwrap();
     let text = format!(
         "{}/{} needs 100,000,000.0 GB above the history guard (",

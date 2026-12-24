@@ -508,10 +508,10 @@ async fn rounds_tile_time() {
     );
 }
 
-// Property: a run ends with `LockLost` as soon as the session of its lock ends: (1) while the loop waits in an open
-// round, which is then never stored; (2) during the clean stop while the chain sends a closed round again and again
-// because the engine refuses it: the run does not wait for the chain, and the round is never stored, also after the
-// engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
+// Property: a run ends with `LockLost`, the problem `census-lock-lost` with exit 1, as soon as the session of its lock
+// ends: (1) while the loop waits in an open round, which is then never stored; (2) during the clean stop while the
+// chain sends a closed round again and again because the engine refuses it: the run does not wait for the chain, and
+// the round is never stored, also after the engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
 // docs/spec/census.md#life-cycle ("Census not running": one census per database, the lock on a session it keeps);
 // the backend pid in `pg_locks`, `pg_terminate_backend` of it, a REVOKE of INSERT on `rounds` from the user `census`,
 // and `rounds` counted with SQL.
@@ -522,7 +522,10 @@ async fn lost_lock_ends_the_run() {
 
     let run = Run::start(&db, &clock).await;
     end_lock_session(&db).await;
-    assert!(matches!(run.ended().await, Err(Error::LockLost)));
+    let e = run.ended().await.unwrap_err();
+    assert!(matches!(e, Error::LockLost), "{e}");
+    assert_eq!(e.problem().kind, "/docs/problems#census-lock-lost");
+    assert_eq!((e.problem().status, e.exit_code()), (503, 1));
     clock.set(T0 + SLICE_MS);
     assert!(rounds(&db).await.is_empty());
 
@@ -903,6 +906,57 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         assert!(first.elapsed() < DEADLINE, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+// Property: a governor tick that comes while a check waits for its budget statement stops nothing: the check goes on
+// once the statement has its answer, the round ends, and the tick after it writes the `REQ` of the check into the day
+// counters of the relay. Both statements have the one connection of the run. Source of truth:
+// docs/spec/collect.md#limits (the refusal measure: written at each tick); the lock that this test holds on the row of
+// the relay (`pg_locks`); the `REQ`s that the replay relay counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_beside_a_waiting_statement() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let mut hosts = Fixed::default();
+    hosts
+        .0
+        .insert("held.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    let url = format!("ws://held.test:{}", relays.addr(0).port());
+    let r = relay(&db, &url, "dormant", "down").await;
+    let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
+    let pg = db.postgres();
+    pg.execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .await
+        .unwrap();
+    pg.batch_execute(&format!(
+        "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ({0}, to_timestamp({T0} / 1000 - 60), 'idle', 0); \
+         BEGIN; SELECT 1 FROM relay_status WHERE relay = {0} FOR UPDATE",
+        r.0
+    ))
+    .await
+    .unwrap();
+    let clock = Manual::new(T0);
+    let run = Run::begin(&db, &clock, CensusMetrics::default(), hosts).await;
+    let waits = "SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+    let first = Instant::now();
+    while pg.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+        assert!(first.elapsed() < DEADLINE, "no statement of the run waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    run.tick().await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    open_until(&clock, T0 + SLICE_MS).await;
+    run.tick().await;
+    run.stop().await.unwrap();
+    let asked = relays.counters(0).reqs.len();
+    assert!(asked > 0);
+    let row = "SELECT requests_day::bigint FROM relay_status WHERE relay = $1";
+    let counted: i64 = pg
+        .query_one(row, &[&r.0.cast_signed()])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(usize::try_from(counted).unwrap(), asked);
 }
 
 /// The census rows of the checks `open`, `read` and `nip11` of a relay: (relay, round, type, status, at), by relay, round

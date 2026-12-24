@@ -1,0 +1,22 @@
+$ bigbrotr status
+verdict   warn · RoleLate: collect late 47 s: a write takes long
+          fix: bigbrotr status collect
+               docker compose logs collect
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
+bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
+wrong row relays.history_done 1813 is above relays.history 1812 !
+collect   ● late      last tick 47 s ago, its last numbers:
+                      a write takes long
+                      1,642 of 1,812 relays answer · 158 are down · 9 wait
+                      3 refuse
+                      34.7 events/s stored · live 16.8 s behind !
+census    ● running   last check 12 min ago
+maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
+stored    about 857 M events · 8.30 billion sightings
+          on 1,688 relays · today 1.2 M · yesterday 3.0 M
+history   1,812 of 1,812 relays done
+disk      412 GB used · 3.19 TB free · about 6 years left
+backup    s3 · last ok 3 h ago · last proven 12 d ago
+alerts    none · ended in the last 24 h: none
+notify    on · heartbeat off
+more      bigbrotr status collect|history|relays|census|disk|backup

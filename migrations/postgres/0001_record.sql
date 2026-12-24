@@ -135,7 +135,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
-  refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -153,7 +152,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
-  seen_on_no_other real                  -- share of the bodies that live made new and that no other relay gave, last 24 h
+  seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
+  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap'))  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)

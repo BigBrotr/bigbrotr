@@ -199,7 +199,7 @@ fn rewrite(s: &mut String, r: &Rewrite) {
     let next = match r.state.as_str() {
         "waiting" => format!("\n  bigbrotr migrate --confirm={}", r.name),
         "queued" => {
-            format!("{DOT}maintain rewrites it under the governor\n  progress: bigbrotr status")
+            format!("{DOT}maintain rewrites it in the background\n  progress: bigbrotr status")
         }
         "running" => "\n  progress: bigbrotr status".to_owned(),
         _ => String::new(),
@@ -222,7 +222,7 @@ fn at_start(s: &mut String, pending: &[Planned]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bigbrotr_store::migrations::{
         Applied, BackupCheck, BackupResult, Kind, MigrateFormat, Planned, Rewrite, SchemaAfter,
     };
@@ -231,20 +231,7 @@ mod tests {
     use crate::cli::Style;
     use crate::config::{Changes, RemovedKey};
     use crate::doc::MigrateDoc;
-    use crate::render::examples::output;
-
-    const TERMINAL: Style = Style {
-        tty: true,
-        color: false,
-        quiet: false,
-        width: 80,
-    };
-    const PIPE: Style = Style {
-        tty: false,
-        color: false,
-        quiet: false,
-        width: 80,
-    };
+    use crate::render::screens::{PIPE, Reference, TTY as TERMINAL};
 
     fn quiet(style: Style) -> Style {
         Style {
@@ -268,7 +255,7 @@ mod tests {
         }
     }
 
-    /// The heavy migration of the example of docs/spec/cli.md#migrate: 88 partitions, 310 GB on disk, the largest
+    /// A heavy migration: 88 partitions, 310 GB on disk, the largest
     /// 4.29 GB, 2.3 TB free, an estimate of 3,100 s (310 GB at 100 MB/s). It needs 22.67 GB: the history guard at the
     /// floor of `disk_free_min`, 5/3 × 10 GB, and 1.4 × the largest partition.
     fn heavy() -> Planned {
@@ -304,6 +291,20 @@ mod tests {
         }
     }
 
+    fn changes(new: &[&str], removed: &[(&str, &str)]) -> Changes {
+        Changes {
+            not_read: None,
+            new_keys: new.iter().map(|k| (*k).to_owned()).collect(),
+            removed_keys: removed
+                .iter()
+                .map(|(key, message)| RemovedKey {
+                    key: (*key).to_owned(),
+                    message: (*message).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
     fn check(result: BackupResult, id: Option<&str>) -> BackupCheck {
         BackupCheck {
             result,
@@ -312,7 +313,7 @@ mod tests {
         }
     }
 
-    /// The `--dry-run` of the example: two pending ClickHouse migrations, one online and one heavy, one pending
+    /// A `--dry-run`: two pending ClickHouse migrations, one online and one heavy, one pending
     /// PostgreSQL migration, the backup `pre-0.5.0` found, and a release that adds the table `[identity]`.
     fn example_plan() -> MigrateDoc {
         let plan = doc(
@@ -330,46 +331,59 @@ mod tests {
         }
     }
 
-    fn changes(new: &[&str], removed: &[(&str, &str)]) -> Changes {
-        Changes {
-            not_read: None,
-            new_keys: new.iter().map(|k| (*k).to_owned()).collect(),
-            removed_keys: removed
-                .iter()
-                .map(|(key, message)| RemovedKey {
-                    key: (*key).to_owned(),
-                    message: (*message).to_owned(),
-                })
-                .collect(),
-        }
-    }
-
-    // Property: the documents of `migrate --dry-run` and of `migrate --confirm` in the example of
-    // docs/spec/cli.md#migrate render to the text of that example, line by line. Source of truth: the example, read
-    // from the spec at test time.
-    #[test]
-    fn examples_of_cli_md() {
-        let plan = migrate(&example_plan(), &TERMINAL);
-        assert_eq!(
-            plan,
-            output("cli.md", "migrate", "$ ./bigbrotr migrate --dry-run")
-        );
-        for line in plan.lines() {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
+    pub(in crate::render) fn references() -> Vec<Reference> {
         let mut confirmed = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
         confirmed.store.rewrites = vec![Rewrite {
             name: "0014_tags_codec".to_owned(),
             state: "queued".to_owned(),
         }];
-        assert_eq!(
-            migrate(&confirmed, &TERMINAL),
-            output(
-                "cli.md",
-                "migrate",
-                "$ ./bigbrotr migrate --confirm=0014_tags_codec"
-            )
-        );
+        let nothing = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
+        let mut refused = example_plan();
+        refused.store.backup = check(BackupResult::Missing, None);
+        let mut removed = example_plan();
+        removed.config = Some(changes(
+            &["[identity]", "[collect] keep"],
+            &[(
+                "[collect] history",
+                "[collect] history is removed: write since, the first day of history",
+            )],
+        ));
+        let mut not_read = example_plan();
+        not_read.config = Some(Changes {
+            not_read: Some("no configuration file at /etc/bigbrotr/bigbrotr.toml".to_owned()),
+            ..changes(&[], &[])
+        });
+        let dry_run = "bigbrotr migrate --dry-run";
+        let confirm = "bigbrotr migrate --confirm=0014_tags_codec";
+        [
+            ("migrate/dry-run", dry_run, example_plan()),
+            ("migrate/dry-run-no-backup", dry_run, refused),
+            ("migrate/dry-run-removed-key", dry_run, removed),
+            ("migrate/dry-run-no-file", dry_run, not_read),
+            ("migrate/confirm", confirm, confirmed),
+            ("migrate/nothing", "bigbrotr migrate", nothing),
+            ("migrate/applied", "bigbrotr migrate", applied()),
+        ]
+        .map(|(name, typed, doc)| Reference::new(name, typed, &doc, migrate))
+        .into()
+    }
+
+    /// Migrations applied, with a rewrite in each of its states.
+    fn applied() -> MigrateDoc {
+        let found = check(BackupResult::Found, Some("2027-05-18T0911Z"));
+        let mut run = doc(Vec::new(), found, (14, 9));
+        run.store.applied = vec![Applied {
+            engine: "clickhouse".to_owned(),
+            version: 14,
+            name: "tags_codec".to_owned(),
+        }];
+        run.store.rewrites = ["waiting", "running", "done", "failed"]
+            .map(|state| Rewrite {
+                name: "0014_tags_codec".to_owned(),
+                state: state.to_owned(),
+            })
+            .to_vec();
+        run
     }
 
     // Property: a `--dry-run` with two pending migrations and no backup at the target names each migration and says the
@@ -439,25 +453,8 @@ mod tests {
             "ok nothing to apply · schema clickhouse 0014 · postgres 0009\n"
         );
 
-        let mut run = doc(
-            Vec::new(),
-            check(
-                BackupResult::Found,
-                Some("2027-05-18T0911Z\u{202e}\u{1b}[2J"),
-            ),
-            (14, 9),
-        );
-        run.store.applied = vec![Applied {
-            engine: "clickhouse".to_owned(),
-            version: 14,
-            name: "tags_codec".to_owned(),
-        }];
-        run.store.rewrites = ["waiting", "running", "done", "failed"]
-            .map(|state| Rewrite {
-                name: "0014_tags_codec".to_owned(),
-                state: state.to_owned(),
-            })
-            .to_vec();
+        let mut run = applied();
+        run.store.backup.id = Some("2027-05-18T0911Z\u{202e}\u{1b}[2J".to_owned());
         let terminal = migrate(&run, &TERMINAL);
         assert_eq!(
             terminal,

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
@@ -45,6 +46,7 @@ use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
 use super::super::relays::Sockets;
+use super::super::rows::Rows;
 use super::*;
 use crate::metrics::SpotLabel;
 
@@ -488,6 +490,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
+        | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
@@ -515,6 +518,11 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// While true, nobody reads the channel of the stage to the chain: it fills, and the stage waits in the middle of
+    /// a report.
+    hold_items: watch::Sender<bool>,
+    /// That channel.
+    items: mpsc::WeakSender<Item>,
     /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
     deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -532,8 +540,9 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
-    /// The table of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
+    /// The table and the counts of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
     table: Table,
+    asks: Asks,
     shares: flow::Shares,
     cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
     /// The permit pool of the actors.
@@ -589,6 +598,8 @@ impl Role {
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
+        let (hold_items, mut unread) = watch::channel(false);
+        let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
         let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sent = Arc::clone(&deletes);
@@ -607,7 +618,7 @@ impl Role {
                     return;
                 }
                 tokio::select! {
-                    i = items_rx.recv(), if open => match i {
+                    i = items_rx.recv(), if open && !*unread.borrow() => match i {
                         Some(i) => {
                             if let Item::Cursor(c) = &i {
                                 sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
@@ -617,6 +628,7 @@ impl Role {
                         None => open = false,
                     },
                     _ = held.changed() => {}
+                    _ = unread.changed() => {}
                 }
             }
         });
@@ -1063,6 +1075,8 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            hold_items,
+            items: to_stage,
             deletes,
             hold_neg_end,
             hold_finals,
@@ -1074,6 +1088,7 @@ impl Role {
             paused_at,
             actors,
             table: shared.table,
+            asks: shared.asks,
             shares,
             cold,
             credit: pool.credit(),
@@ -1118,19 +1133,23 @@ impl Role {
             .get()
     }
 
-    /// One tick of the relay status rows (`rows::Rows`), which this harness does not run.
-    async fn tick_rows(&self, db: &TempDb) {
+    /// The relay status rows of the role, which this harness does not tick.
+    async fn rows(&self, db: &TempDb) -> Rows {
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let mut rows = super::super::rows::Rows::start(
+        Rows::start(
             coordination,
-            self.table.clone(),
+            (self.table.clone(), self.asks.clone()),
             self.board.clone(),
             Arc::clone(&self.actors),
             self.shares.clone(),
             self.cold.clone(),
         )
-        .await;
-        rows.tick(SystemTime::now()).await;
+        .await
+    }
+
+    /// One tick of the relay status rows.
+    async fn tick_rows(&self, db: &TempDb) {
+        self.rows(db).await.tick(SystemTime::now()).await;
     }
 
     /// Moves the plan's clock on by `n` steps at once: the plan runs none of them, and its next step reads the clock
@@ -1181,7 +1200,7 @@ impl Role {
     }
 
     /// Waits over acknowledged epochs and plan steps until `probe` holds.
-    async fn until<F, Fut>(&mut self, what: &str, mut probe: F)
+    async fn until<F, Fut>(&mut self, what: impl std::fmt::Display, mut probe: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -1219,8 +1238,9 @@ impl Role {
         }
     }
 
-    /// The clean stop of the role: the runner, then the actors, then the stage and the chain.
-    async fn stop(self) {
+    /// The clean stop of the role: the runner, then the actors, then the stage and the chain. Returns the last snapshot
+    /// of each actor.
+    async fn stop(self) -> Vec<(RelayId, actor::status::Status)> {
         let Role {
             runner_stop,
             runner,
@@ -1240,14 +1260,16 @@ impl Role {
         for a in actors.values() {
             a.stop(Stop::Clean);
         }
-        for a in actors.into_values() {
-            a.join().await;
+        let mut last = Vec::new();
+        for (relay, a) in actors {
+            last.push((relay, a.join().await));
         }
         for t in tasks {
             t.await.unwrap();
         }
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
+        last
     }
 }
 
@@ -2719,6 +2741,7 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod counts;
 mod credit;
 mod endpoints;
 mod failed;
@@ -2728,6 +2751,7 @@ mod neg;
 mod probe;
 mod refetch;
 mod relays;
+mod requests;
 mod retry;
 mod revisit;
 mod room;

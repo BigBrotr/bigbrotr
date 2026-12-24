@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
 use crate::doc::ConfigCheckDoc;
+use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
 pub(super) mod seed_list;
@@ -82,12 +83,13 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
     (doc.exit(), shown)
 }
 
-/// The text of `doc` for people, on a terminal or in a pipe.
+/// The text of `doc` for people with every value (`-v`), on a terminal or in a pipe.
 fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
     let style = Style {
         tty,
         color: false,
         quiet: false,
+        detail: true,
         width: 80,
     };
     crate::render::config_check(doc, &style)
@@ -1006,8 +1008,8 @@ fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
     &row(doc, key)["value"]
 }
 
-/// Property: `since` takes "all", "none", a past date and a duration in its long form, resolved to a date; a short
-/// form exits 2 and proposes the long form; a future date exits 2. Source of truth: the grammar of
+/// Property: `since` takes "all", "none", a past date and a duration in its long or its short form, resolved to a date;
+/// another word exits 2 with the forms, a future date exits 2. Source of truth: the grammar of
 /// docs/spec/config.md#time-window and its table ("since in the future: error"); dates far from today, so the day the
 /// test runs does not change the verdict.
 #[test]
@@ -1017,7 +1019,9 @@ fn time_window_grammar() {
         ("none", Some("none")),
         ("2025-01-01", Some("2025-01-01")),
         ("180 days", None),
+        ("180d", None),
         ("1 month", None),
+        ("12m", None),
         ("2 years", None),
     ] {
         let (code, doc) = check(&with("since", &format!("since = \"{written}\"\n"), ""), &[]);
@@ -1033,9 +1037,7 @@ fn time_window_grammar() {
         }
     }
     for (written, rule, proposal) in [
-        ("7d", "short-duration", "\"7 days\""),
-        ("12m", "short-duration", "\"12 months\""),
-        ("2 day", "time-window", "\"2 days\""),
+        ("7 weeks", "time-window", "\"180 days\""),
         ("2025-01", "time-window", "\"2025-01-01\""),
         ("2999-01-01", "since-future", "today is"),
         ("yesterday", "time-window", "\"180 days\""),
@@ -1409,7 +1411,7 @@ fn live_first_under_memory() {
 }
 
 /// Property: `[identity] name` and `licence` are keys of this release: each prints with its line, and an empty or
-/// absent one has no row; the row of a name carries no "not applied in this build", because the posts of maintain hold
+/// absent one has no row; the row of a name carries no "not applied yet", because the posts of maintain hold
 /// it; a name has at most 64 characters on one line; a licence is an identifier of the SPDX list, in its letters;
 /// `contact` and `nip05` are refused with the release that reads them. Source of truth: the table, the `instance` field
 /// and the Release line of docs/spec/config.md#identity; the identifiers it gives as examples, and four that
@@ -1545,82 +1547,14 @@ fn identity_keys_of_v04() {
     }
 }
 
-/// The example of docs/spec/config.md#config-check without the lines of its table "Lines of the example": a table of
-/// the file or a label goes with the lines under it, a text alone. The version is the one of this binary, and `hash`
-/// the one of the file.
-fn example_of_this_build(hash: &str) -> String {
-    let spec = spec("config.md");
-    let part = spec.split("<a id=\"config-check\"></a>").nth(1).unwrap();
-    let table = part
-        .split("| Lines of the example | From |")
-        .nth(1)
-        .unwrap();
-    let later: Vec<&str> = table
-        .lines()
-        .skip(2)
-        .take_while(|l| l.starts_with('|'))
-        .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
-        .collect();
-    assert!(later.contains(&"exposed"), "{later:?}");
-    let example = block(&spec, "config-check", "```");
-    let mut found = Vec::new();
-    let mut kept = Vec::new();
-    // The indent of a group that goes; its lines are deeper, and the keys of a table have the indent 2.
-    let mut group: Option<usize> = None;
-    for line in example.lines().skip(1) {
-        let indent = line.len() - line.trim_start().len();
-        let table = line.starts_with('[');
-        if group.is_some_and(|g| indent > g && !table) {
-            continue;
-        }
-        group = None;
-        let first = line.trim().split("  ").next().unwrap();
-        // A key can stand one space from its value: `  disk_free_min 10GB`.
-        let name = later.iter().find(|l| **l == line.trim() || **l == first);
-        match name {
-            Some(name) => {
-                found.push(*name);
-                // A text of a summary line has no lines of its own under it.
-                group = (indent < 12).then_some(indent);
-            }
-            None => kept.push(line),
-        }
-    }
-    found.sort_unstable();
-    let mut listed = later.clone();
-    listed.sort_unstable();
-    assert_eq!(found, listed, "each line of the table is in the example");
-    let version = env!("CARGO_PKG_VERSION");
-    let minor = version.rsplit_once('.').unwrap().0;
-    format!("{}\n", kept.join("\n"))
-        .replace("hash 5e1d07c2", &format!("hash {hash}"))
-        .replace("bigbrotr/0.6.0", &format!("bigbrotr/{version}"))
-        .replace("docs/0.6/", &format!("docs/{minor}/"))
-}
-
-/// The default file of docs/spec/config.md#example-default.
-fn default_file() -> String {
-    block(&spec("config.md"), "example-default", "```toml")
-}
-
-/// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
-/// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
-/// of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is the
-/// SHA-256 of the file, computed here.
-#[test]
-fn default_example() {
-    use sha2::{Digest, Sha256};
-    let text = default_file();
-    let path = named("default", &text);
-    let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 0, "{doc}");
-    assert_eq!(doc["warnings"], serde_json::json!([]));
+/// `config check` of the default file in the install folder of docs/spec/config.md#config-check, whose registry has the
+/// relays of the seed list.
+fn installed() -> ConfigCheckDoc {
+    let path = named("default", &default_file());
     let (mut doc, _) = on_terminal(&path, &[]);
-    // As in the installation of the example, whose registry has the relays of the seed list.
     doc.registry_relays = Some(1812);
-    let (config, derived) = crate::config::check(&path, today(), Some(Ok(fixture(3_000_000))))
-        .valid
-        .unwrap();
+    let seeds = Some(Ok(fixture(3_000_000)));
+    let (config, derived) = crate::config::check(&path, today(), seeds).valid.unwrap();
     doc.estimate = Some(crate::doc::EstimateDoc::of(
         &config,
         &derived,
@@ -1633,16 +1567,112 @@ fn default_example() {
         free_bytes: Some(3_600_000_000_000),
         not_mounted: Vec::new(),
     });
-    let digest = Sha256::digest(text.as_bytes());
-    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
+    doc
+}
+
+/// The screens of `config check`: the default file, one with warnings, one that is refused, and no file.
+pub(crate) fn references() -> Vec<Reference> {
+    let costly = "[collect]\nrelays = \"discovered\"\nprovenance = \"off\"\n[collect.kinds]\n\"30078\" = \"skip\"\n\
+                  [resources]\nmemory = \"11GB\"\n";
+    let of = |name: &str, text: &str, kinds: &[u16]| on_terminal(&named(name, text), kinds).0;
+    let missing = Path::new("/etc/bigbrotr/bigbrotr.toml");
+    [
+        ("config/check", "", installed()),
+        ("config/check-detail", " -v", installed()),
+        (
+            "config/check-kinds",
+            " --kinds 1,4,20001",
+            of("screen-kinds", &default_file(), &[1, 4, 20001]),
+        ),
+        (
+            "config/check-warnings",
+            "",
+            of("screen-costly", costly, &[]),
+        ),
+        (
+            "config/check-refused",
+            "",
+            of("screen-refused", REFUSED, &[]),
+        ),
+        ("config/check-missing", "", on_terminal(missing, &[]).0),
+    ]
+    .into_iter()
+    .map(|(name, flags, doc)| screen(name, flags, doc))
+    .collect()
+}
+
+/// The screen `name` of `config check` with `flags`, which prints `doc`.
+pub(crate) fn screen(name: &'static str, flags: &str, doc: ConfigCheckDoc) -> Reference {
+    let typed = format!("bigbrotr config check{flags}");
+    Reference::fixed(name, typed, move |style| {
+        // The screens of every command are of the release 0.5.0.
+        let version = env!("CARGO_PKG_VERSION");
+        let minor = version.rsplit_once('.').unwrap().0;
+        crate::render::config_check(&doc, style)
+            .replace(&format!("bigbrotr/{version}"), "bigbrotr/0.5.0")
+            .replace(&format!("docs/{minor}/"), "docs/0.5/")
+    })
+}
+
+/// The default file of docs/spec/config.md#example-default.
+fn default_file() -> String {
+    block(&spec("config.md"), "example-default", "```toml")
+}
+
+/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` it has the values
+/// that the file sets, with it every value. `-q` prints nothing. Source of truth: the default file
+/// of docs/spec/config.md#example-default, which sets `relays` and `memory`, and docs/spec/config.md#config-check.
+#[test]
+fn default_example() {
+    let (code, doc) = check(&named("default", &default_file()), &["--strict"]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(doc["warnings"], serde_json::json!([]));
+    let keys = |style: Style| {
+        let text = crate::render::config_check(&installed(), &style);
+        let has = |key: &&str| {
+            text.contains(&format!("\n  {key} ")) || text.contains(&format!(".{key}\t"))
+        };
+        let keys = ["relays", "memory", "networks", "provenance", "bandwidth"];
+        (
+            text.clone(),
+            keys.into_iter().filter(has).collect::<Vec<_>>(),
+        )
+    };
+    let style = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+        detail: false,
+        width: 80,
+    };
+    let (text, short) = keys(style);
+    assert!(
+        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. Nothing to do.\n"),
+        "{text}"
+    );
+    assert_eq!(short, ["relays", "memory"], "{text}");
+    for tty in [true, false] {
+        let (text, whole) = keys(Style {
+            tty,
+            detail: true,
+            ..style
+        });
+        assert_eq!(whole.len(), 5, "{text}");
+    }
+    assert_eq!(
+        keys(Style {
+            quiet: true,
+            ..style
+        })
+        .0,
+        ""
+    );
 }
 
 /// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
 /// end, on a terminal, in a pipe and in `estimate.history_download` of `--json`; a low `bandwidth` is named as the
 /// cause, no history has no line, and a seed list with no NIP-77 share says that it has none. Source of truth: the
-/// example of docs/spec/config.md#config-check, read from the spec text; the numbers have their own test
-/// (`estimate::history_download`).
+/// words of docs/spec/config.md#config-check; the numbers have their own test (`estimate::history_download`).
 #[test]
 fn history_download_line() {
     let traffic = |text: &str| -> Vec<String> {
@@ -1651,12 +1681,11 @@ fn history_download_line() {
         lines.take_while(rest).map(str::to_owned).collect()
     };
     let default = named("download", &default_file());
-    let example = traffic(&block(&spec("config.md"), "config-check", "```"));
+    let whole = traffic(&on_terminal(&default, &[]).1);
     assert!(
-        example.len() == 4 && example[2].contains(" TB once, about "),
-        "{example:?}"
+        whole.len() == 4 && whole[2].contains(" TB once, about 20 to 33 days"),
+        "{whole:?}"
     );
-    assert_eq!(traffic(&on_terminal(&default, &[]).1), example);
     let (_, doc) = check(&default, &[]);
     let download = &doc["estimate"]["history_download"];
     assert_eq!(download["cause"], "largest-hosts");
@@ -1946,6 +1975,7 @@ fn keep_values() {
         ("3 months", "3 months"),
         ("1 year", "1 year"),
         ("1 years", "1 year"),
+        ("18m", "18 months"),
         ("390GB", "390GB"),
         ("0.5TB", "500GB"),
     ] {
@@ -1973,7 +2003,7 @@ fn keep_values() {
             "the 3 newest months are never removed",
         ),
         (
-            "\"2mo\"",
+            "\"2m\"",
             "keep-floor",
             "the 3 newest months are never removed",
         ),
@@ -1986,16 +2016,6 @@ fn keep_values() {
             "\"90d\"",
             "time-window",
             "keep removes whole months; write months or years",
-        ),
-        (
-            "\"18m\"",
-            "short-duration",
-            "write the long form, \"18 months\"",
-        ),
-        (
-            "\"18  months\"",
-            "time-window",
-            "write the long form, \"18 months\"",
         ),
         (
             "18",
@@ -2385,7 +2405,8 @@ fn text_fits_80_columns() {
         assert_eq!(doc.exit(), 2);
         assert!(tty.replace("\n  ", "").contains(word), "{tty}");
         let (_, pipe) = self::shown(path, &[]);
-        assert!(pipe.lines().next().unwrap().contains(word), "{pipe}");
+        let error = pipe.lines().find(|l| l.starts_with("error: ")).unwrap();
+        assert!(error.contains(word), "{pipe}");
     }
 }
 
@@ -2434,25 +2455,30 @@ fn names_in_any_script_break_between_words() {
     }
 }
 
-/// Property: a refused file prints its findings and their count and nothing that the file would have decided, exit 2.
-/// Source of truth: the first example of docs/spec/config.md#errors, whose file is written here so that each key sits
-/// on the line and column of its message; the messages of this build differ in words, so the places, the rules and the
-/// last lines are compared.
+/// A file with five errors.
+const REFUSED: &str = "[collect]\nrelays = [\"wss://relay.example.com\", \"wss://user:pw@relay.example.com\"]\nrelay = 1\n\
+                       since = \"7 weeks\"\n[resources]\nmemory = \"32G\"\nbandwidth = 60\n";
+
+/// Property: a refused file prints the count of its findings and them, and nothing that the file would have decided,
+/// exit 2. Source of truth: docs/spec/config.md#errors, and the lines and columns of the file written here.
 #[test]
 fn refused_file_prints_only_errors() {
-    let path = named(
-        "refused",
-        "[collect]\nrelays = [\"wss://relay.example.com\", \"wss://user:pw@relay.example.com\"]\nrelay = 1\n\
-         since = \"2999-01-01\"\n[resources]\nmemory = \"32G\"\nbandwidth = 60\n",
-    );
+    let path = named("refused", REFUSED);
     let (doc, tty) = on_terminal(&path, &[]);
     assert_eq!(doc.exit(), 2);
     let (_, pipe) = shown(&path, &[]);
-    for (text, file) in [
-        (&tty, "bigbrotr.toml".to_owned()),
-        (&pipe, path.display().to_string()),
+    for (text, head, file) in [
+        (&tty, "", "bigbrotr.toml".to_owned()),
+        (&pipe, "answer\t", path.display().to_string()),
     ] {
-        let places: Vec<&str> = text
+        let (count, findings) = text.split_at(text.find("error: ").unwrap());
+        assert_eq!(
+            count.trim_end().replace('\n', " "),
+            format!(
+                "{head}5 errors, 0 warnings in {file}. Checks across keys did not run. Nothing was started."
+            )
+        );
+        let places: Vec<&str> = findings
             .lines()
             .filter(|l| !l.starts_with(' '))
             .map(|l| {
@@ -2461,14 +2487,7 @@ fn refused_file_prints_only_errors() {
             })
             .collect();
         let want = ["2:38", "3:1", "4:9", "6:10", "7:13"].map(|at| format!("{file}:{at}"));
-        assert_eq!(places[..5], want, "{text}");
-        let count = text[text.find("5 errors").unwrap()..].replace('\n', " ");
-        assert_eq!(
-            count.trim_end(),
-            format!(
-                "5 errors, 0 warnings in {file}. Checks across keys did not run. Nothing was started."
-            )
-        );
+        assert_eq!(places, want, "{text}");
         assert!(!text.contains("user") && !text.contains("pw@"), "{text}");
     }
     assert!(!doc_json(&doc).contains("pw@"));
@@ -2477,11 +2496,10 @@ fn refused_file_prints_only_errors() {
     let small = named("refused-share", "[resources]\nmemory = \"6GB\"\n");
     let (_, tty) = on_terminal(&small, &[]);
     assert!(
-        tty.starts_with("error: bigbrotr.toml:2:10: memory = \"6GB\" gives"),
-        "{tty}"
-    );
-    assert!(
-        tty.ends_with("\n1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n"),
+        tty.starts_with(
+            "1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n\
+             error: bigbrotr.toml:2:10: memory = \"6GB\" gives"
+        ),
         "{tty}"
     );
 
@@ -2505,13 +2523,13 @@ fn refused_file_prints_only_errors() {
         } else {
             " Checks across keys did not run."
         };
-        let last = format!(
-            "{count} in {}.{skipped} Nothing was started.",
+        let first = format!(
+            "answer\t{count} in {}.{skipped} Nothing was started.",
             path.display()
         );
         assert_eq!(
-            (code, text.lines().last()),
-            (2, Some(last.as_str())),
+            (code, text.lines().next()),
+            (2, Some(first.as_str())),
             "{text}"
         );
     }
@@ -2523,22 +2541,12 @@ fn doc_json(doc: &ConfigCheckDoc) -> String {
 
 /// Property: a path with no file is one error, exit 2, with the two ways to name a file and no count, on a terminal and
 /// in a pipe, also when a secret file is broken; a folder at the path is an error that says why it cannot be read.
-/// Source of truth: the example of docs/spec/config.md#config-check, read from the spec text.
+/// Source of truth: docs/spec/config.md#config-check.
 #[test]
 fn missing_file_is_one_error() {
-    let text = spec("config.md");
-    let part = text
-        .split("A file that is not there is one error")
-        .nth(1)
-        .unwrap();
-    let example = part.split("```\n").nth(1).unwrap();
-    let want: String = example
-        .lines()
-        .skip(1)
-        .take_while(|l| !l.starts_with('$'))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(want.lines().count(), 3, "{want}");
+    let want = "error: no configuration file at /etc/bigbrotr/bigbrotr.toml\n  \
+                in an install folder: ./bigbrotr config check\n  \
+                another file:         bigbrotr config check <FILE>\n";
     let missing = Path::new("/etc/bigbrotr/bigbrotr.toml");
     assert!(!missing.exists(), "this host has an installation");
     let (doc, tty) = on_terminal(missing, &[]);
@@ -2546,7 +2554,7 @@ fn missing_file_is_one_error() {
     assert_eq!(tty, want);
     let env: &[(&str, &Path)] = &[("BIGBROTR_NOTIFY_URL_FILE", Path::new("/dev/null"))];
     let (code, pipe) = run(missing, &[], false, &Host { env, ..PLAIN });
-    assert_eq!((code, pipe), (2, want));
+    assert_eq!((code, pipe.as_str()), (2, want));
 
     let folder = named("folder", "").parent().unwrap().to_owned();
     let (code, doc) = check(&folder, &[]);
@@ -2607,17 +2615,20 @@ fn values_print_as_written() {
     );
 }
 
-/// Property: `--kinds 1,4,20001` prints the example of the specification, line by line; `--kind 1` is a usage error.
-/// Source of truth: the example of docs/spec/config.md#kinds, read from the spec text, on the default file.
+/// Property: `--kinds 1,4,20001` explains each kind of the list and prints no value; `--kind 1` is a usage error.
+/// Source of truth: the defaults of docs/spec/config.md#kinds, by hand, on the default file.
 #[test]
 fn kinds_flag() {
-    let example = block(&spec("config.md"), "kinds", "```");
-    let (command, want) = example.split_once('\n').unwrap();
-    assert_eq!(command, "$ bigbrotr config check --kinds 1,4,20001");
     let path = named("kinds-flag", &default_file());
-    let (doc, text) = on_terminal(&path, &[1, 4, 20001]);
-    let hash = doc.hash.as_deref().unwrap();
-    assert_eq!(text, want.replace("5e1d07c2", hash));
+    let (_, text) = shown(&path, &["--kinds", "1,4,20001"]);
+    for row in [
+        "\n1\tfull\tdefault = \"full\"\tdefault\tregular\n",
+        "\n4\tlean\tencrypted = \"lean\"\tdefault\tregular\n",
+        "\n20001\tskip\tephemeral: skip unless named\tdefault\tephemeral\n",
+    ] {
+        assert!(text.contains(row), "{row}: {text}");
+    }
+    assert!(!text.contains("collect.networks"), "{text}");
     let (code, doc) = check(&path, &["--kinds", "1,4,20001"]);
     assert_eq!((code, doc["kinds"].as_array().unwrap().len()), (0, 3));
     let (code, usage) = run(&path, &["--kind", "1"], false, &PLAIN);
@@ -2625,12 +2636,13 @@ fn kinds_flag() {
     assert!(usage.contains("--kinds"), "{usage}");
 }
 
-/// Property: the `setup` line names only the open gaps and is not there when all are closed; `relays_see` is the
+/// Property: the `setup` line names only the open gaps and the page that closes them, and is not there when all are
+/// closed; `relays_see` is the
 /// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
 /// "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
 /// of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
-fn setup_line_names_the_open_gaps() {
+fn setup_line_names_the_page() {
     let file_text = default_file();
     let path = named("setup-gaps", &file_text);
     let (code, doc) = check(&path, &["--strict"]);
@@ -2668,9 +2680,10 @@ fn setup_line_names_the_open_gaps() {
     let (setup, shown) = run(false);
     assert_eq!(setup, serde_json::json!(["heartbeat off"]));
     let line = shown.lines().find(|l| l.starts_with("setup")).unwrap();
-    assert!(
-        line.starts_with("setup\theartbeat off · how: https://bigbrotr.com/docs/"),
-        "{line}"
+    let version = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+    assert_eq!(
+        line,
+        format!("setup\theartbeat off · how: https://bigbrotr.com/docs/{version}/setup")
     );
     let alerts = |shown: &str| {
         let line = shown.lines().find_map(|l| l.strip_prefix("alerts\t"));
@@ -2713,6 +2726,13 @@ fn errors_v03() {
             "unknown-key",
             3,
             "relay",
+        ),
+        (
+            "write it in [census]",
+            collect("geohash_precision = 4\n"),
+            "unknown-key",
+            3,
+            "geohash_precision",
         ),
         (
             "wrong type",
@@ -2764,9 +2784,9 @@ fn errors_v03() {
             "collect.since",
         ),
         (
-            "short duration",
-            collect("since = \"7d\"\n"),
-            "short-duration",
+            "unknown duration",
+            collect("since = \"7 weeks\"\n"),
+            "time-window",
             3,
             "collect.since",
         ),
@@ -3162,4 +3182,217 @@ fn kind_lines_at_the_edges() {
         assert_eq!(code, 0, "{rules}: {doc}");
         assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }
+}
+
+/// The block `exposed` of a text on a terminal.
+fn exposed(text: &str) -> String {
+    let block = text.lines().skip_while(|l| *l != "exposed");
+    let rest = |(i, l): &(usize, &str)| *i == 0 || l.starts_with(' ');
+    block
+        .enumerate()
+        .take_while(rest)
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
+/// The file `name` with the table `[serve]` of these lines.
+fn serving(name: &str, serve: &str) -> PathBuf {
+    let text = format!(
+        "[collect]\nrelays = \"discovered\"\n\n[serve]\n{serve}\n\n[resources]\nmemory = \"11GB\"\n"
+    );
+    named(&format!("exposed-{name}"), &text)
+}
+
+const PUBLIC: &str = "access = \"public\"";
+
+/// Property: in `private` mode the block says that nobody reads without a token, names no limit of an anonymous reader,
+/// and has a line of what goes out only when something does. Source of truth: docs/spec/config.md#config-check.
+#[test]
+fn exposed_block_private() {
+    let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
+    let only = "exposed\n  pages, api    with a token only\n";
+    assert_eq!(exposed(&text), only);
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json["exposed"]["access"], "private");
+    assert_eq!(json["exposed"]["anonymous"], Value::Null);
+    assert_eq!(json["exposed"]["proxy"], Value::Null);
+
+    let (mut doc, _) = on_terminal(&serving("api", "surfaces = [\"api\"]"), &[]);
+    let api = "exposed\n  api           with a token only\n";
+    assert_eq!(exposed(&self::text(&doc, true)), api);
+    for (nip66, nip85, says) in [
+        (true, false, "NIP-66 on"),
+        (false, true, "NIP-85 on"),
+        (true, true, "NIP-66 on · NIP-85 on"),
+    ] {
+        let block = doc.exposed.as_mut().unwrap();
+        (block.publishes_nip66, block.publishes_nip85) = (nip66, nip85);
+        let says = format!("{api}  published     {says}\n");
+        assert_eq!(exposed(&self::text(&doc, true)), says);
+    }
+    let pipe = self::text(&doc, false);
+    assert!(
+        pipe.contains("\nexposed\tapi\twith a token only\n"),
+        "{pipe}"
+    );
+}
+
+/// Property: the file of the example prints its block, line by line, with no warning, also under `--strict`; what
+/// stands in front is named as it is, with `!` when nothing gives HTTPS; one surface is named alone. Source of truth: the
+/// second example of docs/spec/config.md#config-check, read from the spec text.
+#[test]
+fn exposed_block_public() {
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let example = part.split("```").nth(1).unwrap();
+    let path = serving("public", PUBLIC);
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(
+        (code, &doc["warnings"]),
+        (0, &serde_json::json!([])),
+        "{doc}"
+    );
+
+    let (mut doc, _) = on_terminal(&path, &[]);
+    let mut with = |profile, domain, trusted_proxies| {
+        let proxy = crate::config::exposed::ProxyPlan {
+            profile,
+            domain,
+            trusted_proxies,
+        };
+        doc.exposed.as_mut().unwrap().proxy = Some(proxy);
+        let text = text(&doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        exposed(&text)
+    };
+    assert_eq!(with(true, true, 0), exposed(example));
+    let last = |block: String| block.lines().last().unwrap().to_owned();
+    for (block, says) in [
+        (with(false, false, 0), "  proxy         ! none, so no HTTPS"),
+        (
+            with(true, false, 0),
+            "  proxy         ! COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (with(false, false, 2), "  proxy         ✓ your own"),
+    ] {
+        assert!(last(block.clone()).starts_with(says), "{block}");
+    }
+
+    let api = serving("public-api", &format!("{PUBLIC}\nsurfaces = [\"api\"]"));
+    let block = exposed(&on_terminal(&api, &[]).1);
+    assert!(
+        block.starts_with("exposed\n  api           to anyone, read-only"),
+        "{block}"
+    );
+    assert!(!block.contains("pages"), "{block}");
+}
+
+/// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once
+/// are those that ClickHouse holds for `reader_public`, the others those of the quotas of serve, whose window is a
+/// minute; the paths behind a token are the ones that the router marks, all of them of the two resources that the text
+/// names. Source of truth: the settings of `reader_public` on the engine, `Limits::START` and the marks of the router.
+#[tokio::test]
+async fn exposed_limits_are_those_of_serve() {
+    use bigbrotr_serve::http::{Limits, Mark};
+    let (doc, _) = on_terminal(&serving("limits", PUBLIC), &[]);
+    let block = doc.exposed.unwrap();
+    let plan = block.anonymous.unwrap();
+
+    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let sql = "SELECT toUInt64(getSetting('max_rows_to_read')), toUInt64(getSetting('max_execution_time')), \
+               toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_concurrent_queries_for_user'))";
+    let public = db.clickhouse_as(&db.reader_public().await);
+    let held: (u64, u64, u64, u64) = public.query(sql).fetch_one().await.unwrap();
+    let said = (
+        plan.request_rows,
+        plan.request_s,
+        plan.request_memory_bytes,
+        u64::try_from(plan.requests).unwrap(),
+    );
+    assert_eq!(said, held);
+
+    let serve = Limits::START;
+    assert_eq!(serve.window, std::time::Duration::from_secs(60));
+    assert_eq!(
+        (
+            plan.address_rows_per_minute,
+            plan.address_requests,
+            plan.rows_per_minute,
+            plan.waiting
+        ),
+        (
+            serve.address_rows,
+            serve.address_open,
+            serve.anonymous_rows,
+            serve.waiting
+        )
+    );
+
+    let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
+    let ops = |mark: Mark| mark == Mark::Ops;
+    let marked: Vec<String> = marks
+        .into_iter()
+        .filter(|m| ops(m.1))
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(block.needs_ops, marked);
+    let named = ["/status", "/config", "/v1/status", "/v1/config"];
+    assert!(
+        marked.iter().all(|path| named.contains(&path.as_str())),
+        "{marked:?}"
+    );
+}
+
+/// Property: with `access = "public"` the line `events` says that a marked event is served as it is stored and which
+/// command takes its content out, in the text and in `--json`, as its schema has it. Source of truth: the
+/// second example of docs/spec/config.md#config-check.
+#[test]
+fn public_says_marked() {
+    let line = |block: &str| -> String {
+        let lines = block.lines().skip_while(|l| !l.starts_with("  events "));
+        let own = |(i, l): &(usize, &str)| *i == 0 || l.starts_with("   ");
+        let words = lines
+            .enumerate()
+            .take_while(own)
+            .flat_map(|(_, l)| l.split_whitespace());
+        words.skip(1).collect::<Vec<_>>().join(" ")
+    };
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let path = serving("marked", PUBLIC);
+    let says = line(&exposed(&on_terminal(&path, &[]).1));
+    assert_eq!(says, line(&exposed(part.split("```").nth(1).unwrap())));
+    let (_, json) = check(&path, &[]);
+    assert_eq!(json["exposed"]["events"], Value::String(says));
+    // The block has the keys of its schema and no other, and the field is a text or `null`.
+    let schema = serde_json::to_value(schemars::schema_for!(ConfigCheckDoc)).unwrap();
+    let schema = &schema["$defs"]["ExposedDoc"]["properties"];
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&json["exposed"]), keys(schema));
+    assert_eq!(
+        schema["events"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+}
+
+/// Property: in `private` mode the text has no line `events`, and its field is `null`. Source of truth: the box of the
+/// line in docs/spec/config.md#config-check ("in `public` mode only").
+#[test]
+fn private_says_nothing() {
+    let path = serving("private", "access = \"private\"");
+    assert!(!on_terminal(&path, &[]).1.contains("deleted, vanished"));
+    assert_eq!(check(&path, &[]).1["exposed"]["events"], Value::Null);
 }

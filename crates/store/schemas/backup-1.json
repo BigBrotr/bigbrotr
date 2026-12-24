@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.backup/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manifest",
   "description": "`bigbrotr.backup/1`, `BACKUP.json`: the manifest of one backup. Written last: a backup with it is complete.",
@@ -68,10 +69,12 @@
   "required": [
     "format",
     "id",
+    "tag",
     "bigbrotr",
     "database",
     "bytes_written",
     "schema",
+    "schema_files",
     "epoch",
     "tables",
     "postgres",
@@ -96,7 +99,11 @@
           ],
           "format": "int64"
         }
-      }
+      },
+      "required": [
+        "last_acked",
+        "insert_day"
+      ]
     },
     "ManifestFormat": {
       "type": "string",

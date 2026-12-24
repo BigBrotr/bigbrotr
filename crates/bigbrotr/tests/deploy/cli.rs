@@ -227,12 +227,12 @@ fn restore_sets_each_user_from_its_file() {
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
     }));
-    // The data of each engine on a tmpfs, so a new container is an empty engine; the S3 server on the Compose network,
-    // so it keeps its data and its address while the engines are made again. Nothing is published.
+    // compose.yaml keeps the data of each engine in memory, so a new container is an empty engine; the S3 server on the
+    // Compose network, so it keeps its data and its address while the engines are made again. Nothing is published.
     project.set_overrides(&format!(
         "services:
-  clickhouse: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/clickhouse]}}
-  postgres: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/postgresql]}}
+  clickhouse: {{ports: !override []}}
+  postgres: {{ports: !override []}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
 "
@@ -276,6 +276,13 @@ fn restore_sets_each_user_from_its_file() {
     // The old host: the schema and its users through the cli, one row of the record, a backup.
     let (code, text) = ended(&bb(&dir, &["migrate"]).output().unwrap());
     assert_eq!(code, Some(0), "migrate in the cli: {text}");
+    // A file of the host that the service does not see (docs/spec/cli.md#rules).
+    let import = ["key", "import", "identity", "/nonexistent"];
+    let (code, text) = ended(&bb(&dir, &import).output().unwrap());
+    assert_eq!(code, Some(2), "{text}");
+    let why =
+        "sees only the install folder: copy the file into it, or give it on standard input (-)";
+    assert!(text.contains(why), "{text}");
     project.query(
         "INSERT INTO bigbrotr.config_log (at, config_hash, provenance, levels) \
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",

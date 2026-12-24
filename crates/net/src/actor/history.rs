@@ -32,9 +32,9 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
     CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
-    delivery, report_ends, request, stop_signal, write,
+    delivery, report_ends, stop_signal, write,
 };
-use crate::addr::{Kind, RequestSlot, Table};
+use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
 use crate::bandwidth::Take;
 use crate::dial::{DialError, Resolve, Socket};
@@ -112,8 +112,20 @@ pub(super) struct History<R> {
     delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
     nip42: Nip42,
-    /// The messages read while no session of the socket ran (`authenticate`): the next one counts them.
+    /// The messages read while no session of the socket ran (`authenticate`, `next`): the next one counts them.
     held: Cost,
+    /// The history socket is one that the work in hand found open, and no request of the work went out on it.
+    stood: bool,
+    /// The request that went out last, while the relay can have closed such a socket before it: until its first frame.
+    unheard: Option<Request>,
+}
+
+/// One request of the history socket (`History::send`).
+struct Request {
+    text: String,
+    method: Method,
+    /// A `COUNT` or a `NEG-OPEN`: the NIP-77 message limit holds from it on, and at credit 0 it does not go out.
+    neg: bool,
 }
 
 /// The history subscription of a walk, a fetch or a probe step: its id, whether a request went out on it, and
@@ -149,6 +161,8 @@ enum Read {
     /// At credit 0 the rest of the reservation does not cover the message.
     NoCredit,
     Stopped,
+    /// The relay had closed the socket before the request, which did not go out again: why (`History::again`).
+    Unsent(Answer),
 }
 
 /// How one request ended.
@@ -208,6 +222,20 @@ impl Outcomes {
     }
 }
 
+/// What `mark` costs `s` when its request reads past the message (`Running::past`): each message takes one of them
+/// with its first mark, and its end takes none. `None`: the message ends the request.
+fn past(s: &mut Running, mark: Option<&Mark>) -> Option<Cost> {
+    match mark? {
+        Mark::Head { bytes, .. } => {
+            s.past = s.past.checked_sub(1)?;
+            Some(Cost::dropped(1, *bytes))
+        }
+        // Its first mark ended no request, so this one ends none.
+        Mark::Tail { bytes } => Some(Cost::dropped(0, *bytes)),
+        Mark::Large { .. } => None,
+    }
+}
+
 /// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait for room outlasts
 /// the credit: when the governor removes it, a history session closes `no_credit` at the point reached
 /// (docs/spec/collect.md#scheduler, "Budget").
@@ -257,6 +285,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             delivered: Arc::default(),
             nip42: Nip42::default(),
             held: Cost::default(),
+            stood: false,
+            unheard: None,
         }
     }
 
@@ -277,48 +307,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// Takes the work in turn until `stop`, the end of the `Handle`, or the end of collect.
     async fn work(mut self) {
-        loop {
-            let open = self.socket.is_some();
-            // A socket with no work keeps its place in the pool until another relay needs it.
-            let idle = open.then(|| self.ctx.shared.table.idle());
-            let asked = async {
-                match &idle {
-                    Some(idle) => idle.asked().await,
-                    None => std::future::pending().await,
-                }
-            };
-            let work = tokio::select! {
-                // A stop wins over queued work: the work that waits is dropped unasked.
-                biased;
-                () = stop_signal(&mut self.stopped) => None,
-                () = self.ctx.sink.closed() => None,
-                w = self.queue.recv() => w,
-                () = asked => {
-                    self.close().await;
-                    continue;
-                }
-                () = self.ctx.shared.clock.sleep(IDLE), if open => {
-                    self.close().await;
-                    continue;
-                }
-            };
-            drop(idle);
+        while let Some(work) = self.next().await {
             match work {
-                Some(Work::Window {
+                Work::Window {
                     w,
                     session,
                     revisit,
-                }) => self.window(w, session, revisit).await,
-                Some(Work::Count { w, reply }) => self.count_of(w, reply).await,
-                Some(Work::Sync {
+                } => self.window(w, session, revisit).await,
+                Work::Count { w, reply } => self.count_of(w, reply).await,
+                Work::Sync {
                     w,
                     session,
                     local,
                     revisit,
-                }) => self.sync(w, session, local, revisit).await,
-                Some(Work::Fetch { ids, session }) => self.fetch(&ids, session).await,
-                Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
-                None => break,
+                } => self.sync(w, session, local, revisit).await,
+                Work::Fetch { ids, session } => self.fetch(&ids, session).await,
+                Work::Probe { ids, reply } => self.probe(&ids, reply).await,
             }
             // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
@@ -326,6 +330,64 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.close().await;
         self.deliveries_done().await;
+    }
+
+    /// The next work; `None` at `stop`, the end of the `Handle` or of collect. The open socket keeps its place in the
+    /// pool until another relay needs it, at most `IDLE`, and is read: a ping gets its pong, what else comes answers no
+    /// request and is dropped, and a socket that the relay closes gives its place back at once. The scheduler takes an
+    /// open socket as work with no new connection, so one that is gone must not count as open.
+    async fn next(&mut self) -> Option<Work> {
+        let clock = self.ctx.shared.clock.clone();
+        let mut until = clock.now() + IDLE;
+        let mut idle = self.socket.as_mut().map(|socket| {
+            let most = self.ctx.shared.limits.message_max;
+            socket.ws.get_mut().idle(Some(most));
+            self.ctx.shared.table.idle()
+        });
+        loop {
+            let asked = async {
+                match &idle {
+                    Some(idle) => idle.asked().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let frame = async {
+                match self.socket.as_mut() {
+                    Some(socket) => socket.ws.next().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let left = until.saturating_sub(clock.now());
+            let frame = tokio::select! {
+                // A stop wins over queued work: the work that waits is dropped unasked.
+                biased;
+                () = stop_signal(&mut self.stopped) => return None,
+                () = self.ctx.sink.closed() => return None,
+                work = self.queue.recv() => {
+                    self.stood = self.socket.is_some();
+                    if let Some(socket) = self.socket.as_mut() {
+                        socket.ws.get_mut().idle(None);
+                    }
+                    return work;
+                }
+                () = asked => None,
+                () = clock.sleep(left), if idle.is_some() => None,
+                frame = frame => Some(frame),
+            };
+            let Some(frame) = frame else {
+                idle = None;
+                self.close().await;
+                continue;
+            };
+            if let Some(mut socket) = self.socket.take() {
+                let read = self.frame(&mut socket, None, frame, &mut until).await;
+                if read.is_ok() {
+                    self.socket = Some(socket);
+                } else {
+                    idle = None;
+                }
+            }
+        }
     }
 
     /// The bucket in progress to collect (`Report::Delivered`).
@@ -411,7 +473,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::Closed | Read::Limit | Read::NoCredit | Read::Stopped => return false,
+                Read::Closed | Read::Limit | Read::NoCredit | Read::Stopped | Read::Unsent(_) => {
+                    return false;
+                }
             }
         }
         self.keep(socket);
@@ -580,6 +644,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self.ctx.running(session, access, method, asked, at);
         s.retries = retries;
         s.revisit = revisit;
+        s.asked = Some(false);
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {
             t_from: w.t_to,
@@ -750,6 +815,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(_) => return,
             };
             let ids = chunk.clone();
+            s.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
@@ -773,9 +839,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     },
                 )
                 .await;
-            if matches!(answer, Answer::Eose) && (1..chunk.len()).contains(&left.len()) {
-                // Some of its ids and not all: the relay can have cut the answer at its own limit. Each such answer
-                // leaves fewer ids, so the requests end.
+            let large = chunk.len() - s.past;
+            if matches!(answer, Answer::Eose | Answer::Lost)
+                && (1..chunk.len()).contains(&left.len())
+                && left.len() > large
+            {
+                // Some of its ids and not all, and more are left than came too large: the relay can have cut the
+                // answer at its own limit, or ended the socket in it. Each such answer leaves fewer ids, so the
+                // requests end.
                 missed.extend(skipped);
                 requests.push_front(left);
                 continue;
@@ -935,53 +1006,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         reserve: &mut Option<Permit>,
         mut fate: impl FnMut(Result<&Admitted, Reject>) -> Fate,
     ) -> Answer {
-        let clock = self.ctx.shared.clock.clone();
-        self.credit(reserve);
-        let mut socket = match self.open(reserve).await {
+        let request = Request {
+            text: msg.encode(),
+            method: s.method,
+            neg: false,
+        };
+        let mut socket = match self.send(request, Some(s), reserve).await {
             Ok(socket) => socket,
             Err(answer) => return answer,
         };
-        // The first take of the request: the bytes that its permit reserves for the answer.
-        let reserved = reserve.as_ref().map_or(0, Permit::bytes);
-        let Some(take) = self.budget(reserved).await else {
-            return Answer::Lost;
-        };
-        let Some(slot) = self.slot().await else {
-            return Answer::Lost;
-        };
-        let Ok(slot) = slot else {
-            self.keep(socket);
-            return Answer::Paused;
-        };
-        // At credit 0 a request with no reservation reads nothing of its answer (`read`: `NoCredit`), and its slot can
-        // come after the governor removed the credit (a probe step of `limit` 0 reserves 0 B): it stays here, and its
-        // slot is spent, as the `COUNT` of a NIP-77 session (docs/spec/flow.md#permits, item 3).
-        if reserved == 0 && self.ctx.pool.credit().get() == 0 {
-            self.keep(socket);
-            return Answer::NoPermit;
-        }
-        let received = self.ctx.shared.table.metrics().received(s.method);
-        socket.ws.get_mut().count(received);
-        if request(&mut socket, slot, msg.encode()).await.is_err() {
-            return Answer::Unsent;
-        }
-        if let Some(take) = take {
-            socket.ws.get_mut().allow(take);
-        }
-        s.sent = Some(clock.now());
-        s.sent_ms = clock.unix_ms();
+        let clock = self.ctx.shared.clock.clone();
         let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
-        let within = s.within.map(|within| clock.now() + within);
-        let over = || within.is_some_and(|end| clock.now() >= end);
+        let over = |s: &Running| s.until().is_some_and(|end| clock.now() >= end);
         loop {
             let (text, permit, at) = match self
                 .read(&mut socket, Some(s), reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit, at) => (text, permit, at),
-                Read::Silent if answered && over() => {
+                Read::Silent if answered && over(s) => {
                     self.keep(socket);
                     return Answer::Eose;
                 }
@@ -993,11 +1038,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // socket error or `stop` ends it where it got to.
                 Read::Closed | Read::Limit | Read::Stopped => return Answer::Lost,
                 Read::NoCredit => return Answer::Budget,
+                Read::Unsent(answer) => return answer,
             };
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
                     // A busy relay gives the read no silent moment.
-                    if over() {
+                    if over(s) {
                         self.keep(socket);
                         return Answer::Eose;
                     }
@@ -1042,7 +1088,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline
                     // (docs/spec/collect.md#req-walk, rule 8).
                     deadline = self.deadline();
-                    if let Some(end) = within {
+                    if let Some(end) = s.until() {
                         deadline = deadline.min(end);
                     }
                 }
@@ -1085,6 +1131,108 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// Sends `r` for the session `s` on the history socket, dialled when there is none (`open`), after its first take from
+    /// the bandwidth budget, the bytes that `reserve` holds for its answer, and with the slot of the host ceiling. A
+    /// socket that the work found open can be one that the relay closed: when this send fails, or the relay closes
+    /// before its first frame (`again`), the request goes out once more, on a new connection of this hour (`redials`).
+    /// `Err`: nothing went out; as `open`, and `Paused` for a pause that began while the request waited for its slot (the
+    /// socket stays), `Unsent` when the send failed, `Lost` at `stop`.
+    async fn send(
+        &mut self,
+        mut r: Request,
+        s: Option<&mut Running>,
+        reserve: &mut Option<Permit>,
+    ) -> Result<Socket, Answer> {
+        let socket = loop {
+            // The permits of the request and of the samples are held from here on, also while it waits for the budget
+            // and its slot on an open socket.
+            self.credit(reserve);
+            let mut socket = self.open(s.as_deref(), reserve).await?;
+            let stood = std::mem::take(&mut self.stood);
+            let received = self.ctx.shared.table.metrics().received(r.method);
+            let limit = socket.ws.get_mut();
+            if r.neg {
+                limit.set_max(self.ctx.shared.limits.neg_message_max);
+            }
+            limit.count(received);
+            let reserved = reserve.as_ref().map_or(0, Permit::bytes);
+            let take = self.budget(reserved).await.ok_or(Answer::Lost)?;
+            let Ok(slot) = self.slot().await.ok_or(Answer::Lost)? else {
+                self.keep(socket);
+                return Err(Answer::Paused);
+            };
+            // The slot can come after the governor removed the credit. A request with no reservation would then read
+            // nothing of its answer (`read`: `NoCredit`; a probe step of `limit` 0 reserves 0 B): it stays here, and its
+            // slot is spent (docs/spec/flow.md#permits, item 3).
+            if (r.neg || reserved == 0) && self.ctx.pool.credit().get() == 0 {
+                self.keep(socket);
+                return Err(Answer::NoPermit);
+            }
+            let text = match stood {
+                true => r.text.clone(),
+                false => std::mem::take(&mut r.text),
+            };
+            match self.ctx.request(&mut socket, slot, text).await {
+                Ok(()) => {}
+                Err(()) => {
+                    // Its place returns before `redials` reads the table.
+                    drop(socket);
+                    if stood && self.redials() {
+                        continue;
+                    }
+                    return Err(Answer::Unsent);
+                }
+            }
+            if let Some(take) = take {
+                socket.ws.get_mut().allow(take);
+            }
+            self.unheard = stood.then_some(r);
+            break socket;
+        };
+        if let Some(s) = s {
+            s.sent = Some(self.ctx.shared.clock.now());
+            s.sent_ms = self.ctx.shared.clock.unix_ms();
+        }
+        Ok(socket)
+    }
+
+    /// Whether the relay has a connection of this hour left. A request that found its socket closed, and the next request
+    /// of a session whose socket ended, go out only on such a one: the wait for the next hour would hold the session, its
+    /// window and its month till then (docs/spec/collect.md#history-reach).
+    fn redials(&self) -> bool {
+        self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
+    }
+
+    /// The relay closed `socket`. When the request that waits on it went out on a socket that stood without work, and no
+    /// frame came since, the relay had closed it before: the request goes out once more, on a new connection that takes
+    /// the place of `socket`, when the hour has one left (`redials`). `None`: it is out again. `Some`: the read that this
+    /// close is.
+    async fn again(
+        &mut self,
+        socket: &mut Socket,
+        mut s: Option<&mut Running>,
+        reserve: &mut Option<Permit>,
+    ) -> Option<Read> {
+        let Some(r) = self.unheard.take() else {
+            return Some(Read::Closed);
+        };
+        if let Some(s) = s.as_deref_mut() {
+            s.sent = None;
+        }
+        // The dial can wait for the place.
+        socket.leave();
+        if !self.redials() {
+            return Some(Read::Unsent(Answer::Unsent));
+        }
+        match self.send(r, s, reserve).await {
+            Ok(new) => {
+                *socket = new;
+                None
+            }
+            Err(answer) => Some(Read::Unsent(answer)),
+        }
+    }
+
     /// The clock time by which the answer to the request just sent must come: `Ctx::silent` from now. Frames that are
     /// not that answer do not move it, so a relay that sends other frames cannot hold a request open
     /// (docs/spec/collect.md#req-walk, rule 8).
@@ -1099,6 +1247,31 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// (docs/spec/collect.md#req-walk, rules 6 and 7): it moves `deadline` for the caller too, so the read after a
     /// frame that is no answer does not start past it. At credit 0 a frame past the reservation is `NoCredit`.
     async fn read(
+        &mut self,
+        socket: &mut Socket,
+        mut s: Option<&mut Running>,
+        reserve: &mut Option<Permit>,
+        deadline: &mut Duration,
+    ) -> Read {
+        let read = self
+            .arrival(socket, s.as_deref_mut(), reserve, deadline)
+            .await;
+        self.unheard = None;
+        // The first read after its first request: here the actor knows that the request did not go into a closed socket.
+        // A stop that comes first says nothing of the relay.
+        if let Some(s) = s
+            && s.asked == Some(false)
+            && s.sent.is_some()
+            && !matches!(read, Read::Stopped)
+        {
+            s.asked = Some(true);
+            self.ctx.report(Report::Asked { session: s.id }).await;
+        }
+        read
+    }
+
+    /// `read`, with no word to collect.
+    async fn arrival(
         &mut self,
         socket: &mut Socket,
         mut s: Option<&mut Running>,
@@ -1122,50 +1295,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 *deadline = clock.now() + silent;
                 continue;
             }
-            match frame {
-                Some(Some(Ok(Message::Text(text)))) => {
-                    self.received(s.as_deref_mut(), Cost::message(text.len()));
-                    self.ctx
-                        .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
-                    // A challenge of the relay holds for the socket, whatever request it came in; the `OK` of the
-                    // `AUTH` is the answer that `authenticate` waits for.
-                    self.nip42.read(text.as_bytes());
-                    let at = clock.unix_ms();
-                    self.deliver(Some(text.as_bytes()), at, deadline).await;
-                    break (Bytes::from(text), at);
-                }
-                // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
-                // above the limit, the first mark of the socket.
-                Some(Some(Ok(Message::Binary(_)))) => {
-                    let limit = socket.ws.get_mut();
-                    let mark = limit.mark();
-                    let unmarked = limit.unmarked();
-                    if let Some(Mark::Head { head, bytes }) = mark {
-                        let read = bytes.saturating_add(unmarked);
-                        self.ctx.served(read);
-                        self.deliver(Some(&head), clock.unix_ms(), deadline).await;
-                        self.received(s.as_deref_mut(), Cost::dropped(1, read));
+            let Some(frame) = frame else {
+                return Read::Silent;
+            };
+            match self.frame(socket, s.as_deref_mut(), frame, deadline).await {
+                Ok(Some(text)) => break text,
+                Ok(None) => {}
+                Err(Read::Closed) => {
+                    if let Some(read) = self.again(socket, s.as_deref_mut(), reserve).await {
+                        return read;
                     }
-                    if let Some(s) = s.as_mut() {
-                        s.message_limit = true;
-                    }
-                    return Read::Limit;
+                    *deadline = self.deadline();
                 }
-                Some(Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong {
-                    ..
-                })))) => {
-                    if let Some(s) = s.as_mut() {
-                        s.message_limit = true;
-                    }
-                    return Read::Limit;
-                }
-                Some(Some(Ok(Message::Pong(_)))) => {
-                    self.deliver(None, clock.unix_ms(), deadline).await;
-                }
-                // A ping gets its pong from the WebSocket layer; it answers no request.
-                Some(Some(Ok(Message::Ping(_) | Message::Frame(_)))) => {}
-                None => return Read::Silent,
-                Some(None | Some(Ok(Message::Close(_)) | Err(_))) => return Read::Closed,
+                Err(read) => return read,
             }
         };
         let before = clock.now();
@@ -1185,6 +1327,71 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Read::Limit
             }
             Carved::NoCredit => Read::NoCredit,
+        }
+    }
+
+    /// What came of a read of `socket` for `s`, with no wait for a permit: a text frame and the time it came, counted in
+    /// `s` (`received`); `None` for a frame that answers no request. `Err`: `Closed` or `Limit`.
+    async fn frame(
+        &mut self,
+        socket: &mut Socket,
+        mut s: Option<&mut Running>,
+        frame: Option<Result<Message, tungstenite::Error>>,
+        deadline: &mut Duration,
+    ) -> Result<Option<(Bytes, i64)>, Read> {
+        let at = self.ctx.shared.clock.unix_ms();
+        match frame {
+            Some(Ok(Message::Text(text))) => {
+                self.received(s, Cost::message(text.len()));
+                self.ctx
+                    .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
+                // A challenge of the relay holds for the socket, whatever request it came in; the `OK` of the
+                // `AUTH` is the answer that `authenticate` waits for.
+                self.nip42.read(text.as_bytes());
+                self.deliver(Some(text.as_bytes()), at, deadline).await;
+                Ok(Some((Bytes::from(text), at)))
+            }
+            // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
+            // above the limit, the first mark of the socket.
+            Some(Ok(Message::Binary(_))) => {
+                let limit = socket.ws.get_mut();
+                let mark = limit.mark();
+                let unmarked = limit.unmarked();
+                let past = s.as_deref_mut().and_then(|s| past(s, mark.as_ref()));
+                if let Some(Mark::Head { head, .. }) = &mark {
+                    self.deliver(Some(head), at, deadline).await;
+                }
+                if let Some(cost) = past {
+                    self.ctx.served(cost.bytes);
+                    self.received(s, cost);
+                    self.unheard = None;
+                    // The answer goes on: no silence.
+                    *deadline = self.deadline();
+                    return Ok(None);
+                }
+                if let Some(Mark::Head { bytes, .. }) = mark {
+                    let read = bytes.saturating_add(unmarked);
+                    self.ctx.served(read);
+                    self.received(s.as_deref_mut(), Cost::dropped(1, read));
+                }
+                if let Some(s) = s {
+                    s.message_limit = true;
+                }
+                Err(Read::Limit)
+            }
+            Some(Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. }))) => {
+                if let Some(s) = s {
+                    s.message_limit = true;
+                }
+                Err(Read::Limit)
+            }
+            Some(Ok(Message::Pong(_))) => {
+                self.deliver(None, at, deadline).await;
+                Ok(None)
+            }
+            // A ping gets its pong from the WebSocket layer; it answers no request.
+            Some(Ok(Message::Ping(_) | Message::Frame(_))) => Ok(None),
+            None | Some(Ok(Message::Close(_)) | Err(_)) => Err(Read::Closed),
         }
     }
 
@@ -1241,15 +1448,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// answers of the samples give their bytes back for the dial and take them again once the socket is open, so the
     /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
     /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
-    /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). `Err` as `dial`; `NoPermit` at
+    /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
+    /// `Report::Asked` waits for no next hour (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
     /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
-    async fn open(&mut self, reserve: &mut Option<Permit>) -> Result<Socket, Answer> {
+    async fn open(
+        &mut self,
+        s: Option<&Running>,
+        reserve: &mut Option<Permit>,
+    ) -> Result<Socket, Answer> {
         if let Some(socket) = self.socket.take() {
             return Ok(socket);
         }
         if self.nip42.sent() {
             return Err(Answer::Lost);
+        }
+        if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
+            return Err(Answer::Unsent);
         }
         // The permits drop here, their bytes back in the pool for the dial.
         let held = reserve.take().map(|p| p.bytes());
@@ -1296,6 +1511,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 self.ctx.dialled(None);
                 self.nip42 = Nip42::default();
+                self.stood = false;
                 Ok(open.socket)
             }
             // The request cannot go out (docs/spec/collect.md#backoff, rule 3); no connection was tried.

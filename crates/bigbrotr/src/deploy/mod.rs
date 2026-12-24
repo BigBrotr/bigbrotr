@@ -9,11 +9,11 @@ use std::path::Path;
 
 use bigbrotr_store::applied;
 use bigbrotr_store::ops::backup::COPIES;
-use clap::CommandFactory;
+use bigbrotr_store::ops::doctor::WrongFolder;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Cli, Failure, Global, Out, Shell, Style};
+use crate::cli::{Failure, Global, Out, Shell, Style};
 use crate::config::seeds::Seeds;
 use crate::config::{Checked, Finding, NO_FILE};
 
@@ -218,16 +218,22 @@ pub(crate) fn file(path: &Path) -> Option<applied::File> {
     })
 }
 
-/// What `doctor` refuses before it reads the engines (docs/spec/deploy.md#data-folder): a bind folder of another uid,
-/// in which a service cannot write. `file`: the one of `-c`.
-pub(crate) fn foreign_folder(file: &Path) -> Option<Failure> {
-    let found = env::installed(env::Toml::of(&checked(file))?)?.ok()?;
-    let refusal = found.owned_by(found.foreign.first()?);
-    Some(Failure::config(
-        refusal.what,
-        "a service of this installation cannot write in it; doctor read no engine".into(),
-        refusal.fix,
-    ))
+/// The bind folders of another uid, in which a service cannot write, for `doctor` (docs/spec/deploy.md#data-folder).
+/// `file`: the one of `-c`.
+pub(crate) fn wrong_folders(file: &Path) -> Vec<WrongFolder> {
+    let read = || env::installed(env::Toml::of(&checked(file))?)?.ok();
+    let wrong = |found: env::Installed| -> Vec<WrongFolder> {
+        let of = |folder: &(String, u32)| {
+            let refusal = found.owned_by(folder);
+            WrongFolder {
+                path: folder.0.clone(),
+                detail: refusal.what,
+                fix: refusal.fix,
+            }
+        };
+        found.foreign.iter().map(of).collect()
+    };
+    read().map(wrong).unwrap_or_default()
 }
 
 /// `bigbrotr completions <shell>`: the completion script on stdout, from the command tree of this binary.
@@ -239,7 +245,12 @@ pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
         Shell::Fish => Of::Fish,
     };
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut Cli::command(), "bigbrotr", &mut script);
+    clap_complete::generate(
+        shell,
+        &mut crate::cli::help::command(),
+        "bigbrotr",
+        &mut script,
+    );
     let script = String::from_utf8(script).map_err(|e| {
         Failure::internal("the completion script is not text".into(), e.to_string())
     })?;

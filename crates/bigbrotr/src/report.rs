@@ -214,8 +214,9 @@ fn shown(value: Value) -> Value {
 /// `message` with `TEXT` in each pair of quotes that holds no word of the program and no relay URL: a finding quotes
 /// the value that it refuses. A value with no closing quote goes to its end.
 fn no_quoted(message: &str) -> String {
-    // A value with a user or a password comes without its start, so without its first quote.
-    let message = message.replace(" …@", " \"…@");
+    // A value with a user or a password comes without its start, so without its first quote. The quote that a shell takes
+    // inside a word of single quotes ends no value.
+    let message = message.replace(" …@", " \"…@").replace(r"'\''", "’");
     let mut out = String::with_capacity(message.len());
     let mut rest = message.as_str();
     while let Some(at) = rest.find(['"', '\'']) {
@@ -812,6 +813,7 @@ mod tests {
                 { "message": "token = [\"a\\\"MARK\", \"MARK\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"b.example.com\" \"wss://c MARK\"" },
                 { "message": "nip05 = …@MARK\": write \"MARK" },
+                { "message": r"of uid 0: sudo chown -R 1:1 '/srv/MARK'\''s/data'" },
             ],
         });
         let expected = json!({
@@ -845,6 +847,7 @@ mod tests {
                 { "message": "token = [\"(text)\", \"(text)\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"(text)\" \"(text)\"" },
                 { "message": "nip05 = \"(text)\": write \"(text)" },
+                { "message": "of uid 0: sudo chown -R 1:1 '(text)'" },
             ],
         });
         assert_eq!(without_text(config), expected);

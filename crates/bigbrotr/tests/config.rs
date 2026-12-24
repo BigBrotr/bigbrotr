@@ -533,7 +533,7 @@ async fn collect_with(
     }
 }
 
-// Property: `config check`, in `--json` and in the text, marks a row "not applied in this build" exactly when collect
+// Property: `config check`, in `--json` and in the text, marks a row "not applied yet" exactly when collect
 // of this build does not do what the row says, and `--kinds` names the level at which collect stores each kind; with
 // `encrypted` below `full` the note "encrypted content is not stored" prints. Two files: every key at its default (the
 // relays and `memory` aside), and other values of `since`, `provenance`, `default`, `encrypted`, two kind rules (one of
@@ -615,7 +615,7 @@ async fn not_applied_in_this_build() {
         }
         let shown = String::from_utf8(
             bin()
-                .args(["config", "check"])
+                .args(["config", "check", "-v"])
                 .arg(&path)
                 .output()
                 .unwrap()
@@ -630,7 +630,7 @@ async fn not_applied_in_this_build() {
                 .find(|l| l.starts_with(&format!("{key}\t")))
                 .unwrap_or_else(|| panic!("no line {key}: {shown}"));
             assert_eq!(
-                line.contains(" · not applied in this build: "),
+                line.contains(" · not applied yet: "),
                 !applied,
                 "{name}: {line}"
             );
