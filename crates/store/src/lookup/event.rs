@@ -12,11 +12,13 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, url};
 
-use super::page::{self, Answer};
+use super::page::{self, Answer, FirstRelays};
 use super::{BODY, Body, LookupError, Reads, lists};
 use crate::calendar;
+use crate::locator::Look;
 use crate::{Error, ch_error};
 
 /// The read path of an answer (docs/spec/api.md#read-paths); informative, as `plan` of every response.
@@ -43,6 +45,66 @@ impl Plan {
 pub struct Found {
     pub doc: EventDoc,
     pub plan: Plan,
+}
+
+/// An event that a lookup found, before the views of its sightings and its presence are read (`Seen`).
+#[derive(Clone, Debug)]
+pub struct Head {
+    pub(super) doc: EventDoc,
+    pub(super) plan: Plan,
+    /// The instant of the presence.
+    pub(super) at_ms: i64,
+    /// The look at `id_index` before the first read through it.
+    pub(super) before: Look,
+}
+
+impl Head {
+    /// The document of the event, without the parts of `Seen`.
+    pub fn doc(&self) -> &EventDoc {
+        &self.doc
+    }
+
+    pub fn plan(&self) -> Plan {
+        self.plan
+    }
+}
+
+/// The parts of the document of an event that say where it was seen, with the words of those that are missing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub(super) sightings: Option<SightingCounts>,
+    presence: Option<EventPresence>,
+    write_relays: Option<WriteRelays>,
+    missing: Vec<(String, MissingWord)>,
+}
+
+impl Seen {
+    /// Of an event whose insert period has provenance `off`.
+    pub(super) fn not_recorded() -> Seen {
+        let missing = ["sightings", "presence", "write_relays"];
+        Seen {
+            missing: missing
+                .map(|field| (field.to_owned(), MissingWord::NotRecorded))
+                .into(),
+            ..Seen::default()
+        }
+    }
+
+    /// Puts the parts into `doc`, their words before those that it has.
+    pub fn fill(self, doc: &mut EventDoc) {
+        doc.sightings = self.sightings;
+        doc.presence = self.presence;
+        doc.write_relays = self.write_relays;
+        doc.missing.0.splice(0..0, self.missing);
+    }
+}
+
+/// The kind 10002 of an author that held at the time of an event.
+struct WriteList {
+    id: String,
+    created_at: u64,
+    /// The URL of each write relay with its canonical relay, which is itself where the registry does not hold it.
+    relays: Vec<(RelayUrl, String)>,
 }
 
 /// A version whose `created_at` is more than this after its arrival does not compete (docs/spec/data.md#current-state).
@@ -185,40 +247,10 @@ impl Reads<'_> {
         })
     }
 
-    /// The document of `body` at `at_ms`. `indexed`: the id index holds the event, so the lookup views can read its
-    /// sightings and its presence; a scan answer has them `null`.
-    pub(super) async fn document(
-        &self,
-        body: Body,
-        at_ms: i64,
-        indexed: bool,
-    ) -> Result<EventDoc, LookupError> {
+    /// The document of `body` without the parts of `Seen`.
+    pub(super) async fn bare(&self, body: Body) -> Result<EventDoc, LookupError> {
         let (versions, replaced) = self.coordinate(&body).await?;
         let provenance = self.provenance(&body).await?;
-        let mut missing = Vec::new();
-        let (sightings, presence, write_relays) = match provenance {
-            Provenance::Off => {
-                for field in ["sightings", "presence", "write_relays"] {
-                    missing.push((field.to_owned(), MissingWord::NotRecorded));
-                }
-                (None, None, None)
-            }
-            Provenance::All if indexed => {
-                let rows = page::seen(self, &body.id).await?;
-                let answers = page::answers(self, &body.id, at_ms).await?;
-                let summary = page::summary(&answers)?;
-                let write_relays = self.write_relays(&body, &answers).await?;
-                (
-                    counts(&rows),
-                    Some(EventPresence {
-                        at_ms,
-                        counts: summary,
-                    }),
-                    write_relays,
-                )
-            }
-            Provenance::All => (None, None, None),
-        };
         let id = body.id.clone();
         Ok(EventDoc {
             format: EventFormat::V1,
@@ -230,9 +262,9 @@ impl Reads<'_> {
             },
             insert_day: calendar::date(u64::from(body.insert_day)),
             provenance,
-            sightings,
-            presence,
-            write_relays,
+            sightings: None,
+            presence: None,
+            write_relays: None,
             marks: Marks {
                 deletion_requested: None,
                 expired: None,
@@ -243,7 +275,7 @@ impl Reads<'_> {
             vanish_request: None,
             versions,
             references: None,
-            missing: Missing(missing),
+            missing: Missing::default(),
             links: EventLinks {
                 relays: format!("/v1/events/{id}/relays"),
             },
@@ -259,70 +291,77 @@ impl Reads<'_> {
         })
     }
 
-    /// The author's write relays at `created_at` of `body` (docs/spec/api.md#res-event): the kind 10002 version that
-    /// held then (the newest competing version at or before it, docs/spec/data.md#current-state), its relays with no
-    /// marker or the `write` marker, each as its canonical relay (relay map) and once, with the presence word of the
-    /// event there; a declared relay that is not collected at `at_ms` counts `unknown`. `null` when no stored version
-    /// held, or it is stored at `meta`. A tag value that the URL rules refuse names no relay and is not counted.
-    async fn write_relays(
+    /// Where `event` was seen up to `at_ms`, from one read of each view; with `limit` its first relays too, that many.
+    pub(super) async fn seen(
         &self,
-        body: &Body,
-        answers: &[Answer],
-    ) -> Result<Option<WriteRelays>, LookupError> {
-        let mut versions = self.versions(Kind(10_002), &body.pubkey).await?;
-        versions.retain(|v| v.created_at <= body.created_at);
+        event: &EventBody,
+        at_ms: i64,
+        limit: Option<usize>,
+    ) -> Result<(Seen, Option<FirstRelays>), LookupError> {
+        let rows = page::seen(self, &event.id).await?;
+        let answers = page::answers(self, &event.id, at_ms).await?;
+        let list = self.write_list(event).await?;
+        let seen = Seen {
+            sightings: counts(&rows),
+            presence: Some(EventPresence {
+                at_ms,
+                counts: page::summary(&answers)?,
+            }),
+            write_relays: match &list {
+                Some(list) => Some(write_relays(list, &answers)?),
+                None => None,
+            },
+            missing: Vec::new(),
+        };
+        let Some(limit) = limit else {
+            return Ok((seen, None));
+        };
+        let declared = list.map_or(Vec::new(), |list| list.relays);
+        let first = page::first(self, event, (&rows, &answers), at_ms, limit, declared).await?;
+        Ok((seen, Some(first)))
+    }
+
+    /// The version of the author's kind 10002 that held at `created_at` of `event` (docs/spec/api.md#res-event): the
+    /// newest competing version at or before it (docs/spec/data.md#current-state), with its relays that have no marker
+    /// or the `write` marker. `None` when no stored version held, or it is stored at `meta`. A tag value that the URL
+    /// rules refuse names no relay and is not counted.
+    async fn write_list(&self, event: &EventBody) -> Result<Option<WriteList>, LookupError> {
+        let mut versions = self.versions(Kind(10_002), &event.pubkey).await?;
+        versions.retain(|v| v.created_at <= event.created_at);
         let Some(list) = self.winner(&versions).await? else {
             return Ok(None);
         };
         if list.level == "meta" {
             return Ok(None);
         }
-        let urls: BTreeSet<String> = list
+        let urls: BTreeMap<String, RelayUrl> = list
             .tags
             .iter()
             .filter(|t| t.first().is_some_and(|n| n == "r"))
             .filter(|t| t.get(2).is_none_or(|m| m == "write"))
             .filter_map(|t| t.get(1))
             .filter_map(|u| url::canonical(u).ok())
-            .map(|u| u.as_str().to_owned())
+            .map(|u| (u.as_str().to_owned(), u))
             .collect();
-        let canonical = self.canonical_relays(&urls).await?;
-        let declared: BTreeSet<&str> = urls
-            .iter()
-            .map(|u| canonical.get(u).map_or(u.as_str(), String::as_str))
-            .collect();
-        let mut c = WriteRelayCounts {
-            relay_list: list.id.clone(),
-            list_created_at: list.created_at,
-            declared: crate::count(declared.len()),
-            served: 0,
-            announced: 0,
-            absent: 0,
-            unknown: 0,
-        };
-        for relay in declared {
-            match answers.iter().find(|a| a.relay == relay).map(|a| a.word) {
-                Some(PresenceWord::Served) => c.served += 1,
-                Some(PresenceWord::Announced) => c.announced += 1,
-                Some(PresenceWord::Absent) => c.absent += 1,
-                Some(PresenceWord::Unknown) | None => c.unknown += 1,
-            }
-        }
-        WriteRelays::try_from(c)
-            .map(Some)
-            .map_err(|e| LookupError::Row {
-                view: "bb.presence_of",
-                detail: e.to_string(),
-            })
+        let names: Vec<&str> = urls.keys().map(String::as_str).collect();
+        let mut canonical = self.canonical_relays(&names).await?;
+        let relays = urls
+            .into_iter()
+            .map(|(name, url)| (url, canonical.remove(&name).unwrap_or(name)));
+        Ok(Some(WriteList {
+            id: list.id.clone(),
+            created_at: list.created_at,
+            relays: relays.collect(),
+        }))
     }
 
     /// The canonical relay (relay map) of each URL of `urls` that the registry holds.
     pub(super) async fn canonical_relays(
         &self,
-        urls: &BTreeSet<String>,
+        urls: &[&str],
     ) -> Result<BTreeMap<String, String>, Error> {
         let mut canonical = BTreeMap::new();
-        for list in lists(urls.iter().map(String::as_str)) {
+        for list in lists(urls.iter().copied()) {
             let rows: Vec<(String, String)> = self
                 .query("SELECT url, relay FROM bb.relay WHERE has(?, url)")
                 .bind(list)
@@ -333,6 +372,33 @@ impl Reads<'_> {
         }
         Ok(canonical)
     }
+}
+
+/// The words of the event on the relays of `list`, each canonical relay once; a declared relay that is not collected at
+/// the instant counts `unknown`.
+fn write_relays(list: &WriteList, answers: &[Answer]) -> Result<WriteRelays, LookupError> {
+    let declared: BTreeSet<&str> = list.relays.iter().map(|(_, relay)| &**relay).collect();
+    let mut c = WriteRelayCounts {
+        relay_list: list.id.clone(),
+        list_created_at: list.created_at,
+        declared: crate::count(declared.len()),
+        served: 0,
+        announced: 0,
+        absent: 0,
+        unknown: 0,
+    };
+    for relay in declared {
+        match answers.iter().find(|a| a.relay == relay).map(|a| a.word) {
+            Some(PresenceWord::Served) => c.served += 1,
+            Some(PresenceWord::Announced) => c.announced += 1,
+            Some(PresenceWord::Absent) => c.absent += 1,
+            Some(PresenceWord::Unknown) | None => c.unknown += 1,
+        }
+    }
+    WriteRelays::try_from(c).map_err(|e| LookupError::Row {
+        view: "bb.presence_of",
+        detail: e.to_string(),
+    })
 }
 
 /// The sighting counts of the rows of `bb.sightings_of`; `None` when the event has none.

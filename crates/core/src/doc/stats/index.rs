@@ -48,8 +48,8 @@ pub struct IndexItem {
     pub available: bool,
     /// The last insert day that the tables of the question hold, `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
-    /// The number that stands for the question in its last ended period; null for a question with none, and with its word
-    /// in `missing` before the log of the headline numbers has it.
+    /// The number that stands for the question in its last ended period; null for a question with none, for one whose last
+    /// two ended periods hold no event, and with its word in `missing` before the first number is shown.
     pub now: Option<Now>,
     pub links: QuestionLinks,
 }

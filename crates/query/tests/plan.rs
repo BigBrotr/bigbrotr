@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::Input;
-use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError, plan};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -34,7 +34,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Vec<String>) {
     let mut replayed = false;
     loop {
         let page = q
-            .events(f, after.as_ref(), ANSWER)
+            .events(f, Newest::OfAnyDate, after.as_ref(), ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
         let of_page = ids_of(&page);
@@ -50,8 +50,14 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Vec<String>) {
         }
         if !replayed {
             // the same cursor twice gives the same page: the server keeps no state that a replay changes
-            let once = q.events(f, after.as_ref(), ANSWER).await.unwrap();
-            let twice = q.events(f, after.as_ref(), ANSWER).await.unwrap();
+            let once = q
+                .events(f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await
+                .unwrap();
+            let twice = q
+                .events(f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await
+                .unwrap();
             assert_eq!(once, twice);
             replayed = true;
         }
@@ -426,7 +432,10 @@ async fn cheapest_path() {
                 max_rows_to_read: path.as_ref().map_or(ANSWER.max_rows_to_read, |_| 300_000),
                 ..ANSWER
             };
-            let page = q.events_by(&f, None, path, budget).await.unwrap();
+            let page = q
+                .events_by(&f, Newest::OfAnyDate, None, path, budget)
+                .await
+                .unwrap();
             pages.push((ids_of(&page), page.read_to.is_none()));
         }
         let fields = fields.join(", ");
@@ -520,6 +529,7 @@ async fn pages_and_refusals() {
                 id_of(8),
                 id_of(9)
             )),
+            Newest::OfAnyDate,
             None,
             ANSWER,
         )
@@ -546,18 +556,33 @@ async fn pages_and_refusals() {
     assert_eq!(full.event.sig, Some(id_of(9).repeat(2)));
 
     let empty = q
-        .events(&filter(r#"{"kinds": [1], "limit": 0}"#), None, ANSWER)
+        .events(
+            &filter(r#"{"kinds": [1], "limit": 0}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
         .await
         .unwrap();
     let is_empty = |page: &EventsDoc| page.items == Some(vec![]) && page.page.next.is_none();
     assert!(is_empty(&empty));
     let none = q
-        .events(&filter(r#"{"kinds": [9999]}"#), None, ANSWER)
+        .events(
+            &filter(r#"{"kinds": [9999]}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
         .await
         .unwrap();
     assert!(is_empty(&none));
     let none = q
-        .events(&filter(r#"{"since": 5, "until": 9}"#), None, ANSWER)
+        .events(
+            &filter(r#"{"since": 5, "until": 9}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
         .await
         .unwrap();
     assert!(is_empty(&none));
@@ -574,6 +599,7 @@ async fn pages_and_refusals() {
         refused(
             q.events(
                 &filter(r#"{"relay": "wss://unknown.example.com"}"#),
+                Newest::OfAnyDate,
                 None,
                 ANSWER
             )
@@ -587,17 +613,21 @@ async fn pages_and_refusals() {
         "invalid-filter",
     )] {
         assert_eq!(
-            refused(q.events(&filter(json), None, ANSWER).await),
+            refused(
+                q.events(&filter(json), Newest::OfAnyDate, None, ANSWER)
+                    .await
+            ),
             (status, format!("/docs/problems#{kind}")),
             "{json}"
         );
     }
     // a cursor of another filter, on the engine path too
     let a = filter(r#"{"kinds": [1], "limit": 2}"#);
-    let next = next_of(&q.events(&a, None, ANSWER).await.unwrap()).unwrap();
+    let next = next_of(&q.events(&a, Newest::OfAnyDate, None, ANSWER).await.unwrap()).unwrap();
     assert!(matches!(
         q.events(
             &filter(r#"{"kinds": [7], "limit": 2}"#),
+            Newest::OfAnyDate,
             Some(&next),
             ANSWER
         )
@@ -608,6 +638,7 @@ async fn pages_and_refusals() {
     let rest = q
         .events(
             &filter(r#"{"kinds": [1], "limit": 500}"#),
+            Newest::OfAnyDate,
             Some(&next),
             ANSWER,
         )
@@ -690,7 +721,7 @@ async fn limits_run() {
         let expected = direct(&db, cond).await;
         assert!(!expected.is_empty());
         let page = q
-            .events(&f, None, ANSWER)
+            .events(&f, Newest::OfAnyDate, None, ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(ids_of(&page), expected, "{}", page.page.plan);
@@ -759,7 +790,7 @@ async fn limits_run() {
         quoted(&asked),
         list.join(", ")
     ));
-    let page = q.events(&f, None, ANSWER).await.unwrap();
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
     assert_eq!(page.page.plan, "id_index");
     assert!(page.page.next.is_none());
     assert_eq!(ids_of(&page), both);
@@ -920,7 +951,10 @@ async fn budget_refuses_before_running() {
             5_000,
         ),
     ] {
-        let err = q.events(&filter(&json), None, small).await.unwrap_err();
+        let err = q
+            .events(&filter(&json), Newest::OfAnyDate, None, small)
+            .await
+            .unwrap_err();
         versions = refused(&err, &json, plan, at_least);
         let counted = q.count(&filter(&json), None, small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
@@ -931,7 +965,10 @@ async fn budget_refuses_before_running() {
         r#"{{"ids": ["{}"], "coordinates": ["30023:{A2}:a"]}}"#,
         id_of(1)
     );
-    let err = q.events(&filter(&json), None, small).await.unwrap_err();
+    let err = q
+        .events(&filter(&json), Newest::OfAnyDate, None, small)
+        .await
+        .unwrap_err();
     // the estimate is that of the read of the versions, without the two reads before it
     assert_eq!(refused(&err, &json, "id_index", 5_000), versions);
     // a request with no time left is refused before its first statement: the log below holds none of these
@@ -947,7 +984,9 @@ async fn budget_refuses_before_running() {
     ] {
         let f = filter(&json);
         for err in [
-            q.events(&f, None, late).await.unwrap_err(),
+            q.events(&f, Newest::OfAnyDate, None, late)
+                .await
+                .unwrap_err(),
             q.count(&f, None, late).await.unwrap_err(),
         ] {
             too_broad(&err);
@@ -959,7 +998,12 @@ async fn budget_refuses_before_running() {
     }
     // the operator budget reads the same filter, and its reads are in the log
     let page = q
-        .events(&filter(r#"{"kinds": [1]}"#), None, Budget::OPERATOR)
+        .events(
+            &filter(r#"{"kinds": [1]}"#),
+            Newest::OfAnyDate,
+            None,
+            Budget::OPERATOR,
+        )
         .await
         .unwrap();
     assert_eq!(ids_of(&page).len(), 100);
@@ -1086,7 +1130,7 @@ async fn incomplete_not_absent() {
     }
     let ids = filter(&format!(r#"{{"ids": ["{}", "{MISSING}"]}}"#, id_of(2)));
     assert!(matches!(
-        q.events(&ids, None, ANSWER).await,
+        q.events(&ids, Newest::OfAnyDate, None, ANSWER).await,
         Err(ReadError::IndexIncomplete {
             locator: "id_index",
             ..
@@ -1094,10 +1138,16 @@ async fn incomplete_not_absent() {
     ));
     // a found id is no miss: the page answers while the day is marked
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
-    let page = q.events(&found, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&found, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), [id_of(1)]);
     let tagged = filter(r##"{"#t": ["nostr"]}"##);
-    let err = q.events(&tagged, None, ANSWER).await.unwrap_err();
+    let err = q
+        .events(&tagged, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap_err();
     assert!(
         matches!(&err, ReadError::IndexIncomplete { locator: "tags", days } if days == &[INS]),
         "{err:?}"
@@ -1116,8 +1166,14 @@ async fn incomplete_not_absent() {
     );
     let err = q.event(&id(MISSING), None, ANSWER).await.unwrap_err();
     assert_eq!((err.problem().status, err.exit_code()), (404, 4));
-    let page = q.events(&ids, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&ids, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), [id_of(2)]);
-    let page = q.events(&tagged, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&tagged, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page).len(), 2);
 }

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord, SeenOn};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_query::{Filter, Query};
+use bigbrotr_query::{Cursor, Filter, Newest, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, direct, done, filter,
@@ -76,7 +76,12 @@ async fn envelope_schema() {
     arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
     let q = query(&db).await;
     let newest = filter(r#"{"kinds": [1]}"#);
-    let id = ids_of(&q.events(&newest, None, ANSWER).await.unwrap())[0].clone();
+    let id = ids_of(
+        &q.events(&newest, Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap(),
+    )[0]
+    .clone();
     for (fields, plan) in [
         (format!(r#""ids": ["{id}"]"#), "id_index"),
         (format!(r#""coordinates": ["30023:{A1}:a"]"#), "address"),
@@ -107,13 +112,17 @@ async fn envelope_schema() {
         let is_arrival = plan == "arrival";
         let mut after = None;
         for _ in 0..3 {
-            let page = q.events(&f, after.as_ref(), ANSWER).await.unwrap();
+            let page = q
+                .events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await
+                .unwrap();
             let doc = valid("events", &page);
             let envelope = [
                 "format",
                 "items",
                 "skipped_kinds",
                 "missing",
+                "until",
                 "read_to",
                 "next",
                 "plan",
@@ -191,7 +200,7 @@ async fn skipped_kinds() {
     let q = query_storing(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
     for sort in ["created_at", "arrived_ms"] {
         let f = filter(&format!(r#"{{"kinds": [1, 4, 20001], "sort": "{sort}"}}"#));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(page.skipped_kinds, [4, 20001]);
         assert_eq!((ids_of(&page).len(), page.missing.0.len()), (5, 0));
         let count = q.count(&f, None, ANSWER).await.unwrap();
@@ -202,7 +211,7 @@ async fn skipped_kinds() {
 
         let f = filter(&format!(r#"{{"kinds": [4, 20001], "sort": "{sort}"}}"#));
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(reads.statements(&db).await, 0);
         let missing = |field: &str| vec![(field.to_owned(), MissingWord::NotCollected)];
@@ -244,9 +253,14 @@ async fn not_found_and_limit() {
     arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
     let q = query(&db).await;
     let notes = ids_of(
-        &q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER)
-            .await
-            .unwrap(),
+        &q.events(
+            &filter(r#"{"kinds": [1]}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
+        .await
+        .unwrap(),
     );
     let twin = format!("{}{}", &notes[0][..16], "0".repeat(48));
     let (unknown, a) = ("ab".repeat(32), &notes[2]);
@@ -275,7 +289,12 @@ async fn not_found_and_limit() {
         ),
     ] {
         let page = q
-            .events(&filter(&format!("{{{fields}}}")), None, ANSWER)
+            .events(
+                &filter(&format!("{{{fields}}}")),
+                Newest::OfAnyDate,
+                None,
+                ANSWER,
+            )
             .await;
         let page = page.unwrap();
         assert_eq!(page.not_found.as_deref(), Some(want), "{fields}");
@@ -286,7 +305,10 @@ async fn not_found_and_limit() {
         let f = filter(&format!(r#"{{{ids}, "limit": 1, "sort": "{sort}"}}"#));
         let (mut after, mut got) = (None, Vec::new());
         for _ in 0..4 {
-            let page = q.events(&f, after.as_ref(), ANSWER).await.unwrap();
+            let page = q
+                .events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await
+                .unwrap();
             assert_eq!(page.not_found.as_deref(), Some(&absent[..]), "{sort}");
             got.extend(ids_of(&page));
             after = next_of(&page);
@@ -299,7 +321,14 @@ async fn not_found_and_limit() {
         asked.sort();
         assert_eq!(got, asked, "{sort}");
     }
-    let none = q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER).await;
+    let none = q
+        .events(
+            &filter(r#"{"kinds": [1]}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
+        .await;
     assert_eq!(none.unwrap().not_found, None);
     let over = Filter::parse(br#"{"limit": 501}"#, 0)
         .unwrap_err()
@@ -325,16 +354,102 @@ async fn one_window() {
         let json = br#"{"kinds": [1], "since": "24h", "limit": 2}"#;
         Filter::parse(json, now_ms + hours * 3_600_000).unwrap()
     };
-    let first = q.events(&asked(0), None, ANSWER).await.unwrap();
+    let first = q
+        .events(&asked(0), Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     let after = next_of(&first).unwrap();
-    let second = q.events(&asked(1), Some(&after), ANSWER).await.unwrap();
+    let second = q
+        .events(&asked(1), Newest::OfAnyDate, Some(&after), ANSWER)
+        .await
+        .unwrap();
     assert_eq!(next_of(&second), None);
     let walked = [ids_of(&first), ids_of(&second)].concat();
     let window = format!("created_at >= {T0}");
     assert_eq!(walked, direct(&db, &window).await);
     assert_eq!(walked.len(), 3);
-    let later = q.events(&asked(1), None, ANSWER).await.unwrap();
+    let later = q
+        .events(&asked(1), Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&later), walked[..1]);
+}
+
+// Property: a list with no `until` ends at the end of the minute that is 15 minutes after its request, and says so in
+// `until`; asked again in that minute it is the same document. The next page, asked an hour later, has the end of the
+// first one. A caller who asks for events of any date gets every one, and so does a filter that starts after the end, that
+// names its events, or that follows the arrivals; an `until` of the filter is the end that the document has. A walk that
+// began with no end goes on so, also when its `since` is no longer after the end of a list. A count has each event of its
+// filter. Source of truth: docs/spec/api.md#newest, a clock given here, and the dates of the five events.
+#[tokio::test]
+async fn newest_ends_after_the_request() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    // 10:07:30 of the day of T0; the list of then ends at 10:22:59
+    let day = T0 / 86_400 * 86_400;
+    let at = day + 10 * 3_600 + 7 * 60 + 30;
+    let end = day + 10 * 3_600 + 22 * 60 + 59;
+    let dates = [at - 60, at, end, end + 1, at + 86_400 * 365];
+    let created = dates.map(|t| t.to_string()).join(", ");
+    let created = format!("[{created}][number + 1]");
+    bodies(&db, "n", 5, ["1", &author, &created, "[]"]).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let ms = |s: u64| i64::try_from(s * 1_000).unwrap();
+    let asked = async |json: &str, now_s: u64, after: Option<&Cursor>| {
+        let newest = Newest::ToNow(ms(now_s));
+        q.events(&filter(json), newest, after, ANSWER)
+            .await
+            .unwrap()
+    };
+    let dated = |page: &EventsDoc| -> Vec<u64> {
+        let items = page.items.iter().flatten();
+        items.map(|item| item.event.created_at).collect()
+    };
+
+    let page = asked("{}", at, None).await;
+    assert_eq!(
+        (dated(&page), page.until),
+        (vec![end, at, at - 60], Some(end))
+    );
+    valid("events", &page);
+    let first = asked(r#"{"limit": 2}"#, at, None).await;
+    assert_eq!(first, asked(r#"{"limit": 2}"#, at + 29, None).await);
+    let next = next_of(&first);
+    // an event of a minute later is new by then, and on no page of this walk
+    let last = asked(r#"{"limit": 2}"#, at + 3_600, next.as_ref()).await;
+    assert_eq!((dated(&last), last.until), (vec![at - 60], Some(end)));
+    assert_eq!(next_of(&last), None);
+
+    let every = q
+        .events(&filter("{}"), Newest::OfAnyDate, None, ANSWER)
+        .await;
+    let every = every.unwrap();
+    let all: Vec<u64> = dates.iter().rev().copied().collect();
+    assert_eq!((dated(&every), every.until), (all.clone(), None));
+    let since = end + 1;
+    let ids: Vec<String> = ids_of(&every)
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect();
+    let ids = format!(r#"{{"ids": [{}]}}"#, ids.join(", "));
+    for json in [&ids, r#"{"sort": "arrived_ms", "arrived_since": 0}"#] {
+        let page = asked(json, at, None).await;
+        assert_eq!((dated(&page).len(), page.until), (5, None), "{json}");
+    }
+    let own = asked(&format!(r#"{{"until": {since}}}"#), at, None).await;
+    assert_eq!((dated(&own), own.until), (all[1..].to_vec(), Some(since)));
+
+    let later = format!(r#"{{"since": {since}, "limit": 1}}"#);
+    let first = asked(&later, at, None).await;
+    assert_eq!((dated(&first), first.until), (all[..1].to_vec(), None));
+    let last = asked(&later, at + 3_600, next_of(&first).as_ref()).await;
+    assert_eq!((dated(&last), last.until), (vec![since], None));
+
+    let count = q.count(&filter("{}"), None, ANSWER).await.unwrap();
+    assert_eq!(count.count, Some(5));
 }
 
 /// The id of the event `n` of `marks_of_items`; that of an even one ends with a zero byte.
@@ -500,14 +615,17 @@ async fn marks_of_items() {
         .collect();
     for sort in ["created_at", "arrived_ms"] {
         let f = filter(&format!(r#"{{"sort": "{sort}"}}"#));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(marks_of(&page), expected, "{sort}");
         // one item at a time: the marks do not depend on the page
         let one = filter(&format!(
             r#"{{"ids": ["{}"], "sort": "{sort}", "limit": 1}}"#,
             id(43)
         ));
-        let page = q.events(&one, None, ANSWER).await.unwrap();
+        let page = q
+            .events(&one, Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap();
         assert_eq!(marks_of(&page), BTreeMap::from([(43, "dev".to_owned())]));
     }
 }
@@ -546,7 +664,7 @@ async fn marks_not_known() {
         let missing: Vec<_> = missing.iter().map(|(f, w)| ((*f).to_owned(), *w)).collect();
         for sort in ["created_at", "arrived_ms"] {
             let f = filter(&format!(r#"{{"sort": "{sort}"}}"#));
-            let page = q.events(&f, None, ANSWER).await.unwrap();
+            let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
             let mut items = page.items.unwrap();
             items.sort_by_key(|i| std::cmp::Reverse(i.event.created_at));
             let of = |i: &EventItem| (i.marks.deletion_requested, i.marks.vanish_requested);
@@ -554,7 +672,12 @@ async fn marks_not_known() {
             assert_eq!(page.missing.0, missing, "{sort}");
         }
         let empty = q
-            .events(&filter(r#"{"kinds": [9]}"#), None, ANSWER)
+            .events(
+                &filter(r#"{"kinds": [9]}"#),
+                Newest::OfAnyDate,
+                None,
+                ANSWER,
+            )
             .await
             .unwrap();
         assert_eq!((empty.items, empty.missing.0), (Some(vec![]), vec![]));
@@ -629,7 +752,10 @@ async fn marks_inside_the_budget() {
     let (mut got, mut after) = (Vec::new(), None);
     loop {
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, after.as_ref(), budget(max)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, after.as_ref(), budget(max))
+            .await
+            .unwrap();
         let next = next_of(&page);
         let of_page = ids_of(&page);
         assert!(of_page.len() < 100, "{}", of_page.len());
@@ -654,7 +780,10 @@ async fn marks_inside_the_budget() {
     let (mut got, mut after) = (Vec::new(), None);
     loop {
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, after.as_ref(), budget(max)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, after.as_ref(), budget(max))
+            .await
+            .unwrap();
         let of_page = ids_of(&page);
         assert!((1..100).contains(&of_page.len()), "{}", of_page.len());
         assert!(is_marked(&page));
@@ -789,7 +918,10 @@ mod events {
             r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#,
             r#"{"sort": "arrived_ms", "limit": 100, "with": ["relays"]}"#,
         ] {
-            let page = q.events(&filter(json), None, ANSWER).await.unwrap();
+            let page = q
+                .events(&filter(json), Newest::OfAnyDate, None, ANSWER)
+                .await
+                .unwrap();
             let doc = valid("events", &page);
             let items = page.items.as_ref().unwrap();
             assert_eq!(items.len(), 14, "{json}");
@@ -832,7 +964,10 @@ mod events {
             for item in page.items.iter_mut().flatten() {
                 item.relays = None;
             }
-            let plain = q.events(&without, None, ANSWER).await.unwrap();
+            let plain = q
+                .events(&without, Newest::OfAnyDate, None, ANSWER)
+                .await
+                .unwrap();
             assert_eq!(plain, page, "{json}");
         }
     }
@@ -886,7 +1021,10 @@ mod events {
             let f = filter(json);
             let (mut found, mut pages, mut after) = (Vec::new(), Vec::new(), None);
             loop {
-                let page = q.events(&f, after.as_ref(), ANSWER).await.unwrap();
+                let page = q
+                    .events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                    .await
+                    .unwrap();
                 let items = page.items.as_ref().unwrap();
                 let of_page: Vec<usize> = items.iter().map(|i| of_item(i).unwrap().len()).collect();
                 assert!(
@@ -948,7 +1086,10 @@ mod events {
         let (mut got, mut after, mut is_cut) = (Vec::new(), None, false);
         loop {
             let reads = Reads::from_now(&db).await;
-            let page = q.events(&f, after.as_ref(), budget(max)).await.unwrap();
+            let page = q
+                .events(&f, Newest::OfAnyDate, after.as_ref(), budget(max))
+                .await
+                .unwrap();
             let reads = reads.so_far(&db).await;
             assert!(rows(&reads) <= max, "{reads:?}");
             for item in page.items.iter().flatten() {

@@ -100,7 +100,7 @@ const SEEN: u64 = 8_192;
 const HASHED: u64 = 2;
 
 impl Path {
-    fn new(main: Table, f: &Filter) -> Path {
+    pub(crate) fn new(main: Table, f: &Filter) -> Path {
         let has_open_tags = match main {
             Table::Events | Table::Text => false,
             Table::Tags(_) => f.tags.len() > 1,

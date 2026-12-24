@@ -4,7 +4,7 @@ use axum::extract::Path;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::Axis;
-use bigbrotr_query::EventRelayFilter;
+use bigbrotr_query::{EventRelayFilter, Newest};
 
 use super::given::{
     At, CountGroups, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders,
@@ -64,7 +64,8 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
 async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     let Asked { filter, cursor } = asked;
     let core = caller.query();
-    let doc = core.events(&filter, cursor.as_ref(), caller.budget());
+    let newest = Newest::ToNow(now_ms());
+    let doc = core.events(&filter, newest, cursor.as_ref(), caller.budget());
     Ok(Document(doc.await?))
 }
 

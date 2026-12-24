@@ -15,8 +15,8 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, RelayAsk};
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Query, ReadError,
-    RelayFilter, Scope, SessionFilter, Sort,
+    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Newest, Query,
+    ReadError, RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
@@ -576,7 +576,7 @@ async fn document(
         "events-relay" => {
             let filter = json!({"relay": url.as_str(), "kinds": [1], "limit": 1}).to_string();
             let filter = Filter::parse(filter.as_bytes(), 0)?;
-            serde_json::to_value(q.events(&filter, None, b).await?)
+            serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
         }
         "relays" => serde_json::to_value(q.relays(&relays(Sort::Url), 2, after, b).await?),
         "relays-by-events" => {
@@ -597,12 +597,15 @@ async fn document(
         }
         "events-with-relays" => {
             let filter = Filter::parse(br#"{"kinds": [1], "limit": 2, "with": ["relays"]}"#, 0)?;
-            serde_json::to_value(q.events(&filter, None, b).await?)
+            serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
         }
         "events" => {
             let filter = Filter::parse(br#"{"limit": 1}"#, 0)?;
             let after = after.map(Cursor::parse).transpose()?;
-            serde_json::to_value(q.events(&filter, after.as_ref(), b).await?)
+            serde_json::to_value(
+                q.events(&filter, Newest::OfAnyDate, after.as_ref(), b)
+                    .await?,
+            )
         }
         "note" => serde_json::to_value(q.event(&Input::Hex(note), None, b).await?),
         "list" => {
@@ -897,7 +900,9 @@ async fn public_serves_the_record() {
 #[utoipa::path(get, path = "/v1/probe/list")]
 async fn list(caller: Caller) -> Result<Document<Value>, Problem> {
     let filter = Filter::parse(br#"{"kinds": [0, 1]}"#, 0)?;
-    let page = caller.query().events(&filter, None, budget(&caller));
+    let page = caller
+        .query()
+        .events(&filter, Newest::OfAnyDate, None, budget(&caller));
     Ok(Document(serde_json::to_value(page.await?).unwrap()))
 }
 

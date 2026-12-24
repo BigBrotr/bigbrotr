@@ -248,6 +248,44 @@ impl Reads<'_> {
         })
     }
 
+    /// The number of the distinct events of `f`, up to `most`: a number for a person beside a list. A filter with more of
+    /// them costs about as much as one with `most`: the statement ends when it has so many keys.
+    pub(crate) async fn count_to(mut self, f: &Filter, most: u64) -> Result<u64, ReadError> {
+        if plan::fixed(f).is_none() && f.search.is_none() {
+            if f.relay.is_some() {
+                self.relay = self.relay_addresses(f).await?;
+            }
+            let paths = plan::paths(f).into_iter().map(|path| path.of_count(f));
+            let (ways, looks) = self.ways(f, paths.collect()).await?;
+            let paths = ways.into_iter().map(|way| way.path).collect();
+            let path = self.cheapest(f, paths).await?;
+            let source = Source::of(&path, f, &self.relay);
+            let slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
+            let whole = slicer.whole(f.until);
+            let rows = self.rows_of(&source, f, &whole).await?;
+            let mut sets = rows.iter().skip(1);
+            if sets.all(|rows| rows.is_some_and(|rows| rows <= SET))
+                && path.holds_all()
+                && !self.q.has_removed(&source.locators).await?
+            {
+                self.plan = path.main.plan();
+                let (key, from) = keyed(&path, &source, &whole);
+                let sql =
+                    format!("SELECT count() FROM (SELECT DISTINCT {key} {from} LIMIT {most})");
+                let found: Vec<u64> = self.fetch(&sql, f).await?;
+                self.missed(&looks, &source.locators).await?;
+                return Ok(found.into_iter().sum());
+            }
+        }
+        let mut n = 0u64;
+        let want = usize::try_from(most).unwrap_or(usize::MAX);
+        self.walk(f, None, None, Some(want), |rows: Vec<Id>| {
+            n += u64::try_from(rows.len()).unwrap_or(u64::MAX);
+        })
+        .await?;
+        Ok(n.min(most))
+    }
+
     /// The events of a search in `slice`, by group: the keys of the rows that match, by the text index, then the events of
     /// these keys. So a row that a merge has not replaced yet is no event more, and an event that lost its content is none.
     fn found(&self, source: &Source, groups: &Groups, slice: &Slice) -> String {
@@ -353,6 +391,16 @@ fn is_held(rows: &[Option<u64>]) -> bool {
 
 /// The distinct keys of `slice`, by group.
 fn keys(path: &Path, source: &Source, groups: &Groups, slice: &Slice) -> String {
+    let (key, from) = keyed(path, source, slice);
+    format!(
+        "SELECT {} AS g, uniqExact({key}) {from} GROUP BY g ORDER BY g LIMIT {}",
+        groups.sql(),
+        groups.keys()
+    )
+}
+
+/// The columns that make a row of `slice` one event, and its rows, from `FROM` on.
+fn keyed(path: &Path, source: &Source, slice: &Slice) -> (String, String) {
     let main = &source.main;
     let key = match path.main {
         Table::Events | Table::Sightings => "id".to_owned(),
@@ -370,11 +418,7 @@ fn keys(path: &Path, source: &Source, groups: &Groups, slice: &Slice) -> String 
     } else {
         from
     };
-    format!(
-        "SELECT {} AS g, uniqExact({key}) {from} GROUP BY g ORDER BY g LIMIT {}",
-        groups.sql(),
-        groups.keys()
-    )
+    (key, from)
 }
 
 /// What a client changes when its count has too many groups.
