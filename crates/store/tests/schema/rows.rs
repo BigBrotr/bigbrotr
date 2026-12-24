@@ -1369,7 +1369,7 @@ pub(crate) fn sample(b: u8, session: u64) -> Sample {
 // content as written and leaves a row of other content (entries, samples or `ins`) as it is, `read` gives the rows by
 // epoch with every byte of every entry and every sample (the extreme values of each field, a negative first_seen and
 // asked_at), also a row of samples alone, `delete` the row of the epoch with the content it names and no other, `absent`
-// whether the epoch has no row; the bytes are the layout of data.md#postgresql, little endian, 87 per entry and 64 per
+// whether the epoch has no row; the bytes are the layout of data.md#postgresql, little endian, 88 per entry and 64 per
 // sample. A row whose bytes are not whole entries or whole samples, or whose count is
 // negative, is an error that names its epoch. Source of truth: the layout of docs/spec/data.md#postgresql, written out
 // here byte by byte, and the rows read with SQL.
@@ -1440,7 +1440,8 @@ async fn epoch_journal_round_trip() {
     want.extend_from_slice(&0u32.to_le_bytes());
     want.push(7);
     want.extend_from_slice(&(-4i64).to_le_bytes());
-    assert_eq!(want.len(), 87);
+    want.push(30);
+    assert_eq!(want.len(), 88);
     let (n, bytes): (i32, Vec<u8>) = pg
         .query_one("SELECT n, rows FROM epoch_journal WHERE epoch = 9", &[])
         .await
