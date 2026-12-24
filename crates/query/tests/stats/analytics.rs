@@ -208,7 +208,7 @@ async fn arrival_spread_percentiles() {
         assert_eq!(items.len(), events.len(), "{doc}");
         for (((month, kind, band), mut spreads), item) in events.into_iter().zip(items) {
             spreads.sort_unstable();
-            let rank = |share: f64| (share * spreads.len() as f64).ceil() as usize;
+            let rank = |percent: usize| (spreads.len() * percent).div_ceil(100);
             let mut buckets = Vec::new();
             for chunk in spreads.chunk_by(|a, b| a == b) {
                 let mut bucket = bounds(chunk[0]);
@@ -220,8 +220,8 @@ async fn arrival_spread_percentiles() {
                 "kind": kind,
                 "k_band": band,
                 "events": spreads.len(),
-                "p50_ms": bounds(spreads[rank(0.5) - 1]),
-                "p95_ms": bounds(spreads[rank(0.95) - 1]),
+                "p50_ms": bounds(spreads[rank(50) - 1]),
+                "p95_ms": bounds(spreads[rank(95) - 1]),
                 "max_ms": bounds(*spreads.last().unwrap()),
                 "buckets": buckets,
                 "missing": {},

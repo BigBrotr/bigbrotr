@@ -586,15 +586,16 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     if let Some(least) = flags.remove("--group-min-shared") {
         overlap.group_min_shared = least.parse().unwrap();
     }
-    let mut number = |flag| flags.remove(flag).map(|text| text.parse::<f64>().unwrap());
-    let [min_answers, author_share, relay_share] =
-        ["--min-answers", "--author-share", "--relay-share"].map(&mut number);
-    let [days, min_checks] = ["--days", "--min-checks"].map(&mut number);
+    let share = |text: &str| text.parse::<f64>().unwrap();
+    let [author_share, relay_share] =
+        ["--author-share", "--relay-share"].map(|flag| flags.remove(flag).map(share));
+    let count = |text: &str| text.parse::<u64>().unwrap();
+    let [min_answers, days, min_checks] =
+        ["--min-answers", "--days", "--min-checks"].map(|flag| flags.remove(flag).map(count));
     let network = flags
         .remove("--network")
         .map(|word| serde_json::from_value(json!(word)).unwrap());
     assert!(flags.is_empty(), "{command}: {flags:?}");
-    let whole = |number: f64| number as u64;
     let answer = match question.as_str() {
         "events" => {
             let ask = EventsAsk {
@@ -658,7 +659,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = SpotChecksAsk {
                 range,
                 relay: overlap.relay,
-                min_answers: min_answers.map_or(start.min_answers, whole),
+                min_answers: min_answers.unwrap_or(start.min_answers),
                 sort: sort.unwrap_or_default(),
                 as_of,
             };
@@ -696,8 +697,8 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         "relay-reach" => {
             let start = RelayReachAsk::default();
             let ask = RelayReachAsk {
-                days: days.map_or(start.days, whole),
-                min_checks: min_checks.map_or(start.min_checks, whole),
+                days: days.unwrap_or(start.days),
+                min_checks: min_checks.unwrap_or(start.min_checks),
                 network,
                 relay: overlap.relay,
                 as_of,
@@ -796,12 +797,12 @@ fn is_kept(command: &str) -> bool {
 // grammar of docs/spec/cli.md#stats read the command, not this crate; docs/spec/api.md#cut.
 #[tokio::test]
 async fn cite_repeats() {
-    cites(&COMMANDS[..FIRST_ANALYTICS]).await;
+    Box::pin(cites(&COMMANDS[..FIRST_ANALYTICS])).await;
 }
 
 #[tokio::test]
 async fn cite_repeats_analytics() {
-    cites(&COMMANDS[FIRST_ANALYTICS..]).await;
+    Box::pin(cites(&COMMANDS[FIRST_ANALYTICS..])).await;
 }
 
 async fn cites(commands: &[&str]) {
@@ -979,7 +980,7 @@ async fn pages_have_one_cut() {
         "overlap --relay wss://b.example.com",
         "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
     ]);
-    assert_eq!(refusals.await, 5);
+    assert_eq!(Box::pin(refusals).await, 5);
 }
 
 #[tokio::test]
@@ -994,7 +995,7 @@ async fn pages_have_one_cut_analytics() {
         "selective-absence --author-share 0.8 --relay-share 0.2",
         "relay-reach",
     ]);
-    assert_eq!(refusals.await, 4);
+    assert_eq!(Box::pin(refusals).await, 4);
 }
 
 /// Walks each of `paged`, and gives the number of those whose cursor is refused at the end.
