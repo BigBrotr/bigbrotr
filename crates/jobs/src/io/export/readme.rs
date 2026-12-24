@@ -73,8 +73,8 @@ fn maker(source: Option<&Source>) -> String {
     )
 }
 
-/// The template of `README.md`. It says no time of its own: two exports of one cut have equal files.
-pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
+/// The template of `README.md`, which names the software by its home page `site`. It says no time of its own: two exports of one cut have equal files.
+pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
     let [filter, window] = words(&manifest.filter);
     let software = &manifest.software;
     let commit = match software.commit.as_str() {
@@ -130,7 +130,7 @@ pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
         .collect();
     format!(
         "# What one BigBrotr installation saw on Nostr\n\n\
-         This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and archive of the Nostr network: \
+         This folder is an export of BigBrotr ({site}), an observatory and archive of the Nostr network: \
          signed events, on which relays they were seen and since when, and what was asked of which relay.\n\n\
          - Made by: {maker}\n\
          - Observed from: {from}{networks}\n\

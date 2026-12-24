@@ -551,6 +551,7 @@ async fn a_table_that_waits_holds_the_export() {
             job: rig.job(),
             version: "0.4.0",
             commit: "3f9c2ab",
+            site: "https://bigbrotr.com",
             source: &bigbrotr_core::doc::Source::default(),
             licence: None,
             networks: &[],

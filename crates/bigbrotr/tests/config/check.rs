@@ -1471,12 +1471,12 @@ fn identity_keys_of_v04() {
             want_licence.map(|v| (Value::from(v), at(7))),
             "{name}"
         );
-        // `export` writes a folder, and its manifest has no licence yet
+        // `export` puts the licence into its manifest and its README
         let mut rows = doc["values"].as_array().unwrap().iter();
         assert_eq!(
             rows.find(|v| v["key"] == "identity.licence")
-                .map(|v| v["not_applied"].as_str().unwrap()),
-            want_licence.map(|_| "the export of this build names no licence (#2397)"),
+                .map(|v| &v["not_applied"]),
+            want_licence.map(|_| &Value::Null),
             "{name}"
         );
     }

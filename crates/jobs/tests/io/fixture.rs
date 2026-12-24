@@ -728,6 +728,7 @@ impl Installation {
             job,
             version: "0.4.0",
             commit: "3f9c2ab",
+            site: "https://bigbrotr.com",
             source: &self.source,
             licence: self.licence,
             networks: &self.networks,
