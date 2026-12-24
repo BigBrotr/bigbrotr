@@ -295,8 +295,8 @@ async fn copy_after_prune_stores_its_body() {
 
 // collect::cold_rows_go_before_the_drop. Property: a `Known` copy of E that waits in the cold buffer of 2024-11 when the
 // prune asks is written before the drop, so the drop removes it with its month and no sighting without its body is
-// left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is `Known` by the
-// fallback read and waits as a cold row (A's live cursor holds `pinned`). The rows that the drop removed are the rows
+// left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is known by the
+// chain's read and waits as a cold row (A's live cursor holds `pinned`). The rows that the drop removed are the rows
 // counted before the prune plus that one row, and `pinned` is cleared: the pause acknowledged it. Without the pause
 // the cold row waits up to 300 s and lands after the drop. Sources of truth: docs/spec/collect.md#prune-pause (step 2:
 // "writes every cold row"), docs/spec/flow.md#epoch ("Hot and cold months") and #cold-wait; the rows by SQL before
@@ -338,7 +338,7 @@ async fn cold_rows_go_before_the_drop() {
 // prune asks ends `interrupted` and covers nothing, no `neg` sighting of E by its relay is left by the drop or lands
 // after it, and after the resume E is fetched as new. Relay B (NIP-77) announces E and 20,000 ids that it never serves
 // (`Hostile::Advertise`); its window of 2023-11 is the first that history asks, as a `neg` row of the test covers B
-// from 2023-12 on. E's body and a sighting from another relay are in the record, so the window load makes E `Known`:
+// from 2023-12 on. E's body and a sighting from another relay are in the record, so the read of its need list finds E known:
 // the session holds it as a `neg` sighting of B and asks B for it once, as its need sample
 // (docs/spec/collect.md#spot-checks); B serves it, so the sighting goes to the writer with the NEG end of the session,
 // before the prune, and the drop takes it with its month. The session waits on the wanted ids of the others when the
@@ -547,7 +547,7 @@ async fn start_waits_for_the_pause() {
 // while a prune holds `prune_pause`, collect either pauses at its governor tick, or its writer takes the lock again,
 // finds the new token of the collect fence and collect exits 1 with `collect-fenced`; started again, it waits for the
 // pause; either way the copy of E that relay B sends after `done` stores its body, and `doctor` exits 0. E is `Known`:
-// its body was in the record and relay A's copy of it was judged by the fallback read; then the relays are quiet. The
+// its body was in the record and relay A's copy of it was judged by the record; then the relays are quiet. The
 // test ends the backend (`pg_terminate_backend`) as soon as `pg_locks` shows `prune_pause` held. Sources of truth:
 // docs/spec/collect.md#collect-fence and #prune-pause (step 4); `pg_locks`; the exit code and stderr of the process;
 // the record by SQL; `doctor --json`.

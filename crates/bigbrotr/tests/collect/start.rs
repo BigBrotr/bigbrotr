@@ -847,6 +847,7 @@ async fn cut_epoch_completed_at_start() {
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
     assert_doctor_zero(&db);
+    db.known_by_the_rule().await;
     planted_body_counts(&db).await;
 
     // (2) Killed while an `events` INSERT with its chain id runs on the server.
@@ -934,6 +935,7 @@ async fn cut_epoch_completed_at_start() {
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
     assert_doctor_zero(&db);
+    db.known_by_the_rule().await;
     planted_body_counts(&db).await;
 }
 

@@ -162,8 +162,10 @@ impl<'a> Harness<'a> {
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+        let (read, listed) = admit::reads_at_start(&store).await;
         let admission = Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds::default(),
@@ -590,9 +592,6 @@ async fn unserved_id_covers_window() {
         credit: 1,
         ways: Ways::free(1),
         nip77: true,
-        memory: u64::MAX,
-        floor: 0,
-        density: Vec::new(),
     };
 
     // The need ids of each session, in order.

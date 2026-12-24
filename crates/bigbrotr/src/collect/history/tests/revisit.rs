@@ -593,9 +593,7 @@ async fn nip77_relay_asked_each_hour() {
 // Property: the local set of a NIP-77 revisit is the newest part of its window that fits the ids it may hold, with
 // exactly the ids that the record has of the relay there: of 300 ids, one each 576 s of 48 h but for the last 5, which
 // share the last second, from the whole window at 300 down to that second, which stays whole when it holds more than it
-// may. An id of another relay is in none. Memory for 100 ids gives a shorter part, and the count that it took is that of
-// the set; memory for fewer than the last hour has, 11, gives none. Source of truth: the events of the test, filtered by
-// their second.
+// may. An id of another relay is in none. Source of truth: the events of the test, filtered by their second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn newest_set_fits() {
     let db = TempDb::new().await;
@@ -628,36 +626,23 @@ async fn newest_set_fits() {
         .collect();
     sightings_by_writer(&db, &copies).await;
     let store = db.store_as("collect").await;
-    let all = usize::MAX;
-    let cases = [0, 4, 5, 50, 299, 300, all].map(|most| (most, all));
-    for (most, memory) in cases.into_iter().chain([(all, 100), (300, 10)]) {
-        let mut taken = 0;
-        let fits = |ids: usize| {
-            let fits = ids <= memory;
-            taken = if fits { ids } else { taken };
-            fits
-        };
-        let set = newest_set(&store, window, r, true, most, fits).await;
-        let Some((part, got)) = set.unwrap() else {
-            assert_eq!((memory, taken), (10, 0));
-            continue;
-        };
-        assert_eq!(taken, got.len(), "{most}, {memory}");
-        let most = most.min(memory);
+    for most in [1, 4, 5, 50, 299, 300, usize::MAX] {
+        let set = newest_set(&store, window, r, true, None, most).await;
+        let set = set.unwrap();
+        let from = |e: &&Event| e.created_at >= set.from;
         let want: BTreeSet<(u64, EventId)> = events
             .iter()
-            .filter(|e| part.contains(e.created_at))
+            .filter(from)
             .map(|e| (e.created_at, e.id))
             .collect();
-        assert_eq!(got.len(), want.len(), "{most}");
-        assert_eq!(got.iter().copied().collect::<BTreeSet<_>>(), want, "{most}");
-        assert_eq!(part.t_to, window.t_to, "{most}");
-        assert_eq!(part == window, most >= 300, "{most}: {part:?}");
+        assert_eq!(set.ids.len(), want.len(), "{most}");
+        assert_eq!(set.ids.iter().copied().collect::<BTreeSet<_>>(), want);
+        assert_eq!(set.from == window.t_from, most >= 300, "{most}");
         if most < 5 {
-            assert_eq!(part, last, "{most}");
+            assert_eq!(set.from, last.t_from, "{most}");
         } else {
-            assert!(got.len() <= most, "{most}: {}", got.len());
-            assert!(got.len() >= most.min(300) / 4, "{most}: {}", got.len());
+            // One second below the last one holds one id, so the set has at least as many as it may.
+            assert_eq!(set.ids.len(), most.min(300), "{most}");
         }
     }
 }

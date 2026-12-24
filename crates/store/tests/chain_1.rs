@@ -398,11 +398,11 @@ async fn run_commits_every_item() {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, ack) = tokio::sync::watch::channel(None);
     let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         let r = relays[i % 3];
         let a = copy(e, r, 1_796_860_000_000);
-        let seen = map.enter(&a, 0, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&a, 0);
         tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
             .await
             .unwrap();
@@ -1666,6 +1666,7 @@ mod writer {
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 8);
         assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 3);
+        db.known_by_the_rule().await;
     }
 
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
@@ -2350,11 +2351,11 @@ async fn provenance_off_writes_no_sightings() {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let (acks, ack) = tokio::sync::watch::channel(None);
     let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in served.iter().enumerate() {
             let a = copy(e, r, 1_796_860_000_000 + i64::try_from(i * 3 + k).unwrap());
-            let seen = map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
+            let seen = map.enter(&a, 1);
             tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
                 .await
                 .unwrap();
@@ -2513,9 +2514,9 @@ async fn chain_refuses_per_relay_rows_when_off() {
     let db = TempDb::without_fsync().await;
     let served = relays(&db, 2).await;
     let ev = &synthetic(1)[0];
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     let first = copy(ev, served[0], 1_796_860_000_000);
-    map.enter(&first, 1, bigbrotr_store::dedupe::Hold::Arrival);
+    map.enter(&first, 1);
     let announced = || bigbrotr_store::chain::Item::Announced {
         id: map.known_id(&ev.id).unwrap(),
         relay: served[1],
@@ -2618,9 +2619,9 @@ async fn chain_refuses_per_relay_rows_when_off() {
 #[should_panic(expected = "a sighting in an epoch with provenance off")]
 fn announced_when_off_is_a_bug() {
     let e = &synthetic(1)[0];
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     let a = copy(e, RelayId(1), 1_796_860_000_000);
-    map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
+    map.enter(&a, 1);
     let mut epoch = testkit::epoch(1);
     testkit::provenance_off(&mut epoch);
     epoch.push_announced(

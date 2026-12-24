@@ -317,7 +317,7 @@ The head of the file of the default installation; the header form and the key or
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.5.0 on 2027-05-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 11GB
+# answers: relays discovered · store full · since all · memory 9GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -338,7 +338,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # "0" = "full"                       # profiles; "30000-30099" = "lean" for a range; replaceable = "full" for a class
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.0 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 ```
 

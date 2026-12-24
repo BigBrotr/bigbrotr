@@ -4,21 +4,18 @@
 //! Every `READ_EVERY` (`Setup::every`), and at once when history may start more than before (`flow::Steer::credit`), it
 //! reads the registry, the probe fields and the coverage, stops the actor of each relay that is no longer `active`
 //! (`registry::stops`), gives the live places (`relays::place`), starts an actor for each relay that has none, also at
-//! the start of the role, probes each relay with no class, and runs `plan::next`. A window that the plan opens is loaded
-//! into the dedupe map with one scan, which gives the local set of each NIP-77 session in it; each `Assign::History`
-//! becomes `Handle::history`.
+//! the start of the role, probes each relay with no class, and runs `plan::next`. Each `Assign::History` becomes
+//! `Handle::history`; a NIP-77 session first gets its local set, on a task of its own (`Runner::prepare`).
 //!
-//! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
-//! left"), and a session starts only when its lists fit theirs. `memory::Account` counts both, also what history brings
-//! into a window later; while it holds (`memory::Guard`), a step closes every window. The plan knows no density
-//! before a range is read, so it opens the whole free range, `Runner::measure` counts it and the part that
-//! `plan::fit_around` gives opens; the plan runs again after each window that opens, as its sessions depend on the cut.
+//! A session starts only when its lists fit the memory of history (`memory::Account`), and while the memory of collect
+//! is short (`memory::Guard`) none starts. The local set of a NIP-77 session is one read, newest first, of at most as many
+//! ids as it has room for, and its window ends where that list ends (`newest_set`): so nothing is measured before it is
+//! read.
 //!
 //! The spot checks (docs/spec/collect.md#spot-checks) get their ids from `Checker`, on a task of its own: a session
-//! that waits for them holds permits, and a step of the plan can load a window for minutes
-//! (docs/spec/flow.md#idle-pools). A relay whose session failed its check is judged at the first step after the record
-//! holds that end (`Runner::judge`): the rules "3 in a row" and "Depth limit" read every history end since its probe,
-//! also those before a restart.
+//! that waits for them holds permits (docs/spec/flow.md#idle-pools). A relay whose session failed its check is judged
+//! at the first step after the record holds that end (`Runner::judge`): the rules "3 in a row" and "Depth limit" read
+//! every history end since its probe, also those before a restart.
 //!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
@@ -62,9 +59,8 @@
 //!
 //! The recent window of each relay is asked again (`scheduler::revisit`; docs/spec/collect.md#recent-walk): each step
 //! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. A
-//! revisit runs in no window of the plan: the map holds the ids that arrived in the last 48 h, and its months are hot at
-//! all times. On a task of its own a NIP-77 revisit first gets its local set, and a daily walk the `COUNT` of its relay;
-//! then its session starts (`Runner::prepared`).
+//! revisit runs in no window of the plan: its months are hot at all times. On a task of its own a NIP-77 revisit first
+//! gets its local set, and a daily walk the `COUNT` of its relay; then its session starts (`Runner::prepared`).
 //!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
@@ -93,8 +89,7 @@ use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{Cut, Held, HistoryEnd, Revisited};
-use bigbrotr_store::dedupe::{self, WindowId};
-use bigbrotr_store::disk::{self, PartitionSize};
+use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
 use bigbrotr_store::pg::rows::wanted;
@@ -104,9 +99,9 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Hub, SharedMap, SpotCheck, Toward};
+use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
 use super::flow::{Acting, Actors, Shares, read_actors};
-use super::memory::{self, Charge, ENTRY, Lists};
+use super::memory::{self, Charge, Lists};
 use super::relays::{self, Candidate, Placement, Reason, Sockets, Standing};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
@@ -120,7 +115,7 @@ use super::scheduler::unserved::{self, Sums};
 use super::scheduler::ways::Ways;
 use super::spot::{self, Sampled};
 use super::stages;
-use crate::config::{self, WantedRows};
+use crate::config::WantedRows;
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
 use crate::probe;
@@ -137,12 +132,6 @@ const REFETCH_WAIT: Duration = Duration::from_secs(3_600);
 const KNOWN_READ_S: u64 = 86_400;
 /// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
 const KNOWN_READS: u64 = 32;
-/// What an id of a loaded window takes in RAM: its entry in the map and its place in the list of the window; and what
-/// each sighting of a local set takes (docs/spec/collect.md#dedupe-map).
-const LISTED: u64 = 48;
-const LOCAL: u64 = 4;
-/// The fewest bytes of an id on disk: a SHA-256, which no codec makes shorter.
-const ID_ON_DISK: u64 = 32;
 /// The rows of one page of the sweep: one request of 500 ids for each connection of the fetch
 /// (docs/spec/collect.md#sweep).
 const SWEEP_PAGE: usize = FETCH_SLOTS * fetch::IDS_PER_REQUEST;
@@ -168,8 +157,8 @@ const NEG_ERRORS: u32 = 3;
 /// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
-/// The revisits that read their local set at once: each read goes through every sighting of its window.
-const REVISIT_READS: usize = 4;
+/// The local sets that are read at once: each read goes through every sighting of its window down to where its list ends.
+const SET_READS: usize = 4;
 /// Up to this many ids that a session named in its window, one read gives the ids held elsewhere of the whole window:
 /// it holds that many more than a sample, about 1 MB.
 const POOL_NAMED: usize = 20_000;
@@ -216,7 +205,6 @@ pub(super) struct Setup {
     /// `REQUEST_SLOW` in the role.
     pub(super) slow: Duration,
     pub(super) clock: Clock,
-    pub(super) room: Room,
     pub(super) wanted: WantedRows,
 }
 
@@ -228,35 +216,6 @@ impl Setup {
             let listed = self.listed.as_ref();
             listed.is_none_or(|l| l.contains(u.as_str())) && self.networks.contains(&u.network())
         })
-    }
-}
-
-/// What collect may hold for its ids, in bytes: the rows of the dedupe map and of history in the collector share
-/// (docs/spec/flow.md#permits, "How the collector share is split").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Room {
-    /// The entries of the ids of the last 48 h of arrival.
-    pub(super) arrival: u64,
-    /// Half of what is left, for the open windows.
-    pub(super) windows: u64,
-    /// The other half, for the lists of the sessions (`memory::Account`).
-    pub(super) sessions: u64,
-}
-
-impl Room {
-    pub(super) fn of(share: &config::Collect) -> Room {
-        let left = share
-            .rest
-            .saturating_sub(share.live_bytes)
-            .saturating_sub(share.history_cap)
-            .saturating_sub(share.cold_total)
-            // The need and have ids of the reconciliations, which the actors keep (docs/spec/flow.md#history-memory).
-            .saturating_sub(share.rest / 8);
-        Room {
-            arrival: share.map_bytes,
-            windows: left - left / 2,
-            sessions: left / 2,
-        }
     }
 }
 
@@ -377,33 +336,12 @@ impl Sweep {
     }
 }
 
-/// A window that the dedupe map holds for the plan.
+/// A window in which history works.
 struct Win {
     window: Window,
-    map: WindowId,
+    /// The relays with a session in it, also one that waits for its local set.
     relays: BTreeSet<RelayId>,
     idle_since: u64,
-    /// What it takes, as `measure` said before its load.
-    load: u64,
-    /// What `beside` says of it.
-    beside: u64,
-    /// The entries that its load added to the map: the others were there.
-    added: u64,
-}
-
-/// What a needed second with no window needs, as `measure` said.
-struct Wait {
-    /// That second alone.
-    second: u64,
-    /// The whole free range around it, as far as it was counted: more than the memory left.
-    range: u64,
-}
-
-impl Wait {
-    /// No window opens there with `memory` left: the second alone does not fit, or the range does not and is not cut.
-    fn holds(&self, memory: u64, floor: u64) -> bool {
-        self.second > memory || (self.range > memory && memory < floor)
-    }
 }
 
 /// A history session of the runner, from its start to its final row.
@@ -446,13 +384,30 @@ struct Revisit {
     pages: u64,
 }
 
-/// What a revisit gets before its session starts.
+/// A session that waits for what it needs before its start: a local set, or the `COUNT` of a daily walk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Coming {
+    window: Window,
+    /// The class of its relay.
+    of: Class,
+    /// `None`: a session of the plan, in one of its windows.
+    revisit: Option<Revisit>,
+}
+
+impl Coming {
+    /// It asks by NIP-77: only a daily walk does not.
+    fn neg(&self) -> bool {
+        self.revisit.as_ref().is_none_or(|r| r.walks.is_none())
+    }
+}
+
+/// What a session gets before its start.
 enum Ready {
     /// The newest part of its window whose ids fit, with the local set of the relay there.
     Set(Window, Vec<(u64, EventId)>),
     /// The `COUNT` of its relay, `None` for no count.
     Count(Option<u64>),
-    /// Nothing: the store did not read the set, or no `COUNT` went out (`net::actor::Handle::count`).
+    /// Nothing: the set was not read, or no `COUNT` went out (`net::actor::Handle::count`).
     Nothing,
 }
 
@@ -525,10 +480,6 @@ pub(super) struct Runner {
     looked_tx: mpsc::UnboundedSender<(RelayId, Vec<IpAddr>)>,
     looked_rx: mpsc::UnboundedReceiver<(RelayId, Vec<IpAddr>)>,
     windows: Vec<Win>,
-    /// The needed seconds where no window opened, so that no step reads and logs them again.
-    waits: BTreeMap<u64, Wait>,
-    /// The plan clock when a range was last cut (`plan::floor`).
-    cut: u64,
     /// The methods whose sessions found no memory at the last step.
     lacks: HashSet<Class>,
     runs: BTreeMap<SessionId, Run>,
@@ -576,11 +527,11 @@ pub(super) struct Runner {
     walked: HashSet<RelayId>,
     /// The relays that collect reads by the last read of the registry; `None` before the first.
     collected: Option<HashSet<RelayId>>,
-    /// The revisits whose session has not started: they wait for their local set or their `COUNT`.
-    revisits: HashMap<RelayId, Revisit>,
-    revisit_reads: Arc<Semaphore>,
-    ready_tx: mpsc::UnboundedSender<(RelayId, Revisit, Ready, Charge)>,
-    ready_rx: mpsc::UnboundedReceiver<(RelayId, Revisit, Ready, Charge)>,
+    /// The sessions that have not started: they wait for their local set or their `COUNT`.
+    coming: HashMap<RelayId, Coming>,
+    set_reads: Arc<Semaphore>,
+    ready_tx: mpsc::UnboundedSender<(RelayId, Coming, Ready, Charge)>,
+    ready_rx: mpsc::UnboundedReceiver<(RelayId, Coming, Ready, Charge)>,
     /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
     /// `None` before that step.
     revisited: Option<BTreeMap<RelayId, Revisited>>,
@@ -614,8 +565,6 @@ impl Runner {
             looked_tx,
             looked_rx,
             windows: Vec::new(),
-            waits: BTreeMap::new(),
-            cut: 0,
             lacks: HashSet::new(),
             runs: BTreeMap::new(),
             fetch: Fetch::default(),
@@ -641,8 +590,8 @@ impl Runner {
             served: BTreeMap::new(),
             walked: HashSet::new(),
             collected: None,
-            revisits: HashMap::new(),
-            revisit_reads: Arc::new(Semaphore::new(REVISIT_READS)),
+            coming: HashMap::new(),
+            set_reads: Arc::new(Semaphore::new(SET_READS)),
             ready_tx,
             ready_rx,
             revisited: None,
@@ -682,14 +631,17 @@ impl Runner {
         loop {
             tokio::select! {
                 _ = &mut stop => break,
-                // No step once the stop came: a step can load a window for minutes.
+                // No step once the stop came: its reads can take seconds.
                 _ = tick.tick(), if stop.is_empty() => self.step().await,
                 Ok(()) = self.parts.neg.changed(), if history && stop.is_empty() => self.step().await,
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
                 Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
-                Some((relay, revisit, ready, charge)) = self.ready_rx.recv() => {
-                    self.prepared(relay, revisit, ready, charge).await;
+                Some((relay, coming, ready, charge)) = self.ready_rx.recv() => {
+                    let started = self.prepared(relay, coming, ready, charge).await;
+                    if started && self.room_is_back() && stop.is_empty() {
+                        self.step().await;
+                    }
                 }
                 Some(relay) = self.ended_rx.recv() => self.actor_ended(relay).await,
                 Some((relay, addresses)) = self.looked_rx.recv() => self.looked(relay, addresses),
@@ -723,10 +675,6 @@ impl Runner {
         self.parts.neg.mark_unchanged();
         let now = (self.setup.clock)();
         self.now = now;
-        // Before the reads of this step: one that fails must not keep the memory.
-        if self.parts.hub.account().held() {
-            self.give_up().await;
-        }
         let at = now_ms();
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
@@ -742,9 +690,6 @@ impl Runner {
         // Before the plan gives a relay that is free now its next session.
         if self.fetch.look_again() {
             self.pump();
-        }
-        if let Err(e) = self.settle().await {
-            tracing::warn!(error = %e, "a history window is not proven; each new event of it takes a read");
         }
         if let Some(since) = self.setup.since {
             if let Err(e) = self.plan(now, since, &probes).await {
@@ -1155,7 +1100,7 @@ impl Runner {
         self.fetch.stop_relay(stop.relay);
         self.asked.remove(&stop.relay);
         self.probing.remove(&stop.relay);
-        self.revisits.remove(&stop.relay);
+        self.coming.remove(&stop.relay);
         self.unprobed.retain(|(_, r)| *r != stop.relay);
         let at = i64::try_from(stop.at).unwrap_or(i64::MAX);
         for session in stop.interrupted {
@@ -1227,7 +1172,7 @@ impl Runner {
             .map(|r| r.relay)
             .chain(self.asked.keys().copied())
             .chain(self.probing.iter().copied())
-            .chain(self.revisits.keys().copied())
+            .chain(self.coming.keys().copied())
             .chain(self.sweep.serves.keys().copied())
             .collect();
         for relay in works {
@@ -1348,7 +1293,7 @@ impl Runner {
     /// connection of the hour.
     fn probe_next(&mut self, now: SystemTime) {
         // At credit 0 no step of a probe goes out.
-        if self.credit() == 0 {
+        if self.parts.credit.get() == 0 {
             return;
         }
         let mut ways = self.ways(self.unprobed.iter().map(|(_, r)| *r));
@@ -1550,7 +1495,6 @@ impl Runner {
         // (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
-        let unloaded = self.unloaded();
         // Before the sweep of this step: the relays that found no place at the last one get theirs.
         let mut ways = self.ways(actors.iter().copied());
         ways.keep(self.sweep.lacks);
@@ -1571,7 +1515,6 @@ impl Runner {
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
-                || unloaded.contains(&relay)
                 || self.asked.get(&relay).is_some_and(|a| a.late)
                 || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
@@ -1634,12 +1577,9 @@ impl Runner {
                     idle_since: w.idle_since,
                 })
                 .collect(),
-            credit: self.credit(),
+            credit: self.parts.credit.get(),
             ways,
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
-            memory: self.memory_left(),
-            floor: plan::floor(self.room_of_windows(), self.cut, clock),
-            density: Vec::new(),
         };
         // One function says what is left, for the plan and for `relays.history_done` (docs/spec/collect.md#history-asks).
         let left: BTreeMap<RelayId, Window> = inputs
@@ -1656,7 +1596,7 @@ impl Runner {
             left.keys().copied().collect(),
             holding,
         );
-        self.revisit(&mut inputs, &live, &left, &mut asked);
+        let of_revisits = self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);
         relays.retain(|r| asked.contains(&r.id));
         for r in &mut relays {
@@ -1664,443 +1604,49 @@ impl Runner {
                 .turn(r, &inputs, u64::try_from(now_ms).unwrap_or(0));
         }
         inputs.relays = relays;
-        // The newest second that each relay needs which this step does not ask: in its revisit, or in a wait.
-        let later: BTreeSet<u64> = left
-            .iter()
-            .filter(|(r, _)| !asked.contains(r))
-            .map(|(_, gap)| gap.t_to - 1)
-            .collect();
         let mut lacks = HashSet::new();
-        for step in self.windows_of(&mut inputs, &later).await? {
+        let steps = plan::next(&inputs);
+        self.windows(&steps, clock);
+        for step in steps {
             if let Assign::History {
                 relay,
                 window,
                 class,
             } = step
-                // The sets of the sessions come in the order of the plan: one that does not fit is not passed by a
-                // smaller one, or a large relay would never have its turn. A walk takes the same bytes at each relay.
+                // The sessions come in the order of the plan: one that has no room is not passed by a smaller one, or
+                // a large relay would never have its turn.
                 && !lacks.contains(&class)
             {
                 let of = inputs.relays.iter().find(|r| r.id == relay);
                 let of = of.map_or(class, |r| r.class);
-                if !self.start(relay, window, class, of).await? {
+                if !self.start(relay, window, class, of).await {
                     lacks.insert(class);
                 }
             }
         }
+        lacks.extend(of_revisits);
         self.lacks = lacks;
         Ok(())
     }
 
-    /// The credit of history: 0 in a hold of its memory, which `memory::Guard` says just before the credit follows.
-    fn credit(&self) -> u64 {
-        if self.parts.hub.account().held() {
-            0
-        } else {
-            self.parts.credit.get()
-        }
-    }
-
-    /// History gives its memory up (docs/spec/flow.md#history-memory): each session that only waits for its bodies ends
-    /// now, `no_credit` or by what stopped it before, whatever request is in flight, as one slow answer can last for
-    /// hours. The bodies of a request in flight are stored, but nobody counts them: their rows stay, and the sweep asks
-    /// for these bodies once more. A session at work ends in its actor, at credit 0. The rows of the sweep that no
-    /// request carries leave the fetch, for another pass. Every window closes, also one whose session still runs: the
-    /// ids that all relays brought stay as long as their window.
-    async fn give_up(&mut self) {
-        let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
-        let sessions: Vec<SessionId> = self
-            .runs
-            .iter()
-            .filter(|(_, r)| waits(r))
-            .map(|(s, _)| *s)
-            .collect();
-        for session in sessions {
-            let end = self.fetch.quit(session, fetch::End::NoCredit);
-            self.fetch_ended(session, end);
-        }
-        self.drain().await;
-        for (relay, session) in &self.sweep.sessions {
-            if self.fetch.open(*session) > 0 && self.sweep.serves.contains_key(relay) {
-                self.sweep.again.insert(*relay);
+    /// Closes and opens the windows of `steps`.
+    fn windows(&mut self, steps: &[Assign], clock: u64) {
+        let mut changed = false;
+        for step in steps {
+            match step {
+                Assign::Close(w) => self.windows.retain(|o| o.window != *w),
+                Assign::Open(w) => self.windows.push(Win {
+                    window: *w,
+                    relays: BTreeSet::new(),
+                    idle_since: clock,
+                }),
+                Assign::History { .. } => continue,
             }
-            self.fetch.give_back(*session);
+            changed = true;
         }
-        for session in self.sweep.refetches.values() {
-            self.fetch.give_back(*session);
+        if changed {
+            self.publish_hot();
         }
-        let open = self.windows.iter().map(|w| Assign::Close(w.window));
-        self.close(&open.collect::<Vec<_>>());
-    }
-
-    /// The relays with a session of history whose window a hold closed: it runs on, and its relay gets no other one before
-    /// its end.
-    fn unloaded(&self) -> BTreeSet<RelayId> {
-        let loaded: BTreeSet<RelayId> = self
-            .windows
-            .iter()
-            .flat_map(|w| w.relays.iter().copied())
-            .collect();
-        let runs = self.runs.values().filter(|r| r.revisit.is_none());
-        let relays = runs.map(|r| r.relay);
-        relays.filter(|r| !loaded.contains(r)).collect()
-    }
-
-    /// Ends the wait of each idle window that holds no second of `needed`: the plan closes it in this step, and not
-    /// `plan::CLOSE_AFTER_S` after its last session.
-    fn give_way(open: &mut [plan::Open], needed: &BTreeSet<u64>) {
-        for o in open {
-            if o.relays.is_empty() && !needed.iter().any(|&t| o.window.contains(t)) {
-                o.idle_since = 0;
-            }
-        }
-    }
-
-    /// The steps of the plan on `inputs`, with its windows closed and opened: only the sessions are left to start.
-    /// `later`: the newest second that each relay needs which this step does not ask.
-    async fn windows_of(
-        &mut self,
-        inputs: &mut Inputs,
-        later: &BTreeSet<u64>,
-    ) -> Result<Vec<Assign>, bigbrotr_store::Error> {
-        let mut on_disk = None;
-        let needed: BTreeSet<u64> = inputs
-            .relays
-            .iter()
-            .filter_map(|r| plan::left(r, inputs))
-            .map(|gap| gap.t_to - 1)
-            .collect();
-        // A second that no relay needs any more leaves the list, so it holds one second for each relay at most.
-        self.waits
-            .retain(|t, _| needed.contains(t) || later.contains(t));
-        loop {
-            self.waits
-                .retain(|_, w| w.holds(inputs.memory, inputs.floor));
-            // A second that fits no window at all frees nothing by it.
-            let room = self.room_of_windows();
-            let waits = |(t, w): (&u64, &Wait)| needed.contains(t) && w.second <= room;
-            if self.waits.iter().any(waits) {
-                Runner::give_way(&mut inputs.open, &needed);
-            }
-            // A second that waits fits no window of the plan: only the line above ends its wait.
-            inputs.density = self.waits.keys().map(|&t| (second(t), u64::MAX)).collect();
-            let steps = plan::next(inputs);
-            if self.close(&steps) {
-                inputs.memory = self.memory_left();
-                continue;
-            }
-            let Some(room) = steps.iter().find_map(|s| match s {
-                Assign::Open(w) => Some(*w),
-                _ => None,
-            }) else {
-                return Ok(steps);
-            };
-            // Each session of the range, with the newest second that it needs. The plan opens the range for the first.
-            let sessions: Vec<(RelayId, u64)> = steps
-                .iter()
-                .filter_map(|s| match s {
-                    Assign::History { relay, window, .. } if room.contains(window.t_from) => {
-                        Some((*relay, window.t_to - 1))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let Some(&(relay, newest)) = sessions.first() else {
-                return Ok(steps);
-            };
-            let relays: Vec<RelayId> = sessions.iter().map(|(r, _)| *r).collect();
-            let on_disk = match &on_disk {
-                Some(sizes) => sizes,
-                None => on_disk.insert(disk::partitions(&self.parts.store).await?),
-            };
-            let left = inputs.memory;
-            let density = self.measure(room, newest, left, on_disk, &relays).await?;
-            let loads = |w: Window| (plan::load(&density, w), beside(&density, w));
-            let held = self.beside();
-            let needs = |w: Window| {
-                let (load, beside) = loads(w);
-                load.saturating_add(beside.saturating_sub(held))
-            };
-            if let Some(w) = plan::fit_around(room, newest, left, inputs.floor, needs) {
-                self.open(w, loads(w), &relays, inputs.clock).await?;
-                if w != plan::free(newest, inputs) {
-                    self.cut = inputs.clock;
-                }
-                inputs.open.push(plan::Open {
-                    window: w,
-                    relays: Vec::new(),
-                    idle_since: inputs.clock,
-                });
-                inputs.memory = self.memory_left();
-                inputs.floor = plan::floor(self.room_of_windows(), self.cut, inputs.clock);
-                continue;
-            }
-            let wait = Wait {
-                second: needs(second(newest)),
-                range: needs(room),
-            };
-            let windows = self.room_of_windows();
-            let (load, beside) = loads(second(newest));
-            let alone = load.saturating_add(beside);
-            if alone > windows {
-                tracing::warn!(
-                    relay = relay.0,
-                    second = newest,
-                    bytes = alone,
-                    windows,
-                    "one second has more ids than the dedupe map has memory for: no history window opens there"
-                );
-            } else {
-                let bytes = if wait.second > left {
-                    wait.second
-                } else {
-                    inputs.floor
-                };
-                tracing::info!(
-                    relay = relay.0,
-                    second = newest,
-                    bytes,
-                    left,
-                    "history waits for memory of the dedupe map"
-                );
-            }
-            self.waits.insert(newest, wait);
-        }
-    }
-
-    /// The entries of the map now.
-    fn entries(&self) -> u64 {
-        count(super::admit::read_map(&self.parts.map).len())
-    }
-
-    /// The bytes that the account leaves for another window (`memory::Account`), less the reads beside the open ones.
-    fn memory_left(&self) -> u64 {
-        let left = self.parts.hub.account().for_windows(self.entries());
-        left.saturating_sub(self.beside())
-    }
-
-    /// What the windows may take now (`memory::Account::room_of_windows`).
-    fn room_of_windows(&self) -> u64 {
-        self.parts.hub.account().room_of_windows(self.entries())
-    }
-
-    /// The loads of the open windows to the account, with that of a window whose load begins (`opens`): it counts as all
-    /// entries that it adds until its end. `memory::Guard` reads the account and the map, and entries of a load that the
-    /// account does not show would be ids that history brought.
-    fn weigh(&self, opens: Option<u64>) {
-        let opens = opens.into_iter();
-        self.parts.hub.account().windows(
-            count(self.windows.len() + opens.len()),
-            opens
-                .clone()
-                .chain(self.windows.iter().map(|w| w.load))
-                .sum(),
-            opens
-                .map(|load| load / ENTRY)
-                .chain(self.windows.iter().map(|w| w.added))
-                .sum(),
-        );
-    }
-
-    /// The most that the reads of sessions in the open windows hold at once.
-    fn beside(&self) -> u64 {
-        self.windows.iter().map(|w| w.beside).max().unwrap_or(0)
-    }
-
-    /// The density of `room`, exact out from `newest` until it passes `left`: no larger half fits then. Each read is in
-    /// RAM until it is counted, so they grow from one second only while one loads at most an eighth of `left`. A month
-    /// whose partition cannot hold ids for more than `left` is not read: that bound is its load, all in one second, as
-    /// nothing says where its ids are.
-    async fn measure(
-        &self,
-        room: Window,
-        newest: u64,
-        left: u64,
-        on_disk: &[PartitionSize],
-        relays: &[RelayId],
-    ) -> Result<Vec<(Window, u64)>, bigbrotr_store::Error> {
-        let (table, live) = if self.setup.provenance {
-            ("sightings", None)
-        } else {
-            let map = super::admit::read_map(&self.parts.map);
-            ("events", Some(map.live_seconds(room.t_from, room.t_to)))
-        };
-        let month = plan::partition(room.t_from).to_string();
-        let bytes: u64 = on_disk
-            .iter()
-            .filter(|p| p.table == table && p.partition == month)
-            .map(|p| p.bytes)
-            .sum();
-        // The other columns of a sighting take more on disk than its place in a local set takes in RAM.
-        let most = (bytes / ID_ON_DISK).saturating_mul(ENTRY + LISTED);
-        let bound = vec![(second(newest), most)];
-        if most.saturating_add(beside(&bound, room)) <= left {
-            return Ok(bound);
-        }
-        let mut density = Vec::new();
-        let mut load = 0_u64;
-        let mut read = Window {
-            t_from: newest,
-            t_to: newest,
-        };
-        let mut length = 1;
-        let halves: Vec<Window> = plan::halves(room, newest).collect();
-        for half in halves.into_iter().rev() {
-            let longest = read_length(half);
-            while read != half {
-                let part = if read.t_from > half.t_from {
-                    Window {
-                        t_from: half.t_from.max(read.t_from.saturating_sub(length)),
-                        t_to: read.t_from,
-                    }
-                } else {
-                    Window {
-                        t_from: read.t_to,
-                        t_to: half.t_to.min(read.t_to.saturating_add(length)),
-                    }
-                };
-                let bytes = self.load_of(part, relays, live.as_ref()).await?;
-                density.push((part, bytes));
-                load = load.saturating_add(bytes);
-                if load > left {
-                    return Ok(density);
-                }
-                read.t_from = read.t_from.min(part.t_from);
-                read.t_to = read.t_to.max(part.t_to);
-                length = if bytes > left / 8 {
-                    (length / 2).max(1)
-                } else {
-                    length.saturating_mul(2).min(longest)
-                };
-            }
-        }
-        Ok(density)
-    }
-
-    /// What `part` loads with the local sets of `relays`: the read of its window, which is dropped. With provenance `off`
-    /// every session compares the ids of the window, with no local set: `live` has the first second of the proven live
-    /// range and the ids of each second from there on, and `events` counts the rest.
-    async fn load_of(
-        &self,
-        part: Window,
-        relays: &[RelayId],
-        live: Option<&(u64, Vec<u32>)>,
-    ) -> Result<u64, bigbrotr_store::Error> {
-        let (from, to) = (part.t_from, part.t_to);
-        let Some((live_from, seconds)) = live else {
-            let read = dedupe::Window::read(&self.parts.store, from, to, relays).await?;
-            let (ids, local) = read.sizes();
-            return Ok(ids * (ENTRY + LISTED) + local * LOCAL);
-        };
-        let mut ids = 0;
-        if from < *live_from {
-            let to = to.min(*live_from);
-            ids = dedupe::stored(&self.parts.store, from, to).await?;
-        }
-        let of = |at: u64| usize::try_from(at.saturating_sub(*live_from)).unwrap_or(usize::MAX);
-        let seconds = seconds.get(of(from)..of(to)).unwrap_or_default();
-        ids += seconds.iter().map(|&n| u64::from(n)).sum::<u64>();
-        Ok(ids * (ENTRY + LISTED))
-    }
-
-    /// Loads `w` into the map, with the local sets of `relays`. `measure` said what it takes: its load and `beside`.
-    async fn open(
-        &mut self,
-        w: Window,
-        (load, beside): (u64, u64),
-        relays: &[RelayId],
-        clock: u64,
-    ) -> Result<(), bigbrotr_store::Error> {
-        if self.windows.is_empty() {
-            self.parts.hub.account().arrived(self.entries());
-        }
-        // Its ids enter the map in steps: the account has the whole load before the first of them.
-        self.weigh(Some(load));
-        let most = self.memory_left().saturating_sub(beside) / ENTRY;
-        let opened = dedupe::open_window(
-            &self.parts.store,
-            &self.parts.map,
-            (w.t_from, w.t_to),
-            relays,
-            self.setup.provenance,
-            most,
-        )
-        .await;
-        if let Ok(o) = &opened {
-            self.windows.push(Win {
-                window: w,
-                map: o.window,
-                relays: BTreeSet::new(),
-                idle_since: clock,
-                load: load.saturating_add(o.unsighted.saturating_mul(ENTRY)),
-                beside,
-                added: o.added,
-            });
-        }
-        self.weigh(None);
-        opened?;
-        let left = self.memory_left();
-        let (t_from, t_to) = (w.t_from, w.t_to);
-        tracing::info!(t_from, t_to, bytes = load, left, "history window opens");
-        self.publish_hot();
-        Ok(())
-    }
-
-    /// Proves again each open window that an import left with no proof, once the live range is proven
-    /// (docs/spec/collect.md#proven-ranges, "An import beside collect").
-    async fn settle(&mut self) -> Result<(), bigbrotr_store::Error> {
-        for at in 0..self.windows.len() {
-            let id = self.windows[at].map;
-            if !super::admit::read_map(&self.parts.map).unsettled(id) {
-                continue;
-            }
-            let most = self.memory_left() / ENTRY;
-            let added = dedupe::settle_window(&self.parts.store, &self.parts.map, id, most).await?;
-            let w = &mut self.windows[at];
-            w.added += added;
-            w.load = w.load.saturating_add(added.saturating_mul(ENTRY));
-            self.weigh(None);
-        }
-        Ok(())
-    }
-
-    /// Closes the open windows that `steps` close; returns whether one closed. Their ids leave the map now, not at the
-    /// next expiry of the stage: a window that opens in the same step needs their memory.
-    fn close(&mut self, steps: &[Assign]) -> bool {
-        let mut closed = Vec::new();
-        self.windows.retain(|w| {
-            let closes = steps.contains(&Assign::Close(w.window));
-            if closes {
-                closed.push((w.window, w.map));
-            }
-            !closes
-        });
-        if closed.is_empty() {
-            return false;
-        }
-        // Before the ids leave the map: a need id that it no longer knows finds its session with no room. A revisit runs
-        // in no window: the live range holds the ids of its range.
-        for (session, run) in &self.runs {
-            if run.class == Class::Nip77
-                && run.revisit.is_none()
-                && closed.iter().any(|(w, _)| w.contains(run.window.t_from))
-            {
-                self.parts.hub.unload(*session);
-            }
-        }
-        {
-            let mut map = super::admit::write_map(&self.parts.map);
-            for (_, id) in &closed {
-                map.close_window(*id);
-            }
-            map.expire(now_ms());
-            self.weigh(None);
-        }
-        for (w, _) in &closed {
-            tracing::info!(t_from = w.t_from, t_to = w.t_to, "history window closes");
-        }
-        self.publish_hot();
-        true
     }
 
     /// The months of the open windows to the chain, when they changed, and the windows to the tally. Each window lies
@@ -2122,45 +1668,45 @@ impl Runner {
         });
     }
 
-    /// Starts a history session of `relay`, whose class is `of`, on `window`, by the method of `class`; `false` when the
-    /// memory of the sessions has no room for it now: a later step starts it.
-    async fn start(
-        &mut self,
-        relay: RelayId,
-        window: Window,
-        class: Class,
-        of: Class,
-    ) -> Result<bool, bigbrotr_store::Error> {
+    /// Starts a history session of `relay`, whose class is `of`, on `window`, by the method of `class`, or the read of its
+    /// local set; `false` when the memory of the sessions has no room for it now: a later step starts it.
+    async fn start(&mut self, relay: RelayId, window: Window, class: Class, of: Class) -> bool {
         let Some(at) = self
             .windows
             .iter()
             .position(|o| o.window.contains(window.t_from))
         else {
-            return Ok(true);
-        };
-        let map_id = self.windows[at].map;
-        let local = if class == Class::Nip77 {
-            let held = super::admit::read_map(&self.parts.map).local_set(map_id, relay);
-            Some(match held {
-                Some(set) => set,
-                // The plan's window was loaded before this relay had a session in it.
-                None => relay_set(&self.parts.store, window, relay).await?,
-            })
-        } else {
-            None
+            return true;
         };
         let alone = self.alone(class, false);
-        let Some(charge) = self.charge(relay, class, local.as_ref().map_or(0, Vec::len), alone)
-        else {
-            return Ok(false);
+        let Some((charge, most)) = self.charge(relay, class, alone) else {
+            return false;
         };
-        if self
-            .launch(relay, window, (class, of), local, charge, None)
+        self.windows[at].relays.insert(relay);
+        if class == Class::Nip77 {
+            let coming = Coming {
+                window,
+                of,
+                revisit: None,
+            };
+            self.prepare(relay, coming, charge, most);
+        } else if !self
+            .launch(relay, window, (class, of), None, charge, None)
             .await
         {
-            self.windows[at].relays.insert(relay);
+            self.leaves(relay, window);
         }
-        Ok(true)
+        true
+    }
+
+    /// The session of `relay` on `window` has left its window of the plan.
+    fn leaves(&mut self, relay: RelayId, window: Window) {
+        let clock = unix_s(self.now);
+        for w in &mut self.windows {
+            if w.window.contains(window.t_from) && w.relays.remove(&relay) {
+                w.idle_since = clock;
+            }
+        }
     }
 
     /// No other session of the method of `class` has its actor at work or its set in the making: of the revisits, or of
@@ -2168,35 +1714,35 @@ impl Runner {
     /// wait for their bodies, for days maybe, nor those of the other kind stop it for good.
     fn alone(&self, class: Class, revisit: bool) -> bool {
         let neg = class == Class::Nip77;
-        let prepared = |r: &Revisit| revisit && r.walks.is_none() == neg;
+        let comes = |c: &Coming| c.revisit.is_some() == revisit && c.neg() == neg;
         let works = |r: &Run| {
             r.ended.is_none() && r.revisit.is_some() == revisit && (r.class == Class::Nip77) == neg
         };
-        !self.revisits.values().any(prepared) && !self.runs.values().any(works)
+        !self.coming.values().any(comes) && !self.runs.values().any(works)
     }
 
-    /// What a session of `relay` by the method of `class` takes at its start, with a local set of `ids`; `None`: the
-    /// memory of the sessions has no room for it now.
-    fn charge(&self, relay: RelayId, class: Class, ids: usize, alone: bool) -> Option<Charge> {
+    /// What a session of `relay` by the method of `class` takes at its start, and the most ids of its local set; `None`:
+    /// the memory of the sessions has no room for it now.
+    fn charge(&self, relay: RelayId, class: Class, alone: bool) -> Option<(Charge, usize)> {
         let account = self.parts.hub.account();
-        let (bytes, of) = match class {
-            Class::Nip77 => (memory::of_set(ids), Lists::Neg),
-            Class::Paged | Class::Live => (memory::WALK, Lists::Walks),
+        let of = match class {
+            Class::Nip77 => Lists::Neg,
+            Class::Paged | Class::Live => Lists::Walks,
         };
         let mut charge = account.charge(of);
-        if charge.starts(bytes, alone) {
-            return Some(charge);
-        }
-        if !self.lacks.contains(&class) {
-            tracing::info!(
-                relay = relay.0,
+        let most = match of {
+            Lists::Neg => charge.set_room(alone),
+            Lists::Walks => charge.starts(memory::WALK, alone).then_some(0),
+        };
+        if most.is_none() && !self.lacks.contains(&class) {
+            tracing::debug!(
+                relay_id = relay.0,
                 ?class,
-                bytes,
                 held = account.lists(of),
                 "history waits for memory of its sessions"
             );
         }
-        None
+        most.map(|most| (charge, most))
     }
 
     /// Gives a session of `relay` on `window` to its actor, by the method of the first class; the second is that of the
@@ -2207,17 +1753,11 @@ impl Runner {
         relay: RelayId,
         window: Window,
         (class, of): (Class, Class),
-        mut local: Option<Vec<(u64, EventId)>>,
+        local: Option<Vec<(u64, EventId)>>,
         mut charge: Charge,
         revisit: Option<Revisit>,
     ) -> bool {
-        if let Some(set) = &mut local {
-            if let Some(kinds) = &self.setup.kinds {
-                // The map holds the kind of each id of a loaded window, and of each that arrived in the last 48 h; an id
-                // of no known kind stays, as before.
-                let map = super::admit::read_map(&self.parts.map);
-                set.retain(|(_, id)| map.known_id(id).is_none_or(|k| kinds.contains(&k.kind())));
-            }
+        if let Some(set) = &local {
             charge.set(memory::of_set(set.len()));
         }
         let above = if local.is_some() {
@@ -2256,8 +1796,8 @@ impl Runner {
             self.parts.hub.end(session, Vec::new());
             return false;
         }
-        tracing::info!(
-            relay = relay.0,
+        tracing::debug!(
+            relay_id = relay.0,
             ?class,
             t_from = window.t_from,
             t_to = window.t_to,
@@ -2304,13 +1844,15 @@ impl Runner {
     /// Starts the revisits that are due, before the sessions of the plan: each takes its place in `inputs`, its memory and
     /// its relay out of `asked`, as does one that runs. `live` holds the relays of class `live`, `left` what history
     /// still asks. The relays come in the order of the plan, and one that waits for its turn waits for the next step.
+    /// Returns the methods that had no memory for one.
     fn revisit(
         &mut self,
         inputs: &mut Inputs,
         live: &[plan::Relay],
         left: &BTreeMap<RelayId, Window>,
         asked: &mut HashSet<RelayId>,
-    ) {
+    ) -> HashSet<Class> {
+        let mut lacks = HashSet::new();
         let clock = inputs.clock;
         let cut = self.walks.cut(clock);
         if cut != self.cut_walks {
@@ -2322,16 +1864,14 @@ impl Runner {
         }
         // The daily walks of a host run one after the other, so each knows what the one before took.
         let mut hosts: HashSet<String> = HashSet::new();
-        for (relay, revisit) in self.revisits.iter().map(|(relay, r)| (*relay, r)).chain(
-            self.runs
-                .values()
-                .filter_map(|r| Some((r.relay, r.revisit.as_ref()?))),
-        ) {
+        let coming = self.coming.iter().map(|(r, c)| (*r, c.revisit.as_ref()));
+        let runs = (self.runs.values()).filter(|r| r.revisit.is_some());
+        for (relay, revisit) in coming.chain(runs.map(|r| (r.relay, r.revisit.as_ref()))) {
             asked.remove(&relay);
-            hosts.extend(revisit.walks.clone());
+            hosts.extend(revisit.and_then(|r| r.walks.clone()));
         }
         if inputs.credit == 0 {
-            return;
+            return lacks;
         }
         let runs: HashSet<RelayId> = self.runs.values().map(|r| r.relay).collect();
         let mut due: Vec<(&plan::Relay, Window)> = inputs
@@ -2374,10 +1914,10 @@ impl Runner {
             {
                 continue;
             }
-            // The set of a NIP-77 revisit counts as it is read (`newest_set`).
             let class = host.as_ref().map_or(Class::Nip77, |_| Class::Paged);
             let alone = self.alone(class, true);
-            let Some(charge) = self.charge(r.id, class, 0, alone) else {
+            let Some((charge, most)) = self.charge(r.id, class, alone) else {
+                lacks.insert(class);
                 continue;
             };
             inputs.ways.take(r.id);
@@ -2389,8 +1929,14 @@ impl Runner {
                 walks: host,
                 pages,
             };
-            self.prepare(r.id, revisit, charge, alone);
+            let coming = Coming {
+                window,
+                of: class,
+                revisit: Some(revisit),
+            };
+            self.prepare(r.id, coming, charge, most);
         }
+        lacks
     }
 
     /// Whether live brings the recent events of `relay`: it has a live place, and as a `paged` relay it does not ignore
@@ -2403,13 +1949,14 @@ impl Runner {
                     .is_some_and(|a| a.status().limit_zero_ignored))
     }
 
-    /// Gets what `revisit` needs before its session, on a task of its own: its local set (`newest_set`), or the `COUNT`
-    /// of its relay. `charge` is what the session takes so far, and goes with what the task got.
-    fn prepare(&mut self, relay: RelayId, revisit: Revisit, mut charge: Charge, alone: bool) {
-        self.revisits.insert(relay, revisit.clone());
+    /// Gets what `coming` needs before its session, on a task of its own: its local set of at most `most` ids
+    /// (`newest_set`), or the `COUNT` of its relay. `charge` is what the session takes so far, and goes with what the task
+    /// got.
+    fn prepare(&mut self, relay: RelayId, coming: Coming, charge: Charge, most: usize) {
+        self.coming.insert(relay, coming.clone());
         let tx = self.ready_tx.clone();
-        let window = revisit.window;
-        if revisit.walks.is_some() {
+        let window = coming.window;
+        if !coming.neg() {
             let counted = read_actors(&self.parts.actors)
                 .get(&relay)
                 .map(|h| h.count(window));
@@ -2418,82 +1965,114 @@ impl Runner {
                     Some(counted) => counted.await.map_or(Ready::Nothing, Ready::Count),
                     None => Ready::Nothing,
                 };
-                let _ = tx.send((relay, revisit, ready, charge));
+                let _ = tx.send((relay, coming, ready, charge));
             });
             return;
         }
-        let (store, reads) = (
-            Arc::clone(&self.parts.store),
-            Arc::clone(&self.revisit_reads),
-        );
-        let provenance = self.setup.provenance;
-        let most = self.parts.hub.account().most_of_set();
+        let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.set_reads));
+        let (provenance, kinds) = (self.setup.provenance, self.setup.kinds.clone());
         tokio::spawn(async move {
             let _read = reads.acquire().await;
-            let fits = |ids: usize| charge.starts(memory::of_set(ids), alone);
-            let ready = match newest_set(&store, window, relay, provenance, most, fits).await {
-                Ok(Some((part, set))) => Ready::Set(part, set),
-                Ok(None) => Ready::Nothing,
+            let ready = match newest_set(&store, window, relay, provenance, kinds, most).await {
+                Ok(set) => {
+                    let from = window.t_from.max(set.from);
+                    let part = Window {
+                        t_from: from,
+                        ..window
+                    };
+                    Ready::Set(part, set.ids)
+                }
                 Err(e) => {
-                    tracing::warn!(error = %e, relay_id = relay.0, "local set not read; the revisit waits for the next step");
+                    tracing::warn!(error = %e, relay_id = relay.0, "local set not read; the session waits for the next step");
                     Ready::Nothing
                 }
             };
-            let _ = tx.send((relay, revisit, ready, charge));
+            let _ = tx.send((relay, coming, ready, charge));
         });
     }
 
-    /// The session of `revisit` starts: a NIP-77 one on the part of its window that `ready` has the set of, a daily walk
-    /// on the part that the quarter of its host leaves (`revisit::part`). In a pause of the host that came since, and at
+    /// The session of `coming` starts: a NIP-77 one on the part of its window that `ready` has the set of, a daily walk on
+    /// the part that the quarter of its host leaves (`revisit::part`). In a pause of the host that came since, and at
     /// credit 0, none starts, as in the plan. A `COUNT` that did not go out for a failed dial is a failure of the
-    /// history wait.
+    /// history wait. `false`: none started.
     async fn prepared(
         &mut self,
         relay: RelayId,
-        mut revisit: Revisit,
+        coming: Coming,
         ready: Ready,
         charge: Charge,
-    ) {
+    ) -> bool {
         // Another one, or none: the actor that this one asked has stopped.
-        if self.revisits.get(&relay) != Some(&revisit) {
-            return;
+        if self.coming.get(&relay) != Some(&coming) {
+            return false;
         }
-        self.revisits.remove(&relay);
+        self.coming.remove(&relay);
         let paused = |u| self.parts.table.paused(&u).is_some();
-        let may = self.credit() > 0 && !self.parts.board.url(relay).is_some_and(paused);
-        let (window, class, local) = match ready {
-            Ready::Set(window, set) if may => (window, Class::Nip77, Some(set)),
-            Ready::Count(count) if may => {
-                let Some((part, pages)) = revisit::part(revisit.window, count, revisit.pages)
-                else {
-                    return;
-                };
-                if let Some(host) = &revisit.walks {
-                    self.walks.takes(host, revisit.at, pages);
-                }
-                if part != revisit.window {
-                    self.walks.cuts(relay, revisit.at);
-                    // What the quarter cut stays unknown: no walk asks it.
-                    revisit.window = part;
-                }
-                (part, Class::Paged, None)
+        let may = self.parts.credit.get() > 0 && !self.parts.board.url(relay).is_some_and(paused);
+        let Coming {
+            window,
+            of,
+            revisit,
+        } = coming;
+        let of_plan = revisit.is_none();
+        let started = match (ready, revisit) {
+            (Ready::Set(part, set), revisit) if may => {
+                let class = (Class::Nip77, of);
+                self.launch(relay, part, class, Some(set), charge, revisit)
+                    .await
             }
-            Ready::Nothing if revisit.walks.is_some() => {
+            (Ready::Count(count), Some(revisit)) if may => {
+                self.walk(relay, revisit, count, charge).await;
+                true
+            }
+            (Ready::Nothing, Some(revisit)) if revisit.walks.is_some() => {
                 let failed = read_actors(&self.parts.actors)
                     .get(&relay)
                     .is_some_and(|a| matches!(a.status().outcome, Some(Outcome::Failed(_))));
                 let nothing = Window {
-                    t_from: revisit.window.t_to,
-                    ..revisit.window
+                    t_from: window.t_to,
+                    ..window
                 };
                 let of = ladder::Of::Revisit(nothing);
                 self.ladder_end(relay, Status::Interrupted, of, (false, failed));
                 self.revisited(relay, &revisit, Status::Interrupted, nothing);
-                return;
+                false
             }
-            Ready::Set(..) | Ready::Count(_) | Ready::Nothing => return,
+            _ => false,
         };
-        self.launch(relay, window, (class, class), local, charge, Some(revisit))
+        if of_plan && !started {
+            self.leaves(relay, window);
+        }
+        started
+    }
+
+    /// A NIP-77 session had no room at the last step, and every set of that step is read: each took the room of the most
+    /// ids that it could have, and has given back what it did not need.
+    fn room_is_back(&self) -> bool {
+        self.lacks.contains(&Class::Nip77) && !self.coming.values().any(Coming::neg)
+    }
+
+    /// The daily walk `revisit` starts on the part that the quarter of its host leaves of its `count`.
+    async fn walk(
+        &mut self,
+        relay: RelayId,
+        mut revisit: Revisit,
+        count: Option<u64>,
+        charge: Charge,
+    ) {
+        let Some((part, pages)) = revisit::part(revisit.window, count, revisit.pages) else {
+            return;
+        };
+        if let Some(host) = &revisit.walks {
+            self.walks.takes(host, revisit.at, pages);
+        }
+        if part != revisit.window {
+            self.walks.cuts(relay, revisit.at);
+            // What the quarter cut stays unknown: no walk asks it.
+            revisit.window = part;
+        }
+        let class = (Class::Paged, Class::Paged);
+        self.launch(relay, part, class, None, charge, Some(revisit))
             .await;
     }
 
@@ -2561,9 +2140,7 @@ impl Runner {
             Status::Ok if void.is_none() => self.parts.hub.open_ids(session),
             _ => Vec::new(),
         };
-        // A hold closed its window, so it covers nothing whatever its bodies do: the wait for them would only keep its
-        // relay from the next session. Its rows stay, for the sweep.
-        if void.is_none() && (ids.is_empty() || self.parts.hub.unloaded(session)) {
+        if void.is_none() && ids.is_empty() {
             self.finish(session, e).await;
             return;
         }
@@ -2750,9 +2327,6 @@ impl Runner {
         let wants = tally.wants();
         let mut moves = Vec::new();
         if e.method == Method::Neg {
-            if self.parts.hub.unloaded(session) {
-                e.window.t_from = e.window.t_to;
-            }
             let bottom = run.window.t_from;
             let end = tally.end(e.status, e.window, bottom, &self.parts.unserved);
             e.status = end.status;
@@ -2825,8 +2399,8 @@ impl Runner {
             // no top in RAM, the seconds since would be a window to ask at each step, before the failed one.
             self.pos.entry(run.relay).or_insert(run.window.t_to);
         }
-        tracing::info!(
-            relay = run.relay.0,
+        tracing::debug!(
+            relay_id = run.relay.0,
             session = session.0,
             status = e.status.as_str(),
             t_from = e.window.t_from,
@@ -2875,12 +2449,7 @@ impl Runner {
         if !history {
             return;
         }
-        let clock = unix_s(self.now);
-        for w in &mut self.windows {
-            if w.window.contains(run.window.t_from) && w.relays.remove(&run.relay) {
-                w.idle_since = clock;
-            }
-        }
+        self.leaves(run.relay, run.window);
     }
 
     /// The end of a session of `relay` for its history wait (`ladder::End`): what ended, whether it covered a window,
@@ -2960,7 +2529,7 @@ impl Runner {
             return;
         };
         // An id that came as a copy of a kind at `skip`, whose id the map holds now, is no failed attempt and is not
-        // asked again: for `Fetch` it came, and no body is stored (docs/spec/collect.md#dedupe-map, fill rule 4). Its
+        // asked again: for `Fetch` it came, and no body is stored (docs/spec/collect.md#skipped-id). Its
         // copy came before this end, also before the refusal or the credit 0 that left ids unsent.
         let (skipped, missed, unsent) = {
             let map = super::admit::read_map(&self.parts.map);
@@ -3065,10 +2634,14 @@ impl Runner {
         session.map_or(0, |s| self.fetch.open(*s))
     }
 
-    /// The relays with a NIP-77 session, also one that waits on its ids: it has bodies to ask of its own.
+    /// The relays with a NIP-77 session, also one that waits on its ids or, before its start, on its local set: it has
+    /// bodies to ask of its own, and a third failure in the sweep would take a row that the session then counts afresh.
     fn busy(&self) -> HashSet<RelayId> {
         let neg = self.runs.values().filter(|r| r.class == Class::Nip77);
-        neg.map(|r| r.relay).collect()
+        let coming = self.coming.iter().filter(|(_, c)| c.neg());
+        neg.map(|r| r.relay)
+            .chain(coming.map(|(r, _)| *r))
+            .collect()
     }
 
     /// The turn of a relay in the sweep ends, and its place is free, when no pass has rows left for it and none of its
@@ -3187,7 +2760,7 @@ impl Runner {
     /// one may rest first (`SWEEP_REST`).
     async fn sweep_page(&mut self, step: bool, waiting: &BTreeSet<RelayId>) -> Option<usize> {
         let after = self.sweep.at?;
-        if self.credit() == 0 {
+        if self.parts.credit.get() == 0 {
             return None;
         }
         let mut open: BTreeMap<RelayId, usize> = BTreeMap::new();
@@ -3317,7 +2890,7 @@ impl Runner {
     /// reads the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT`
     /// of the time with credit loses its rows, or a relay that never comes back would hold the job for ever.
     async fn refetch(&mut self) {
-        let credit = self.credit() > 0;
+        let credit = self.parts.credit.get() > 0;
         let clock = self.sweep.credited(self.now, credit);
         if !credit {
             return;
@@ -3527,7 +3100,11 @@ impl Checker {
                 ..
             } = check;
             match of_neg {
-                Some((mut sampled, reply)) => {
+                Some(neg) => {
+                    let NegCheck {
+                        mut sampled, reply, ..
+                    } = neg;
+                    sampled.0.push((SpotKind::Have, known));
                     sampled.0.push((SpotKind::Elsewhere, elsewhere));
                     let samples = sampled.samples();
                     self.hub.sampled(session, sampled);
@@ -3550,37 +3127,45 @@ impl Checker {
     }
 
     /// The ids of a spot check: of a walk a sample of the missing known ids of its stretch, from a read of the known
-    /// ids of the stretch at the check (`relay_set`), so a walk holds none of them between two checks; and of each
-    /// session the ids held elsewhere. None with provenance `off`, which keeps no relay's ids.
+    /// ids of the stretch at the check (`relay_set`), so a walk holds none of them between two checks; of a NIP-77 session
+    /// a sample of its have ids; and of each session the ids held elsewhere. None with provenance `off`, which keeps no
+    /// relay's ids.
     async fn ids(
         &self,
         check: &SpotCheck,
     ) -> Result<(Vec<Known>, Vec<Known>), bigbrotr_store::Error> {
-        let window = check.stretch.settled();
-        if !self.provenance || window.is_empty() {
+        if !self.provenance {
             return Ok((Vec::new(), Vec::new()));
         }
+        let window = check.stretch.settled();
         let seed = self.spread.hash_one((check.session.0, window.t_from));
-        let mut known = Vec::new();
-        if check.of_neg.is_none() {
-            let of_relay = relay_set(&self.store, window, check.relay).await?;
-            let missing: Vec<_> = check.stretch.missing(&of_relay).copied().collect();
-            drop(of_relay);
-            // From the record, not from the map: a hold can have closed the window of the walk, and a revisit has none.
-            let by_ms = check.stretch.given_by();
-            let missing = self.store.given_by(check.relay, &missing, by_ms).await?;
-            let missing = missing.into_iter().map(|(created_at, id, kind)| Known {
-                id,
-                kind,
-                created_at,
-            });
-            let missing = missing.collect();
-            let count;
-            (count, known) = spot::missing_known(missing, &check.stretch, seed);
+        let of_neg = check.of_neg.as_ref();
+        let gone = match of_neg {
+            Some(neg) => neg.have.clone(),
+            None if window.is_empty() => Vec::new(),
+            None => {
+                let of_relay = relay_set(&self.store, window, check.relay).await?;
+                check.stretch.missing(&of_relay).copied().collect()
+            }
+        };
+        // The ids of a local set were read before its session began.
+        let by_ms = of_neg.map_or_else(|| check.stretch.given_by(), |_| i64::MAX);
+        let gone = self.store.given_by(check.relay, &gone, by_ms).await?;
+        let gone = gone.into_iter().map(|(created_at, id, kind)| Known {
+            id,
+            kind,
+            created_at,
+        });
+        let gone = gone.collect();
+        let known = if of_neg.is_some() {
+            spot::have_sample(gone, &check.stretch.kinds, seed)
+        } else {
+            let (count, known) = spot::missing_known(gone, &check.stretch, seed);
             self.hub.missing_known(check.session, count);
-        } else if self.hub.unloaded(check.session) {
-            // It covers nothing, so it claims no absence.
-            return Ok((Vec::new(), Vec::new()));
+            known
+        };
+        if window.is_empty() {
+            return Ok((known, Vec::new()));
         }
         let pool = self.elsewhere(check, window, seed).await?;
         let elsewhere = samples::elsewhere(&pool, window, seed);
@@ -3656,29 +3241,9 @@ fn read_length(window: Window) -> u64 {
     KNOWN_READ_S.max(length.div_ceil(KNOWN_READS))
 }
 
-/// The most that sessions in the open window `w` read beside it at once: two reads of `relay_set`, one for the start of
-/// a session and one for a spot check, each of the densest span of `density`, as if one relay gave every id of it. The
-/// ids held elsewhere of a check are read after its `relay_set`, and are of one span too (`Checker::elsewhere`).
-fn beside(density: &[(Window, u64)], w: Window) -> u64 {
-    let length = read_length(w);
-    let starts = density
-        .iter()
-        .flat_map(|(d, _)| [d.t_from, d.t_to.saturating_sub(length)]);
-    let densest = starts
-        .map(|t| {
-            let t_from = t.clamp(w.t_from, w.t_to);
-            let t_to = w.t_to.min(t_from.saturating_add(length));
-            plan::load(density, Window { t_from, t_to })
-        })
-        .max()
-        .unwrap_or(0);
-    (densest / (ENTRY + LISTED) * LISTED).saturating_mul(2)
-}
-
-/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set, from
-/// one read of each span of `read_spans`, which gets the rows of this relay alone (`dedupe::relay_ids`), 40 B per id. At
-/// most two run at once, one of the runner and one of its `Checker`. Only with provenance `all`: with `off` the set of
-/// each relay is every id of the open window, which the map holds.
+/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: one read of each span
+/// of `read_spans`, which gets the rows of this relay alone. Only with provenance `all`: with `off` the record holds no
+/// ids of a relay.
 async fn relay_set(
     store: &Store,
     window: Window,
@@ -3686,65 +3251,29 @@ async fn relay_set(
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
     let mut set = Vec::new();
     for span in read_spans(window) {
-        set.extend(
-            dedupe::relay_ids(store, span.t_from, span.t_to, relay)
-                .await?
-                .held,
-        );
+        let read = (span.t_from, span.t_to);
+        let part = dedupe::relay_ids(store, read, relay, None, usize::MAX).await?;
+        set.extend(part.ids);
     }
     Ok(set)
 }
 
-/// The newest part of `window` whose local set of `relay` holds at most `most` ids, and that set: the reads go back from
-/// the top of the window, the first of 1 h and each next one twice as long, so none holds much more than the ones before
-/// it. A part is never shorter than one second, whatever it holds. `fits` counts the ids so far, and ends the part when
-/// the memory has no room for more; `None`: not for its first read. With provenance `off` the set is every id of the
-/// part.
+/// The local set of a NIP-77 session of `relay` that asks only `kinds`: the ids of the newest part of `window` that has at
+/// most `most` of them, or of its top second. With provenance `off` the set is every id of the part.
 async fn newest_set(
     store: &Store,
     window: Window,
     relay: RelayId,
     provenance: bool,
+    kinds: Option<Arc<[Kind]>>,
     most: usize,
-    mut fits: impl FnMut(usize) -> bool,
-) -> Result<Option<(Window, Vec<(u64, EventId)>)>, bigbrotr_store::Error> {
-    let mut part = Window {
-        t_from: window.t_to,
-        t_to: window.t_to,
-    };
-    let (mut set, mut length) = (Vec::new(), 3_600);
-    while part.t_from > window.t_from {
-        let from = window.t_from.max(part.t_from.saturating_sub(length));
-        let mut ids = if provenance {
-            dedupe::relay_ids(store, from, part.t_from, relay)
-                .await?
-                .held
-        } else {
-            let ids = dedupe::stored_ids(store, from, part.t_from).await?;
-            ids.into_iter().map(|(at, id, _)| (at, id)).collect()
-        };
-        let all = ids.len().saturating_add(set.len());
-        if all > most {
-            if !set.is_empty() {
-                break;
-            }
-            if part.t_from - from > 1 {
-                length = (part.t_from - from) / 2;
-                continue;
-            }
-        }
-        if !fits(all) {
-            if part.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-        ids.append(&mut set);
-        set = ids;
-        length = (part.t_from - from).saturating_mul(2);
-        part.t_from = from;
+) -> Result<NewestIds, bigbrotr_store::Error> {
+    let (range, kinds) = ((window.t_from, window.t_to), kinds.as_deref());
+    if provenance {
+        dedupe::relay_ids(store, range, relay, kinds, most).await
+    } else {
+        dedupe::stored_ids(store, range, kinds, most).await
     }
-    Ok(Some((part, set)))
 }
 
 /// The attempts of the `wanted` rows of `ids` and `relay`, by id: the rows of the ids of one NEG session only, never
@@ -3777,7 +3306,7 @@ async fn session_wanted(
         holders.entry(id).or_default().push(r);
     }
     let mut seen = HashSet::new();
-    // Before the map: a body whose fallback read is out is in no map yet, and leaves this set only once the map has it.
+    // Before the map: a body whose known read is out is in no map yet, and leaves this set only once the map has it.
     let leaving = hub.leaving(ids);
     let map = super::admit::read_map(map);
     Ok(ids
@@ -3786,7 +3315,7 @@ async fn session_wanted(
         .filter_map(|id| {
             // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
             // samples of the session (`spot::Claims::hold`), so the row can still be there. So does a copy of a kind
-            // at `skip` with its id: present, as at the need split (docs/spec/collect.md#dedupe-map, fill rule 4).
+            // at `skip` with its id: present, as at the need split (docs/spec/collect.md#skipped-id).
             if map.known_id(id).is_some() || map.skipped(id) {
                 return None;
             }
@@ -3845,10 +3374,6 @@ fn second(t: u64) -> Window {
         t_from: t,
         t_to: t.saturating_add(1),
     }
-}
-
-fn count(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 fn e_is_neg(class: Class) -> bool {

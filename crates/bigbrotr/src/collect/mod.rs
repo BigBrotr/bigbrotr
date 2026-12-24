@@ -1,8 +1,8 @@
 //! The collect role (docs/spec/collect.md#role): the start path, one actor per collected relay, the admission stage,
 //! the chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
-//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
-//! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
+//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map
+//! and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
@@ -10,7 +10,7 @@
 //! that the governor row carries (`stages`); the ids of the spot checks (`spot`). v0.3: the schema lock in shared mode
 //! from start step 2, the pause for a migration announcement and the resume as after a start
 //! (docs/spec/collect.md#start-stop-crash, "An upgrade"), the same pause for a prune that removes bodies, whose resume
-//! takes the collect lock again and loads a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
+//! takes the collect lock again, with a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
 //! `default` and `[collect.kinds]`; every `active` relay of the registry under the live budget (`relays`), and the
 //! connection budget that the roles and the CLI share (`budget`).
 
@@ -52,7 +52,8 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{self, Map, fallback};
+use bigbrotr_store::dedupe::known::Loose;
+use bigbrotr_store::dedupe::{Recent, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -82,7 +83,8 @@ pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
-/// channel stops the reads of the sockets that send on it. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
+/// channel stops the reads of the sockets that send on it. The byte permits bound the bytes from v0.2
+/// (docs/spec/flow.md#permits).
 const QUEUE: usize = 512;
 /// An engine that does not answer at start: collect tries again for this long, then exits 1
 /// (docs/spec/cli.md#short-commands).
@@ -92,9 +94,6 @@ const ENGINES_WAIT: Duration = Duration::from_secs(60);
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
-/// How often collect looks whether the live range of the dedupe map lacks a proof: its next hours, or all of it after an
-/// import (docs/spec/collect.md#proven-ranges).
-const LIVE_EVERY: Duration = Duration::from_secs(10);
 /// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
 /// (docs/spec/collect.md#start-stop-crash, step 3.2).
 const DAY_MS: i64 = 86_400_000;
@@ -208,7 +207,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         visit: bigbrotr_net::addr::VISIT,
         slow: history::REQUEST_SLOW,
         clock: Arc::new(std::time::SystemTime::now),
-        room: history::Room::of(&derived.collect),
         wanted: config::WantedRows::of(derived.split.postgres),
     };
     let tally = stages::Tally::new(
@@ -259,8 +257,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the live gaps of the relays, and the dedupe map of the start load. The history runner starts the actors, at its
-/// first read of the registry.
+/// the live gaps of the relays, and the months whose sightings do not tell every stored id. The history runner starts
+/// the actors, at its first read of the registry.
 struct Started {
     store: Store,
     writer: Writer,
@@ -268,17 +266,16 @@ struct Started {
     /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
     /// live subscription asks.
     gaps: Vec<(RelayId, Option<i64>)>,
-    map: Map,
+    loose: Loose,
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
-/// `bandwidth` with the gap between two opens of the role, and the cold quota of the chain with the part of it that one
-/// relay may hold.
+/// `bandwidth` with the gap between two opens of the role, and what the collect share holds.
 type Pools = (
     (Pool, ListRoom),
     governor::Limits,
     (Option<u64>, Duration),
-    (u64, u64),
+    config::Collect,
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
@@ -320,7 +317,7 @@ async fn run(
         ),
         flow::limits(derived, disk_free_min),
         (derived.bandwidth, derived.collect_gap),
-        (derived.collect.cold_total, derived.collect.cold_per_relay),
+        derived.collect,
     );
     let inputs = Inputs {
         ch,
@@ -366,8 +363,7 @@ impl Inputs<'_> {
         waiting: Option<Waiting>,
     ) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let ((pool, lists), governed, (bandwidth, gap), (cold_quota, cold_per_relay)) =
-            self.pools.clone();
+        let ((pool, lists), governed, (bandwidth, gap), share) = self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -407,12 +403,11 @@ impl Inputs<'_> {
             writer,
             schema,
             gaps,
-            map,
+            loose,
         } = started;
         let store = Arc::new(store);
-        let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let (map_of_runner, map_of_flow, map_of_live) =
-            (Arc::clone(&map), Arc::clone(&map), Arc::clone(&map));
+        let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
+        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let guard = self.identity.guard(engines);
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
@@ -449,7 +444,7 @@ impl Inputs<'_> {
             .with_inputs(chain::Inputs {
                 epoch: epoch_rx,
                 hot: hot_rx,
-                cold_quota,
+                cold_quota: share.cold_total,
                 clock: Arc::new(chain::Wall),
             })
             .with_provenance(self.logged.provenance);
@@ -458,7 +453,7 @@ impl Inputs<'_> {
             acks: acks_rx.clone(),
             times: writer.chain_times(),
             running: writer.chain_running(),
-            cold_per_relay,
+            cold_per_relay: share.cold_per_relay,
         };
         let keys = writer.wanted_keys();
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
@@ -466,15 +461,17 @@ impl Inputs<'_> {
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
-        let account = memory::Account::new(self.setup.room);
+        let account = memory::Account::new(share.lists);
         let (hub, toward, checks) = admit::Hub::new();
         let hub = hub.with_account(account.clone());
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let (want, announcers) = admit::wanted_of(of_stage);
+        let (read, listed) = admit::reads_of(Arc::clone(&store), loose, self.logged.provenance);
         let admission = admit::Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds {
@@ -590,14 +587,7 @@ impl Inputs<'_> {
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let live = (Arc::clone(&store), map_of_live);
-        // One task: the load of the live range ends with the runner.
-        let runner = tokio::spawn(async move {
-            tokio::select! {
-                () = runner.run(runner_stopped, checks) => {}
-                () = keep_live(&live.0, &live.1) => {}
-            }
-        });
+        let runner = tokio::spawn(runner.run(runner_stopped, checks));
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(inbox, items, acks_rx, admission, stopping_rx));
         // Every clone of the session ids of the writer, which hold its lock connection, is in the actors and the
@@ -944,7 +934,7 @@ fn governed_flow(
         metrics.clone(),
     )
     .with_wanted_max(wanted_max);
-    let (account, map) = (summary.account.clone(), Arc::clone(&summary.map));
+    let account = summary.account.clone();
     flow::Flow {
         governor,
         steer: flow::Steer::new(
@@ -964,9 +954,8 @@ fn governed_flow(
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
-        map_entries: None,
         collect,
-        memory: memory::Guard::new(account, map, crate::machine::cgroup_folder(Path::new("/"))),
+        memory: memory::Guard::new(account, crate::machine::cgroup_folder(Path::new("/"))),
     }
 }
 
@@ -984,10 +973,11 @@ impl governor::Clock for Until {
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
-/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 reads the
+/// months whose sightings do not tell every stored id (`Loose`), also after the pause of a prune;
 /// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
 /// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
-/// runs the same steps, so its map is loaded after the prune. After step 3 each start, a resume too, writes the
+/// runs the same steps. After step 3 each start, a resume too, writes the
 /// `config_log` row of `logged` with its own time (docs/spec/data.md#small-record): only the holder of the collect lock
 /// writes one, so each row is the start of a period of the record.
 async fn start(
@@ -1022,7 +1012,7 @@ async fn start(
             ..logged.clone()
         })
         .await?;
-    let map = load_map(&store, now_ms).await?;
+    let loose = Loose::read(&store).await?;
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
         store.relay_host(&url, "operator").await?;
@@ -1047,7 +1037,7 @@ async fn start(
         writer,
         schema,
         gaps,
-        map,
+        loose,
     })
 }
 
@@ -1134,30 +1124,6 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
         );
     }
     Ok(())
-}
-
-/// Step 4: a new map with the ids of `events` in the live range, proven unless an import can write
-/// (docs/spec/collect.md#proven-ranges). The collect lock is held by now, so an import that this read does not see waits
-/// for the ticks of this collect.
-async fn load_map(store: &Store, now_ms: i64) -> Result<Map, Error> {
-    let mut map = Map::new();
-    map.importing(flow::import_can_write(store).await);
-    let map = RwLock::new(map);
-    dedupe::load_live(store, &map, now_ms).await?;
-    Ok(map.into_inner().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// Keeps the live range of the dedupe map loaded and proven: its next hours, about once a day, and all of it after an
-/// import. It never ends.
-async fn keep_live(store: &Store, map: &admit::SharedMap) {
-    let mut tick = tokio::time::interval(LIVE_EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        let failed = "the live range of the dedupe map is not loaded; loaded again after the wait";
-        let load = || dedupe::load_live(store, map, crate::date::now_ms());
-        admit::retry(0, failed, load).await;
-    }
 }
 
 /// Step 8 of the dial guard for collect: the addresses of the hosts of the two engine URLs, each tried again for
@@ -1642,7 +1608,7 @@ mod tests {
                 ),
                 flow::limits(&derived, config.disk_free_min),
                 (None, derived.collect_gap),
-                (derived.collect.cold_total, derived.collect.cold_per_relay),
+                derived.collect,
             ),
             setup: history::Setup {
                 listed: Some(BTreeSet::new()),
@@ -1656,7 +1622,6 @@ mod tests {
                 visit: bigbrotr_net::addr::VISIT,
                 slow: history::REQUEST_SLOW,
                 clock: Arc::new(SystemTime::now),
-                room: history::Room::of(&derived.collect),
                 wanted: config::WantedRows::of(derived.split.postgres),
             },
             tally: tally.clone(),

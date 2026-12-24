@@ -1,6 +1,6 @@
-//! The fallback read of the dedupe map (docs/spec/collect.md#dedupe-map, "Fallback read: the body store decides"):
-//! the copies whose id the map does not know, as one batch of `events` keys. The body in hand gives all four key
-//! columns, so the read is a key lookup, and it returns the insert day of the stored key.
+//! The key read (docs/spec/collect.md#dedupe-map, "The key read: the body store decides"): what `events` holds of a batch
+//! of its keys. The body in hand gives all four key columns, so the read is a key lookup, and it returns the insert day of
+//! the stored key.
 //!
 //! The keys go to ClickHouse as bytes that the query cuts into keys, never as a literal list: a list of 50,000 keys
 //! costs 0.4 to 2 s of parsing, and a literal list of 50,000 tuples passes the default `max_ast_elements` of 50,000.
@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
 
-/// The keys of one read: the size of the fallback queue.
+/// The most keys of one read: the size of the queue of the known read.
 pub const BATCH: usize = 50_000;
 
 /// The hex characters of one parameter: the default `http_max_field_value_size` of ClickHouse.
@@ -135,17 +135,8 @@ where
             data.extend_from_slice(&k.created_at.to_le_bytes());
             data.extend_from_slice(&k.id.0);
         }
-        let hex = hex::encode(data);
-        // Hex is ASCII, so every cut is at a character boundary.
-        let fields: Vec<&str> = (0..hex.len())
-            .step_by(FIELD)
-            .map(|at| &hex[at..hex.len().min(at + FIELD)])
-            .collect();
-        let params: Vec<String> = (0..fields.len())
-            .map(|n| format!("{{k{n}:String}}"))
-            .collect();
+        let (bytes, fields) = bytes_of(&data);
         // The offsets are those of `KEY_BYTES`, from 1.
-        let bytes = format!("WITH unhex(concat({})) AS bytes", params.join(", "));
         let sql = format!(
             "SELECT {columns} FROM events \
              PREWHERE id IN ({bytes} \
@@ -159,15 +150,37 @@ where
              GROUP BY kind, pubkey, created_at, id \
              SETTINGS local_filesystem_read_method = 'pread'"
         );
-        let mut query = ch.query(&sql);
-        for (n, field) in fields.into_iter().enumerate() {
-            query = query.param(&format!("k{n}"), field);
-        }
-        let rows: Vec<R> = query
+        let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
             .fetch_all()
             .await
-            .map_err(ch_error("fallback read of the events key"))?;
+            .map_err(ch_error("read of the events key"))?;
         found.extend(rows);
     }
     Ok(found)
+}
+
+/// `data` as the string parameters of a query, in hex, and the `WITH` that joins them again as `bytes`.
+pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
+    let hex = hex::encode(data);
+    // Hex is ASCII, so every cut is at a character boundary.
+    let fields: Vec<String> = (0..hex.len())
+        .step_by(FIELD)
+        .map(|at| hex[at..hex.len().min(at + FIELD)].to_owned())
+        .collect();
+    let params: Vec<String> = (0..fields.len())
+        .map(|n| format!("{{k{n}:String}}"))
+        .collect();
+    let bytes = format!("WITH unhex(concat({})) AS bytes", params.join(", "));
+    (bytes, fields)
+}
+
+/// `query` with the `fields` of `bytes_of`.
+pub(super) fn with_fields(
+    mut query: clickhouse::query::Query,
+    fields: &[String],
+) -> clickhouse::query::Query {
+    for (n, field) in fields.iter().enumerate() {
+        query = query.param(&format!("k{n}"), field);
+    }
+    query
 }

@@ -113,9 +113,6 @@ async fn overflow_window_covers() {
             credit: 1,
             ways: Ways::free(2),
             nip77: true,
-            memory: u64::MAX,
-            floor: 0,
-            density: Vec::new(),
         });
         if open.is_empty() && steps.is_empty() {
             break;

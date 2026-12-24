@@ -32,7 +32,7 @@ async fn history_never_pauses_live() {
     run.history.send(first).await.unwrap();
     let metrics = run.metrics.clone();
     let asked = async || {
-        while metrics.fallback_queue.get() != 1 {
+        while metrics.known_queue.get() != 1 {
             tokio::task::yield_now().await;
         }
     };

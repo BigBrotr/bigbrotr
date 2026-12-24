@@ -54,7 +54,6 @@ pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
             history_floor: HISTORY_FLOOR,
             socket_bytes: SOCKET,
             message_pool_bytes: MESSAGE_POOL,
-            events_per_day: k.events_per_day,
             dedupe_map_bytes: k.map_bytes,
             working_memory_bytes: WORKING_MEMORY,
             pool_floor_bytes: POOL_FLOOR,

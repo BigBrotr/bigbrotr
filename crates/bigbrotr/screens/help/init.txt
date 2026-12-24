@@ -14,7 +14,7 @@ Options:
                            nothing: Measure relays only
       --since <SINCE>      How far back history goes: all, 180d, 2025-01,
                            2025-01-01 or none
-      --memory <SIZE>      The memory of the whole installation, as 11GB;
+      --memory <SIZE>      The memory of the whole installation, as 9GB;
                            default: the computed need
       --kinds <LIST>       Only these kinds: numbers and ranges, as
                            0,3,30000-30099

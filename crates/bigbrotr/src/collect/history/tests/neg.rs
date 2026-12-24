@@ -1575,7 +1575,7 @@ async fn dropped_wanted_keys_leave() {
 // neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
 // relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
 // its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
-// reads two pages with the rows. Restricted: the range is proven, so no copy waits for a fallback read
+// reads two pages with the rows. Restricted: no copy waits for a known read
 // (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
 // this test; docs/spec/collect.md#sweep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2431,7 +2431,7 @@ pub(super) fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
 
 // neg::skipped_kind_present (#2150). Property: an id of a kind at `skip` that a NIP-77 relay lists is fetched at most
 // once and is present for 48 h after: its body that a fetch returned is no failed attempt and leaves no `wanted` row,
-// and a later need split counts it as present (docs/spec/collect.md#dedupe-map, fill rule 4). The policy keeps every
+// and a later need split counts it as present (docs/spec/collect.md#skipped-id). The policy keeps every
 // kind at `full` but kind 7 at `skip`. A and B, NIP-77 replay relays, hold 100 events of kind 7 and 100 of kind 1 of
 // 2023-11, none in the record. The tap holds every report of B from its need list on, so A's session wants all 200,
 // fetches them from A and ends first; then B's need list reaches the stage. Oracles: the request logs of A and B,
@@ -2857,10 +2857,11 @@ fn some_of(events: &[Event], n: usize, take: usize) -> Vec<EventId> {
 
 // neg::cut_session_covers_its_pieces (docs/spec/collect.md#nip77, "Pieces"). Property: a window of ten times the room of
 // `wanted` comes to its end over sessions that each cover the pieces they finished, with and without `COUNT` and over a
-// restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once. With
-// `COUNT` the relay names at most half again as many ids as it has. The events lie in 84 minutes of the month, so the
-// first cuts by length do not split them. Source of truth: the 5,000 ids of the corpus, the request log of the relay
-// and the rows of `sessions FINAL`.
+// restart: each stretch starts right below the last, the final session is `ok`, and no body is asked twice in one run of
+// the role or after it is in the record. The stop comes when a body request has just gone out: the ids that it cuts are
+// asked again after the restart. With `COUNT` the relay names at most half again as many ids as it
+// has. The events lie in 84 minutes of the month, so the first cuts by length do not split them. Source of truth: the
+// 5,000 ids of the corpus, the request log of the relay, and the rows of `sessions FINAL` and of `sightings`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cut_session_covers_its_pieces() {
     const ROOM: u64 = 500;
@@ -2878,11 +2879,18 @@ async fn cut_session_covers_its_pieces() {
             november(&db, a).await.len() >= 2
         })
         .await;
+        let requests = own.asked(0).len();
+        role.until("one more body request", || async {
+            own.asked(0).len() > requests
+        })
+        .await;
         let steps = role.steps();
         let mut named = named(&role);
         role.stop().await;
         let before = november(&db, a).await;
         assert_ne!(lowest(&before), Some(NOV_1), "count {count}: {before:?}");
+        let ids = || own.asked(0).into_iter().flatten().collect::<Vec<EventId>>();
+        let (first_run, came) = (ids().len(), sweep::seen(&db, a, "req").await);
 
         let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(ROOM, steps)).await;
         role.until("2023-11 covered", || async {
@@ -2893,9 +2901,14 @@ async fn cut_session_covers_its_pieces() {
         role.stop().await;
         assert_chain(&november(&db, a).await);
         assert_eq!(sweep::seen(&db, a, "req").await, hex_ids(&events));
-        let asked: Vec<EventId> = own.asked(0).into_iter().flatten().collect();
-        let once: BTreeSet<EventId> = asked.iter().copied().collect();
-        assert_eq!(asked.len(), once.len(), "count {count}: a body asked twice");
+        let asked = ids();
+        let (first, second) = asked.split_at(first_run);
+        for run in [first, second] {
+            let once: BTreeSet<&EventId> = run.iter().collect();
+            assert_eq!(run.len(), once.len(), "count {count}: a body asked twice");
+        }
+        let again = second.iter().filter(|id| came.contains(&hex::encode(id.0)));
+        assert_eq!(again.count(), 0, "count {count}: a stored body asked again");
         assert!(!count || named <= 7_500, "{named} ids named");
     }
 }

@@ -809,6 +809,7 @@ mod chain {
                 assert_eq!(journal_samples(&db).await, [], "{at}");
                 assert_eq!(sightings_without_event(&db).await, 0, "{at}");
             }
+            db.known_by_the_rule().await;
         }
     }
 
@@ -1783,8 +1784,8 @@ mod chain {
     // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
     // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
     // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no
-    // second read, so the rows that it left are not taken for stored ones: they go out again. Source of truth: the key that the epoch before stored,
-    // `events` by SQL, and `system.query_log`.
+    // second read, so the rows that it left are not taken for stored ones: they go out again. Source of truth: the key
+    // that the epoch before stored, `events` by SQL, and `system.query_log`.
     #[tokio::test]
     async fn unsure_read_once_before_any_body() {
         let db = TempDb::without_fsync().await;

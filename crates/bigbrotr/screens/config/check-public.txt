@@ -30,9 +30,9 @@ relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
             postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 0.84 of its 2.48 GB
+collect     needs 0.77 of its 2.48 GB
             every listed relay has a live socket;
-            history pool 1 (room for 3,458 sockets)
+            history pool 1 (room for 3,602 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)

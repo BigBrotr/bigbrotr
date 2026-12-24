@@ -1,7 +1,7 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
 use super::super::Revisit;
-use super::asks::{next_report, rows, runner_alone, write_class};
+use super::asks::{next_report, rows, runner_alone, whole_step, write_class};
 use super::*;
 
 const SEP_1: u64 = OCT_1 - 30 * 86_400;
@@ -244,8 +244,10 @@ async fn no_cursor_after_a_restart() {
 
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
     runner.parts.credit.set(64 << 20);
-    runner.step().await;
-    let runs: Vec<(RelayId, Window)> = runner.runs.values().map(|r| (r.relay, r.window)).collect();
+    whole_step(&mut runner).await;
+    // The recent window of the other relay is a revisit, which is no part of the range.
+    let history = runner.runs.values().filter(|r| r.revisit.is_none());
+    let runs: Vec<(RelayId, Window)> = history.map(|r| (r.relay, r.window)).collect();
     // By NIP-77 up to 10 minutes before the clock (docs/spec/collect.md#settled-top).
     let newest = Window {
         t_from: DEC_1,

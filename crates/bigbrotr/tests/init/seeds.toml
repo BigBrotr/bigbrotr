@@ -71,7 +71,7 @@ relays = [                           # the best 20 of seeds.txt (2027-01-20), in
 # kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
-memory = "6GB"                       # the whole installation; computed need for these answers: 5.8 GB; the smallest supported memory
+memory = "6GB"                       # the whole installation; computed need for these answers: 5.0 GB; the smallest supported memory
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited

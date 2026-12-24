@@ -27,7 +27,7 @@ mod chain {
 
     use bigbrotr_core::EventId;
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, EPOCH_MIN, Inputs, Item};
-    use bigbrotr_store::dedupe::Map;
+    use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::writer::{Cold, ColdBytes, Hot, WantedKeys, Writer};
     use proptest::prelude::*;
@@ -152,7 +152,7 @@ mod chain {
         let db = rt.block_on(TempDb::without_fsync());
         let relays = RefCell::new(rt.block_on(relays(&db, 3)));
         let writer = RefCell::new(rt.block_on(db.writer()));
-        let map = RefCell::new(Map::new());
+        let map = RefCell::new(Recent::default());
         let model = RefCell::new(Model::default());
         let cases = rounds::rounds(50);
         let mut runner = TestRunner::new(Config {
@@ -183,11 +183,7 @@ mod chain {
                             (r + k) % relays.len()
                         };
                         let a = copy(&pool[i], relays[r], 1_796_860_000_000);
-                        let seen = if lost {
-                            Seen::New
-                        } else {
-                            map.enter(&a, n, bigbrotr_store::dedupe::Hold::Arrival)
-                        };
+                        let seen = if lost { Seen::New } else { map.enter(&a, n) };
                         epoch.push(a, seen);
                     }
                 }
@@ -218,7 +214,6 @@ mod chain {
                     w.commit(&epoch).await.unwrap();
                     assert_eq!(sightings_without_event(&db).await, 0, "{c:?}");
                 });
-                map.confirm(n);
                 Ok(())
             })
             .unwrap();
@@ -2396,12 +2391,8 @@ mod chain {
         }
         // A `neg` sighting of the first body, which waits in the buffer of the first month.
         let first = first.unwrap();
-        let mut map = Map::new();
-        map.enter(
-            &known_copy(&first, relays[0], RECV0),
-            1,
-            bigbrotr_store::dedupe::Hold::Arrival,
-        );
+        let mut map = Recent::default();
+        map.enter(&known_copy(&first, relays[0], RECV0), 1);
         let before = run.cold.borrow().clone();
         run.send(Item::Announced {
             id: map.known_id(&first.id).unwrap(),
@@ -2686,7 +2677,7 @@ mod chain {
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
         let bytes = w.cold();
-        let mut map = Map::new();
+        let mut map = Recent::default();
         let hot = |m: Option<u32>| Hot::History(m.into_iter().collect());
         let of = async |db: &TempDb, e: &Event, table: &str| {
             ch_count(
@@ -2703,13 +2694,13 @@ mod chain {
         let x = month_event(&base, starts[0], 0, 40);
         let mut epoch = testkit::epoch(1);
         let a = known_copy(&x, r[0], RECV0);
-        let seen = map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&a, 1);
         assert!(matches!(seen, Seen::New), "{seen:?}");
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         assert!(bytes.borrow().relays.contains_key(&r[0]));
         cold.set_hot(hot(Some(months[0])));
         let b = known_copy(&x, r[1], RECV0 + 1);
-        let seen = map.enter(&b, 1, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&b, 1);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0);
         // The buffer left with the copy, and its bytes with it.
@@ -2720,7 +2711,6 @@ mod chain {
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
         w.commit(&epoch).await.unwrap();
-        map.confirm(1);
         assert_eq!(broken(&db).await, []);
         assert_eq!(
             (of(&db, &x, "events").await, of(&db, &x, "sightings").await),
@@ -2732,12 +2722,11 @@ mod chain {
         let y = month_event(&base, starts[1], 1, 40);
         let mut epoch = testkit::epoch(2);
         let a = known_copy(&y, r[0], RECV0 + 3);
-        let seen = map.enter(&a, 2, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&a, 2);
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
         w.commit(&epoch).await.unwrap();
-        map.confirm(2);
         assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 3));
         let mut sealed = testkit::epoch(3);
         cold.fill(&mut sealed, CLOCK0 + 2_000, false);
@@ -2747,7 +2736,7 @@ mod chain {
         let mut epoch = testkit::epoch(4);
         cold.set_hot(hot(Some(months[1])));
         let b = known_copy(&y, r[1], RECV0 + 4);
-        let seen = map.enter(&b, 4, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&b, 4);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 2_000);
         cold.set_hot(hot(None));
@@ -2758,7 +2747,6 @@ mod chain {
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 4);
         w.commit(&epoch).await.unwrap();
-        map.confirm(4);
         assert_eq!(broken(&db).await, []);
         assert_eq!(
             (of(&db, &y, "events").await, of(&db, &y, "sightings").await),
@@ -2770,7 +2758,7 @@ mod chain {
         let z = month_event(&base, starts[2], 2, 40);
         let mut epoch = testkit::epoch(5);
         let a = known_copy(&z, r[0], RECV0 + 5);
-        let seen = map.enter(&a, 5, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&a, 5);
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0 + 4_000);
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
@@ -2778,7 +2766,7 @@ mod chain {
         let mut epoch = testkit::epoch(6);
         cold.set_hot(hot(Some(months[2])));
         let b = known_copy(&z, r[1], RECV0 + 6);
-        let seen = map.enter(&b, 6, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&b, 6);
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 4_000);
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
@@ -2833,7 +2821,7 @@ mod chain {
         let starts = month_starts(&db, &months).await;
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
-        let mut map = Map::new();
+        let mut map = Recent::default();
         let at = std::time::SystemTime::UNIX_EPOCH;
         let delete = |relay: RelayId, e: &Event| CursorMove {
             relay,
@@ -2846,14 +2834,14 @@ mod chain {
         // of S's session.
         let announce = |cold: &mut Cold,
                         epoch: &mut Epoch,
-                        map: &mut Map,
+                        map: &mut Recent,
                         e: &Event,
                         n: u64,
                         recv,
                         now,
                         plain: Option<CursorMove>| {
             let copy = known_copy(e, s, recv);
-            let seen = map.enter(&copy, n, bigbrotr_store::dedupe::Hold::Arrival);
+            let seen = map.enter(&copy, n);
             cold.copy(epoch, copy, seen, permit(), now);
             if let Some(c) = plain {
                 cold.cursor(epoch, c);
@@ -2907,11 +2895,10 @@ mod chain {
         // A's cold row of another month, sent after its move, 1 ms later: its buffer is due 1 ms after `x`'s.
         let late = month_event(&base, starts[1], 1, 40);
         let copy = known_copy(&late, a, RECV0 + 1);
-        let seen = map.enter(&copy, number, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&copy, number);
         cold.copy(&mut epoch, copy, seen, permit(), CLOCK0 + 1);
         cold.fill(&mut epoch, CLOCK0 + 1, false);
         commit(&mut w, epoch, CLOCK0 + 1).await;
-        map.confirm(number);
         assert_eq!(wanted_keys(&db).await, all(&x));
         assert!(sighting_keys(&db).await.is_empty());
         assert_eq!(

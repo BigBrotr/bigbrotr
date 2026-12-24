@@ -735,7 +735,6 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
     let reserve = c.sockets.saturating_mul(c.socket_bytes);
     let parts = [
         c.message_pool_bytes,
-        c.dedupe_map_bytes,
         c.working_memory_bytes,
         c.pool_floor_bytes,
     ];
@@ -763,12 +762,17 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
             gb(c.message_pool_bytes)
         ),
         format!(
-            "dedupe map {} ({} events a day){DOT}work {}",
-            gb(c.dedupe_map_bytes),
-            about(c.events_per_day),
-            gb(c.working_memory_bytes)
+            "work {}{DOT}pool floor {}",
+            gb(c.working_memory_bytes),
+            gb(c.pool_floor_bytes)
         ),
-        format!("pool floor {}", gb(c.pool_floor_bytes)),
+        format!(
+            "of the rest: dedupe map {}{DOT}live {}{DOT}history {}{DOT}cold {}",
+            gb(c.dedupe_map_bytes),
+            gb(c.live_pool_bytes),
+            gb(c.history_cap_bytes),
+            gb(c.cold_total_bytes)
+        ),
     ];
     collect.extend(of_needs.into_iter().filter(|_| style.detail));
     collect.extend([

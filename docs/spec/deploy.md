@@ -42,8 +42,8 @@ What it needs and what it costs, before the first command (the numbers of [cli.m
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 6 GB | 11 GB |
+| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
+| Memory for BigBrotr | 6 GB | 9 GB |
 | Disk | about 149 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
 | Traffic | about 0.23 TB a month | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
@@ -581,13 +581,13 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 
 | Answers | Relays · new events a day · r | Per event | Per month | All history (1.4 G events) | Live traffic a month | Memory need |
 |---|---|---|---|---|---|---|
-| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 11 GB |
-| the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 11 GB |
-| `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 11 GB |
-| `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 11 GB |
-| `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
+| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 9 GB |
+| the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 9 GB |
+| `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 9 GB |
+| `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 9 GB |
+| `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 6 GB |
 | `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
-| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 14 GB |
+| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 9 GB |
 
 The table is the record without the text index: with search on it adds about 86 B per event (estimate, [config.md#search-cost](config.md#search-cost)), at the default answers 7.8 GB a month and 120 GB for all history, and `init` counts it; with `[search] kinds = "all"` about 247 B, 23 GB and 346 GB. Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
@@ -1019,7 +1019,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | Relays with only an IPv6 address get no session | `bigbrotr status census`: the vantage holds `v4` only; `bigbrotr relay show <url> --checks --type open`: `unknown` with reason `monitor`, a local fault, so the relay keeps its health ([census.md#canary](census.md#canary)) | `BIGBROTR_IPV6=false` in `.env`, or no IPv6 route on the host | none while the host has no IPv6; once it has, remove the line, then `bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` ([config.md#reload](config.md#reload)); `up -d` makes the network again and restarts the stack ([The network](#network)) |
 | `docker compose up` stops at the network | its error: `could not find an available, non-overlapping IPv6 address pool`, `Cannot read IPv6 setup for bridge`, or `failed to parse com.docker.network.driver.mtu value` | Docker older than 27 (the first error); `BIGBROTR_MTU` below 1280, or a kernel without IPv6 (the second); `BIGBROTR_MTU` not a number (the third) | Docker 27 or newer from Docker's own packages ([Install with Compose](#compose)); else `BIGBROTR_MTU` a number of 1280 or more, or `BIGBROTR_IPV6=false` in `.env`, which reaches no relay that has only an IPv6 address, then `bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` ([config.md#reload](config.md#reload)); `up -d` makes the network again and restarts the stack |
 | collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
-| Repeated bodies above 1 % | `RepeatedBodies` | dedupe map too small for the rate | more memory; no wrong data, only repeated work |
+| Repeated bodies above 1 % | `RepeatedBodies` | richer rows of a refetch or an import, or a defect: a stored body is read before it is written again | no wrong data, only repeated work; report it with `bigbrotr doctor --report` |
 | Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
 | No backup target | the `setup` line of `status` and `doctor` | the default install sets none | set `BIGBROTR_BACKUP_URL` in `.env`, `bigbrotr config env`, `docker compose up -d` ([Backup](#backup)) |
 | Backup late | `BackupLate` (only with a target) | a full target, wrong S3 credentials, the target disk not mounted, a backup that keeps waiting for the job lock | `bigbrotr backup run` prints the error; `bigbrotr doctor`. Target disk not mounted: `config check` and `doctor` name the folder that Docker made in its place, owned by uid 0, and ask first `is its disk mounted?`: mount the disk, then `docker compose restart clickhouse maintain`, because a running container keeps the folder that it started with; the `chown` is for a folder that is on the right disk |
@@ -1181,13 +1181,13 @@ The project runs a staging instance on the development VM, under `/work/staging`
 |---|---|---|---|
 | v0.1 | the 20 tracer relays, live only | 6.34 GB (measured: `config check --json`; each listed relay counts at the upper bound of [config.md#shares](config.md#shares)) | `"8GB"` |
 | v0.2 | 200 relays with history | 7.10 GB on the v0.1 binary (measured the same way); computed again when its staging starts | about `"9GB"` |
-| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 10.0 GB at 3 M events a day, 13.2 GB at 10 M ([Sizing](#sizing)) | about `"14GB"` to `"18GB"` |
+| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 8.6 GB ([Sizing](#sizing)) | about `"11GB"` |
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
 
 **The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port, the seed list as a file) and in the two keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
 
-The margin covers the part of the need that moves while the soak runs: the dedupe map follows the events per day of the last 7 days, and at `"8GB"` the 20 tracer relays keep every socket up to 6.6 M events a day, 2.2 times the bound that `config check` uses. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"6GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
+The margin covers the part of the need that moves while the soak runs: the relays of the registry. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"6GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
 
 The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
 

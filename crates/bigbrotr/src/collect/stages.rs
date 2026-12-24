@@ -51,11 +51,9 @@ const DAY_MS: i64 = 86_400_000;
 pub(super) enum Decided {
     /// The map knew the id: no read of the engine.
     Map,
-    /// The fallback read found the body: a known id that needed a read.
+    /// The known read found the body: a known id that needed a read.
     Read,
-    /// A new body: the map lacks its id in a proven range, so no read was needed (docs/spec/collect.md#proven-ranges).
-    Proven,
-    /// A new body: the fallback read found none.
+    /// A new body: the known read found none.
     New,
     /// A live copy of an id that the map lacks: the chain reads its key, and its acknowledgement says whether it was a
     /// body or a copy of a stored one (`Ack::unsure`).
@@ -96,11 +94,12 @@ impl Worked {
 /// `status collect`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Queue {
-    /// Ids that wait for a fallback answer, the read in flight included.
-    pub(super) fallback: u64,
+    /// Ids that wait for a known read, the read in flight included.
+    pub(super) waiting: u64,
     /// The receive time of the first of them in line, Unix ms.
     pub(super) fallback_first_ms: Option<i64>,
-    /// Bytes of every copy that waits in the stage: the fallback ids and the history copies that wait for room.
+    /// Bytes of every copy that waits in the stage: the copies that wait for a known read and the history copies that
+    /// wait for room.
     pub(super) bytes: u64,
     /// The receive time of the first of them in line, Unix ms.
     pub(super) first_ms: Option<i64>,
@@ -240,8 +239,6 @@ struct Run {
     bodies: u64,
     /// The last `Ack::unsure`, a total of the chain of this run.
     unsure: UnsureBodies,
-    /// The bodies that lay in no proven range of the map.
-    unproven: u64,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
 }
@@ -446,7 +443,7 @@ impl Tally {
     }
 
     /// A live copy received at `recv_ms`, told as the stage takes it: it waits for the first acknowledged W at or after
-    /// its receive time, also while the stage holds it for a fallback read. The stage sends no such W before the copy, so
+    /// its receive time, also while the stage holds it for a known read. The stage sends no such W before the copy, so
     /// no acknowledgement comes first.
     pub(super) fn live(&self, recv_ms: i64) {
         *self.inner().run.live_waiting.entry(recv_ms).or_default() += 1;
@@ -465,12 +462,9 @@ impl Tally {
         match how {
             Decided::Map => t.by_map += 1,
             Decided::Read => t.by_read += 1,
-            Decided::Proven | Decided::New => {
+            Decided::New => {
                 t.run.bodies += 1;
                 t.new.add(now_ms, 1);
-                if how == Decided::New {
-                    t.run.unproven += 1;
-                }
             }
             Decided::Unsure => {}
         }
@@ -490,7 +484,6 @@ impl Tally {
         let (known, new) = ack.unsure.since(&before);
         t.by_read += known;
         t.run.bodies += new;
-        t.run.unproven += new;
         t.new.add(at_ms, new);
         let later = t.run.live_waiting.split_off(&ack.w_ms.saturating_add(1));
         let covered = std::mem::replace(&mut t.run.live_waiting, later);
@@ -689,10 +682,9 @@ impl Tally {
                     verify_busy_share,
                 },
                 dedupe: Dedupe {
-                    fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
+                    waiting: u32::try_from(t.run.queue.waiting).unwrap_or(u32::MAX),
                     oldest_ms: age(t.run.queue.fallback_first_ms),
                     entries: reading.map_entries,
-                    unproven_share: (t.run.bodies > 0).then(|| ratio(t.run.unproven, t.run.bodies)),
                 },
                 writer: Writer {
                     hot_months: hot_months(&t.run.windows, at_ms),
@@ -1007,7 +999,7 @@ mod tests {
             t.copy(r + 5, r, Decided::Map);
         }
         t.queue(Queue {
-            fallback: 3,
+            waiting: 3,
             fallback_first_ms: Some(base + 58_000),
             bytes: 4_096,
             first_ms: Some(base + 58_000),
@@ -1048,10 +1040,7 @@ mod tests {
             (c.stages.admission.queue_bytes, c.stages.admission.oldest_ms),
             (0, 0)
         );
-        assert_eq!(
-            (c.stages.dedupe.fallback, c.stages.dedupe.oldest_ms),
-            (0, 0)
-        );
+        assert_eq!((c.stages.dedupe.waiting, c.stages.dedupe.oldest_ms), (0, 0));
         assert_eq!(c.stages.wanted.oldest_ms, 0);
         assert_eq!((c.since_ms, next.copies()), (1_700_000_000_000, 220));
     }

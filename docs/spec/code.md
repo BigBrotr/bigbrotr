@@ -432,7 +432,7 @@ pub struct Epoch { /* rows built only through the methods below; constructors pr
 impl Epoch {
     pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) at the level of its kind, and its sighting
     pub fn push_stored(&mut self, a: Admitted, ins: u16);                    // a richer body of a stored id with the stored `ins`
-                                                                              // (fallback read; refetch, import), and its sighting
+                                                                              // (known read; refetch, import), and its sighting
     pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, access: Access, recv_ms: i64);  // a `neg` sighting,
                                                                               // `neg_auth` after AUTH; `recv_ms` is its `first_seen`
     pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back` (v0.5); `commit` refuses the epoch
@@ -453,14 +453,14 @@ impl Writer {
     pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
-    pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: a miss in a proven range (collect.md#proven-ranges);
-                                                              // Unsure: any other miss, read by the fallback read, or by the chain (live);
+    pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: the record holds no body of it (collect.md#known-read);
+                                                              // Unsure: a live miss, which the chain reads by its key;
                                                               // sig8 None: loaded from the record, full check first
     pub struct KnownId(/* private */);                        // only the map builds it: the body is stored or in this epoch
 }
 ```
 
-`push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`. It takes the access of the session and the receive time of the announcement, not the session id: the sighting row holds its method (`neg` or `neg_auth`) and its `first_seen`, no session, and the writer keeps no session state that would give them.
+`push_announced` takes a `KnownId`, which only the dedupe map and a read of the record build, for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`. It takes the access of the session and the receive time of the announcement, not the session id: the sighting row holds its method (`neg` or `neg_auth`) and its `first_seen`, no session, and the writer keeps no session state that would give them.
 
 ```rust
 // crates/bigbrotr/src/collect/mod.rs: the only point where net and store meet
@@ -799,8 +799,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::need_sample`, `neg::have_sample`, `neg::wanted_survives_crash`, `neg::unserved_id_covers_window`, `neg::cut_session_covers_its_pieces`, `neg::one_verdict_over_sessions`, `neg::second_relay_brings_the_bodies`, `neg::made_up_ids_end_violation` | [collect.md#nip77](collect.md#nip77) |
 | v0.2 | `spot::failed_need_sample_asks_on`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.2 | `plan::recovery_window_asked`, `scheduler::gap_above_page_asked_again`, `scheduler::recovery_window_keeps_cursor` | [collect.md#recovery-windows](collect.md#recovery-windows) |
-| v0.2 | `dedupe::stored_without_sighting_is_known` | [collect.md#dedupe-map](collect.md#dedupe-map) |
-| v0.3 | `dedupe::proven_range_lacks_no_body`, `dedupe::live_range_moves`, `collect::new_event_takes_no_read`, `collect::import_ends_the_proof`, `import_writer::waits_for_two_ticks` | [collect.md#proven-ranges](collect.md#proven-ranges) |
+| v0.2 | `dedupe::stored_id_is_never_new`, `dedupe::known_read_equals_the_record`, `dedupe::open_epoch_id_stays`, `dedupe::evicted_id_changes_no_record`, `dedupe::few_copies_wait_for_the_next_read`, `dedupe::read_in_flight_keeps_what_came`, `dedupe::map_stays_in_its_bytes`, `dedupe::local_set_is_the_newest_part`, `dedupe::relay_ids_reads_the_rows_of_one_relay` | [collect.md#dedupe-map](collect.md#dedupe-map) |
 | v0.3 | `collect::copy_after_prune_stores_its_body`, `collect::cold_rows_go_before_the_drop`, `collect::neg_session_open_across_the_pause`, `collect::start_waits_for_the_pause`, `collect::lost_lock_session_during_a_prune`, `collect::a_prune_is_not_down`, `prune::pauses_collect`, `prune::waits_for_a_killed_insert`, `prune::fences_a_writer_without_its_session`, `prune::give_up_writes_no_row`, `prune::pause_session_lost`, `prune::pause_lost_in_the_wait`, `prune::finish_loses_its_pause`, `collect_lock::new_fence_stops_the_writer`, `collect_lock::fence_or_lock_is_seen` | [collect.md#prune-pause](collect.md#prune-pause) |
 | v0.2 | `session::written_window_is_read_window`, `session::pause_never_covered`, `session::nothing_covered_by_failed_check` | [collect.md#sessions](collect.md#sessions) |
 | v0.2 | `addr::table_matches_spec` | [collect.md#limits](collect.md#limits) |

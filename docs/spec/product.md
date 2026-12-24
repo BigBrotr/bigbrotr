@@ -177,7 +177,7 @@ Enter at every question gives the default installation, which is exactly the key
 
 - It is the product's sentence and the v0.3 target.
 - The 20 best hosts give only 64.8% of the distinct events (measured, test corpus by host), so a small default is a biased sample with no relay statistics worth reading.
-- With sockets computed from the relays and the bandwidth, the whole network needs about 11 GB of memory at 3 M events a day (estimate, [config.md#shares](config.md#shares)).
+- With sockets computed from the relays and the bandwidth, the whole network needs about 9 GB of memory (estimate, [config.md#shares](config.md#shares)).
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
 On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 20 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.

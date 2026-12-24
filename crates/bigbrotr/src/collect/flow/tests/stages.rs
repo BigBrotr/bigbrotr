@@ -232,7 +232,7 @@ pub(super) async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime 
 
 // stages::live_lag_is_the_oldest_wait (#2158). Property: at each tick the gauge of the live lag is the age of the
 // oldest live copy that no acknowledged epoch covers: 0 before the first tick and with no copy, the time since the
-// receipt while the epoch of a copy is held and while the stage holds one for its fallback read, then 0 again. The tick
+// receipt while the epoch of a copy is held and while the stage holds one for its known read, then 0 again. The tick
 // is 100 s after the copy: the p95 of the copies acknowledged in the last minute is 0 there, so the live lag of the
 // summary is the gauge. The gauge of the dedupe map is the ratio of the summary: 1 while no copy needed a read, 0 once
 // the only copy of a known id did. Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: received
@@ -276,7 +276,7 @@ async fn live_lag_is_the_oldest_wait() {
             db.refuse_insert_postgres("batch").await;
         } else {
             // The map of a new start with none of the ids: the second copy of the stored body needs a read.
-            *admit::write_map(&role.map) = bigbrotr_store::dedupe::Map::new();
+            *admit::write_map(&role.map) = bigbrotr_store::dedupe::Recent::default();
             select("REVOKE", "FROM").await.unwrap();
             let read = db.clickhouse_as("collect");
             let read = read
@@ -457,10 +457,6 @@ async fn copies_against_replay() {
     .unwrap();
     let relays = relays(&db, &net, RELAYS).await;
     let mut role = Role::start(&db, Counter::from(1_000), calm(), Hot::Every).await;
-    *admit::write_map(&role.map) =
-        super::super::super::load_map(&db.store_as("collect").await, now_ms())
-            .await
-            .unwrap();
     for (relay, url) in &relays {
         role.spawn(*relay, url);
         role.live(*relay, Status::Open).await;

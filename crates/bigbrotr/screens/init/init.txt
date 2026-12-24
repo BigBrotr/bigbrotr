@@ -4,7 +4,7 @@ this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 11GB of memory
+carries        the whole seed list, 1,812 relays, with 9GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -14,7 +14,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.0 GB
+  → 1,812 relays · memory need 8.6 GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -33,7 +33,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 8.6 GB)                [9GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -47,11 +47,11 @@ summary
             elsewhere: --data <dir>
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    11GB, the computed need · 58.2 GB available
+  memory    9GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 70b499c1
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash c2679acd
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600

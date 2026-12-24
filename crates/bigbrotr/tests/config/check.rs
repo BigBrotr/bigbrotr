@@ -193,7 +193,7 @@ fn shares_match_spec() {
         .take_while(|cells: &Vec<String>| cells.len() == 8)
         .collect();
     let memories: Vec<&str> = rows.iter().map(|r| r[1].as_str()).collect();
-    for wanted in ["`\"6GB\"`", "`\"11GB\"`", "`\"16GB\"`", "`\"32GB\"`"] {
+    for wanted in ["`\"6GB\"`", "`\"9GB\"`", "`\"16GB\"`", "`\"32GB\"`"] {
         assert!(memories.contains(&wanted), "{wanted} not in {memories:?}");
     }
     for row in &rows {
@@ -679,7 +679,7 @@ fn refusals_exit_2() {
         ),
         (
             "too-many-connections",
-            format!("{head}[resources]\nmemory = \"6GB\"\nconnections = 600\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\nconnections = 700\n"),
             "collect-share",
             5,
         ),
@@ -846,146 +846,59 @@ fn relays_file(name: &str, n: usize, memory: &str, connections: Option<usize>) -
     file(name, &text)
 }
 
-/// Property: the socket room subtracts the dedupe map, sized before the seed list for each listed relay at the rate
-/// of the first line and for all of them at most at the network rate; so a file that the formula refuses exits 2.
-/// Source of truth: the worked cases of docs/spec/config.md#shares, read from the spec text (case, memory, relays,
-/// socket room), whose rates are the bound of "Before the seed list"; the failing input of the review of #1076.
+/// Property: a file is refused for its collect share only when `connections` is above the socket room, whatever the
+/// relays and the memory; each fix that the error names passes once applied, and one socket more than the largest it
+/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (655), and its rule
+/// for a `connections` number.
 #[test]
-fn socket_room_holds_the_dedupe_map() {
-    let text = spec("config.md");
-    let shares = text.split("<a id=\"shares\"></a>").nth(1).unwrap();
-    let case = |name: &str| -> (String, usize, Option<u64>) {
-        let row: Vec<&str> = shares
-            .lines()
-            .find(|l| l.starts_with(&format!("| {name} |")))
-            .unwrap_or_else(|| panic!("no case \"{name}\" in config.md#shares"))
-            .split('|')
-            .map(str::trim)
-            .collect();
-        let memory = row[2].trim_matches(['`', '"']).to_owned();
-        let relays = row[3]
-            .split(' ')
-            .next()
-            .unwrap()
-            .replace(',', "")
-            .parse()
-            .unwrap();
-        let room = row[4].replace(',', "").parse().ok();
-        (memory, relays, room)
-    };
-    for name in [
-        "one relay outside the seed list",
-        "the default",
-        "a shared machine, discovered",
-        "the smallest memory, discovered",
-    ] {
-        let (memory, relays, room) = case(name);
-        let (code, doc) = check(&relays_file("room", relays, &memory, None), &[]);
-        match room {
-            Some(room) => {
-                assert_eq!(code, 0, "{name}: {doc}");
-                assert_eq!(doc["collect"]["socket_room"], room, "{name}");
-            }
-            None => {
-                assert_eq!(code, 2, "{name}: {doc}");
-                assert_eq!(doc["errors"][0]["rule"], "collect-share", "{name}");
-            }
-        }
-    }
-
-    // The review input: 528 relays and 528 sockets at "6GB" left no room for the map, and exited 0.
-    let (code, doc) = check(&relays_file("review", 528, "6GB", Some(528)), &[]);
-    assert_eq!(code, 2, "{doc}");
-    assert_eq!(doc["errors"][0]["rule"], "collect-share");
-    assert!(doc["collect"].is_null());
-
-    // Every fix that a collect-share error names passes once applied, with `connections` below, at and above the
-    // relay count (round 2 of the review of #1076: 528 relays, "6GB", connections = 900 named "8GB", which failed).
+fn connections_above_the_room_are_refused() {
     let pass = |name: &str, relays: usize, memory: &str, connections: Option<usize>| {
         let (code, doc) = check(&relays_file(name, relays, memory, connections), &[]);
         let case = format!("{relays} relays, {memory}, connections {connections:?}: {doc}");
         assert_eq!(code, 0, "{case}");
         doc
     };
-    let mut refused = 0;
-    for memory in ["6GB", "8GB", "11GB", "16GB"] {
-        for relays in [1, 5, 6, 528, 4000] {
-            for connections in [None, Some(1), Some(64), Some(900), Some(12000)] {
-                let (code, doc) = check(&relays_file("sweep", relays, memory, connections), &[]);
-                if code != 2 {
-                    continue;
-                }
-                refused += 1;
-                assert_eq!(doc["errors"][0]["rule"], "collect-share", "{doc}");
-                let message = doc["errors"][0]["message"].as_str().unwrap();
-                // The number after `prefix` in the message, if the message names that fix.
-                let named = |prefix: &str| -> Option<usize> {
-                    let rest = message.split(prefix).nth(1)?;
-                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                    Some(
-                        digits
-                            .parse()
-                            .unwrap_or_else(|_| panic!("{prefix}: {message}")),
-                    )
-                };
-                if let Some(x) = named("connections <= ") {
-                    assert!(
-                        message.contains(&format!("connections <= {x}, \"auto\", or memory")),
-                        "{message}"
-                    );
-                    pass("conn", relays, memory, Some(x));
-                    pass("auto", relays, memory, None);
-                    let (code, _) = check(&relays_file("conn+1", relays, memory, Some(x + 1)), &[]);
-                    assert_eq!(code, 2, "{x} + 1: {message}");
-                }
-                if let Some(k) = named("List at most ") {
-                    assert!(k < relays, "{message}");
-                    let doc = pass("list", k, memory, connections);
-                    if connections.is_none() {
-                        // "auto": every listed relay gets a live socket.
-                        assert_eq!(doc["collect"]["live"], k, "{message}");
-                    } else {
-                        let (code, _) =
-                            check(&relays_file("list+1", k + 1, memory, connections), &[]);
-                        assert_eq!(code, 2, "{k} + 1: {message}");
-                    }
-                }
-                let gb =
-                    named("memory >= \"").unwrap_or_else(|| panic!("no memory fix: {message}"));
-                pass("memory", relays, &format!("{gb}GB"), connections);
-            }
-        }
-    }
-    assert!(refused >= 20, "the sweep refused only {refused} files");
-
-    // Round 3 of the review of #1076: 6 relays, "6GB", connections = 313000000000 named memory >= "658812291GB",
-    // the u64 bound of a saturated need, which exits 2 again. The fix named is the exact need, and it passes.
-    let message = |relays: usize, memory: &str, n: usize| -> String {
-        let (code, doc) = check(&relays_file("huge", relays, memory, Some(n)), &[]);
-        assert_eq!(code, 2, "{doc}");
+    let refused = |relays: usize, memory: &str, n: usize| -> String {
+        let (code, doc) = check(&relays_file("refused", relays, memory, Some(n)), &[]);
+        assert_eq!(code, 2, "{relays} relays, {memory}, connections {n}: {doc}");
         assert_eq!(doc["errors"][0]["rule"], "collect-share", "{doc}");
+        assert!(doc["collect"].is_null());
         doc["errors"][0]["message"].as_str().unwrap().to_owned()
     };
-    let fix = |message: &str, prefix: &str| -> Option<String> {
+    // The number after `prefix` in the message, if the message names that fix.
+    let named = |message: &str, prefix: &str| -> Option<String> {
         let rest = message.split(prefix).nth(1)?;
         Some(rest.chars().take_while(char::is_ascii_digit).collect())
     };
+    let room = |message: &str| -> usize {
+        named(message, "connections <= ")
+            .unwrap_or_else(|| panic!("no connections fix: {message}"))
+            .parse()
+            .unwrap()
+    };
+    pass("room", 1, "6GB", Some(655));
+    assert_eq!(room(&refused(1, "6GB", 656)), 655);
+    for memory in ["6GB", "9GB", "16GB"] {
+        for relays in [1, 528, 4_000] {
+            pass("auto", relays, memory, None);
+            pass("few", relays, memory, Some(64));
+            let m = refused(relays, memory, 12_000);
+            let x = room(&m);
+            pass("conn", relays, memory, Some(x));
+            refused(relays, memory, x + 1);
+            let gb = named(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
+            pass("memory", relays, &format!("{gb}GB"), Some(12_000));
+        }
+    }
+    // The need of these sockets is near `u64::MAX` bytes: the memory named is exact, and passes.
     let n = 313_000_000_000;
-    let m = message(6, "6GB", n);
-    let gb = fix(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
-    assert_ne!(gb, "658812291", "{m}");
+    let m = refused(6, "6GB", n);
+    let gb = named(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
     pass("memory", 6, &format!("{gb}GB"), Some(n));
-    // 2 × 10^13 sockets need more than u64::MAX bytes: no memory holds them, so the error names only a smaller
-    // `connections` (floor held) or "auto" with its memory (floor not held), and each passes.
-    let n = 20_000_000_000_000;
-    let m = message(6, "16GB", n);
+    // 2 × 10^13 sockets need more than `u64::MAX` bytes: no memory holds them, so the error names none.
+    let m = refused(6, "16GB", 20_000_000_000_000);
     assert!(!m.contains("memory >="), "{m}");
-    let room = fix(&m, "connections <= ").unwrap_or_else(|| panic!("no connections fix: {m}"));
-    pass("room", 6, "16GB", Some(room.parse().unwrap()));
-    let m = message(4000, "6GB", n);
-    let gb = fix(&m, "connections = \"auto\" and memory >= \"")
-        .unwrap_or_else(|| panic!("no auto fix: {m}"));
-    pass("auto memory", 4000, &format!("{gb}GB"), None);
+    pass("room", 6, "16GB", Some(room(&m)));
 }
 
 /// A file of the one relay of `head` with `lines` added to `[collect]` and `[resources]`.
@@ -1319,10 +1232,8 @@ fn relays_of(case: &str) -> String {
     }
 }
 
-/// Property: each worked case gives its socket room, its live and history sockets and its computed need, the one
-/// without room the error that names `seeds:23`. Source of truth: the worked-cases table of
-/// docs/spec/config.md#shares, read from the spec text, with the seed list fixture at the network rate of its row
-/// (3.0 M, and 10 M for the planning rate).
+/// Property: each worked case gives its socket room, its live and history sockets and its computed need. Source of
+/// truth: the worked-cases table of docs/spec/config.md#shares, read from the spec text, with the seed list fixture.
 #[test]
 fn shares_worked_cases() {
     let text = spec("config.md");
@@ -1333,7 +1244,7 @@ fn shares_worked_cases() {
         .map(|l| l.split('|').map(|c| c.trim().to_owned()).collect())
         .filter(|r: &Vec<String>| r[2].starts_with("`\""))
         .collect();
-    assert_eq!(rows.len(), 8, "the worked cases: {rows:?}");
+    assert_eq!(rows.len(), 6, "the worked cases: {rows:?}");
     let number = |cell: &str| -> f64 {
         cell.chars()
             .skip_while(|c| !c.is_ascii_digit())
@@ -1345,13 +1256,8 @@ fn shares_worked_cases() {
             .unwrap()
     };
     for r in &rows {
-        let (case, memory, load, room, split, need) = (&r[1], &r[2], &r[3], &r[4], &r[5], &r[6]);
+        let (case, memory, relays, room, split, need) = (&r[1], &r[2], &r[3], &r[4], &r[5], &r[6]);
         let memory = memory.trim_matches(['`', '"']);
-        let rate = if load.contains(" 10 M") {
-            10_000_000
-        } else {
-            3_000_000
-        };
         let path = file(
             "worked",
             &format!(
@@ -1359,18 +1265,10 @@ fn shares_worked_cases() {
                 relays_of(case)
             ),
         );
-        let (code, json) = run(&path, &[], true, &Host { rate, ..PLAIN });
-        let doc: Value = serde_json::from_str(&json).unwrap();
-        if room.starts_with("none") {
-            assert_eq!(code, 2, "{case}: {doc}");
-            assert_eq!(doc["errors"][0]["rule"], "collect-share", "{case}");
-            let named = need.split('`').nth(1).unwrap();
-            let message = doc["errors"][0]["message"].as_str().unwrap();
-            assert!(message.contains(&format!("({named},")), "{case}: {message}");
-            continue;
-        }
+        let (code, doc) = check(&path, &[]);
         assert_eq!(code, 0, "{case}: {doc}");
         let c = &doc["collect"];
+        assert_eq!(c["relays"].as_f64().unwrap(), number(relays), "{case}");
         assert_eq!(c["socket_room"].as_f64().unwrap(), number(room), "{case}");
         let sockets = format!("{} + {} = {}", c["live"], c["history_pool"], c["sockets"]);
         let want = split.split(';').next().unwrap().replace(',', "");
@@ -1389,26 +1287,24 @@ fn shares_worked_cases() {
     }
 }
 
-/// Property: `config check` on `memory = "6GB"` with `relays = "discovered"` exits 2 and names `seeds:23`, in the
-/// text for people too: the `config check` half of `relays::live_first_under_memory`. Source of truth:
-/// docs/spec/config.md#shares (the test sentence) and the error example of docs/spec/config.md#errors.
+/// Property: `config check` on `memory = "6GB"` with `relays = "discovered"` passes with a warning that says how many
+/// relays get no live socket: the `config check` half of `relays::live_first_under_memory`. Source of truth: the row
+/// "the smallest memory, discovered" of docs/spec/config.md#shares, and its computed need.
 #[test]
 fn live_first_under_memory() {
     let path = named(
         "smallest-discovered",
         "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"6GB\"\n",
     );
-    let (code, text) = shown(&path, &[]);
-    assert_eq!(code, 2);
-    assert!(
-        text.contains("bigbrotr.toml:4:10: memory = \"6GB\" gives collect 1.08 GB"),
-        "{text}"
-    );
+    let (code, doc) = check(&path, &[]);
+    assert_eq!(code, 0, "{doc}");
+    let c = &doc["collect"];
+    assert_eq!((&c["live"], &c["history_pool"]), (&635.into(), &20.into()));
+    let (_, text) = shown(&path, &[]);
     for part in [
-        "1,812 active relays, 3.0 M events a day",
-        "its fixed parts need 1.16 GB",
-        "Write memory >= \"7GB\" (416 of 1,812 relays live), memory >= \"11GB\" (every relay live), or relays = \
-         the first 23 URLs of config/seeds.txt (seeds:23, need 6.0 GB)",
+        "holds 655 sockets: 635 live and the history floor of 20",
+        "1,177 of 1,812 active relays get no live socket",
+        "write memory = \"9GB\" for every relay live",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -2767,12 +2663,15 @@ fn refused_file_prints_only_errors() {
     assert!(!doc_json(&doc).contains("pw@"));
 
     // An error of the checks across keys: phase two ran, so the count does not say that it did not.
-    let small = named("refused-share", "[resources]\nmemory = \"6GB\"\n");
+    let small = named(
+        "refused-share",
+        "[resources]\nmemory = \"6GB\"\nconnections = 700\n",
+    );
     let (_, tty) = on_terminal(&small, &[]);
     assert!(
         tty.starts_with(
             "1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n\
-             error: bigbrotr.toml:2:10: memory = \"6GB\" gives"
+             error: bigbrotr.toml:3:15: connections = 700 needs"
         ),
         "{tty}"
     );
@@ -3115,15 +3014,8 @@ fn errors_v03() {
             "resources.memory",
         ),
         (
-            "collect share",
-            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-            "collect-share",
-            4,
-            "resources.memory",
-        ),
-        (
             "connections",
-            format!("[collect]\n{relays}{res}connections = 600\n"),
+            format!("[collect]\n{relays}{res}connections = 700\n"),
             "collect-share",
             5,
             "resources.connections",
@@ -3331,8 +3223,7 @@ fn seed_list_is_read() {
     for rate in [3_000_000_u64, 10_000_000] {
         let (_, json) = run(&path, &[], true, &Host { rate, ..PLAIN });
         let doc: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(doc["collect"]["events_per_day"], rate, "{doc}");
-        assert_eq!(doc["collect"]["dedupe_map_bytes"], 2 * rate * 64);
+        assert_eq!(doc["estimate"]["events_per_day"], rate, "{doc}");
         assert_eq!(doc["collect"]["relays"], 1812);
     }
 }

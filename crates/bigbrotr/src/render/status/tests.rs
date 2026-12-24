@@ -238,7 +238,6 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
-    stages["dedupe"]["unproven_share"] = json!(0.004);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
@@ -848,7 +847,7 @@ fn largest_stages() -> CollectDoc {
     (st.permits.live_bytes, st.permits.history_bytes) = (LARGEST, LARGEST);
     (st.admission.queue_bytes, st.admission.received_per_s) = (LARGEST, 1e13 - 1.0);
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
-    (st.dedupe.fallback, st.dedupe.entries) = (u32s, Some(LARGEST));
+    (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
     (st.writer.hot_months, st.writer.cold_bytes) = (u32s, LARGEST);
     (st.wanted.oldest_ms, st.wanted.fetch_per_s) = (LARGEST, 1e13 - 1.0);
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]

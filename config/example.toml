@@ -5,7 +5,7 @@
 
 [collect]
 # The relays to collect: a list, each URL read in its canonical form, a duplicate a warning; or "discovered", every
-# active relay that the census knows, with memory = "7GB" or more ("11GB" for a live socket on each).
+# active relay that the census knows (memory = "9GB" gives each of them a live socket).
 relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # networks = ["clearnet"]            # "tor" adds .onion relays: one more service and a legal choice, never on silently
 # since = "all"                      # the oldest created_at that history asks for: the whole history, fetched once

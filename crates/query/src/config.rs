@@ -126,8 +126,6 @@ pub struct CollectPlan {
     pub socket_bytes: u64,
     /// The memory for the messages that are read, in bytes.
     pub message_pool_bytes: u64,
-    /// The events a day the dedupe map is sized for, from the seed list (estimate).
-    pub events_per_day: u64,
     /// The memory of the map that knows the events seen before, in bytes.
     pub dedupe_map_bytes: u64,
     /// The memory for everything else, in bytes.

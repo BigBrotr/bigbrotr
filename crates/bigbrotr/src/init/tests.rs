@@ -679,7 +679,7 @@ fn names_a_slow_disk() {
     };
     let (fast, written) = run(&on(Measured::fast));
     assert_eq!(fast["warnings"], serde_json::json!([]));
-    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 11 * GB });
+    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 9 * GB });
     assert_eq!(fast["machine"]["carries"], whole);
     assert_eq!(fast["machine"]["probe"]["processor"]["needed_per_s"], 2035);
     let cases = [
@@ -1354,7 +1354,7 @@ fn need_of_the_text_index() {
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
     assert!(text.contains(says), "{text}");
     assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
-    let (_, text) = of(&[], 9 * GB, wide);
+    let (_, text) = of(&[], 8 * GB, wide);
     let (_, narrower) = text
         .split_once("Narrower: --relays seeds:300 needs")
         .unwrap();

@@ -1011,7 +1011,7 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
             let Ok(a) = admit(&r, &plan.policy, MAX_EVENT_SIZE, |_| Some(sig8)) else {
                 panic!("tick {j}: a copy of a generated event is not admitted");
             };
-            // What `Map::enter` gives a copy after its first copy entered: the fingerprint of that copy.
+            // What `Recent::enter` gives a copy after its first copy entered: the fingerprint of that copy.
             (a, Seen::Known { sig8: Some(sig8) })
         };
         for k in 1..first_n {
@@ -1191,7 +1191,7 @@ fn utc_stamp(ms: i64) -> String {
 mod tests {
     use std::collections::HashSet;
 
-    use bigbrotr_store::dedupe::Map;
+    use bigbrotr_store::dedupe::Recent;
 
     use super::*;
 
@@ -1358,23 +1358,21 @@ mod tests {
     // Property: each copy of a tick carries the answer that the dedupe map of the product gives it, so the writer
     // gets the epochs that collect would give it: `New` for the first copy, `Known` with the fingerprint of the first
     // copy for the rest, now and a few ticks later; and a stray (an id the map did not know, found in `events`) gets
-    // the same `Known`. Source of truth: `dedupe::Map` of the store, fed the copies in their order.
+    // the same `Known`. Source of truth: `dedupe::Recent` of the store, fed the copies in their order.
     #[test]
     fn ticks_carry_the_answers_of_the_dedupe_map() {
+        // Room for every id of the ticks.
+        const MAP: u64 = 1 << 26;
         let relays: Vec<RelayId> = (1..=u32::try_from(RELAYS).unwrap()).map(RelayId).collect();
         let plan = Plan::new(1_797_253_199_000, relays);
-        let mut map = Map::new();
+        let mut map = Recent::new(MAP);
         let mut later = Vec::new();
         for j in 0..3 {
             let tick = gen_tick(&plan, j);
             for (a, seen) in &tick.now {
-                assert_eq!(
-                    map.enter(a, j, bigbrotr_store::dedupe::Hold::Arrival),
-                    *seen
-                );
-                let mut fresh = Map::new();
+                assert_eq!(map.enter(a, j), *seen);
                 if *seen != Seen::New {
-                    assert_eq!(fresh.stray(a, a.recv_ms()), *seen);
+                    assert_eq!(Recent::new(MAP).stored(a), *seen);
                 }
             }
             later.extend(tick.later);
@@ -1382,10 +1380,7 @@ mod tests {
         assert!(!later.is_empty());
         for (a, seen) in &later {
             assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
-            assert_eq!(
-                map.enter(a, 3, bigbrotr_store::dedupe::Hold::Arrival),
-                *seen
-            );
+            assert_eq!(map.enter(a, 3), *seen);
         }
     }
 

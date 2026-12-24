@@ -22,7 +22,7 @@ mod chain {
     use std::time::Duration;
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
-    use bigbrotr_store::dedupe::Map;
+    use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
     use bigbrotr_store::writer::{Cold, Hot, Writer};
@@ -321,6 +321,7 @@ mod chain {
         assert_eq!(sightings_final(&db).await, before);
         assert!(journal(&db).await.is_empty());
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        db.known_by_the_rule().await;
     }
 
     // Property: a journal row that cannot be read is an error before any write, and every row stays: a count that
@@ -970,6 +971,7 @@ mod chain {
             assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
             assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
             assert!(journal(&db).await.is_empty());
+            db.known_by_the_rule().await;
         }
     }
 
@@ -1308,7 +1310,7 @@ mod chain {
         let mut announced: Vec<(String, usize)> = Vec::new();
         // Each event sent new, and the relay that brought it.
         let mut bodies: Vec<(Event, usize)> = Vec::new();
-        let mut map = Map::new();
+        let mut map = Recent::default();
         let mut open: [Option<(u64, i64)>; RELAYS] = [None; RELAYS];
         // As collect takes them: `doctor` holds the ids of `sessions` against the sequence.
         let mut ids = w.session_ids();
@@ -1371,7 +1373,7 @@ mod chain {
                         announced.push((id.clone(), k));
                     } else {
                         let a = known_copy(&e, relay, recv);
-                        let seen = map.enter(&a, number, bigbrotr_store::dedupe::Hold::Arrival);
+                        let seen = map.enter(&a, number);
                         cold.copy(&mut epoch, a, seen, permit(), now);
                     }
                     sent.push(Sent {
@@ -1436,7 +1438,7 @@ mod chain {
                 drop((w, cold));
                 (w, cold) = random_writer(&db).await;
                 ids = w.session_ids();
-                map = Map::new();
+                map = Recent::default();
                 w.close_open_sessions().await.unwrap();
                 open = [None; RELAYS];
                 let facts = Facts::read(&db).await;
@@ -1445,7 +1447,6 @@ mod chain {
                 continue;
             }
             w.commit(&epoch).await.unwrap();
-            map.confirm(number);
             let facts = Facts::read(&db).await;
             random_checks(&facts, &relays, &sent, &announced, true, &at);
         }

@@ -27,8 +27,8 @@ use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
-use bigbrotr_store::dedupe::{self, Seen};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
@@ -48,6 +48,7 @@ use super::super::metrics;
 use super::super::relays::Sockets;
 use super::super::rows::Rows;
 use super::*;
+use crate::config;
 use crate::metrics::SpotLabel;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01, 2023-12-01 at 00:00.
@@ -245,8 +246,8 @@ struct Wiring {
     credit: u64,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
-    /// What the dedupe map may hold.
-    room: Room,
+    /// What the lists of the sessions may hold (`config::Collect::lists`).
+    room: u64,
     /// The live budget and the history pool.
     sockets: Sockets,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
@@ -291,12 +292,8 @@ fn acting(
     }
 }
 
-/// Room for every window that a test does not bound.
-const ROOM: Room = Room {
-    arrival: 1 << 30,
-    windows: 1 << 30,
-    sessions: 1 << 30,
-};
+/// Room for every list that a test does not bound.
+const ROOM: u64 = 1 << 30;
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -510,7 +507,6 @@ type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
-    map: admit::SharedMap,
     account: Account,
     acks: watch::Receiver<Option<Ack>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
@@ -519,6 +515,8 @@ struct Role {
     hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
+    /// The dedupe map of the stage.
+    map: admit::SharedMap,
     /// The verdicts of the stage (`bb_collect_admitted_total`), and its board with the reject counts of each relay's
     /// day.
     verdicts: metrics::AdmitMetrics,
@@ -645,12 +643,6 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        // The live range of the plan clock. The stage moves the one of the map by its own clock, the wall, so a window
-        // that nobody closes takes its place.
-        let live = (START_S - 48 * 3_600, START_S + 48 * 3_600);
-        dedupe::open_window(&store, &map, live, &[], true, u64::MAX)
-            .await
-            .unwrap();
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
@@ -662,8 +654,10 @@ impl Role {
             governor::Neg::MayStart
         });
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+        let (read, listed) = admit::reads_at_start(&store).await;
         let admission = Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds {
@@ -1060,7 +1054,6 @@ impl Role {
                 visit: wiring.visit,
                 slow: wiring.slow,
                 clock: plan_clock,
-                room: wiring.room,
                 wanted: wiring.wanted,
             },
         );
@@ -1072,12 +1065,12 @@ impl Role {
         });
         let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
-            map,
             account,
             acks,
             keys: waiting,
             hot,
             tally,
+            map,
             verdicts,
             board: stage_board,
             spot_checks,
