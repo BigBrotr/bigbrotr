@@ -6,8 +6,9 @@ day that is in the counts. The views at the end scan the events themselves and a
 `created_at` range.
 
 `SELECT * FROM bb.help` lists the views in the database itself: the parameters of each, what a read costs and a query that
-runs. The recipes with a number are in [SQL recipes](sql-recipes.md). The last column is the release of BigBrotr that
-fills the view: before it, the view is missing or has no row.
+runs. Most of the statistics also have a command, which says what a number counts and what is missing: `bigbrotr stats`
+lists them. The recipes with a number are in [SQL recipes](sql-recipes.md). The last column is the release of BigBrotr
+that fills the view: before it, the view is missing or has no row.
 
 |Question|View|Speed|From|
 |---|---|---|---|
