@@ -1914,6 +1914,13 @@ async fn rank_and_counts() {
         numbers(&doc),
         ("2026-12-07".to_owned(), [0, 0, 0, 0, 1, 0, 0, 700])
     );
+    // left out by the run as a one-time key, with its first note a day later: one list at the cut names it, another one only after it
+    let h = [0xf3; 32];
+    named(&db, 3, h, &[(ago(5), 0x35, &[c], day(5))]).await;
+    named(&db, 3, [0xf4; 32], &[(ago(1), 0x36, &[c], day(1))]).await;
+    let doc = author(&q, c).await;
+    assert_eq!(doc.rank_state, Some(RankState::NotInTheGraph));
+    assert_eq!(numbers(&doc).1[0], 1);
     // the run of an earlier file, whose seeds are gone
     assert_eq!(author(&none, A).await.rank_state, Some(RankState::NoSeeds));
 
@@ -1992,7 +1999,7 @@ async fn follows_change() {
 
 // Property (`author::a_lowered_list`): when `prune --marked --to meta` took the tags of the contact list of X, only what
 // that list carried is not there. X has no `follows` and its word, and its counts stand. Y, whom nothing was lowered of,
-// has its follows. B, whom X named until that list, has the followers whose lists are read: Y alone. X is no loss of B, as
+// has its follows. B, whom X named until that list, has the followers whose lists are read: Y and Z. X is no loss of B, as
 // nobody can say whom that list named, and Z, whose list came after one without tags, is no gain. Source of truth: the
 // lists written here, by hand, with the rows that a rebuild makes of them (docs/spec/api.md#res-author).
 #[tokio::test]

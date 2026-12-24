@@ -199,8 +199,23 @@ impl Author<'_> {
         }))
     }
 
+    /// How many authors name the key in their list of `kind` at the end of the insert day `cut`, as SQL: the rule of the
+    /// view `named_at`, which reads the lists of every author, for the authors who ever named the key.
+    fn naming(&self, kind: u16, cut: u16) -> String {
+        format!(
+            "WITH f AS (SELECT author, t_from, t_to, list FROM bigbrotr.list_span FINAL \
+                        WHERE kind = {kind} AND target = {key}) \
+             SELECT count() FROM f \
+             INNER JOIN (SELECT author, list, t_from, t_to, known FROM bigbrotr.lists_at(kind = {kind}, cut = {cut}) \
+                         WHERE author IN (SELECT author FROM f)) AS w ON w.author = f.author \
+             WHERE w.known = 1 \
+               AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list)",
+            key = self.key
+        )
+    }
+
     /// The counts at the end of the insert day `cut`, and the word of each that is not known. `ranked` has them for a
-    /// key of the graph; a key outside the graph of a run has no follower in it.
+    /// key of the graph; a key that the run left out can have followers when it was a one-time key at the cut.
     async fn counts(
         &self,
         cut: u16,
@@ -213,7 +228,7 @@ impl Author<'_> {
             Some(counted) => counted,
             None => {
                 let followers = if is_of_a_run {
-                    "0".to_owned()
+                    format!("assumeNotNull(({}))", self.naming(FOLLOWS, cut))
                 } else {
                     // The current lists: the open rows of the key, and no list of another author.
                     format!(
@@ -235,17 +250,8 @@ impl Author<'_> {
                 })?
             }
         };
-        // At the cut, as every other count: the lists of today can be of a later day than the run. The rule is that of
-        // the view `named_at`, which reads the lists of every author, for the authors who ever named the key.
-        let sql = format!(
-            "WITH f AS (SELECT author, t_from, t_to, list FROM bigbrotr.list_span FINAL \
-                        WHERE kind = {MUTES} AND target = {key}) \
-             SELECT count() FROM f \
-             INNER JOIN (SELECT author, list, t_from, t_to, known FROM bigbrotr.lists_at(kind = {MUTES}, cut = {cut}) \
-                         WHERE author IN (SELECT author FROM f)) AS w ON w.author = f.author \
-             WHERE w.known = 1 \
-               AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list)"
-        );
+        // At the cut, as every other count: the lists of today can be of a later day than the run.
+        let sql = self.naming(MUTES, cut);
         let muted: Vec<u64> = self.q.read(&sql, "mutes of the author", self.rest).await?;
         let muted_by = muted.first().copied().unwrap_or(0);
 
