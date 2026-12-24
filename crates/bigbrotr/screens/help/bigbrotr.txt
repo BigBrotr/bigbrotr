@@ -32,6 +32,7 @@ Read (read-only ClickHouse user):
                 deletions | overlap | summary | relay | arrival-spread |
                 spot-checks | deletion-compliance | no-holder-left |
                 selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest

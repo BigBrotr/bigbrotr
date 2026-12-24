@@ -1,0 +1,503 @@
+//! The ranking (docs/spec/api.md#res-rank): the newest converged run with its keys, and an estimate from one key.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use std::num::NonZeroUsize;
+
+use bigbrotr_core::doc::{RankDoc, RankedKey};
+use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
+use bigbrotr_core::{PubKey, nip19};
+use bigbrotr_query::{Query, RankAsk, ReadError, walk};
+use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
+use serde_json::{Value, json};
+
+use common::{ANSWER, anonymous, budget, database, maintain_says, query, run, too_broad};
+
+/// A key of the second fixture: in another byte order than `key`.
+fn other(n: u8) -> [u8; 32] {
+    [200 - n; 32]
+}
+
+/// `cursor` with another key in it, as a person who changes one by hand makes it.
+async fn forged(db: &TempDb, cursor: &str, run: u32, position: u32) -> String {
+    let base64 = async |sql: String| -> String {
+        let made = db.clickhouse().query(&sql).fetch_one().await;
+        made.unwrap()
+    };
+    let text = base64(format!("SELECT base64URLDecode('{cursor}')")).await;
+    let mut json: Value = serde_json::from_str(&text).unwrap();
+    assert!(json["k"].is_array(), "{json}");
+    json["k"] = json!([run, position]);
+    let text = base64(format!("SELECT base64URLEncode('{json}')")).await;
+    text.trim_end_matches('=').to_owned()
+}
+
+fn key(n: u8) -> [u8; 32] {
+    let mut key = [n.wrapping_mul(37); 32];
+    key[31] = n;
+    key
+}
+
+/// 12 keys of a graph where 5 score above 1 / 12, two pairs of them with one score each. The rank of a key is made up:
+/// it falls with the position and is 0 below the floor.
+fn small(run: u32) -> Ranking {
+    let scores = [
+        (0.30, 100),
+        (0.17, 61),
+        (0.17, 61),
+        (0.10, 16),
+        (0.10, 16),
+        (0.03, 0),
+        (0.03, 0),
+        (0.03, 0),
+        (0.02, 0),
+        (0.02, 0),
+        (0.02, 0),
+        (0.01, 0),
+    ];
+    let keys = (1..).zip(scores);
+    let keys: Vec<Ranked> = keys
+        .map(|(n, (score, rank))| Ranked {
+            pubkey: key(n),
+            score,
+            rank,
+        })
+        .collect();
+    let edges = (2..=12)
+        .map(|n| (key(n), key(1)))
+        .chain([(key(1), key(2)), (key(3), key(2))]);
+    Ranking::of(run, keys, edges.collect())
+}
+
+/// The items that a direct order of the rows of the fixture gives.
+fn items(ranking: &Ranking) -> Vec<RankedKey> {
+    let edges = &ranking.edges;
+    let followers = |key: [u8; 32]| edges.iter().filter(|(_, to)| *to == key).count();
+    let of = |(position, key): (u32, Ranked)| RankedKey {
+        pubkey: hex::encode(key.pubkey),
+        position,
+        rank: key.rank,
+        score: key.score,
+        followers: u32::try_from(followers(key.pubkey)).unwrap(),
+    };
+    (1..).zip(ranking.by_position()).map(of).collect()
+}
+
+async fn page(q: &Query, ask: &RankAsk, limit: u16, after: Option<&str>) -> RankDoc {
+    q.rank(ask, limit, after, ANSWER).await.unwrap()
+}
+
+async fn refusal(q: &Query, ask: &RankAsk, after: Option<&str>) -> (u16, u8, Value) {
+    let e = q.rank(ask, 5, after, ANSWER).await.unwrap_err();
+    let problem = serde_json::to_value(e.problem()).unwrap();
+    (e.problem().status, e.exit_code(), problem)
+}
+
+// Property (`rank::list_document`): with an older converged run and a newer one that did not converge, the document has
+// the fields of the older run and its keys by position, equal scores by key; `pubkey` and `min_rank` take their part of
+// it and `as_of` is refused with the page on the method; a caller without a token reads the same document. Source of
+// truth: the rows of the fixture, ordered here, and docs/spec/api.md#res-rank.
+#[tokio::test]
+async fn list_document() {
+    let db = database().await;
+    let run = small(7);
+    run.write(&db).await;
+    Ranking {
+        converged: false,
+        as_of: CUT + 1,
+        ..small(8)
+    }
+    .write(&db)
+    .await;
+    let q = query(&db).await.ranking(true);
+
+    let all = RankAsk::default();
+    let doc = page(&q, &all, 100, None).await;
+    assert_eq!(doc.items, items(&run));
+    assert_eq!(doc.page.next, None);
+    let mut head = serde_json::to_value(&doc).unwrap();
+    for left in [
+        "items",
+        "seeds_hash",
+        "as_of_ms",
+        "started_ms",
+        "ended_ms",
+        "l1",
+        "cost",
+    ] {
+        assert!(
+            head.as_object_mut().unwrap().remove(left).is_some(),
+            "{left}"
+        );
+    }
+    let seed = nip19::encode(&nip19::Input::Author(PubKey(key(1))));
+    let expected = json!({
+        "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "algorithm": 1, "nodes": 12,
+        "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
+        "max_score": 0.3, "next": null, "plan": "rank"
+    });
+    assert_eq!(head, expected);
+
+    let one = RankAsk {
+        pubkey: Some(PubKey(key(6))),
+        ..all.clone()
+    };
+    let doc = page(&q, &one, 100, None).await;
+    let six = items(&run)
+        .into_iter()
+        .find(|item| item.pubkey == hex::encode(key(6)));
+    assert_eq!(
+        (doc.run, doc.items, doc.page.next),
+        (7, Vec::from_iter(six), None)
+    );
+    for (least, n) in [
+        (0, 12),
+        (1, 5),
+        (16, 5),
+        (17, 3),
+        (61, 3),
+        (62, 1),
+        (100, 1),
+    ] {
+        let ask = RankAsk {
+            min_rank: Some(least),
+            ..all.clone()
+        };
+        assert_eq!(
+            page(&q, &ask, 100, None).await.items,
+            items(&run)[..n],
+            "{least}"
+        );
+        let both = RankAsk {
+            min_rank: Some(least),
+            ..one.clone()
+        };
+        let n = usize::from(least == 0);
+        assert_eq!(page(&q, &both, 100, None).await.items.len(), n, "{least}");
+    }
+
+    let (status, exit, problem) = refusal(
+        &q,
+        &RankAsk {
+            as_of: Some(CUT),
+            ..all.clone()
+        },
+        None,
+    )
+    .await;
+    assert_eq!((status, exit), (422, 2));
+    assert_eq!(
+        (&problem["type"], &problem["as_of"], &problem["methods"]),
+        (
+            &json!("/docs/problems#cut-not-kept"),
+            &json!("2026-12-09"),
+            &json!("/docs/methods#rank")
+        ),
+        "{problem}"
+    );
+    let (status, exit, problem) = refusal(
+        &q,
+        &RankAsk {
+            pubkey: Some(PubKey([9; 32])),
+            ..all.clone()
+        },
+        None,
+    )
+    .await;
+    assert_eq!((status, exit, &problem["what"]), (404, 4, &json!("author")));
+    assert!(
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("not in the graph of run 7")
+    );
+
+    let visitor = anonymous(&db).await.ranking(true);
+    let mut both = [
+        page(&q, &all, 5, None).await,
+        page(&visitor, &all, 5, None).await,
+    ];
+    for doc in &mut both {
+        doc.page.as_of_ms = 0;
+    }
+    assert_eq!(both[0], both[1]);
+}
+
+// Property: a walk of every page size gives each key once, over the end of the keys above 1 / nodes too. A walk that
+// began before a newer run came ends in its own run, and is refused when that run is gone; so are a cursor whose
+// position no page gave, one cut by hand and one of another filter. Source of truth: the rows of the fixtures.
+#[tokio::test]
+async fn a_walk_stays_in_its_run() {
+    let db = database().await;
+    let old = small(7);
+    old.write(&db).await;
+    let q = query(&db).await.ranking(true);
+    let all = RankAsk::default();
+    let walk = async |ask: &RankAsk, limit: u16, first: Option<String>| {
+        let (mut found, mut runs, mut after) = (Vec::new(), Vec::new(), first);
+        loop {
+            let doc = page(&q, ask, limit, after.as_deref()).await;
+            assert!(doc.items.len() <= usize::from(limit));
+            found.extend(doc.items);
+            runs.push(doc.run);
+            after = doc.page.next;
+            if after.is_none() {
+                runs.dedup();
+                return (found, runs);
+            }
+        }
+    };
+    for limit in [1, 2, 4, 5, 6, 11, 12] {
+        assert_eq!(
+            walk(&all, limit, None).await,
+            (items(&old), vec![7]),
+            "{limit}"
+        );
+    }
+    let above = RankAsk {
+        min_rank: Some(16),
+        ..all.clone()
+    };
+    assert_eq!(
+        walk(&above, 2, None).await,
+        (items(&old)[..5].to_vec(), vec![7])
+    );
+
+    let next = page(&q, &all, 5, None).await.page.next.unwrap();
+    let mut new = small(9);
+    new.keys.reverse();
+    for (n, key) in (1..).zip(&mut new.keys) {
+        key.pubkey = other(n);
+    }
+    new.edges = Vec::new();
+    new.write(&db).await;
+    assert_eq!(walk(&all, 5, None).await, (items(&new), vec![9]));
+    assert_eq!(
+        walk(&all, 5, Some(next.clone())).await,
+        (items(&old)[5..].to_vec(), vec![7])
+    );
+
+    let mismatch = json!("/docs/problems#cursor-filter-mismatch");
+    let (status, _, problem) = refusal(&q, &above, Some(&next)).await;
+    assert_eq!((status, &problem["type"]), (400, &mismatch));
+    // a cut cursor, and one that says a position after the last
+    let cut = &next[..next.len() - 3];
+    let far = forged(&db, &next, 9, 40).await;
+    let zero = forged(&db, &next, 9, 0).await;
+    for bad in [cut, "", "é", &far, &zero] {
+        let (status, exit, problem) = refusal(&q, &all, Some(bad)).await;
+        assert_eq!((status, exit), (400, 2), "{bad}: {problem}");
+    }
+    run(
+        &db,
+        "ALTER TABLE rank_runs DELETE WHERE run = 7 SETTINGS mutations_sync = 2",
+    )
+    .await;
+    let (status, _, problem) = refusal(&q, &all, Some(&next)).await;
+    assert_eq!((status, &problem["type"]), (400, &mismatch));
+}
+
+// Property (`rank::states`): with no seeds, also where an earlier file had some and left its run, the answer is
+// `404 not-found` with the text and the steps that set them; with seeds and no converged run it is
+// `503 rank-unavailable` with the state, the last run and the seconds to wait; with a graph over the bound it names its
+// nodes, its edges, the need and the bound. Source of truth: docs/spec/api.md#res-rank and the rows written here.
+#[tokio::test]
+async fn states() {
+    let db = database().await;
+    let q = query(&db).await.ranking(true);
+    let all = RankAsk::default();
+    let (status, exit, problem) = refusal(&q, &all, None).await;
+    assert_eq!((status, exit), (503, 1));
+    assert_eq!(
+        (
+            &problem["type"],
+            &problem["state"],
+            &problem["last"],
+            &problem["retry_after_s"]
+        ),
+        (
+            &json!("/docs/problems#rank-unavailable"),
+            &json!("no_converged_run"),
+            &Value::Null,
+            &json!(300)
+        ),
+        "{problem}"
+    );
+    assert!(problem.get("over").is_none(), "{problem}");
+
+    let last = json!({"run": 3, "as_of": "2026-12-09", "started_ms": 1, "ended_ms": 2, "converged": false,
+                      "passes": 500, "l1": 0.25, "nodes": 6, "edges": 9});
+    maintain_says(
+        &db,
+        &json!({"state": "no_converged_run", "in_force": null, "last": last, "over": null}),
+    )
+    .await;
+    let (status, _, problem) = refusal(&q, &all, None).await;
+    let run = &problem["last"];
+    assert_eq!(
+        (status, &run["run"], &run["passes"]),
+        (503, &json!(3), &json!(500)),
+        "{problem}"
+    );
+    assert_eq!(problem["retry_after_s"], 3600);
+
+    let over = json!({"as_of": "2026-12-10", "nodes": 600, "edges": 900, "need_bytes": 18000, "bound_bytes": 17999});
+    maintain_says(
+        &db,
+        &json!({"state": "over_memory_bound", "in_force": null, "last": last, "over": over}),
+    )
+    .await;
+    let (status, _, problem) = refusal(&q, &all, None).await;
+    assert_eq!(
+        (status, &problem["state"], &problem["over"]),
+        (503, &json!("over_memory_bound"), &over)
+    );
+    let detail = problem["detail"].as_str().unwrap();
+    for number in ["600", "900", "18000", "17999", "2026-12-10"] {
+        assert!(detail.contains(number), "{number}: {detail}");
+    }
+    // The same answer to a request for one key.
+    let one = RankAsk {
+        pubkey: Some(PubKey(key(1))),
+        ..all.clone()
+    };
+    assert_eq!(refusal(&q, &one, None).await.0, 503);
+
+    small(4).write(&db).await;
+    assert_eq!(page(&q, &all, 5, None).await.run, 4);
+    let none = query(&db).await;
+    for ask in [&all, &one] {
+        let (status, exit, problem) = refusal(&none, ask, None).await;
+        assert_eq!(
+            (status, exit, &problem["what"]),
+            (404, 4, &json!("ranking"))
+        );
+        let detail = problem["detail"].as_str().unwrap();
+        assert_eq!(
+            detail,
+            "no ranking: set [rank] seeds, for example your own key"
+        );
+        let fix = problem["fix"].as_array().unwrap();
+        assert!(
+            fix.iter().any(|step| step == "bigbrotr config env"),
+            "{fix:?}"
+        );
+    }
+}
+
+// Property: a page of the first keys of a large run reads the keys above 1 / nodes and no other, one key and the keys of
+// an estimate from it read a few granules, and a page that does not fit the budget of the caller is refused with a way out.
+// Source of truth: `read_rows` of the statements, and the number of rows written here.
+#[tokio::test]
+async fn a_page_reads_its_part() {
+    let db = database().await;
+    // 100,000 keys in the order of their nodes, of which each hundredth scores above 1 / 100,000
+    run(&db, "INSERT INTO rank WITH number % 100 = 0 AS is_above \
+              SELECT 5, NOT is_above, toFixedString(unhex(leftPad(hex(number), 8, '0')), 32), \
+              number, if(is_above, 0.0005, 0.000005), if(is_above, 40, 0), \
+              if(is_above, intDiv(number, 100) + 1, 1000 + number - intDiv(number, 100)), 0, 0, 0, 0, 0, 0, 0 \
+              FROM numbers(100000)").await;
+    run(&db, "INSERT INTO rank_runs SELECT 5, 20796, now64(3), now64(3), [], toFixedString('', 32), 1, 100000, 100000, 0, \
+              2, 0, 9, 0, 1, 1000, 0.0005, toFixedString('', 32)").await;
+    run(
+        &db,
+        "INSERT INTO rank_edges VALUES (5, 7700, 60001), (5, 60001, 60002)",
+    )
+    .await;
+    let q = query(&db).await.ranking(true);
+    let all = RankAsk::default();
+    let few = budget(3 * 1024);
+    let doc = q.rank(&all, 500, None, few).await.unwrap();
+    let doc = q
+        .rank(&all, 499, doc.page.next.as_deref(), few)
+        .await
+        .unwrap();
+    assert_eq!(doc.items.last().unwrap().position, 999);
+    let mut one = [0; 32];
+    one[..4].copy_from_slice(&7_700_u32.to_be_bytes());
+    let one = RankAsk {
+        pubkey: Some(PubKey(one)),
+        ..all.clone()
+    };
+    assert_eq!(
+        q.rank(&one, 1, None, few).await.unwrap().items[0].position,
+        78
+    );
+    let walked = q.walked(few).await.unwrap()[0];
+    let source = q
+        .walk_source(walked, one.pubkey.unwrap(), few)
+        .await
+        .unwrap();
+    let graph = q.out_graph(walked).await.unwrap();
+    let walks = walk(graph, walked, source, 100).await.unwrap();
+    assert_eq!(q.estimated(&walks, few).await.unwrap().items.len(), 3);
+    let deep = q
+        .rank(&all, 5, doc.page.next.as_deref(), few)
+        .await
+        .unwrap_err();
+    assert_eq!(too_broad(&deep).1[0], "add min_rank");
+}
+
+// Property: the graph of a run in memory has the edges of the run, and the document of the walks over it is that of
+// `core::rank::walks` over the pairs of the fixture, by visits and then by key. A key outside the graph is refused with
+// the run. Source of truth: the pairs of the fixture, and the scale of docs/spec/statistics.md#rank computed here.
+#[tokio::test]
+async fn estimate_document() {
+    let db = database().await;
+    let fixture = small(7);
+    fixture.write(&db).await;
+    let q = query(&db).await.ranking(true);
+    let walked = q.walked(ANSWER).await.unwrap()[0];
+    let graph = q.out_graph(walked).await.unwrap();
+    let source = q.walk_source(walked, PubKey(key(3)), ANSWER).await.unwrap();
+    let walks = walk(graph, walked, source, 100).await.unwrap();
+    let doc = q.estimated(&walks, ANSWER).await.unwrap();
+
+    let pairs = fixture
+        .pairs()
+        .into_iter()
+        .map(|(source, target)| Edge { source, target });
+    let direct = OutGraph::from_pairs(12, pairs).unwrap();
+    let one = NonZeroUsize::MIN;
+    let direct = rank::walks(&direct, source, 7, WALKS, one, || true)
+        .unwrap()
+        .unwrap();
+    let nodes = fixture.by_node();
+    let mut expected: Vec<(f64, [u8; 32])> = (0..12)
+        .map(|node| (direct.score(node), nodes[usize::try_from(node).unwrap()]))
+        .filter(|(score, _)| *score > 0.0)
+        .collect();
+    expected.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+    let max = expected[0].0;
+    let items: Vec<(String, f64)> = doc
+        .items
+        .iter()
+        .map(|i| (i.pubkey.clone(), i.score))
+        .collect();
+    let as_items: Vec<(String, f64)> = expected.iter().map(|(s, k)| (hex::encode(k), *s)).collect();
+    assert_eq!(items, as_items);
+    // 3 follows 1 and 2, and these two follow each other: no walk leaves the three
+    assert_eq!(items.len(), 3);
+    for (position, item) in (1..).zip(&doc.items) {
+        assert_eq!(item.position, position);
+        let scaled = 100.0 * (12.0 * item.score).ln() / (12.0 * max).ln();
+        let distance = scaled - f64::from(item.rank);
+        assert!((0.0..=1.0).contains(&distance), "{item:?}: {scaled}");
+    }
+    assert_eq!(doc.items[0].rank, 100);
+    assert_eq!(
+        (doc.run.run, doc.run.nodes, doc.run.edges, doc.walks),
+        (7, 12, 13, WALKS.get())
+    );
+    assert_eq!(doc.from, hex::encode(key(3)));
+
+    let e = q
+        .walk_source(walked, PubKey([9; 32]), ANSWER)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ReadError::NotInTheGraph { run: 7 }), "{e:?}");
+    let e = query(&db).await.walked(ANSWER).await.unwrap_err();
+    assert_eq!((e.problem().status, e.exit_code()), (404, 4));
+}

@@ -36,7 +36,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsArgs};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs, StatsArgs};
 pub(crate) use reference::{is_relay_number, relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
@@ -166,6 +166,8 @@ pub(crate) enum Command {
     Kinds(KindsArgs),
     /// Every statistic with its answer now, or one question
     Stats(StatsArgs),
+    /// The newest ranking run, one key in it, or --from a key
+    Rank(RankArgs),
     /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),

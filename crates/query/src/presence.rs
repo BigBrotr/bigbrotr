@@ -29,6 +29,9 @@ pub(crate) const VANISH: u16 = 62;
 const NEVER: u64 = u64::MAX;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
+/// The kinds whose tags a count of a document reads: those of `CITING`, and the follow lists, the reports and the mute
+/// lists of an author.
+const TAGGED: [u16; 8] = [1, 3, 6, 7, 16, 1984, 9735, 10_000];
 
 /// What wrote rows into the record, each with the levels that it wrote them at: a period of `config_log`, from one
 /// start of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no
@@ -59,10 +62,11 @@ pub(crate) type PeriodRow = (String, String, u64);
 impl Periods {
     /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in
     /// its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in
-    /// the last `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any kind but
-    /// those of a request. A list that is not known gives an empty text, which has no level.
+    /// the last `prune_log` row that names them, and a prune to `meta` names its kinds. The prune of the marked events is
+    /// none of them: it took the tags of events that their authors deleted or let expire, and the counts are those of
+    /// the others. A list that is not known gives an empty text, which has no level.
     pub(crate) fn sql() -> String {
-        let citing = citing();
+        let tagged = tagged();
         format!(
             "SELECT source, levels, max(n) FROM (\
                SELECT 'until' AS source, levels, leadInFrame(toUInt64(toUnixTimestamp64Milli(at)), 1, {NEVER}) \
@@ -71,16 +75,17 @@ impl Periods {
                UNION ALL SELECT source, if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
                  k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) AS levels, n \
                FROM (SELECT source, n, \
-                 arrayFilter(k -> k IS NULL OR k IN ({citing}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
+                 arrayFilter(k -> k IS NULL OR k IN ({tagged}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
                  SELECT 'import' AS source, meta_kinds AS kinds, toUInt64(id) AS n FROM bigbrotr.imports FINAL \
                  UNION ALL SELECT 'until', {left}, until FROM (\
                    SELECT arg, toUInt64(toUnixTimestamp64Milli(updated)) AS until FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
                  UNION ALL SELECT 'unread', JSONExtract(arg, 'unread', 'Array(Nullable(UInt16))'), 0 \
                  FROM bigbrotr.prune_log FINAL WHERE what = 'import' \
-                 UNION ALL SELECT 'until', if(JSONHas(arg, 'marked'), [{citing}], {lowered}), \
+                 UNION ALL SELECT 'until', {lowered}, \
                    if(state = 'done', toUInt64(toUnixTimestamp64Milli(updated)), {NEVER}) \
-                 FROM bigbrotr.prune_log FINAL WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
+                 FROM bigbrotr.prune_log FINAL \
+                 WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta' AND NOT JSONHas(arg, 'marked'))) \
                WHERE notEmpty(meta)) \
              GROUP BY source, levels, if(source = 'import', n, 0)",
             left = kinds_of("meta"),
@@ -119,6 +124,11 @@ impl Periods {
 /// `CITING` as the values of a list in SQL.
 fn citing() -> String {
     CITING.map(|kind| kind.to_string()).join(", ")
+}
+
+/// `TAGGED` in the same form.
+fn tagged() -> String {
+    TAGGED.map(|kind| kind.to_string()).join(", ")
 }
 
 /// The kinds under `key` of the `arg` of a `prune_log` row; `[NULL]` where it does not name them.
@@ -214,7 +224,7 @@ impl Query {
             writers: rows.into_iter().map(writer).collect(),
             raises: Raises::default(),
         };
-        let kinds = CITING.iter().chain(&[DELETION, VANISH]).copied();
+        let kinds = TAGGED.iter().chain(&[DELETION, VANISH]).copied();
         let kinds: Vec<u16> = kinds
             .filter(|kind| self.keeps_tags(*kind) && periods.left_out_requests(*kind))
             .collect();

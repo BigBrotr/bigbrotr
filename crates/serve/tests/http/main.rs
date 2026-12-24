@@ -18,4 +18,5 @@ mod index;
 mod lists;
 mod openapi;
 mod problem;
+mod rank_from;
 mod recorded;

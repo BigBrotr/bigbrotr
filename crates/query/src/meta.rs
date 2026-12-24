@@ -40,10 +40,12 @@ pub struct About {
     pub geo: bool,
     /// The census signs its measures.
     pub nip66: bool,
-    /// maintain signs the assertions of the ranking and the census sends them.
+    /// The relay interface is open.
+    pub relay: bool,
+    /// maintain signs the assertions of the ranking.
     pub nip85: bool,
-    /// `[rank] seeds` holds a key.
-    pub has_seeds: bool,
+    /// The census sends them to `[rank.publish] relays`.
+    pub nip85_relays: bool,
 }
 
 /// The limits of one request with `budget`; `per_minute` and `requests_at_once` are those of its caller.
@@ -141,15 +143,16 @@ impl Query {
                 web: about.web,
                 census,
                 geo: about.geo,
-                relay: false,
+                relay: about.relay,
                 search,
                 nip66: about.nip66,
-                nip85: if about.nip85 {
-                    Nip85Surface::Pushed
-                } else {
-                    Nip85Surface::Off
+                nip85: match (about.nip85, about.relay, about.nip85_relays) {
+                    (false, _, _) | (true, false, false) => Nip85Surface::Off,
+                    (true, true, false) => Nip85Surface::Served,
+                    (true, false, true) => Nip85Surface::Pushed,
+                    (true, true, true) => Nip85Surface::ServedAndPushed,
                 },
-                rank: if about.has_seeds {
+                rank: if self.ranks {
                     rank.map_or(RankSurface::NoConvergedRun, |r| r.state)
                 } else {
                     RankSurface::NoSeeds

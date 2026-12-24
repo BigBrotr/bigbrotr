@@ -179,6 +179,17 @@ impl Source {
         self.files(name).any(|f| f.path.ends_with(LINES))
     }
 
+    /// The tables of the manifest that an import does not read, those of `stats/` as one.
+    pub(super) fn not_read(&self) -> Vec<String> {
+        let names = self.manifest.tables.keys();
+        let names = names.filter(|name| !READ.contains(&name.as_str()));
+        let mut names: Vec<String> = names
+            .map(|name| name.split('/').next().unwrap_or(name).to_owned())
+            .collect();
+        names.dedup();
+        names
+    }
+
     /// The files of the table `name`, in the order of the manifest.
     pub(super) fn files<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FileEntry> {
         self.manifest.files.iter().filter(move |f| {

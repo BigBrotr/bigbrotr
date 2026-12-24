@@ -20,6 +20,7 @@ use super::origins::Operator;
 use super::problem::Problem;
 use super::share::{Limits, Open, Pass, Shares, Standing};
 use crate::access::{Access, Holder};
+use crate::rank_from::RankFrom;
 use crate::settings::Origin;
 use crate::tokens::Scope;
 use crate::web::{self, Reader};
@@ -41,17 +42,20 @@ pub struct App {
     /// `[serve] allowed_origins`.
     origins: Vec<Origin>,
     shares: Arc<Shares>,
+    pub(crate) rank_from: RankFrom,
 }
 
 impl App {
     /// `private` mode. `operator` reads as `reader`.
     pub fn private(access: Access, operator: Query, installation: Installation) -> App {
+        let ops = Arc::new(operator);
         App {
             access,
             installation,
             requests: AtomicU64::new(0),
-            read: Arc::new(operator.hiding_paths()),
-            ops: Arc::new(operator),
+            read: Arc::new(ops.hiding_paths()),
+            rank_from: RankFrom::new(Arc::clone(&ops), 0),
+            ops,
             anonymous: None,
             trust: Trust::default(),
             origins: Vec::new(),
@@ -85,6 +89,15 @@ impl App {
     #[must_use]
     pub fn trusting(self, trust: Trust) -> App {
         App { trust, ..self }
+    }
+
+    /// The memory of the graph of `/v1/rank?from=`, in bytes. None without this.
+    #[must_use]
+    pub fn walking(self, bound: u64) -> App {
+        App {
+            rank_from: RankFrom::new(Arc::clone(&self.ops), bound),
+            ..self
+        }
     }
 
     /// The origins whose pages may send a token or a cookie. None without this.

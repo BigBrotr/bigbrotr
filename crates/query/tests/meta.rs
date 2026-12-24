@@ -4,8 +4,7 @@
 mod common;
 
 use bigbrotr_core::doc::{
-    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, Nip85Surface,
-    RankSurface, Software,
+    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, Software,
 };
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::meta::{self, About};
@@ -15,7 +14,7 @@ use bigbrotr_query::{Budget, Collect, Query, Relays};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{ANSWER, database, done, query, query_of, run, source};
+use common::{ANSWER, database, done, maintain_says, query, query_of, run, source};
 
 const DAY: i64 = 86_400_000;
 /// 2026-12-01 00:00 UTC.
@@ -37,8 +36,9 @@ fn about() -> About {
         web: false,
         geo: false,
         nip66: true,
+        relay: false,
         nip85: false,
-        has_seeds: false,
+        nip85_relays: false,
     }
 }
 
@@ -232,29 +232,59 @@ async fn fields_per_installation() {
     let doc = meta(&q).await;
     assert_eq!(doc.collection.roles, []);
     assert_eq!(doc.imports.unwrap().len(), 2);
+}
 
-    let seeded = About {
-        nip85: true,
-        has_seeds: true,
-        ..about()
-    };
+// Property (`meta::rank_and_nip85_values`): `surfaces.rank` has the word of the row of maintain, `no_converged_run`
+// before maintain wrote one, and `no_seeds` without `[rank] seeds` whatever maintain wrote before; `surfaces.nip85` says
+// where the assertions go, and is `off` when none is signed. Source of truth: docs/spec/api.md#res-meta.
+#[tokio::test]
+async fn rank_and_nip85_values() {
+    let db = database().await;
+    let none = query(&db).await;
+    let seeded = query(&db).await.ranking(true);
     let limits = meta::limits(Budget::OPERATOR, None, None);
-    let doc = q.meta(&seeded, limits, ANSWER).await.unwrap();
-    assert_eq!(
-        (doc.surfaces.rank, doc.surfaces.nip85),
-        (RankSurface::NoConvergedRun, Nip85Surface::Pushed)
-    );
-    // the word of the row of maintain, and none of it without seeds
-    let ready = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
-        '{\"rank\": {\"state\": \"ready\", \"in_force\": 412, \"last\": null, \"over\": null}}')";
-    db.postgres().batch_execute(ready).await.unwrap();
-    let doc = q.meta(&seeded, limits, ANSWER).await.unwrap();
-    assert_eq!(doc.surfaces.rank, RankSurface::Ready);
-    let doc = meta(&q).await;
-    assert_eq!(
-        (doc.surfaces.rank, doc.surfaces.nip85),
-        (RankSurface::NoSeeds, Nip85Surface::Off)
-    );
+    let surfaces = async |q: &Query, about: &About| {
+        let doc = q.meta(about, limits, ANSWER).await.unwrap();
+        let doc = serde_json::to_value(doc.surfaces).unwrap();
+        (doc["rank"].clone(), doc["nip85"].clone())
+    };
+    assert_eq!(surfaces(&none, &about()).await.0, "no_seeds");
+    assert_eq!(surfaces(&seeded, &about()).await.0, "no_converged_run");
+    for (row, word) in [
+        (
+            json!({"state": "no_converged_run", "in_force": null, "last": null, "over": null}),
+            "no_converged_run",
+        ),
+        (
+            json!({"state": "over_memory_bound", "in_force": null, "last": null,
+                   "over": {"as_of": "2026-12-09", "nodes": 6, "edges": 9, "need_bytes": 180, "bound_bytes": 100}}),
+            "over_memory_bound",
+        ),
+        (
+            json!({"state": "ready", "in_force": 412, "last": null, "over": null}),
+            "ready",
+        ),
+    ] {
+        maintain_says(&db, &row).await;
+        assert_eq!(surfaces(&seeded, &about()).await.0, word);
+        assert_eq!(surfaces(&none, &about()).await.0, "no_seeds", "{word}");
+    }
+
+    for (nip85, relay, nip85_relays, word) in [
+        (false, false, false, "off"),
+        (false, true, true, "off"),
+        (true, true, false, "served"),
+        (true, false, true, "pushed"),
+        (true, true, true, "served_and_pushed"),
+    ] {
+        let about = About {
+            relay,
+            nip85,
+            nip85_relays,
+            ..about()
+        };
+        assert_eq!(surfaces(&seeded, &about).await.1, word);
+    }
 }
 
 // Property (`meta::monitor_only_not_collected`): on an installation that runs only the census and never stored an

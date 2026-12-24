@@ -1033,9 +1033,193 @@ pub const STATS: [Table; 9] = [
     },
 ];
 
-/// Every table of a folder, in the order of `SCHEMA.md`.
+/// The files of the follow graph, for graph tools: Parquet in either form. A folder has those that its installation can
+/// fill.
+pub const GRAPH: [Table; 4] = [
+    Table {
+        name: "follows",
+        what: "One row per current follow of the whole installation, whatever the filter: a key in the newest follow \
+               list (kind 3) of an author. In a folder whose installation stores these lists with their tags.",
+        monthly: false,
+        parquet: &[
+            col("followed", "VARCHAR", "The followed key, lower-case hex."),
+            col(
+                "follower",
+                "VARCHAR",
+                "The author of the list, lower-case hex.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "follow_span",
+        what: "Which author followed which key, from when to when, in the lists that the installation holds, whatever \
+               the filter: one row per unbroken run of lists that name the key, and one per list.",
+        monthly: false,
+        parquet: &[
+            col(
+                "followed",
+                "VARCHAR",
+                "The followed key, lower-case hex; NULL: the row of a list itself, also of an empty one.",
+            ),
+            col(
+                "follower",
+                "VARCHAR",
+                "The author of the lists, lower-case hex.",
+            ),
+            col(
+                "t_from",
+                "UBIGINT",
+                "created_at of the first list of the span, Unix seconds.",
+            ),
+            col(
+                "t_to",
+                "UBIGINT",
+                "created_at of the first list after it that does not name the key; NULL: the newest list names it.",
+            ),
+            col(
+                "list_id",
+                "VARCHAR",
+                "Id of the first list of the span, a kind 3 event, lower-case hex.",
+            ),
+            col("insert_day", "DATE", "The UTC day that list entered."),
+            col(
+                "tags_known",
+                "BOOLEAN",
+                "false: the list is stored at meta, so its follows are not known.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "rank",
+        what: "The keys of the newest converged run of the ranking, by position. In a folder whose installation has \
+               seeds; a rank is an opinion of these seeds.",
+        monthly: false,
+        parquet: &[
+            col("pubkey", "VARCHAR", "The key, lower-case hex."),
+            col(
+                "position",
+                "UINTEGER",
+                "Place of the key by its score, from 1; equal scores by key.",
+            ),
+            col(
+                "rank",
+                "UTINYINT",
+                "The scaled rank: 100 the closest key to the seeds, 0 no closer than a key picked at random.",
+            ),
+            col(
+                "score",
+                "DOUBLE",
+                "Score of the key; the scores of a run sum to 1.",
+            ),
+            col(
+                "followers",
+                "UINTEGER",
+                "Followers of the key in the graph of the run.",
+            ),
+            col(
+                "notes",
+                "UBIGINT",
+                "At the cut of the run, as the next five: kind 1 events of the key, the replies too.",
+            ),
+            col("replies", "UBIGINT", "Of them, the replies."),
+            col(
+                "reactions_recd",
+                "UBIGINT",
+                "Kind 7 events of other authors whose last p tag is the key.",
+            ),
+            col(
+                "reports_recd",
+                "UBIGINT",
+                "Kind 1984 events of other authors that name the key.",
+            ),
+            col("reports_sent", "UBIGINT", "Kind 1984 events of the key."),
+            col(
+                "first_created_at",
+                "UBIGINT",
+                "Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.",
+            ),
+            col("run", "UINTEGER", "The run (rank_runs.run)."),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "rank_runs",
+        what: "Every run of the ranking up to the cut, with its seeds and its graph, also those that did not converge.",
+        monthly: false,
+        parquet: &[
+            col(
+                "run",
+                "UINTEGER",
+                "Number of the run; a larger one is newer.",
+            ),
+            col(
+                "as_of",
+                "DATE",
+                "The cut of its graph: the last insert day in it, UTC.",
+            ),
+            col(
+                "started",
+                "TIMESTAMP WITH TIME ZONE",
+                "Start of the computation, UTC milliseconds.",
+            ),
+            col(
+                "ended",
+                "TIMESTAMP WITH TIME ZONE",
+                "End of the computation, UTC milliseconds.",
+            ),
+            col(
+                "seeds",
+                "VARCHAR[]",
+                "The keys that the ranking starts from, lower-case hex, in order.",
+            ),
+            col(
+                "seeds_hash",
+                "VARCHAR",
+                "SHA-256 of the seeds one after the other as bytes, lower-case hex.",
+            ),
+            col("algorithm", "USMALLINT", "Version of the computation."),
+            col(
+                "nodes",
+                "UINTEGER",
+                "Keys in the graph: each key of a follow, and the seeds.",
+            ),
+            col(
+                "listed",
+                "UINTEGER",
+                "Keys with a follow list whose follows are known.",
+            ),
+            col("dangling", "UINTEGER", "Keys that follow nobody."),
+            col("edges", "UBIGINT", "Follows in the graph."),
+            col(
+                "aged_lists",
+                "UINTEGER",
+                "Follow lists older than 365 days at the cut.",
+            ),
+            col("passes", "USMALLINT", "Passes of the computation."),
+            col("l1", "DOUBLE", "Change of the scores in the last pass."),
+            col(
+                "converged",
+                "BOOLEAN",
+                "false: the run stopped at its limit of passes and ranked no key.",
+            ),
+            col("floor", "UINTEGER", "Keys with a score above 1 / nodes."),
+            col("max_score", "DOUBLE", "The largest score."),
+            col(
+                "service_key",
+                "VARCHAR",
+                "NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off.",
+            ),
+        ],
+        jsonl: None,
+    },
+];
+
+/// Every table that a folder can have, in the order of `SCHEMA.md`.
 pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
-    TABLES.iter().chain(&STATS)
+    TABLES.iter().chain(&STATS).chain(&GRAPH)
 }
 
 /// The `bb.*` views over the files of one or more folders, in DuckDB form. The lines of a JSONL folder hold no insert
@@ -1061,13 +1245,13 @@ fn views(form: Form) -> String {
     )
 }
 
-/// `SCHEMA.md`: every column of the files of a folder.
-fn dictionary(form: Form) -> String {
+/// `SCHEMA.md`: every column of the files of a folder with the tables `held`.
+fn dictionary(form: Form, held: &BTreeMap<String, TableFiles>) -> String {
     let mut text = String::from(
         "# The columns of this folder\n\n`MANIFEST.json` says what the folder holds. To read the files under the \
          names of the `bb.*` views, start DuckDB in this folder: `duckdb -init views.sql`.\n",
     );
-    for table in tables() {
+    for table in tables().filter(|table| held.contains_key(table.name)) {
         let (form, columns) = table.columns(form);
         let months = if table.monthly { "month=YYYY-MM/" } else { "" };
         let end = extension(form);
@@ -1184,7 +1368,7 @@ impl Folder {
     ) -> io::Result<Manifest> {
         for (name, text) in [
             ("README.md", readme(&manifest)),
-            ("SCHEMA.md", dictionary(form)),
+            ("SCHEMA.md", dictionary(form, &manifest.tables)),
             ("views.sql", views(form)),
         ] {
             let mut part = self.file(name.to_owned())?;

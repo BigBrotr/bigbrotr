@@ -23,6 +23,28 @@ pub(crate) struct AuthorArgs {
     pub(crate) author: String,
 }
 
+/// `rank [<pubkey>]`, or `rank --from <key>` (docs/spec/cli.md#rank).
+#[derive(clap::Args, Debug)]
+#[command(mut_arg("limit", |limit| limit
+    .value_parser(clap::value_parser!(u16).range(1..=1000))
+    .help("Rows of one page, 1 to 500, or to 1000 with --from (default 100)")))]
+pub(crate) struct RankArgs {
+    /// One key with the run: hex, npub1… or nprofile1…
+    #[arg(value_name = "PUBKEY")]
+    pub(crate) pubkey: Option<String>,
+    /// Estimate the ranking from this key: 1,000,000 walks over the follows of the run
+    #[arg(long, value_name = "KEY", conflicts_with_all = ["pubkey", "min_rank", "cursor", "all"])]
+    pub(crate) from: Option<String>,
+    /// Only the keys with this rank or more, 0 to 100
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub(crate) min_rank: Option<u8>,
+    /// Refused: a ranking keeps its last state only
+    #[arg(long, value_name = "DAY", value_parser = parse_insert_day, hide = true)]
+    pub(crate) as_of: Option<Date>,
+    #[command(flatten)]
+    pub(crate) page: Page,
+}
+
 /// `coverage`: the filters of `GET /v1/coverage` (docs/spec/api.md#res-coverage).
 #[derive(clap::Args, Debug)]
 pub(crate) struct CoverageArgs {

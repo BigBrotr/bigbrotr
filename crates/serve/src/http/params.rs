@@ -180,21 +180,31 @@ impl Params {
 
     /// Refuses each of `others` that stands beside `name`.
     pub fn apart(&mut self, name: &str, others: &[&str]) {
-        let given = |name: &str| self.pairs.iter().any(|(n, _)| n == name);
-        if given(name) {
-            let beside: Vec<&str> = others.iter().copied().filter(|o| given(o)).collect();
+        if self.has(name) {
+            let beside: Vec<&str> = others.iter().copied().filter(|o| self.has(o)).collect();
             for other in beside {
                 self.refuse(other, &format!("not beside {name}"));
             }
         }
     }
 
+    /// Whether the request has `name`, before a handler takes it.
+    pub fn has(&self, name: &str) -> bool {
+        self.pairs.iter().any(|(n, _)| n == name)
+    }
+
     /// `limit` and `cursor`.
     pub fn page(&mut self) -> Page {
+        self.page_of(0, MAX_LIMIT)
+    }
+
+    /// The same where a page has from `least` to `most` items.
+    pub fn page_of(&mut self, least: u16, most: u16) -> Page {
         let limit = self.one("limit", |text| {
             let digits = text.bytes().all(|b| b.is_ascii_digit());
-            let limit = text.parse().ok().filter(|n| digits && *n <= MAX_LIMIT);
-            limit.ok_or_else(|| format!("not a number from 1 to {MAX_LIMIT}"))
+            let limit = text.parse().ok();
+            let limit = limit.filter(|n| digits && (least..=most).contains(n));
+            limit.ok_or_else(|| format!("not a number from 1 to {most}"))
         });
         Page {
             limit: limit.unwrap_or(DEFAULT_LIMIT),

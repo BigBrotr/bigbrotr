@@ -206,6 +206,12 @@ impl Read {
         self.with(|q| q.with_setting(name, value))
     }
 
+    /// The rows one after the other, for an answer that no memory holds whole. It is no read of a request: a count of a
+    /// request (`RowCount::over`) does not see its rows.
+    pub fn stream<T: RowOwned + RowRead>(self) -> Result<RowCursor<T>> {
+        self.query.fetch()
+    }
+
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {
         let mut sent = Sent::now(self.sql.clone());
         let mut cursor = self.fetch::<T>(&sent)?;

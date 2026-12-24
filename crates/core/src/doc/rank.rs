@@ -1,33 +1,22 @@
-//! `bigbrotr.rank/1` (docs/spec/api.md#res-rank) in its two forms: the keys of the newest converged run by position,
-//! and the estimate from one key. A score is an opinion of its seeds, so no form holds one without its run.
+//! The two documents of the ranking (docs/spec/api.md#res-rank): `bigbrotr.rank/1`, the keys of the newest converged run
+//! by position, and `bigbrotr.rank_estimate/1`, the estimate from one key. A score is an opinion of its seeds, so no
+//! document holds one without its run.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Page;
+use super::page::costed;
 
 format_word!(RankFormat, "bigbrotr.rank/1");
-
-/// The keys of the newest converged run by position, or the estimated rank from the point of view of one key.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RankDoc {
-    pub format: RankFormat,
-    #[serde(flatten)]
-    pub answer: RankAnswer,
-}
-
-/// The two forms: `run` is the number of the run in the first and an object in the second.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum RankAnswer {
-    Run(RankedRun),
-    Estimate(RankEstimate),
-}
+costed!(RankDoc: page.cost);
+format_word!(RankEstimateFormat, "bigbrotr.rank_estimate/1");
 
 // docs/spec/statistics.md#rank.
 /// The newest converged run (`rank_runs`) and a page of its keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RankedRun {
+pub struct RankDoc {
+    pub format: RankFormat,
     pub run: u32,
     /// The cut of the graph: an insert day, `YYYY-MM-DD`.
     pub as_of: String,
@@ -88,32 +77,27 @@ pub struct RankedKey {
 /// The personalized PageRank from the one key `from` over the graph of the newest converged run, estimated by seeded
 /// walks: the same key and run give the same document, so it has no `as_of_ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RankEstimate {
-    /// Hex, lower case.
+pub struct RankEstimateDoc {
+    pub format: RankEstimateFormat,
+    pub meaning: EstimateMeaning,
+    /// The key that every walk starts from: hex, lower case.
     pub from: String,
-    pub method: EstimateMethod,
-    pub error: EstimateError,
     pub run: EstimateRun,
+    /// The walks that were made, a fixed number.
+    pub walks: u32,
     /// The visits of every walk: the denominator of each score.
     pub visits: u64,
     /// By `position`.
     pub items: Vec<EstimatedKey>,
 }
 
-/// How the scores were estimated. An open list.
+/// What the scores are and how far they are from the exact ones, the same in every answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum EstimateMethod {
-    #[serde(rename = "estimate by 1000000 walks")]
-    Walks,
-}
-
-/// The measured error of an estimate by that method, the same in every answer. An open list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum EstimateError {
+pub enum EstimateMeaning {
     #[serde(
-        rename = "median relative error of the score 0.5% at scores of 0.001 or more, 5.4% from 0.00001 (measured on the test corpus graph)"
+        rename = "The personalized PageRank from this one key, estimated by walks over the graph of the run: the median relative error of a score is 0.5% at 0.001 or more and 5.4% from 0.00001 (measured on the test corpus graph)."
     )]
-    Measured,
+    Sentence,
 }
 
 /// The run whose graph the walks read.

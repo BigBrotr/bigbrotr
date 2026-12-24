@@ -144,9 +144,13 @@ impl Routes {
             Some(method) => openapi::placed(P::operation(), method, &P::path(), access),
             None => P::operation(),
         };
-        // the description of the answer is the name of its document, from the type that the handler returns
+        // the description of the answer is the name of its document, from the type that the handler returns; of two, the
+        // first is the one of a request without parameters
         let document = match operation.responses.responses.get("200") {
-            Some(RefOr::T(answer)) => answer.description.clone(),
+            Some(RefOr::T(answer)) => {
+                let names = answer.description.split(" or ");
+                names.take(1).collect()
+            }
             _ => String::new(),
         };
         self.listed.extend(methods.iter().map(|m| IndexRoute {

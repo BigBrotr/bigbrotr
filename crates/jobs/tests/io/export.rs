@@ -25,9 +25,9 @@ use clap::Parser;
 use serde_json::json;
 
 use crate::fixture::{
-    self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, Seen,
-    Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of, files,
-    has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
+    self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, SPANS,
+    Seen, Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of,
+    files, has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
@@ -138,6 +138,8 @@ async fn byte_identical() {
     let request = stored(9, NOV + 6, 5, &[&["a", &address]], "", CUT);
     put_events(&db, &[bare]).await;
     put_events(&db, &[whole.clone(), request]).await;
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&db).await;
     let jsonl = |out: &str| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1, 0, 1],
@@ -154,6 +156,9 @@ async fn byte_identical() {
     exec(&db, &sightings(100_000, 50_000)).await;
     exec(&db, "OPTIMIZE TABLE events FINAL").await;
     exec(&db, "OPTIMIZE TABLE sightings FINAL").await;
+    exec(&db, "OPTIMIZE TABLE list_span FINAL").await;
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(42, TODAY).write(&db).await;
     exec(&db, &sightings(200_000, 20_000)).await;
     let entered = stored(9, NOV, 1, &[], "entered between the exports", TODAY);
     put_events(&db, std::slice::from_ref(&entered)).await;
@@ -2885,7 +2890,7 @@ pub(crate) async fn with_secret_paths() -> TempDb {
 /// have `/…` for it (`sql/urls.sql`), and the words of a relay are NULL where they can name one (`sql/texts.sql`). In the
 /// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events`, what an
 /// author signed, which stays (docs/spec/data.md#export).
-const TEXTS: [(&str, &str, &str, &str); 16] = [
+const TEXTS: [(&str, &str, &str, &str); 20] = [
     (
         "relays",
         "url relay alias_of",
@@ -2918,6 +2923,10 @@ const TEXTS: [(&str, &str, &str, &str); 16] = [
     ("stats/relay_kind_month", "relay", "", ""),
     ("stats/relay_lag", "relay", "", ""),
     ("stats/relay_removal_month", "relay", "", ""),
+    ("follows", "", "", "followed follower"),
+    ("follow_span", "", "", "followed follower list_id"),
+    ("rank", "", "", "pubkey"),
+    ("rank_runs", "", "", "seeds seeds_hash service_key"),
 ];
 
 // Property: every column of text that a folder has is in `TEXTS`, so a new one is red until somebody says what keeps a
@@ -2925,7 +2934,8 @@ const TEXTS: [(&str, &str, &str, &str); 16] = [
 // `export` writes.
 #[test]
 fn every_text_has_its_rule_in_a_public_folder() {
-    let of_the_folder: BTreeSet<String> = (folder::TABLES.iter().chain(&folder::STATS))
+    let tables = folder::TABLES.iter().chain(&folder::STATS);
+    let of_the_folder: BTreeSet<String> = (tables.chain(&folder::GRAPH))
         .flat_map(|t| {
             let texts = t.parquet.iter().filter(|c| c.kind.contains("VARCHAR"));
             texts.map(|c| format!("{}.{}", t.name, c.name))
@@ -3398,4 +3408,305 @@ async fn private_plan_names_public() {
             .collect::<Vec<_>>()
     });
     assert_eq!(one, other);
+}
+
+/// The files of a folder that belong to the follow graph, by table with their number.
+fn graph_of(manifest: &Manifest) -> Vec<(&str, u64, u64)> {
+    let of = manifest
+        .tables
+        .iter()
+        .filter(|(name, _)| folder::GRAPH.iter().any(|t| t.name == **name));
+    of.map(|(name, t)| (name.as_str(), t.rows, t.files))
+        .collect()
+}
+
+/// The rows that the files of `SPANS` hold, one line each: of `follow_span`, and of `follows`.
+fn lines_of_spans() -> [Vec<String>; 2] {
+    let key = |n: u8| format!("{n:02x}").repeat(32);
+    let null = || "NULL".to_owned();
+    let spans = SPANS.iter().map(|s| {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            s.followed.map_or_else(null, key),
+            key(s.follower),
+            s.from,
+            s.to.map_or_else(null, |to| to.to_string()),
+            key(s.list),
+            day(OLD),
+            s.known,
+            day(CUT)
+        )
+    });
+    let open = SPANS.iter().filter(|s| s.to.is_none());
+    let follows = open.filter_map(|s| Some(format!("{}|{}", key(s.followed?), key(s.follower))));
+    [sorted(spans.collect()), sorted(follows.collect())]
+}
+
+/// Every column of a file, one line a row: a missing value is `NULL`.
+fn all_columns(folder: &Path, table: &str) -> Vec<String> {
+    let columns = folder::GRAPH
+        .iter()
+        .find(|t| t.name == table)
+        .unwrap()
+        .parquet;
+    let texts: Vec<String> = columns
+        .iter()
+        .map(|c| format!("coalesce(CAST({} AS VARCHAR), 'NULL')", c.name))
+        .collect();
+    let line = texts.join(" || '|' || ");
+    rows(
+        folder,
+        &format!("SELECT {line} FROM read_parquet('{table}/*.parquet')"),
+    )
+}
+
+// Property (`export::edge_tables`): DuckDB reads the four tables of the graph with no join: every span and every list of
+// the follow history, the current follows, the keys of the newest converged run with its counts, and each run up to the
+// cut; keys as 64 lower-case hex, no mute and no older state of a row. A filter and JSONL leave them whole. A folder of an
+// installation with no seeds has no rank, and one with no list whose follows are known has no graph at all. Source of
+// truth: the rows of the fixture, written out here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edge_tables() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let bare = export(&db, command(&dir.join("bare")))
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(graph_of(&bare), []);
+    assert!(
+        !std::fs::read_to_string(dir.join("bare/SCHEMA.md"))
+            .unwrap()
+            .contains("follow")
+    );
+
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(40, OLD).write(&db).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    let stopped = fixture::ranking(42, CUT);
+    bigbrotr_store::testkit::ranking::Ranking {
+        converged: false,
+        ..stopped
+    }
+    .write(&db)
+    .await;
+    fixture::ranking(43, TODAY).write(&db).await;
+    let four = vec![
+        ("follow_span", 11, 1),
+        ("follows", 2, 1),
+        ("rank", 3, 1),
+        ("rank_runs", 3, 1),
+    ];
+    let (manifest, said) = export(&db, command(&dir.join("all"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), four);
+    // The plan has the rows of the table, those of an older state too.
+    for (most, (table, rows, _)) in [22, 22, 3, 3].iter().zip(&four) {
+        assert!(said.contains(&format!("{most} {table}\n")), "{said}");
+        assert!(said.contains(&format!("{rows} rows · 1 file\n")), "{said}");
+    }
+    valid(&dir.join("all"));
+    sums_hold(&dir.join("all"));
+    let few = ExportCmd {
+        format: Form::Jsonl,
+        kinds: vec![1],
+        ..command(&dir.join("few"))
+    };
+    assert_eq!(graph_of(&export(&db, few).await.unwrap().0.unwrap()), four);
+
+    let seedless = Installation {
+        ranks: false,
+        ..observatory()
+    };
+    let none = export_of(&db, command(&dir.join("seedless")), &seedless)
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(graph_of(&none), four[..2]);
+    if !has_duckdb() {
+        return;
+    }
+    let [spans, follows] = lines_of_spans();
+    let [key_1, key_2, key_3] = ["01", "02", "03"].map(|n| n.repeat(32));
+    for folder in [dir.join("all"), dir.join("few")] {
+        assert_eq!(all_columns(&folder, "follow_span"), spans);
+        assert_eq!(all_columns(&folder, "follows"), follows);
+        let counts = "0|0|0|0|0|NULL|41";
+        let expected = sorted(vec![
+            format!("{key_3}|1|100|0.5|1|{counts}"),
+            format!("{key_1}|2|0|0.25|1|{counts}"),
+            format!("{key_2}|3|0|0.25|0|{counts}"),
+        ]);
+        assert_eq!(all_columns(&folder, "rank"), expected);
+        let runs = "SELECT concat_ws('|', run, as_of, converged, nodes, edges, seeds[1], len(seeds), service_key IS NULL) \
+                    FROM read_parquet('rank_runs/*.parquet')";
+        let run = |n, at, converged| format!("{n}|{}|{converged}|3|2|{key_1}|1|true", day(at));
+        let expected = [run(40, OLD, true), run(41, CUT, true), run(42, CUT, false)];
+        assert_eq!(rows(&folder, runs), expected);
+    }
+}
+
+// Property: a folder whose cut is not the day of the follow lists has no follows, says why, and has the rest; so has one
+// whose follow lists are built again, and it names no other day; an export whose follow lists move on while
+// it reads them stops and leaves no manifest. Source of truth: the state of the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_lists_of_another_day() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    fixture::put_graph(&db, &SPANS, TODAY).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    let (manifest, said) = export(&db, command(&dir.join("ahead"))).await.unwrap();
+    let manifest = manifest.unwrap();
+    assert_eq!(manifest.cut.as_of, day(CUT));
+    assert_eq!(graph_of(&manifest), [("rank", 3, 1), ("rank_runs", 1, 1)]);
+    assert!(
+        said.contains(&format!(
+            "no follows: their table is of insert day {}",
+            day(TODAY)
+        )),
+        "{said}"
+    );
+
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], 'rebuilding', now64(3))"
+        ),
+    )
+    .await;
+    let (manifest, said) = export(&db, command(&dir.join("rebuilt"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()).len(), 2);
+    assert!(
+        said.contains("no follows: their table is not whole now")
+            && !said.contains("not of the cut"),
+        "{said}"
+    );
+
+    fixture::lists_at(&db, CUT, 2).await;
+    let moves = fixture::lists_at(&db, TODAY, 2);
+    let done = export_beside(&db, command(&dir.join("moved")), "follows", moves).await;
+    let (code, text) = refusal(done);
+    assert_eq!(code, 1);
+    assert!(
+        text.contains("follow lists were written while export read them"),
+        "{text}"
+    );
+    assert!(!dir.join("moved/MANIFEST.json").exists());
+}
+
+// Property: a folder never has a ranking with no key: `rank` holds the keys of two runs, and when both are of later cuts,
+// as while a statistics table holds the cut back, the folder has no ranking. Source of truth: the tables here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_keys_are_gone() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for (run, day) in [(40, OLD), (41, CUT), (42, TODAY), (43, TODAY)] {
+        fixture::ranking(run, day).write(&db).await;
+    }
+    for run in [40, 41] {
+        exec(&db, &format!("ALTER TABLE rank DROP PARTITION {run}")).await;
+    }
+    let (manifest, _) = export(&db, command(&dir.join("a"))).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), []);
+}
+
+// Property (`export::follow_span_split`): 2,500,000 spans fill files of 128 MiB before compression, 5 of them, in the
+// order of the key and each with the SHA-256 that the manifest gives, and no file has a row of another one. Source of
+// truth: a row weighs 235 bytes, and a file ends with the row that reaches a multiple of 128 MiB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_span_split() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO list_span SELECT 3, unhex(leftPad(hex(intDiv(number, 50)), 64, '0')), \
+             unhex(leftPad(hex(number), 64, '0')), 100, unhex(leftPad(hex(number), 64, '0')), 18446744073709551615, \
+             {OLD}, 1, {CUT}, 0 FROM numbers(2500000)"
+        ),
+    )
+    .await;
+    fixture::lists_at(&db, CUT, 1).await;
+    let manifest = export(&db, command(&dir.join("a")))
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    let table = &manifest.tables["follow_span"];
+    assert_eq!((table.rows, table.files), (2_500_000, 5));
+    let files = manifest
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("follow_span/"));
+    let files: Vec<(&str, u64)> = files.map(|f| (f.path.as_str(), f.rows.unwrap())).collect();
+    let end = |file: u64| (file << 27).div_ceil(235).min(2_500_000);
+    let rows_of = (1..=5).map(|file| end(file) - end(file - 1));
+    let expected: Vec<(String, u64)> = (0..)
+        .zip(rows_of)
+        .map(|(n, r)| (format!("follow_span/part-{n:04}.parquet"), r))
+        .collect();
+    let expected: Vec<(&str, u64)> = expected
+        .iter()
+        .map(|(path, r)| (path.as_str(), *r))
+        .collect();
+    assert_eq!(files, expected);
+    sums_hold(&dir.join("a"));
+    if !has_duckdb() {
+        return;
+    }
+    let ends = duckdb(
+        &dir.join("a"),
+        "SELECT min(followed || follower), max(followed || follower), count(DISTINCT follower) \
+         FROM read_parquet('follow_span/*.parquet', filename = true) GROUP BY filename ORDER BY filename",
+    );
+    let ends: Vec<Vec<&str>> = ends.iter().map(|line| line.split(',').collect()).collect();
+    assert!(ends.windows(2).all(|two| two[0][1] < two[1][0]), "{ends:?}");
+    let distinct: u64 = ends.iter().map(|end| end[2].parse::<u64>().unwrap()).sum();
+    // the row 0 is that of a list itself: its key is 32 zero bytes, as those of the 49 after it
+    assert_eq!(distinct, 2_500_000);
+}
+
+// Property (`export::after_rewrites_edge_tables`): an export with `--after` has the follow history and the follows in
+// full, also the rows of the days before the base, and of the ranking the newest converged run alone. Source of truth:
+// the rows of the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_rewrites_edge_tables() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    fixture::put_graph(&db, &SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&db).await;
+    export(&db, command(&dir.join("base"))).await.unwrap();
+    close_day(&db, TODAY).await;
+    fixture::lists_at(&db, TODAY, 1).await;
+    fixture::ranking(42, TODAY).write(&db).await;
+    let after = ExportCmd {
+        after: Some(dir.join("base/MANIFEST.json")),
+        ..command(&dir.join("delta"))
+    };
+    let manifest = export(&db, after).await.unwrap().0.unwrap();
+    assert_eq!(
+        (manifest.cut.as_of.clone(), manifest.cut.after.clone()),
+        (day(TODAY), Some(day(CUT)))
+    );
+    let four = [
+        ("follow_span", 11, 1),
+        ("follows", 2, 1),
+        ("rank", 3, 1),
+        ("rank_runs", 2, 1),
+    ];
+    assert_eq!(graph_of(&manifest), four);
+    if !has_duckdb() {
+        return;
+    }
+    let delta = dir.join("delta");
+    let [_, follows] = lines_of_spans();
+    assert_eq!(all_columns(&delta, "follows"), follows);
+    let same = |folder: &Path| {
+        let sql = "SELECT concat_ws('|', followed, follower, t_from, t_to, list_id) FROM read_parquet('follow_span/*.parquet')";
+        rows(folder, sql)
+    };
+    assert_eq!(same(&delta), same(&dir.join("base")));
+    let run = "SELECT DISTINCT run FROM read_parquet('rank/*.parquet')";
+    assert_eq!(rows(&delta, run), ["42"]);
 }
