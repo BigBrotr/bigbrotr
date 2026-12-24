@@ -134,7 +134,7 @@ stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
 history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
-backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> verified 41 of 112 partitions
+backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> last proven 12 d ago
 alerts    none <span class="dim">·</span> ended in the last 24 h: none
 notify    on <span class="dim">·</span> heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -150,7 +150,7 @@ stored    about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
-backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -166,7 +166,7 @@ stored    about 857 M events | 8.30 billion sightings
           on 1,688 relays | today 1.2 M | yesterday 3.0 M
 history   1,211 of 1,812 relays done | about 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
-backup    s3 | last ok 3 h ago | verified 41 of 112 partitions
+backup    s3 | last ok 3 h ago | last proven 12 d ago
 alerts    none | ended in the last 24 h: none
 notify    on | heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div></details></div><div class="notes">
@@ -1222,7 +1222,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC
 <span class="p">$</span> bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1257,7 +1257,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
@@ -1275,7 +1275,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1310,7 +1310,7 @@ $ bigbrotr doctor
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
@@ -1328,7 +1328,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1363,7 +1363,7 @@ x invariants  checked to insert day 2027-05-17, and the open days now
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions</pre><!-- /term --></div></details></div><div class="notes">
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">One mark per area at the left edge, the summary line, then each finding in the message form. <span class="tag mock">mockup</span></p>
 <ul>
 <li>A finding is a problem (<code>✗</code>) or a warning (<code>!</code>). Exit 3 on a problem. A warning alone keeps exit 0; <code>--strict</code> counts it.</li>
@@ -2327,7 +2327,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2355,7 +2355,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
@@ -2383,7 +2383,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used | 41 GB free of 466 GB x
           history stops below 52 GB | live below 41 GB | inserts below 31 GB
 backup    s3 | last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused | critical | since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow | warn | since 2027-07-06 11:20 UTC | 41 GB free, below 62 GB
@@ -2663,7 +2663,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2691,7 +2691,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2719,7 +2719,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2747,7 +2747,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2775,7 +2775,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2803,7 +2803,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
