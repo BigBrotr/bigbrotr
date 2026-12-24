@@ -267,17 +267,10 @@ pub(super) fn next_month(month: u32) -> u32 {
 /// The first day (days since 1970-01-01) of a month, YYYYMM, from `FIRST_MONTH` on; the last day number for a month
 /// that begins after it.
 pub(super) fn first_day(month: u32) -> u16 {
-    let (year, month) = (month / 100, month % 100);
-    let leaps = |y: u32| y / 4 - y / 100 + y / 400;
-    // a year that begins in March: its leap day is its last day
-    let (y, m) = if month <= 2 {
-        (year - 1, month + 9)
-    } else {
-        (year, month - 3)
-    };
-    // 719,468 days from 0000-03-01 to 1970-01-01
-    let days = (365 * y + leaps(y) + (153 * m + 2) / 5).saturating_sub(719_468);
-    u16::try_from(days).unwrap_or(u16::MAX)
+    let year = i32::try_from(month / 100).unwrap_or(i32::MAX);
+    Date::new(year, month % 100, 1)
+        .and_then(|first| day_number(first).ok())
+        .unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]

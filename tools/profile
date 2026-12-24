@@ -20,7 +20,7 @@ tools/project.json is the owner's choice, read as committed: a working copy that
                publishes every stage whose specification is decided; a number replaces it after a measurement
   project      the number of the GitHub Project, or 0
   owner        the owner's GitHub login: with the login of gh, the only authors whose PRs and comments the tools trust
-Optional keys (BigBrotr: DECISIONS.md, the process rows):
+Optional keys:
   gate_kb      the peak memory of one full gate in KB (--measure-host): the largest sum of the resident set sizes of
                the gate's process tree, sampled every 0.2 s. Without it the gate memory is assumed: the LIMIT of
                tools/gate.
@@ -91,7 +91,7 @@ SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 # compiler cache: 530 s, tree_kb of its process tree every 0.5 s, 1,027 samples. Mean 906,633 KB, standard deviation
 # 536,101 KB, peak 3,474,040 KB (two rustc of the test binaries of the workspace at once), over 2 GB in 5.6% of the
 # samples. n builds at once count as n x mean + BUILD_SIGMAS x deviation x sqrt(n), builds_kb: the sum of n builds at
-# moments of their own (DECISIONS.md, host budget: the reason and the margin).
+# moments of their own.
 BUILD_MEAN_KB = 906633
 BUILD_SD_KB = 536101
 BUILD_SIGMAS = 3      # a choice
@@ -138,9 +138,9 @@ PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"]
 # list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
-# docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
+# docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone.
 # Rules only shrink (the playbook, rule 17): when a file loses rules, its cap goes down to its size, rounded up to 50.
-WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1350, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 2600}
+WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1250, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 1700}
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
 AGENT_WORDS = 1150    # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open

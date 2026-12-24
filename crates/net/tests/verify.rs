@@ -61,16 +61,16 @@ mod verify {
         })
     }
 
-    /// Box 1 of #1869: a pool of 1 thread fed copies without pause reports a worked time of at least 90% of the time
-    /// that passed, and an idle pool less than 10%. The pool gets 20,000 copies at once; the busy span runs from the
-    /// verdict of copy 2,500 to that of copy 17,500, so 2,500 copies still wait at its end and the thread never waits
-    /// for one inside it. Each reading takes the clock on the side that makes the share smaller (the clock first at the
-    /// start, last at the end). The thread counts all of its time from one verdict to the next, also a time in which
-    /// the system stopped it; only the turn that runs at the second reading is not counted yet, so the span is long
-    /// (about 1 s on the development host, 1.0 of it worked) and a stop of the thread there of a whole scheduler slice
-    /// costs about 1%. The idle span is the time in which the test checks the same copies itself, on its own task: the
-    /// pool works nothing then. Source of truth: the monotonic clock of the process, and `admit` run by the test, which
-    /// gives each copy the verdict that the pool gave.
+    /// A pool of 1 thread fed copies without pause reports a worked time of at least 90% of the time that passed, and
+    /// an idle pool less than 10%. The pool gets 20,000 copies at once; the busy span runs from the verdict of copy
+    /// 2,500 to that of copy 17,500, so 2,500 copies still wait at its end and the thread never waits for one inside
+    /// it. Each reading takes the clock on the side that makes the share smaller (the clock first at the start, last at
+    /// the end). The thread counts all of its time from one verdict to the next, also a time in which the system
+    /// stopped it; only the turn that runs at the second reading is not counted yet, so the span is long (about 1 s on
+    /// the development host, 1.0 of it worked) and a stop of the thread there of a whole scheduler slice costs about
+    /// 1%. The idle span is the time in which the test checks the same copies itself, on its own task: the pool works
+    /// nothing then. Source of truth: the monotonic clock of the process, and `admit` run by the test, which gives each
+    /// copy the verdict that the pool gave.
     #[tokio::test]
     async fn pool_busy_time() {
         const COPIES: usize = 20_000;

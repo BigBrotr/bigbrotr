@@ -15,7 +15,7 @@
 # --fresh drops the data also when the schema is the same, and also for the same SHA, so the stack starts on empty
 # engines. A 65-minute run starts so: its check counts the relays whose first sighting of an event came since
 # RUN_START, and history does not ask again the windows that kept data covers, so on kept data only a relay with a new
-# event counts (#1385).
+# event counts.
 # A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
 # refuses while the RUN_START of a run folder ($STAGING/run*: run65m of v0.1-collect.sh, run-v0.2 of v0.2-run.sh) is
 # under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the data,
