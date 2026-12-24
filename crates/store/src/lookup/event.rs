@@ -65,6 +65,10 @@ impl Head {
         &self.doc
     }
 
+    pub fn into_doc(self) -> EventDoc {
+        self.doc
+    }
+
     pub fn plan(&self) -> Plan {
         self.plan
     }
@@ -298,12 +302,13 @@ impl Reads<'_> {
         })
     }
 
-    /// Where `event` was seen up to `at_ms`, from one read of each view; with `limit` its first relays too, that many.
+    /// Where `event` was seen up to `at_ms`, from one read of each view; with `first` its first relays too: those with
+    /// one of these words, that many.
     pub(super) async fn seen(
         &self,
         event: &EventBody,
         at_ms: i64,
-        limit: Option<usize>,
+        first: Option<(&[PresenceWord], usize)>,
     ) -> Result<(Seen, Option<FirstRelays>), LookupError> {
         let rows = page::seen(self, &event.id).await?;
         let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
@@ -321,11 +326,11 @@ impl Reads<'_> {
             },
             missing: Vec::new(),
         };
-        let Some(limit) = limit else {
+        let Some(first) = first else {
             return Ok((seen, None));
         };
         let declared = list.map_or(Vec::new(), |list| list.relays);
-        let first = page::first(self, event, (&rows, &answers), at_ms, limit, declared).await?;
+        let first = page::first(self, event, (&rows, &answers), at_ms, first, declared).await?;
         Ok((seen, Some(first)))
     }
 

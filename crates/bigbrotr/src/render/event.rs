@@ -46,7 +46,7 @@ fn marked(word: PresenceWord) -> (Mark, &'static str) {
 
 /// The text of `event`: the event block, the write relays and the presence lines, the relays that served or announced
 /// it, then what `absent` and `unknown` mean.
-pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> String {
+pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let e = &doc.event;
     let head = [
@@ -113,8 +113,7 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
             seen.delay_ms.map_or_else(|| DASH.to_owned(), delay),
         ]
     };
-    let rows: Vec<Vec<String>> = page
-        .items
+    let rows: Vec<Vec<String>> = relays
         .iter()
         .flat_map(|item| item.sightings.iter().map(move |seen| row(item, seen)))
         .collect();

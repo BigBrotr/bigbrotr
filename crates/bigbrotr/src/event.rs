@@ -4,7 +4,7 @@
 //! document, `--relays` the pages of its relays, `--raw` the signed event as one line.
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{self, EventDoc, EventRelaysDoc, Sought, Stored};
+use bigbrotr_core::doc::{self, EventDoc, EventRelay, EventRelaysDoc, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
@@ -20,8 +20,8 @@ use crate::render;
 /// What one run of `event` read.
 #[derive(Debug)]
 pub(crate) enum Read {
-    /// The event document and the first page of the relays that served or announced it.
-    Event(Box<EventDoc>, Box<EventRelaysDoc>),
+    /// The event document and the first relays that served or announced it.
+    Event(Box<EventDoc>, Vec<EventRelay>),
     /// `--relays`: the event whose relays the pages of `relays` list.
     Relays(EventId),
     /// `--raw`: the signed event of a `full` row.
@@ -63,8 +63,8 @@ pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
                 )
                 .await
             }
-            Read::Event(doc, page) => {
-                Ok(out.document(&doc, |style| render::event::event(&doc, &page, style)))
+            Read::Event(doc, relays) => {
+                Ok(out.document(&doc, |style| render::event::event(&doc, &relays, style)))
             }
             // A verifier reads the escaped form as the same string; a terminal shows it as text.
             Read::Raw(doc) => json_line(&Signed::of(&doc))
@@ -113,51 +113,55 @@ pub(crate) async fn read(
     now_ms: i64,
 ) -> Result<Read, Failure> {
     let at_ms = args.at.map(|t| instant(t, now_ms));
-    if let (true, Input::Event(id) | Input::Hex(id)) = (args.relays, input) {
-        return Ok(Read::Relays(*id));
+    if args.relays {
+        let id = core.id_of(input, Budget::OPERATOR).await;
+        return id.map(Read::Relays).map_err(|e| refused(&e, input));
     }
-    let doc = match (args.scan, input) {
-        (true, Input::Event(id) | Input::Hex(id)) => {
-            let since = args.since.map_or(0, |t| t.resolve(Axis::CreatedAt, now_ms));
-            core.event_scan(id, since).await
-        }
-        (true, _) => {
+    if args.scan {
+        let (Input::Event(id) | Input::Hex(id)) = input else {
             return Err(Failure::usage(
                 "--scan reads an event by its id".into(),
                 "an address names the current version of a coordinate, which the scan cannot choose".into(),
                 vec!["write the event as hex, note1… or nevent1…".into()],
             ));
-        }
-        (false, input) => core.event(input, at_ms, Budget::OPERATOR).await,
-    }
-    .map_err(|e| refused(&e, input))?;
-    if args.raw {
-        if doc.level != Stored::Full {
-            return Err(Failure::usage(
-                format!("--raw needs a full event; this one is stored at level {}", render::form::word(&doc.level)),
-                "a lean or meta row no longer matches its id and signature, so it is no signed event".into(),
-                vec!["bigbrotr event <ref> --json prints the stored row".into()],
-            ));
-        }
-        return Ok(Read::Raw(Box::new(doc)));
-    }
-    let id = EventId(decode_id(&doc.event.id)?);
-    if args.relays {
-        return Ok(Read::Relays(id));
-    }
-    // The page reads the instant of the document, so both documents say one instant.
-    let at_ms = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
-    let page = if args.scan {
+        };
+        let since = args.since.map_or(0, |t| t.resolve(Axis::CreatedAt, now_ms));
+        let doc = core.event_scan(id, since).await;
+        let doc = doc.map_err(|e| refused(&e, input))?;
         // The scan reads no locator, and the relays read through the id index (`Query::event_scan`).
-        empty_page(&doc)
-    } else {
-        let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)));
-        let filter = EventRelayFilter::default();
-        core.event_relays(&id, at, &filter, DEFAULT_LIMIT, None, Budget::OPERATOR)
-            .await
-            .map_err(|e| refused(&e, input))?
+        return shown(args, doc, Vec::new());
+    }
+    let read = async {
+        let found = core.event_found(input, at_ms, Budget::OPERATOR).await?;
+        if args.raw {
+            return Ok((found.into_doc(), Vec::new()));
+        }
+        let seen = core.event_seen(&found, &EventRelayFilter::DEFAULT, DEFAULT_LIMIT);
+        let (seen, doc) = tokio::try_join!(seen, core.event_marked(&found))?;
+        let (doc, relays) = seen.complete(doc);
+        Ok((doc, relays.items))
     };
-    Ok(Read::Event(Box::new(doc), Box::new(page)))
+    let (doc, relays) = read.await.map_err(|e| refused(&e, input))?;
+    shown(args, doc, relays)
+}
+
+/// What `args` prints of `doc` and `relays`, the first that served or announced it.
+fn shown(args: &EventArgs, doc: EventDoc, relays: Vec<EventRelay>) -> Result<Read, Failure> {
+    if !args.raw {
+        return Ok(Read::Event(Box::new(doc), relays));
+    }
+    if doc.level != Stored::Full {
+        return Err(Failure::usage(
+            format!(
+                "--raw needs a full event; this one is stored at level {}",
+                render::form::word(&doc.level)
+            ),
+            "a lean or meta row no longer matches its id and signature, so it is no signed event"
+                .into(),
+            vec!["bigbrotr event <ref> --json prints the stored row".into()],
+        ));
+    }
+    Ok(Read::Raw(Box::new(doc)))
 }
 
 /// The signed event of NIP-01: its seven fields, in the order of the NIP.
@@ -188,45 +192,9 @@ impl<'d> Signed<'d> {
     }
 }
 
-/// The page of a document with no relays read: the `--scan` path.
-fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
-    use bigbrotr_core::doc::{EventRelaysFormat, Missing};
-    EventRelaysDoc {
-        format: EventRelaysFormat::V1,
-        at_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
-        provenance: doc.provenance,
-        presence: doc.presence.as_ref().map(|p| p.counts.clone()),
-        items: Vec::new(),
-        missing: Missing::default(),
-        next: None,
-        plan: "scan".into(),
-        as_of_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
-    }
-}
-
 /// The instant of `--at` in the form of the lookups.
 fn instant(t: Time, now_ms: i64) -> i64 {
     i64::try_from(t.resolve(Axis::Clock, now_ms)).unwrap_or(i64::MAX)
-}
-
-/// The 32 bytes of a lower-case hex id of a document.
-fn decode_id(hex: &str) -> Result<[u8; 32], Failure> {
-    let row = || {
-        Failure::read(&ReadError::Row {
-            view: "bb.event_by_id",
-            detail: "an id that is not 64 hex characters".into(),
-        })
-    };
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return Err(row());
-    }
-    let mut id = [0u8; 32];
-    for (i, pair) in bytes.chunks(2).enumerate() {
-        let text = std::str::from_utf8(pair).map_err(|_| row())?;
-        id[i] = u8::from_str_radix(text, 16).map_err(|_| row())?;
-    }
-    Ok(id)
 }
 
 /// The hex of an id, for a command to copy.

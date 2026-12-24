@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS sessions (
                 'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
   compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
   missing_known UInt64 DEFAULT 0 CODEC(LZ4),        -- req: known ids of the walked stretches that the walk did not return (v0.3)
+  -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
+  asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
+  asked_to   UInt64 MATERIALIZED JSONExtractUInt(filter, 'until') CODEC(LZ4),
   PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (the presence)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
@@ -3840,15 +3843,7 @@ WITH
   if(has(requests.2, ''), [toUInt32(0)],
      (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)) FROM bigbrotr.relays
       WHERE notEmpty(requests.2) AND has(arrayFlatten(arrayMap(x -> splitByChar(' ', x), requests.2)), url))) AS vanished,
-  -- Which sessions say something about created_at, before their filters are read: those that covered it, and for the
-  -- relays where a session asked for it and covered less, all. coverage_span tells the second for the sessions that
-  -- ended up to its last day (spans_to); a table that an older relay map made tells it for none.
-  (SELECT if(max(canon) = (SELECT max(version) FROM bigbrotr.relay_canon),
-             toDateTime64(toDate(max(done_ins)) + 1, 3, 'UTC'), toDateTime64(0, 3, 'UTC'))
-   FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_span') AS spans_to,
-  short AS (SELECT relay FROM bigbrotr.coverage_span FINAL
-            WHERE arrayExists(f -> f.1 <= ca AND (ca < f.2 OR f.2 = 18446744073709551615), failed)),
-  -- the closed history sessions up to the instant, each with what it says about created_at
+  -- the closed history sessions up to the instant that covered created_at or asked for it, each with what it says of it
   sess AS (SELECT c, id, method, access, t_from, t_to, status, ended,
                   -- the kind is skipped: inside a run [first, last] of skipped, or inside no run of kept
                   if(JSONHas(filter, 'kept'),
@@ -3858,21 +3853,17 @@ WITH
                                  JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))'))) AS skipped,
                   has(JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second, ca)
                     AS saturated,
-                  -- the asked window: since and until of the filter, both included. The events before the EOSE of a
-                  -- live REQ have a req session with no until, which asked no window.
-                  JSONHas(filter, 'until') AND ca >= JSONExtractUInt(filter, 'since')
-                    AND ca <= JSONExtractUInt(filter, 'until') AS asked,
+                  asked_from <= ca AND ca <= asked_to AS asked,
                   -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100.
                   -- has(unserved, eid) would drop the zero bytes at the end of an id
                   method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
                   t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
            -- the last row of each: a closed session has one end, so no FINAL has to look at the others first
-           FROM (SELECT relay, method, id, access, filter, t_from, t_to, ended, missing, unserved, status,
-                        dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
+           FROM (SELECT relay, method, id, access, filter, t_from, t_to, asked_from, asked_to, ended, missing, unserved,
+                        status, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
                  FROM bigbrotr.sessions
                  WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method IN ('req', 'neg') AND status != 'open'
-                   AND (t_from <= ca AND ca < t_to OR ended >= spans_to
-                        OR dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN short)
+                   AND (t_from <= ca AND ca < t_to OR asked_from <= ca AND ca <= asked_to)
                  ORDER BY ended DESC LIMIT 1 BY relay, method, id)
            WHERE ended <= t),
   facts AS (SELECT c,

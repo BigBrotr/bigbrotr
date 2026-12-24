@@ -115,7 +115,9 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
         let doc = q.event_marked(&found).await?;
         Ok::<_, ReadError>((doc, q.profile(&author, budget).await?))
     };
-    let (seen, marked) = visit.both(q.event_seen(&found, RELAYS), marked).await;
+    let (seen, marked) = visit
+        .both(q.event_seen(&found, &PresenceWord::ALL, RELAYS), marked)
+        .await;
     let (seen, (doc, profile)) = (seen?, marked?);
     let (doc, seen) = seen.complete(doc);
     let ends_unseen = seen.items.last().is_some_and(|i| i.sightings.is_empty());

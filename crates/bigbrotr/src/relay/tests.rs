@@ -432,7 +432,7 @@ async fn text_renders_from_document() {
         page: Page::default(),
     };
     let read = in_time(async || event::read(&core, &input, &args, now).await).await;
-    let Read::Event(doc, page) = read else {
+    let Read::Event(doc, listed) = read else {
         panic!("not the event")
     };
     args.relays = true;
@@ -442,13 +442,13 @@ async fn text_renders_from_document() {
     };
     let filter = event::words(&args);
     let relays = in_time(async || event::relays(&core, &id, &filter, &args, None).await).await;
-    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(relays.items.len(), 2, "{relays:?}");
-    let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
+    let (doc_s, listed_s, relays_s) = (saved(doc.as_ref()), saved(&listed), saved(&relays));
     for style in [PIPE, TTY] {
-        let text = render::event::event(&doc, &page, &style);
+        let text = render::event::event(&doc, &listed, &style);
         assert!(!text.is_empty());
-        assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
+        assert_eq!(text, render::event::event(&doc_s, &listed_s, &style));
         assert_eq!(
             render::event::relays(&relays, &style, &mut Listing::default()),
             render::event::relays(&relays_s, &style, &mut Listing::default())
